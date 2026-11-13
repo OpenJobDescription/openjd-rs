@@ -10,7 +10,9 @@
 //! Python here. A case whose range expressions the reference expands in a
 //! different order from the spec (Template Schemas 3.4.1.1.1, increasing
 //! order) carries a `spec` answer too, and this crate must give the `spec`
-//! one. `known_differences.json` lists the cases where this crate differs from
+//! one. The reference's order is reported as openjd-model-for-python#391:
+//! <https://github.com/OpenJobDescription/openjd-model-for-python/issues/391>.
+//! `known_differences.json` lists the cases where this crate differs from
 //! the reference for another reason, with that reason; the test fails on a
 //! difference it does not list, and on a listed case that no longer differs.
 

@@ -1,5 +1,6 @@
 {
  "about": "Cases where this crate differs from the reference for a reason other than the range expression order. One reason per case.",
+ "spec_order": "Cases with a `spec` answer are not listed here: the reference keeps the written direction of a descending range element, while Template Schemas 3.4.1.1.1 gives increasing order. Reported as https://github.com/OpenJobDescription/openjd-model-for-python/issues/391.",
  "cases": {
   "conformance-tests/2023-09/EXPR/jobs/2.12--list-path-param-mapping-windows.test.yaml#0": "A relative PATH job parameter value (Windows or POSIX form): this crate joins it to the job's working directory as a POSIX path; the reference keeps it as given.",
   "conformance-tests/2023-09/EXPR/jobs/2.12--list-path-param-runtime-posix.test.yaml#0": "A relative PATH job parameter value (Windows or POSIX form): this crate joins it to the job's working directory as a POSIX path; the reference keeps it as given.",
