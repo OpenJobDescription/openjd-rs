@@ -134,8 +134,9 @@ are combined:
    - Bare names create leaf nodes (`RangeListNode` or `RangeExprNode`)
 3. Default (no expression): product of all parameters in definition order
 4. When adaptive chunking is active, the adaptive child is moved to the last
-   (innermost) position in the `ProductNode` so it varies fastest during iteration,
-   matching the Python reference implementation's behavior
+   (innermost) position of its `ProductNode` so it varies fastest during iteration,
+   with or without a combination expression, matching the Python reference
+   implementation's behavior: `P * B` with `P` adaptive iterates as `B * P`
 
 ## Chunking
 
@@ -230,11 +231,16 @@ the offset and size of chunk `j` be computed without walking the chunks before i
 
 ### Noncontiguous Static Chunking
 
-`StaticChunkNode` computes chunk boundaries lazily via O(1) arithmetic. Its
+`StaticChunkNode` computes chunk boundaries lazily via arithmetic. Its
 `StaticLayout` holds the chunk count, base chunk size (`small = total / num_chunks`), and
-remainder count (`leftovers = total % num_chunks`); the first `leftovers` chunks take one
-more value. Both `StaticChunkNode` and `StaticChunkIterator` build chunk `i` with the
-shared `static_chunk()`. A space walks its nodes' iterators only when it is adaptive or
+remainder count (`leftovers = total % num_chunks`); `leftovers` chunks take one more value,
+spread evenly as the Python `divide_chunk_sizes` spreads them, with the same rule as
+CONTIGUOUS chunking within an interval: chunk `i` starts at
+`i * small + ceil(i * leftovers / num_chunks)`. For example 10 values with
+`defaultTaskCount=3` are 4 chunks of 3, 2, 3 and 2 values. Finding the chunk that holds a
+value index is a binary search over the chunk starts, O(log num_chunks). Both
+`StaticChunkNode` and `StaticChunkIterator` build chunk `i` with the shared
+`static_chunk()`. A space walks its nodes' iterators only when it is adaptive or
 CONTIGUOUS (see "Sequential Iteration"), and it has only one `CHUNK[INT]` parameter, so no
 space reaches `StaticChunkIterator` today; it exists because every node has an iterator, and
 a unit test walks it directly against `get`.

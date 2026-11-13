@@ -171,8 +171,11 @@ fn list_len<T>(values: &[T]) -> u64 {
 }
 
 /// How static NONCONTIGUOUS chunking splits `total` values into `num_chunks`
-/// chunks of consecutive indices: the first `leftovers` chunks take
-/// `small + 1` values and the rest take `small`.
+/// chunks of consecutive indices: `leftovers` chunks take `small + 1` values
+/// and the rest take `small`. The larger chunks are spread evenly, as the
+/// Python reference's `divide_chunk_sizes` spreads them and as CONTIGUOUS
+/// chunking spreads them within an interval: chunk `i` is larger when
+/// `ceil((i+1)*leftovers/num_chunks) > ceil(i*leftovers/num_chunks)`.
 #[derive(Clone, Copy)]
 struct StaticLayout {
     num_chunks: u64,
@@ -197,24 +200,34 @@ impl StaticLayout {
         self.small + u64::from(self.leftovers > 0)
     }
 
-    /// Chunk `i` covers indices `offset..offset + size`; returns
-    /// `(offset, size)`. Offsets are at most the value count, so nothing
-    /// overflows.
-    fn bounds(&self, i: u64) -> (u64, u64) {
-        let size = self.small + u64::from(i < self.leftovers);
-        let offset = i * self.small + i.min(self.leftovers);
-        (offset, size)
+    /// The index of chunk `i`'s first value, for `i <= num_chunks`. At most
+    /// the value count, so nothing overflows.
+    fn offset(&self, i: u64) -> u64 {
+        i * self.small + larger_chunks_before(i, self.leftovers, self.num_chunks)
     }
 
-    /// The chunk that holds the value at `index` (below the value count).
+    /// Chunk `i` covers indices `offset..offset + size`; returns
+    /// `(offset, size)`.
+    fn bounds(&self, i: u64) -> (u64, u64) {
+        let offset = self.offset(i);
+        (offset, self.offset(i + 1) - offset)
+    }
+
+    /// The chunk that holds the value at `index` (below the value count):
+    /// the last chunk that starts at or before it. Chunk offsets increase
+    /// with `i` and chunk 0 starts at 0, so a binary search finds it in
+    /// O(log num_chunks).
     fn chunk_holding(&self, index: u64) -> u64 {
-        // The larger chunks come first.
-        let larger_span = self.leftovers * (self.small + 1);
-        if index < larger_span {
-            index / (self.small + 1)
-        } else {
-            (self.leftovers + (index - larger_span) / self.small).min(self.num_chunks - 1)
+        let (mut found, mut beyond) = (0, self.num_chunks);
+        while beyond - found > 1 {
+            let mid = found + (beyond - found) / 2;
+            if self.offset(mid) <= index {
+                found = mid;
+            } else {
+                beyond = mid;
+            }
         }
+        found
     }
 }
 
@@ -782,7 +795,9 @@ fn interval_chunking(interval_len: u64, default_task_count: u64) -> (u64, u64, u
     }
 }
 
-/// Number of size-`small + 1` chunks before chunk `j` of an interval.
+/// Number of size-`small + 1` chunks before chunk `j` when `leftovers` of
+/// `chunk_count` chunks are one value larger: CONTIGUOUS chunks of an
+/// interval, and static NONCONTIGUOUS chunks of the whole value list.
 ///
 /// A chunk takes one extra value when `ceil((j+1)*leftovers/chunk_count)` exceeds
 /// `ceil(j*leftovers/chunk_count)`, so summing that over the chunks before `j`
@@ -793,8 +808,8 @@ fn larger_chunks_before(j: u64, leftovers: u64, chunk_count: u64) -> u64 {
         return 0;
     }
     // Widened to u128 for the product only. `j` is bounded by `chunk_count` and
-    // `leftovers` is `interval_len % chunk_count`, so `j * leftovers` approaches
-    // `(interval_len/2)^2` and overflows u64 once an interval passes roughly 8.6e9
+    // `leftovers` is `len % chunk_count` (the interval's or the list's length), so
+    // `j * leftovers` approaches `(len/2)^2` and overflows u64 once it passes roughly 8.6e9
     // values — well inside the range sizes this module is built to handle. The quotient
     // is bounded by `leftovers`, so narrowing back is lossless.
     let product = u128::from(j) * u128::from(leftovers);
@@ -1088,8 +1103,8 @@ impl Node for ProductNode {
 }
 
 /// Iterator for ProductNode that composes child iterators.
-/// Non-adaptive children cycle through their values (rightmost fastest);
-/// the adaptive child (if any) advances when non-adaptive children wrap.
+/// Children cycle through their values, the rightmost fastest. An adaptive
+/// child is always the rightmost (see `parse_node_product`).
 struct ProductIterator {
     children: Vec<ChildIterator>,
     started: bool,
@@ -1840,6 +1855,16 @@ fn parse_node_product(
     adaptive_info: &Option<(String, Arc<AtomicU64>)>,
     chunk_override: Option<u64>,
 ) -> Result<Box<dyn Node>, ModelError> {
+    // An adaptive CHUNK[INT] child of a product moves to the end (innermost,
+    // fastest-varying), as with no combination expression: its chunk sizes can
+    // change during iteration, so every other combination runs before its next
+    // chunk. This matches the Python reference.
+    let is_adaptive = |pos: usize| {
+        adaptive_info
+            .as_ref()
+            .is_some_and(|(name, _)| tokens.get(pos) == Some(name))
+    };
+    let mut adaptive_idx = is_adaptive(*pos).then_some(0);
     let mut children = vec![parse_node_element(
         tokens,
         pos,
@@ -1849,6 +1874,9 @@ fn parse_node_product(
     )?];
     while *pos < tokens.len() && tokens[*pos] == "*" {
         *pos += 1;
+        if is_adaptive(*pos) {
+            adaptive_idx = Some(children.len());
+        }
         children.push(parse_node_element(
             tokens,
             pos,
@@ -1856,6 +1884,10 @@ fn parse_node_product(
             adaptive_info,
             chunk_override,
         )?);
+    }
+    if let Some(idx) = adaptive_idx {
+        let child = children.remove(idx);
+        children.push(child);
     }
     if children.len() == 1 {
         // SAFETY: We just checked len() == 1, so into_iter().next() always

@@ -890,6 +890,44 @@ fn chunked_adaptive_contiguous_range_35() {
     assert_eq!(tasks.len(), 4);
 }
 
+/// An adaptive CHUNK[INT] parameter written first in an explicit
+/// combination still varies fastest, as with no combination and as in the
+/// Python reference: every value of `B` runs before the next chunk of `P`.
+#[test]
+fn adaptive_chunk_is_innermost_in_an_explicit_combination() {
+    let job = create_chunked_job(
+        r#"{
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["TASK_CHUNKING"],
+        "name": "Test",
+        "steps": [{"name": "S",
+            "parameterSpace": {"taskParameterDefinitions": [
+                {"name": "P", "type": "CHUNK[INT]", "range": "1-4",
+                 "chunks": {"defaultTaskCount": 2, "targetRuntimeSeconds": 20, "rangeConstraint": "CONTIGUOUS"}},
+                {"name": "B", "type": "INT", "range": [10, 20]}
+            ], "combination": "P * B"},
+            "script": {"actions": {"onRun": {"command": "echo"}}}
+        }]
+    }"#,
+    );
+    let ps = job.steps[0].parameter_space.as_ref().unwrap();
+    let iter = StepParameterSpaceIterator::new(ps).unwrap();
+    assert!(iter.chunks_adaptive());
+    let got: Vec<(String, String)> = iter
+        .map(|t| {
+            (
+                t["B"].value.to_display_string(),
+                t["P"].value.to_display_string(),
+            )
+        })
+        .collect();
+    let want = [("10", "1-2"), ("10", "3-4"), ("20", "1-2"), ("20", "3-4")];
+    assert_eq!(
+        got,
+        want.map(|(b, p)| (b.to_string(), p.to_string())).to_vec()
+    );
+}
+
 #[test]
 fn chunked_contiguous_negative_frames() {
     let job = create_chunked_job(
