@@ -7,6 +7,8 @@
 //! Each `tests/integration/test_*.rs` file is included as a module here so
 //! cargo links one test executable for this crate instead of one per file.
 
+#[path = "common/expansion_reference.rs"]
+mod expansion_reference;
 #[path = "integration/test_actions_and_steps.rs"]
 mod test_actions_and_steps;
 #[path = "integration/test_caller_limits.rs"]
@@ -29,6 +31,8 @@ mod test_environment_template;
 mod test_error_messages;
 #[path = "integration/test_expansion_order.rs"]
 mod test_expansion_order;
+#[path = "integration/test_expansion_order_prop.rs"]
+mod test_expansion_order_prop;
 #[path = "integration/test_expr_parameters.rs"]
 mod test_expr_parameters;
 #[path = "integration/test_feature_bundle_1.rs"]

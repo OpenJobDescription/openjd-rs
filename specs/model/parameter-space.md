@@ -138,6 +138,16 @@ are combined:
    with or without a combination expression, matching the Python reference
    implementation's behavior: `P * B` with `P` adaptive iterates as `B * P`
 
+### Expansion order checks
+
+`tests/integration/test_expansion_order.rs` compares sequential iteration, random access
+and length with goldens from the Python reference (`scripts/expansion_goldens/`). Where
+the reference keeps the written direction of a descending range element, the expected
+order is the increasing order of [expr range-expr.md](../expr/range-expr.md). A property
+test and a fuzz target compare the same with a reference enumerator, and Kani harnesses
+check the chunk layouts and the product index arithmetic within small bounds
+(`DEVELOPMENT.md`).
+
 ## Chunking
 
 Chunking divides a parameter's range into groups (chunks) for batch processing.

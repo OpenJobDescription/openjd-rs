@@ -56,11 +56,15 @@ are normalized to ascending form during `IntRange::new`, and an end that the ste
 reach is replaced by the last value reached (`"1-10:4"` stores end 9): the original
 spelling is not retained.
 
-This is a deliberate simplification over the Python reference implementation, which
-preserves the user-supplied direction. The Rust crate chose ascending form because
-(a) every consumer of `RangeExpr` in openjd-rs treats a range as an unordered
-sorted set of integers, and (b) it eliminates a whole class of edge cases
-(descending-with-positive-step, one-element ranges) from the indexing arithmetic.
+This follows Template Schemas §3.4.1.1.1: a range expression's value is its list of
+values in increasing order, and the written order is not part of the value. It also
+removes a class of edge cases (descending-with-positive-step, one-element ranges) from
+the indexing arithmetic.
+
+**Divergence from the Python reference:** openjd-model-for-python keeps the written
+direction of a descending element that is not merged with another, so its task order
+differs: `"10-1:-3"` gives tasks 10, 7, 4, 1 there and 1, 4, 7, 10 here. The expansion
+goldens (`specs/model/parameter-space.md`, Expansion order checks) record each such case.
 
 ### Canonical runs
 
