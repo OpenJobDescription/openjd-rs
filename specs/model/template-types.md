@@ -22,8 +22,10 @@ These types implement `Deserialize`, `Serialize`, and `Display`. Validation happ
 deserialization — invalid values produce serde errors before the validation pipeline runs.
 
 A `Description` that breaks §7.2 fails to decode with one of these messages. Decoding
-reports it inside the template's error, for example
-`Validation error: 'jobtemplate-2023-09' failed checks: Validation error: Description should have at least 1 character`.
+reports it inside the template's error, after the field's path, for example
+`Validation error: 'jobtemplate-2023-09' failed checks: description: Validation error: Description should have at least 1 character`.
+A parameter definition is read whole by a custom deserializer, so a description in one is
+located at the definition (`parameterDefinitions[0]: Validation error: ...`).
 
 | Value | Message | Python message |
 |-------|---------|----------------|
@@ -31,10 +33,11 @@ reports it inside the template's error, for example
 | Longer than 2048 characters | `Description exceeds 2048 characters` | `String should have at most 2048 characters` |
 | Contains a disallowed control character | `Description contains control characters` | `String should match pattern '...'`, with the regular expression |
 
-**Divergence from openjd-model-for-python.** Python puts a field path, such as
-`steps[0] -> description:`, before its message. A serde error carries no field path, so
-each message names the type instead of the generic `String`. The control-character message
-names the rule instead of printing a regular expression.
+**Divergence from openjd-model-for-python.** Both put a field path, such as
+`steps[0] -> description:`, before the message, except that openjd-rs locates a
+description in a parameter definition at the definition, as above. Each openjd-rs message
+names the type instead of the generic `String`. The control-character message names the
+rule instead of printing a regular expression.
 
 ## Root Templates
 

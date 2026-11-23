@@ -53,11 +53,11 @@ fn echo() -> serde_json::Value {
     serde_json::json!({"command": "echo"})
 }
 
-/// The decode error for a format-string field given `got` (serde's
-/// description of the value, such as "integer `5`").
-fn not_a_string(got: &str) -> String {
+/// The decode error for a format-string field at `path` given `got`
+/// (serde's description of the value, such as "integer `5`").
+fn not_a_string(path: &str, got: &str) -> String {
     format!(
-        "Validation error: 'jobtemplate-2023-09' failed checks: invalid type: {got}, expected a string"
+        "Validation error: 'jobtemplate-2023-09' failed checks: {path}: invalid type: {got}, expected a string"
     )
 }
 
@@ -76,7 +76,7 @@ fn job_name_must_be_a_string() {
     for (value, got) in non_strings() {
         assert_job_err(
             job(echo(), serde_json::json!({"name": value})),
-            &not_a_string(got),
+            &not_a_string("name", got),
         );
     }
 }
@@ -86,14 +86,14 @@ fn action_command_and_args_must_be_strings() {
     for (value, got) in non_strings() {
         assert_job_err(
             job(serde_json::json!({"command": value}), serde_json::json!({})),
-            &not_a_string(got),
+            &not_a_string("steps[0] -> script -> actions -> onRun -> command", got),
         );
         assert_job_err(
             job(
                 serde_json::json!({"command": "echo", "args": ["ok", value]}),
                 serde_json::json!({}),
             ),
-            &not_a_string(got),
+            &not_a_string("steps[0] -> script -> actions -> onRun -> args[1]", got),
         );
     }
 }
@@ -108,7 +108,10 @@ fn environment_action_args_must_be_strings() {
                 "script": {"actions": {"onEnter": {"command": "echo", "args": [5]}}}
             }]}),
         ),
-        &not_a_string("integer `5`"),
+        &not_a_string(
+            "jobEnvironments[0] -> script -> actions -> onEnter -> args[0]",
+            "integer `5`",
+        ),
     );
 }
 
@@ -121,7 +124,7 @@ fn environment_variable_values_must_be_strings() {
                 echo(),
                 serde_json::json!({"jobEnvironments": [{"name": "E", "variables": {"A": value}}]}),
             ),
-            &not_a_string(got),
+            &not_a_string("jobEnvironments[0] -> variables -> A", got),
         );
         // A step environment.
         assert_job_err(
@@ -130,7 +133,7 @@ fn environment_variable_values_must_be_strings() {
                 "stepEnvironments": [{"name": "E", "variables": {"A": value}}],
                 "script": {"actions": {"onRun": echo()}}
             })),
-            &not_a_string(got),
+            &not_a_string("steps[0] -> stepEnvironments[0] -> variables -> A", got),
         );
         // An environment template.
         let template = serde_json::json!({
@@ -146,7 +149,8 @@ fn environment_variable_values_must_be_strings() {
         assert_eq!(
             err.to_string(),
             format!(
-                "Validation error: 'environment-2023-09' failed checks: invalid type: {got}, expected a string"
+                "Validation error: 'environment-2023-09' failed checks: \
+                 environment -> variables -> A: invalid type: {got}, expected a string"
             ),
         );
     }
@@ -163,7 +167,10 @@ fn embedded_file_data_must_be_a_string() {
                 "embeddedFiles": [{"name": "F", "type": "TEXT", "data": 5}]
             }
         })),
-        &not_a_string("integer `5`"),
+        &not_a_string(
+            "steps[0] -> script -> embeddedFiles[0] -> data",
+            "integer `5`",
+        ),
     );
     // In an environment script.
     assert_job_err(
@@ -177,7 +184,10 @@ fn embedded_file_data_must_be_a_string() {
                 }
             }]}),
         ),
-        &not_a_string("boolean `true`"),
+        &not_a_string(
+            "jobEnvironments[0] -> script -> embeddedFiles[0] -> data",
+            "boolean `true`",
+        ),
     );
 }
 
@@ -185,11 +195,11 @@ fn embedded_file_data_must_be_a_string() {
 fn simple_action_script_and_args_must_be_strings() {
     assert_job_err(
         job_with_step(serde_json::json!({"name": "S", "bash": {"script": 5}})),
-        &not_a_string("integer `5`"),
+        &not_a_string("steps[0] -> bash -> script", "integer `5`"),
     );
     assert_job_err(
         job_with_step(serde_json::json!({"name": "S", "bash": {"script": "echo", "args": [1.5]}})),
-        &not_a_string("floating point `1.5`"),
+        &not_a_string("steps[0] -> bash -> args[0]", "floating point `1.5`"),
     );
 }
 
@@ -204,23 +214,35 @@ fn host_requirement_names_and_values_must_be_strings() {
     };
     assert_job_err(
         with_requirements(serde_json::json!({"attributes": [{"name": 5, "anyOf": ["a"]}]})),
-        &not_a_string("integer `5`"),
+        &not_a_string(
+            "steps[0] -> hostRequirements -> attributes[0] -> name",
+            "integer `5`",
+        ),
     );
     assert_job_err(
         with_requirements(serde_json::json!({
             "attributes": [{"name": "attr.worker.os.family", "anyOf": [5]}]
         })),
-        &not_a_string("integer `5`"),
+        &not_a_string(
+            "steps[0] -> hostRequirements -> attributes[0] -> anyOf[0]",
+            "integer `5`",
+        ),
     );
     assert_job_err(
         with_requirements(serde_json::json!({
             "attributes": [{"name": "attr.worker.os.family", "allOf": [true]}]
         })),
-        &not_a_string("boolean `true`"),
+        &not_a_string(
+            "steps[0] -> hostRequirements -> attributes[0] -> allOf[0]",
+            "boolean `true`",
+        ),
     );
     assert_job_err(
         with_requirements(serde_json::json!({"amounts": [{"name": 5, "min": 1}]})),
-        &not_a_string("integer `5`"),
+        &not_a_string(
+            "steps[0] -> hostRequirements -> amounts[0] -> name",
+            "integer `5`",
+        ),
     );
 }
 
@@ -235,7 +257,10 @@ fn string_and_path_range_elements_must_be_strings() {
                 ]},
                 "script": {"actions": {"onRun": echo()}}
             })),
-            &not_a_string("integer `1`"),
+            &not_a_string(
+                "steps[0] -> parameterSpace -> taskParameterDefinitions[0]",
+                "integer `1`",
+            ),
         );
     }
 }
@@ -468,6 +493,7 @@ fn numeric_field_refuses_a_list() {
             serde_json::json!({}),
         ),
         "Validation error: 'jobtemplate-2023-09' failed checks: \
+         steps[0] -> script -> actions -> onRun -> timeout: \
          invalid type: sequence, expected a string or number",
     );
 }
@@ -527,17 +553,20 @@ fn yaml_numbers_are_refused_in_format_string_fields() {
     ] {
         assert_eq!(
             decode_yaml(&yaml_job(name, "[x]")).unwrap_err(),
-            not_a_string(got),
+            not_a_string("name", got),
             "for name: {name}"
         );
     }
     assert_eq!(
         decode_yaml(&yaml_job("J", "[x, 5]")).unwrap_err(),
-        not_a_string("integer `5`"),
+        not_a_string(
+            "steps[0] -> script -> actions -> onRun -> args[1]",
+            "integer `5`"
+        ),
     );
     assert_eq!(
         decode_yaml(&yaml_job("J", "[x]").replace("PORT: '8080'", "PORT: 8080")).unwrap_err(),
-        not_a_string("integer `8080`"),
+        not_a_string("jobEnvironments[0] -> variables -> PORT", "integer `8080`"),
     );
     // Strings for Pass 1, quoted or not.
     for (name, text) in [
@@ -598,22 +627,26 @@ fn format_string_refuses_a_yaml_number_from_serde_saphyr() {
 /// syntax fails at decode, as it does in every other format-string field.
 #[test]
 fn numeric_fields_refuse_a_malformed_format_string() {
-    let message = "Validation error: 'jobtemplate-2023-09' failed checks: \
-                   Failed to parse interpolation expression at [0, 10]. Reason: Braces mismatch.\n  \
-                   {{ Param.X\n  ^~";
+    let message = |path: &str| {
+        format!(
+            "Validation error: 'jobtemplate-2023-09' failed checks: {path}: \
+             Failed to parse interpolation expression at [0, 10]. Reason: Braces mismatch.\n  \
+             {{{{ Param.X\n  ^~"
+        )
+    };
     assert_job_err(
         job(
             serde_json::json!({"command": "echo", "timeout": "{{ Param.X"}),
             serde_json::json!({}),
         ),
-        message,
+        &message("steps[0] -> script -> actions -> onRun -> timeout"),
     );
     assert_job_err(
         job_with_step(serde_json::json!({
             "name": "S",
             "bash": {"script": "echo", "timeout": "{{ Param.X"}
         })),
-        message,
+        &message("steps[0] -> bash -> timeout"),
     );
     assert_job_err(
         job(
@@ -623,7 +656,9 @@ fn numeric_fields_refuse_a_malformed_format_string() {
             }}),
             serde_json::json!({}),
         ),
-        message,
+        // A custom deserializer reads `cancelation` whole, so the error is
+        // located there.
+        &message("steps[0] -> script -> actions -> onRun -> cancelation"),
     );
     assert_job_err(
         job_with_step(serde_json::json!({
@@ -631,6 +666,6 @@ fn numeric_fields_refuse_a_malformed_format_string() {
             "hostRequirements": {"amounts": [{"name": "amount.worker.vcpu", "min": "{{ Param.X"}]},
             "script": {"actions": {"onRun": echo()}}
         })),
-        message,
+        &message("steps[0] -> hostRequirements -> amounts[0] -> min"),
     );
 }

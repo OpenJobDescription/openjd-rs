@@ -165,10 +165,15 @@ loosen a spec limit.
 [`decode_template`] auto-detects the template kind from
 `specificationVersion` and dispatches to the matching decoder.
 
+A document that does not deserialize into the template types is a
+`ModelError::DecodeValidation` whose message names where the failure is, as
+model validation errors write paths (see
+[parsing.md](parsing.md#pass-3-serde-deserialization)).
+
 A format-string field takes only a string. A number or boolean in one, such
 as `name: 123` or `args: [5]`, fails with `ModelError::DecodeValidation`
-(``'jobtemplate-2023-09' failed checks: invalid type: integer `123`,
-expected a string``). The fields whose schema is a number or a numeric
+(``'jobtemplate-2023-09' failed checks: name: invalid type: integer
+`123`, expected a string``). The fields whose schema is a number or a numeric
 format string (action and SimpleAction `timeout`, `notifyPeriodInSeconds`,
 and amount `min` and `max`) take a number, a boolean or a string, a number
 or boolean as its text, which template validation then checks (a boolean
