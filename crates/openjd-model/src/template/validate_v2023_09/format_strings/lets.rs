@@ -152,7 +152,9 @@ pub(super) fn evaluate_let_binding(
                     // `set` fails only when the key path collides with an existing
                     // scalar or table, as a binding named like a scope root
                     // (`Session`) does. Template validation reports the name, so
-                    // the binding is dropped and the scope keeps its symbol.
+                    // the binding is dropped and the scope keeps its symbol. A
+                    // scope added after the bindings (a wrap hook's) is merged
+                    // over them instead.
                     let _ = symtab.set(name, result);
                 }
                 Err(e) => {
