@@ -112,10 +112,11 @@ fn add_job_symbols(symtab: &mut SymbolTable, env_names_active: bool) {
 /// and these are in their scope.
 ///
 /// A name that fails the embedded file name check, such as `x.y`, is one
-/// structure validation reports. It is still bound, so a reference to it
-/// draws no second error, but after every name that passes, and a binding
-/// that conflicts with one of those (`x.y` nests under the PATH `x` binds)
-/// is dropped. So with files `x` and `x.y`, in either order, `x` is bound.
+/// structure validation reports. It is still bound, after every name that
+/// passes, and a binding that conflicts with an earlier one (`x.y` nests
+/// under the PATH `x` binds) is dropped. So with files `x` and `x.y`, in
+/// either order, `x` is bound, and a lone `x.y` is bound too. A reference
+/// to a dropped name is reported at the reference.
 fn add_files(symtab: &mut SymbolTable, prefix: &str, files: Option<&[EmbeddedFile]>) {
     let (valid, invalid): (Vec<_>, Vec<_>) = files
         .into_iter()
