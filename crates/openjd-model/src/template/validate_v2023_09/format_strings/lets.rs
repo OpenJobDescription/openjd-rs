@@ -149,12 +149,13 @@ pub(super) fn evaluate_let_binding(
                 Ok(result) => {
                     // Set the binding in the symtab with its inferred value/type
                     // so subsequent bindings and format strings see the correct type.
-                    // `set` fails only when the key path collides with an existing
-                    // scalar or table, as a binding named like a scope root
-                    // (`Session`) does. Template validation reports the name, so
-                    // the binding is dropped and the scope keeps its symbol. A
-                    // scope added after the bindings (a wrap hook's) is merged
-                    // over them instead.
+                    // `set` fails only on a name that conflicts with a scope already
+                    // in the symtab: an uppercase scope root such as `Session`, or a
+                    // dotted name under one. Every such name breaks the
+                    // `<UserIdentifier>` rule, which is reported at template
+                    // validation, so the binding is dropped and the scope keeps its
+                    // symbol. A scope added after the bindings (a wrap hook's) is
+                    // merged over them instead.
                     let _ = symtab.set(name, result);
                 }
                 Err(e) => {

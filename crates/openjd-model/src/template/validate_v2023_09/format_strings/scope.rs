@@ -109,21 +109,23 @@ fn add_job_symbols(symtab: &mut SymbolTable, env_names_active: bool) {
 /// Add `{prefix}File.<name>` (`Env.File.*` or `Task.File.*`) for each
 /// embedded file of a script. A `filename` is a plain string, so a Session
 /// allocates the files before it evaluates the script's `let` bindings,
-/// and these are in their scope. A name that is not an `<Identifier>` is
-/// skipped: structure validation reports it, and a dotted one would collide
-/// with the path another name binds.
+/// and these are in their scope.
+///
+/// A name that fails the embedded file name check, such as `x.y`, is one
+/// structure validation reports. It is still bound, so a reference to it
+/// draws no second error, but after every name that passes, and a binding
+/// that conflicts with one of those (`x.y` nests under the PATH `x` binds)
+/// is dropped. So with files `x` and `x.y`, in either order, `x` is bound.
 fn add_files(symtab: &mut SymbolTable, prefix: &str, files: Option<&[EmbeddedFile]>) {
-    for f in files
+    let (valid, invalid): (Vec<_>, Vec<_>) = files
         .into_iter()
         .flatten()
-        .filter(|f| helpers::is_embedded_file_name(&f.name))
-    {
-        symtab
-            .set(
-                &format!("{prefix}File.{}", f.name),
-                ExprValue::unresolved(ExprType::PATH),
-            )
-            .expect("symtab");
+        .partition(|f| helpers::is_embedded_file_name(&f.name));
+    for f in valid.into_iter().chain(invalid) {
+        let _ = symtab.set(
+            &format!("{prefix}File.{}", f.name),
+            ExprValue::unresolved(ExprType::PATH),
+        );
     }
 }
 
