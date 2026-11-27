@@ -349,10 +349,10 @@ symbols, so a binding with a name the naming rule rejects can replace a symbol (
 or be dropped (`Session`).
 
 A name that fails its naming rule never makes the scope builders panic.
-`Task.File.<name>` and `Env.File.<name>` are bound for every embedded file,
-those whose name passes the check pass 6 reports with
-(`helpers::is_embedded_file_name`) first; a later binding that conflicts with
-an earlier one is dropped. So with files `x` and `x.y`, in either order, `x`
+`Task.File.<name>` and `Env.File.<name>` are bound for every embedded file.
+Names that pass `helpers::is_embedded_file_name` (the check pass 6 reports
+with) are bound first, and a later binding that conflicts with an earlier one
+is dropped. So with files `x` and `x.y`, in either order, `x`
 is bound, and a lone `x.y` is bound too, so a reference to it draws no
 "Undefined variable" error. A reference to a dropped name (`x.y` beside `x`)
 is reported at the reference. A `let` binding is dropped when its name
