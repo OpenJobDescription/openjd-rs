@@ -1461,6 +1461,18 @@ mod tests {
     }
 
     #[test]
+    fn leading_plus_rejected() {
+        // An `<Int>` is written in base 10 with an optional `-`; the sign
+        // scan, not the integer parser, decides what a sign is.
+        for text in ["+5", "1-+5", "1-5:+2"] {
+            assert_eq!(
+                text.parse::<RangeExpr>().unwrap_err().to_string(),
+                format!("Expected integer in '{text}'"),
+            );
+        }
+    }
+
+    #[test]
     fn i64_min_parses() {
         let r: RangeExpr = "-9223372036854775808".parse().unwrap();
         assert_eq!(r.to_vec(), vec![i64::MIN]);

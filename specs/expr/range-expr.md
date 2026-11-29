@@ -302,7 +302,10 @@ accepts both expressions. No conformance case uses this step.
 
 **Divergence from the Python reference:** Python's implementation uses arbitrary-precision
 integers and accepts any endpoint and any count. Values beyond `i64` cannot occur in an
-openjd-rs expression, whose `int` is 64-bit.
+openjd-rs expression, whose `int` is 64-bit. In openjd-model-for-python 0.14 this holds for
+`IntRangeExpr` (INT task parameter ranges); its expression path (`range_expr()` and
+`RANGE_EXPR` job parameters) rejects -2^63 with `Invalid integer '9223372036854775808'`,
+where openjd-rs accepts it.
 
 The model narrows the domain further for `CHUNK[INT]` task parameters (magnitudes below
 2^62), whose chunking arithmetic is plain i64; see

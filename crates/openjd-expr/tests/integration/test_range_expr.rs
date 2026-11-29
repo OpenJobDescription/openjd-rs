@@ -547,7 +547,11 @@ fn i64_min_step_rejected_with_overflow_error() {
     );
     assert_err(
         "range_expr('5-5:-9223372036854775808')",
-        &["Integer overflow: result is outside the 64-bit signed range\n"],
+        &[
+            "Integer overflow: result is outside the 64-bit signed range\n",
+            "  range_expr('5-5:-9223372036854775808')\n",
+            "  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+        ],
     );
 }
 
