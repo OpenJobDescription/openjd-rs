@@ -603,7 +603,6 @@ Note: Standard capability names include their `amount.` or `attr.` prefix.
 
 ### Utility Functions
 
-- `has_control_chars(s)` — True if string contains control chars other than `\n`, `\r`, `\t`
 - `check_capability_reserved_scope(name, standard, path, errors)` — Errors if non-standard
   capability uses a reserved scope
 - `validate_env_var_name(name, path, errors)` — Non-empty, ≤256 chars, no leading digit,

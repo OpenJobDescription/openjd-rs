@@ -21,6 +21,19 @@ Three string types enforce spec constraints at deserialization time via custom `
 These types implement `Deserialize`, `Serialize`, and `Display`. Validation happens during
 deserialization — invalid values produce serde errors before the validation pipeline runs.
 
+A `Description` that breaks §7.2 fails to decode with one of these messages:
+
+| Value | Message |
+|-------|---------|
+| Empty | `Description should have at least 1 character` |
+| Longer than 2048 characters | `Description exceeds 2048 characters` |
+| Contains a disallowed control character | `Description contains control characters` |
+
+**Divergence from openjd-model-for-python.** Python reports these with a field path and
+Pydantic's wording, for example `steps[0] -> description:` and
+`String should have at least 1 character`. A serde error carries no field path, so the
+message names the type instead of the generic `String`.
+
 ## Root Templates
 
 ### JobTemplate (§1.1)
