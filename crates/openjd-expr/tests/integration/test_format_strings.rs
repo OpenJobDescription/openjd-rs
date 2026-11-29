@@ -62,7 +62,8 @@ fn parse_multiple_interpolations() {
 fn parse_complex_expression_not_in_names() {
     let fs = FormatString::new("{{Param.X + 1}}").unwrap();
     assert!(fs.has_complex_expressions());
-    // Complex expressions are not returned by expression_names()
+    // An expression that is not a name lookup is not returned by
+    // expression_names()
     assert!(fs.expression_names().is_empty());
 }
 

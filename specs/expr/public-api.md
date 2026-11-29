@@ -125,7 +125,10 @@ impl ParsedExpression {
     /// If the expression is exactly a simple dotted name (e.g. `Param.Name`),
     /// return that name. Returns None for anything more complex — arithmetic,
     /// function calls, subscripts, etc. Callers use this to detect the
-    /// "just a lookup" case and skip full evaluation.
+    /// "just a lookup" case and skip full evaluation. It reads the AST, so
+    /// `(Param.Name)` also returns `Some("Param.Name")`; to check that an
+    /// interpolation is written as a bare reference (a template without
+    /// EXPR), use `FormatString::has_complex_expressions`.
     pub fn as_name_lookup(&self) -> Option<&str>;
 
     // ── Shortcut evaluation ──

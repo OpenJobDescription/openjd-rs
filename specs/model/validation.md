@@ -211,15 +211,16 @@ format string is still evaluated against its scope, so an undefined name in the 
 interpolation is also reported. The reference implementation also rejects these templates,
 with its own messages: mostly a parse error (`Failed to parse interpolation expression ...
 Unexpected ...`), and an undefined variable for `{{ True }}` or `{{ None }}`. Its result for
-these two, and for a name in non-Latin letters, depends on the extensions the caller
-supports, not on the ones the template declares: with EXPR supported but not declared, it
-accepts them. This implementation reports each of them as a complex expression whatever the
-caller supports.
+these two depends on the extensions the caller supports, not on the ones the template
+declares: with EXPR supported but not declared, it accepts them. This implementation
+reports both as a complex expression whatever the caller supports.
 
 A STRING, PATH or FLOAT `range` written as one format string, instead of a list, is the
 `<ListExpressionString>` form of Expression Language §1.3.12, so without EXPR it is
 reported at the `range` path as `A range expression (format string) requires the EXPR
-extension.`, the reference implementation's message. An INT or CHUNK[INT] `range` string
+extension.`, the reference implementation's message. That is the only error reported for
+the range: its format string is not evaluated, so an undefined name in it is not reported,
+while the reference implementation reports one too. An INT or CHUNK[INT] `range` string
 is an `<IntRangeExpr>` (Template Schemas §3.4.1.1.1), which needs no extension.
 
 ### Symbol Table Construction
