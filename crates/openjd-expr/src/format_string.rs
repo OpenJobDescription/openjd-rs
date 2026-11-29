@@ -509,9 +509,14 @@ impl FormatString {
     /// True if any `{{...}}` segment is more than a bare dotted-name lookup
     /// (e.g., contains arithmetic, function calls, or list comprehensions —
     /// anything that requires the EXPR extension).
+    ///
+    /// A bare dotted name is written as one: identifiers joined by `.`,
+    /// with white space allowed between them (Template Schemas §7.3
+    /// `<ValueReference>`). A name in parentheses such as `{{ (Param.X) }}`,
+    /// or one with a comment or line continuation in it, is an expression.
     pub fn has_complex_expressions(&self) -> bool {
         self.segments.iter().any(|s| match s {
-            Segment::Expression { parsed, .. } => parsed.as_name_lookup().is_none(),
+            Segment::Expression { parsed, .. } => !is_written_as_name(parsed),
             Segment::Literal(_) => false,
         })
     }
@@ -761,6 +766,19 @@ fn check_comprehension_vars(
         _ => {}
     }
     Ok(())
+}
+
+/// True if `parsed` is a dotted name and its text is that name, apart from
+/// white space between the tokens. `as_name_lookup` reads the AST, which
+/// keeps no parentheses, comments, or line continuations.
+fn is_written_as_name(parsed: &crate::eval::ParsedExpression) -> bool {
+    parsed.as_name_lookup().is_some_and(|name| {
+        parsed
+            .expression()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .eq(name.chars())
+    })
 }
 
 fn parse_segments(input: &str, profile: &ExprProfile) -> Result<Vec<Segment>, ExpressionError> {
@@ -1161,6 +1179,35 @@ mod tests {
     fn complex_parses() {
         let fs = FormatString::new("{{Param.X + 1}}").unwrap();
         assert!(fs.has_complex_expressions());
+    }
+    /// A bare reference is a dotted name as written (Template Schemas
+    /// §7.3); white space between its tokens is allowed, as in the
+    /// reference implementation.
+    #[test]
+    fn complex_expressions_by_how_a_name_is_written() {
+        for simple in [
+            "{{Param.X}}",
+            "{{ Param.X }}",
+            "{{ Param . X }}",
+            "{{Param.\nX}}",
+            "{{ Task.Param.if }}",
+            "a{{Param.X}}b{{RawParam.Y}}",
+        ] {
+            let fs = FormatString::new(simple).unwrap();
+            assert!(!fs.has_complex_expressions(), "{simple}");
+        }
+        for complex in [
+            "{{ (Param.X) }}",
+            "{{ ((Param.X)) }}",
+            "a{{ Param.X }}{{ (Param.Y) }}",
+            "{{ Param#c\n.X }}",
+            "{{ Param\\\n.X }}",
+            "{{ 1 }}",
+            "{{ Param.X[0] }}",
+        ] {
+            let fs = FormatString::new(complex).unwrap();
+            assert!(fs.has_complex_expressions(), "{complex}");
+        }
     }
     #[test]
     fn missing_close() {

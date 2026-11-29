@@ -23,9 +23,13 @@ enum Segment {
 
 Every `{{...}}` — whether a bare dotted name like `{{Param.Frame}}` or a full
 expression like `{{Param.X + 1}}` — is parsed into a `ParsedExpression` when
-the format string is constructed. `ParsedExpression::as_name_lookup()` is
-used downstream to distinguish the base-spec case (bare dotted name) from
-complex expressions that require the EXPR extension.
+the format string is constructed. `FormatString::has_complex_expressions()`
+distinguishes the base-spec case (a bare dotted name, Template Schemas §7.3)
+from complex expressions that require the EXPR extension. An interpolation is
+a bare dotted name when `ParsedExpression::as_name_lookup()` finds one and the
+interpolation's text is that name apart from white space between its tokens.
+The AST keeps no parentheses, comments or line continuations, so the text
+check is what makes `{{ (Param.X) }}` a complex expression.
 
 Parsing validates:
 - Matched `{{` and `}}` delimiters

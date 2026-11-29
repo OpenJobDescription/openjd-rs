@@ -1129,7 +1129,9 @@ impl FormatString {
     ) -> Result<(), ExpressionError>;
 
     /// Does this format string contain any non-simple-name interpolation?
-    /// A cheap check for "can I skip the EXPR extension type-check pass?"
+    /// A simple name is written as a dotted name, with white space allowed
+    /// between its tokens; `{{ (Param.X) }}` is not one. A cheap check for
+    /// "can I skip the EXPR extension type-check pass?"
     pub fn has_complex_expressions(&self) -> bool;
 
     /// Names of the symbols referenced by simple-name interpolations.

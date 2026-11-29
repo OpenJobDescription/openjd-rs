@@ -2168,19 +2168,24 @@ fn validate_parameter_space(
                 );
             }
         };
-        let check_string_range = |range: &crate::template::StringRange,
-                                  constraint: &ResolvedConstraint<'_>,
-                                  errors: &mut ValidationErrors| {
-            match range {
-                crate::template::StringRange::List(items) => {
-                    check_items(items, constraint, errors);
-                }
-                crate::template::StringRange::Expression(_) if !f.expr => {
-                    errors.add(&range_path, RANGE_EXPRESSION_REQUIRES_EXPR);
-                }
-                crate::template::StringRange::Expression(_) => {}
+        // §3.4.1: without EXPR, a STRING, PATH or FLOAT range is a list.
+        // One format string is EXPR's `<ListExpressionString>`
+        // (Expression Language §1.3.12).
+        let whole_field = match tp {
+            TaskParameterDefinition::FLOAT(t) => {
+                matches!(t.range, crate::template::FloatRange::Expression(_))
             }
+            TaskParameterDefinition::STRING(t) => {
+                matches!(t.range, crate::template::StringRange::Expression(_))
+            }
+            TaskParameterDefinition::PATH(t) => {
+                matches!(t.range, crate::template::StringRange::Expression(_))
+            }
+            TaskParameterDefinition::INT(_) | TaskParameterDefinition::CHUNK_INT(_) => false,
         };
+        if whole_field && !f.expr {
+            errors.add(&range_path, RANGE_EXPRESSION_REQUIRES_EXPR);
+        }
         match tp {
             TaskParameterDefinition::INT(t) => {
                 validate_int_range_fs(
@@ -2196,9 +2201,6 @@ fn validate_parameter_space(
                 // §3.4.1.2: a format string element is checked with the
                 // target `resolve_float_range` resolves it with. Literal
                 // elements are skipped by `validate_fs_with`.
-                if matches!(t.range, crate::template::FloatRange::Expression(_)) && !f.expr {
-                    errors.add(&range_path, RANGE_EXPRESSION_REQUIRES_EXPR);
-                }
                 if let crate::template::FloatRange::List(items) = &t.range {
                     for (k, item) in items.iter().enumerate() {
                         if let crate::template::FloatRangeItem::FormatString(fs) = item {
@@ -2216,10 +2218,14 @@ fn validate_parameter_space(
                 }
             }
             TaskParameterDefinition::STRING(t) => {
-                check_string_range(&t.range, &string_item(false), errors);
+                if let crate::template::StringRange::List(items) = &t.range {
+                    check_items(items, &string_item(false), errors);
+                }
             }
             TaskParameterDefinition::PATH(t) => {
-                check_string_range(&t.range, &string_item(true), errors);
+                if let crate::template::StringRange::List(items) = &t.range {
+                    check_items(items, &string_item(true), errors);
+                }
             }
             TaskParameterDefinition::CHUNK_INT(t) => {
                 validate_int_range_fs(

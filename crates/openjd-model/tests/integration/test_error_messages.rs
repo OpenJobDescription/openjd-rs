@@ -898,6 +898,7 @@ fn without_expr_every_format_string_rejects_complex_expressions() {
         "J{{ Param.P + 'x' }}",
         "{{ Param.P.upper() }}",
         "J{{ Param.P[0] }}",
+        "J{{ (Param.P) }}",
         "J{{ 1 }}",
         "J{{ 'x' }}",
     ] {

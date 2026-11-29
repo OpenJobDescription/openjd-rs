@@ -197,14 +197,16 @@ Without EXPR, each interpolation is a `<ValueReference>`, a bare dotted name suc
 `{{ Param.Name }}` (Template Schemas §7.3). `validate_fs_with`, which checks every format
 string field in every scope, reports an interpolation that is more than a bare dotted name
 (`FormatString::has_complex_expressions`): an operator, a call or method call, a
-subscript, or a literal. This applies to the template-scope fields (`name`, the
+subscript, a literal, or a name in parentheses. White space between the tokens of a name is
+allowed, as in the reference implementation. This applies to the template-scope fields (`name`, the
 `parameterSpace` ranges and `chunks` counts, `hostRequirements`, action `timeout` and
 `notifyPeriodInSeconds`) as to the host-resolved ones (`variables`, action `command` and
 `args`, embedded-file `data`, and the SimpleAction fields through their desugared script).
 The message is `complex expressions require the EXPR extension.` at the field's path. The
 format string is still evaluated against its scope, so an undefined name in the same
-interpolation is also reported. The reference implementation reports the same templates
-as a parse error (`Failed to parse interpolation expression ... Unexpected ...`).
+interpolation is also reported. The reference implementation also rejects these templates,
+with its own messages: mostly a parse error (`Failed to parse interpolation expression ...
+Unexpected ...`), and an undefined variable for `{{ True }}` or `{{ None }}`.
 
 A STRING, PATH or FLOAT `range` written as one format string, instead of a list, is the
 `<ListExpressionString>` form of Expression Language §1.3.12, so without EXPR it is
@@ -438,7 +440,7 @@ deferring it to job submission or the worker. Two stages of checking:
 | attribute `anyOf`/`allOf` values (Template Schemas §3.3.2.2) | `string? \| list[string]` | when certainly a string: ≤ 100; for a standard capability, ≤ longest allowed value | `validate_attribute_capability_value` (charset / allowed set) on the value, or on each element when a list flattens; `null` skips the element |
 | amount / attribute `name` (Template Schemas §3.3.1.1 / §3.3.2.1) | `string` | ≤ 100 | `helpers::check_capability_name` (length, pattern, reserved scope); then, across the requirements, uniqueness of the known names, and for a standard attribute name the standard-value and single-valued `allOf` checks on literal values |
 | task param STRING/PATH range elements (Template Schemas §3.4.2) | `string? \| list[string]` | when certainly a string: ≤ 1024 | ≤ 1024 chars per element (a list flattens); PATH elements additionally must be non-empty (see below); `null` skips the element |
-| task param INT/CHUNK[INT]/FLOAT range list elements (Template Schemas §3.4.1.1, §3.4.1.2) | with EXPR `int? \| list[int]`, FLOAT `float? \| int \| list[float]`; without EXPR none, the element resolves to a string (`TaskParameterType::range_list_item_target`) | none | none beyond static typing against the target, which rejects a value that can never coerce (a `bool`, a `list[string]` with a non-numeric member such as `["a"]`). There is no fully-static value check: an element that resolves to a string that does not parse as a number, such as `"a{{ 1 }}"`, passes `check` and fails at job creation even when `check` could know it. `null` skips the element. The reference implementation does no static typing here, so its `check` accepts these templates and they fail when the job runs |
+| task param INT/CHUNK[INT]/FLOAT range list elements (Template Schemas §3.4.1.1, §3.4.1.2) | with EXPR `int? \| list[int]`, FLOAT `float? \| int \| list[float]`; without EXPR none, the element resolves to a string (`TaskParameterType::range_list_item_target`) | none | none beyond static typing against the target, which rejects a value that can never coerce (a `bool`, a `list[string]` with a non-numeric member such as `["a"]`). There is no fully-static value check: with EXPR, an element that resolves to a string that does not parse as a number, such as `"a{{ 1 }}"`, passes `check` and fails at job creation even when `check` could know it (without EXPR, `{{ 1 }}` is not a bare reference, see [Format String Grammar Without EXPR](#format-string-grammar-without-expr)). `null` skips the element. The reference implementation does no static typing here, so its `check` accepts these templates and they fail when the job runs |
 | environment variable values (Template Schemas §4.4.2) | `string` | ≤ `max_env_var_value_len` (2048) | (length is the whole constraint) |
 | action `timeout` (FB1 `<posintstring>`, Template Schemas §5) | `int?` | soft cap: 100 chars, not counting white space | coerced integer > 0; `null` = unset |
 | `notifyPeriodInSeconds` (Template Schemas §5.3.2, FB1) | `int?` | soft cap: 100 chars, not counting white space | coerced integer > 0, ≤ 600; `null` = unset |
