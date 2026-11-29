@@ -198,7 +198,8 @@ Without EXPR, each interpolation is a `<ValueReference>`, a bare dotted name suc
 string field in every scope except a whole-field STRING, PATH or FLOAT `range` (see below),
 reports an interpolation that is more than a bare dotted name
 (`FormatString::has_complex_expressions`): an operator, a call or method call, a
-subscript, a literal, or a name in parentheses. White space that the expression parser
+subscript, a literal, a name in parentheses, or a name with a comment or line continuation
+in it. White space that the expression parser
 accepts between the tokens of a name is allowed, as in the reference implementation. This
 applies to the template-scope fields (`name`, the `parameterSpace` range elements, the INT
 and CHUNK[INT] range string, the `chunks` counts, `hostRequirements`, action `timeout`,

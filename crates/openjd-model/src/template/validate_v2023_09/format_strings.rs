@@ -253,9 +253,9 @@ fn exact_heap_size(value: &ExprValue) -> Option<usize> {
 struct FsCtx<'a> {
     ctx: &'a ValidationContext,
     params: Option<&'a [JobParameterDefinition]>,
-    /// `EXPR`: `let`, `Job.*`, `Step.Name`, and the whole-field STRING,
-    /// PATH and FLOAT `range`. [`FsEval`] carries the same flag for
-    /// expressions beyond a reference.
+    /// `EXPR`: `let`, `Job.*`, `Step.Name`, the comprehension-variable
+    /// rules, and the whole-field STRING, PATH and FLOAT `range`.
+    /// [`FsEval`] carries the same flag for expressions beyond a reference.
     expr: bool,
     /// Whether the Job Template itself lists `EXPR`, which decides the
     /// target type of a numeric range list element

@@ -510,9 +510,10 @@ impl FormatString {
     /// (e.g., contains arithmetic, function calls, or list comprehensions —
     /// anything that requires the EXPR extension).
     ///
-    /// A bare dotted name is written as one: identifiers joined by `.`,
-    /// with white space allowed between them (Template Schemas §7.3
-    /// `<ValueReference>`). A name in parentheses such as `{{ (Param.X) }}`,
+    /// A bare dotted name is written as one: identifiers joined by `.`
+    /// (Template Schemas §7.3 `<ValueReference>`), with any white space
+    /// that the expression parser accepts between them, as the reference
+    /// implementation allows. A name in parentheses such as `{{ (Param.X) }}`,
     /// or one with a comment or line continuation in it, is an expression.
     pub fn has_complex_expressions(&self) -> bool {
         self.segments.iter().any(|s| match s {
