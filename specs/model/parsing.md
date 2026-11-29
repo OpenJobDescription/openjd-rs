@@ -107,13 +107,14 @@ Custom deserializers handle:
   resolves it as one, so `name: 1e3` and `name: 0o17` are refused, while `name: yes` is the
   string `yes`. A non-finite float reaches this pass as its lowercase text (Pass 1), so
   `name: .inf` is the string `.inf`. The Python implementation resolves YAML by YAML 1.1,
-  where `1e3` and `0o17` are strings, `yes` and `on` are booleans, and `.inf` is a float, so
-  for these unquoted scalars in a format-string field the two implementations give
+  where `1e3` and `0o17` are strings, `yes` and `on` are booleans, `.inf` is a float,
+  `2001-12-14` is a timestamp, and `1:30` is a base-60 integer, so for these unquoted scalars in a format-string field the two implementations give
   opposite results. Quoting the value gives the same result in both
 - **`numeric_format_string`** — The fields whose schema is a number or a numeric format
   string: an action `timeout` (§5, and a SimpleAction's in §8), `notifyPeriodInSeconds`
-  (§5.3.2), and an amount requirement's `min` and `max` (§3.3.1), on the template types
-  and the job types. A string is the format string, and a number or boolean is kept as
+  (§5.3.2), and an amount requirement's `min` and `max` (§3.3.1) on the template types,
+  and `timeout` and `notifyPeriodInSeconds` on the job types (a job amount holds a resolved
+  `f64`). A string is the format string, and a number or boolean is kept as
   its text, so the field's numeric validation reports a value that is not a number with
   the field's path (for example `timeout must be a positive integer.`)
 - **`JobParameterDefinition`** — Case-insensitive `type` field matching, strips `type` before

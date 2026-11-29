@@ -258,6 +258,12 @@ fn numeric_fields_accept_numbers_and_strings() {
             serde_json::json!("1"),
             serde_json::json!("2.5"),
         ),
+        (
+            serde_json::json!(2.0),
+            serde_json::json!(30.0),
+            serde_json::json!(1.0),
+            serde_json::json!(4.0),
+        ),
     ] {
         let template = serde_json::json!({
             "specificationVersion": "jobtemplate-2023-09",
@@ -292,8 +298,24 @@ fn numeric_fields_accept_numbers_and_strings() {
             ],
             "parameterDefinitions": [{"name": "M", "type": "STRING", "default": "TERMINATE"}]
         });
-        decode_job_template(template.clone(), Some(EXTENSIONS), &CallerLimits::default())
+        let jt = decode_job_template(template.clone(), Some(EXTENSIONS), &CallerLimits::default())
             .unwrap_or_else(|e| panic!("{template} must decode: {e}"));
+        // The value is kept as its text, and an integral float as an integer.
+        let text = |v: &serde_json::Value| match v {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.as_f64().unwrap().to_string(),
+        };
+        let on_run = &jt.steps[0].script.as_ref().unwrap().actions.on_run;
+        assert_eq!(on_run.timeout.as_ref().unwrap().to_string(), text(&timeout));
+        let amount = &jt.steps[0]
+            .host_requirements
+            .as_ref()
+            .unwrap()
+            .amounts
+            .as_ref()
+            .unwrap()[0];
+        assert_eq!(amount.min.as_ref().unwrap().to_string(), text(&min));
+        assert_eq!(amount.max.as_ref().unwrap().to_string(), text(&max));
     }
 }
 
@@ -469,9 +491,9 @@ fn yaml_job(name: &str, args: &str) -> String {
     )
 }
 
-/// YAML scalars resolve by the YAML 1.2 Core schema (`specs/model/parsing.md`
-/// § Pass 1), so a plain scalar that is a number there is refused in a
-/// format-string field, and one that is a string there is accepted.
+/// YAML scalars resolve as `specs/model/parsing.md` § Pass 1 describes, so a
+/// plain scalar that Pass 1 reads as a number or boolean is refused in a
+/// format-string field, and one that it reads as a string is accepted.
 #[test]
 fn yaml_numbers_are_refused_in_format_string_fields() {
     for (name, got) in [

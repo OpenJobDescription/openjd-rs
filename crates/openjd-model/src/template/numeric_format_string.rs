@@ -7,12 +7,14 @@
 //!
 //! These fields are an action `timeout` (Template Schemas §5, and a
 //! SimpleAction's in §8), `notifyPeriodInSeconds` (§5.3.2), and an amount
-//! requirement's `min` and `max` (§3.3.1), on the template types and on the
-//! instantiated job types. [`FormatString`]'s own `Deserialize` takes only a
-//! string, because every other format-string field is a string (§7.3).
-//! Here a string is the format string, and a JSON or YAML number or boolean
-//! is kept as its text, so that the field's numeric validation reports a
-//! value that is not a number with the field's path.
+//! requirement's `min` and `max` (§3.3.1) on the template types, and
+//! `timeout` and `notifyPeriodInSeconds` on the instantiated job types,
+//! whose amounts hold resolved `f64` values. [`FormatString`]'s own
+//! `Deserialize` takes only a string, because every other format-string
+//! field is a string (§7.3). Here a string is the format string, and a JSON
+//! or YAML number or boolean is kept as its text, so that the field's
+//! numeric validation reports a value that is not a number with the field's
+//! path.
 
 use crate::format_string::FormatString;
 use serde::de::{self, Deserializer, Visitor};
