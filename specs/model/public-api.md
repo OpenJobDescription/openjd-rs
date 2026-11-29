@@ -315,6 +315,14 @@ and `template::Description`. They reach the public surface as field
 types on these structs and are nameable directly through the
 `template::*` path.
 
+`Description::new(&str) -> Result<Self, ModelError>` checks Template
+Schemas §7.2: 1 to 2048 characters, with no Cc control character other than
+newline, carriage return, and horizontal tab. It returns
+`ModelError::DecodeValidation` otherwise. Deserializing a `Description`
+calls it, so decoding a template checks every `<Description>` field. The
+field `.0` is public, so a `Description` built as `Description(s)` is not
+checked.
+
 ### Job Parameter Definitions
 
 ```rust

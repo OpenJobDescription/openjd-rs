@@ -90,7 +90,6 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
 - At least one step required
 - Job name non-empty, no control characters
 - Extensions list non-empty if present (enforced early in pass 4)
-- Description length and control character validation
 
 **Parameter definitions:**
 - Non-empty if present

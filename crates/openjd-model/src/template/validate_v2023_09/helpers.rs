@@ -23,11 +23,6 @@ pub static ATTR_VALUE_RE: LazyLock<Regex> =
 
 pub const RESERVED_SCOPES: &[&str] = &["worker", "job", "step", "task"];
 
-pub fn has_control_chars(s: &str) -> bool {
-    s.chars()
-        .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
-}
-
 /// Which kind of `hostRequirements` entry a capability name belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapabilityKind {
