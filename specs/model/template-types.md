@@ -25,16 +25,16 @@ A `Description` that breaks §7.2 fails to decode with one of these messages. De
 reports it inside the template's error, for example
 `Validation error: 'jobtemplate-2023-09' failed checks: Validation error: Description should have at least 1 character`.
 
-| Value | Message |
-|-------|---------|
-| Empty | `Description should have at least 1 character` |
-| Longer than 2048 characters | `Description exceeds 2048 characters` |
-| Contains a disallowed control character | `Description contains control characters` |
+| Value | Message | Python message |
+|-------|---------|----------------|
+| Empty | `Description should have at least 1 character` | `String should have at least 1 character` |
+| Longer than 2048 characters | `Description exceeds 2048 characters` | `String should have at most 2048 characters` |
+| Contains a disallowed control character | `Description contains control characters` | `String should match pattern '...'`, with the regular expression |
 
-**Divergence from openjd-model-for-python.** Python reports these with a field path and
-Pydantic's wording, for example `steps[0] -> description:` and
-`String should have at least 1 character`. A serde error carries no field path, so the
-message names the type instead of the generic `String`.
+**Divergence from openjd-model-for-python.** Python puts a field path, such as
+`steps[0] -> description:`, before its message. A serde error carries no field path, so
+each message names the type instead of the generic `String`. The control-character message
+names the rule instead of printing a regular expression.
 
 ## Root Templates
 
