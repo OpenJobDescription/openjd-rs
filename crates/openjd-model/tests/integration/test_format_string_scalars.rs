@@ -351,6 +351,11 @@ fn job_action_args_must_be_strings_and_timeout_may_be_a_number() {
         } => assert_eq!(notify_period_in_seconds.unwrap().to_string(), "10"),
         other => panic!("unexpected cancelation {other:?}"),
     }
+
+    // A boolean is kept as its text; the job types run no validation on it.
+    let with_bool: Action =
+        serde_json::from_value(serde_json::json!({"command": "echo", "timeout": false})).unwrap();
+    assert_eq!(with_bool.timeout.unwrap().to_string(), "false");
 }
 
 #[test]
