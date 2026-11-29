@@ -142,8 +142,8 @@ fn contiguous_chunk(first: i64, last: i64) -> RangeExpr {
 /// A range expression is cut with `RangeExpr::slice`, in O(log R + runs the
 /// chunk spans), without listing its values; a list is already in memory and
 /// goes through `RangeExpr::from_values`. Both fail only when the chunk's
-/// canonical form has more than [`MAX_RANGE_EXPR_CHUNKS`] runs, or, for a
-/// list, holds `i64::MIN`. Callers guarantee `start <= end <= len`.
+/// canonical form has more than [`MAX_RANGE_EXPR_CHUNKS`] runs. Callers
+/// guarantee `start <= end <= len`.
 fn noncontiguous_chunk(
     range: &job::TaskParamRange<i64>,
     start: u64,

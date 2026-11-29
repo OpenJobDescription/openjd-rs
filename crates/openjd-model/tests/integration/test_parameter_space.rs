@@ -1099,6 +1099,7 @@ fn chunk_int_literal_range_expr_value_bound() {
     for (range, value) in [
         ("1-3,4611686018427387904", "4611686018427387904"),
         ("-4611686018427387904,1-3", "-4611686018427387904"),
+        ("-9223372036854775808", "-9223372036854775808"),
     ] {
         assert_eq!(
             decode(range).unwrap_err().to_string(),

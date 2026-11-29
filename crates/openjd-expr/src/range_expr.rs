@@ -122,10 +122,9 @@ impl From<RangeExprError> for ExpressionError {
 ///
 /// Fields are private to protect the construction invariants that
 /// `len()`, iteration, and indexing arithmetic rely on: `start <= end`,
-/// `step > 0`, `end - start` is a multiple of `step`, no value or step is
-/// `i64::MIN`, and the progression has at most [`MAX_RANGE_EXPR_LEN`]
-/// values. Deserialization re-validates through [`IntRange::new`]. Read
-/// access is via the accessor methods.
+/// `step > 0`, `end - start` is a multiple of `step`, and the progression
+/// has at most [`MAX_RANGE_EXPR_LEN`] values. Deserialization re-validates
+/// through [`IntRange::new`]. Read access is via the accessor methods.
 ///
 /// Each `<Int>`, `<Range>`, or `<SkipRange>` element of a range expression
 /// is one `IntRange`. A [`RangeExpr`] stores the runs of its canonical form
@@ -159,21 +158,11 @@ impl<'de> serde::Deserialize<'de> for IntRange {
 /// also leaves the high bit of the packed length field free for the
 /// contiguous display flag.
 ///
-/// Values themselves may be any `i64` except `i64::MIN` (see
-/// `specs/expr/range-expr.md`, Value bounds), so a range like
-/// `"-9223372036854775807,9223372036854775807"` is accepted while
-/// `"-9223372036854775807-9223372036854775807"` (2^64 - 1 values) is not.
+/// Values themselves may be any `i64` (see `specs/expr/range-expr.md`,
+/// Value bounds), so a range like
+/// `"-9223372036854775808,9223372036854775807"` is accepted while
+/// `"-9223372036854775808-9223372036854775807"` (2^64 values) is not.
 pub const MAX_RANGE_EXPR_LEN: u64 = i64::MAX as u64;
-
-/// Validate one range endpoint, step, or value: everything except
-/// `i64::MIN`, whose negation overflows, is accepted.
-fn check_range_value(v: i64) -> Result<(), ExpressionError> {
-    if v == i64::MIN {
-        Err(ExpressionError::integer_overflow())
-    } else {
-        Ok(())
-    }
-}
 
 /// The error for a range expression with more than [`MAX_RANGE_EXPR_LEN`]
 /// values.
@@ -191,8 +180,8 @@ fn too_many_runs(runs: usize) -> ExpressionError {
     ))
 }
 
-// Arithmetic note: with values in (i64::MIN, i64::MAX] the span `end -
-// start` reaches 2^64 - 2, which overflows i64 but fits u64. Spans and
+// Arithmetic note: with values in [i64::MIN, i64::MAX] the span `end -
+// start` reaches 2^64 - 1, which overflows i64 but fits u64. Spans and
 // offsets are therefore computed with `abs_diff` (u64) and applied with
 // `wrapping_add_unsigned`/`wrapping_sub_unsigned`; each such result is a
 // value of the progression, so it is in range and the wrapping is exact.
@@ -201,16 +190,18 @@ impl IntRange {
     /// After construction, `start <= end`, `step > 0`, and `end` is the
     /// last value of the progression (so `"1-10:4"` has `end` 9).
     ///
-    /// Returns an error for a zero step, a direction/step mismatch, an
-    /// endpoint or step of `i64::MIN` (integer overflow), or more than
-    /// [`MAX_RANGE_EXPR_LEN`] values.
+    /// Returns an error for a zero step, a direction/step mismatch, a step
+    /// of `i64::MIN` (integer overflow: its magnitude, 2^63, is not an
+    /// `i64`), or more than [`MAX_RANGE_EXPR_LEN`] values.
     pub fn new(start: i64, end: i64, step: i64) -> Result<Self, ExpressionError> {
         if step == 0 {
             return Err(ExpressionError::parse_error("Range: step must not be zero"));
         }
-        check_range_value(start)?;
-        check_range_value(end)?;
-        check_range_value(step)?;
+        // The step is stored as its magnitude, which for i64::MIN does not
+        // fit an i64.
+        if step == i64::MIN {
+            return Err(ExpressionError::integer_overflow());
+        }
         if step > 0 && start > end {
             return Err(ExpressionError::parse_error(
                 "Range: a descending range must have a negative step",
@@ -248,8 +239,7 @@ impl IntRange {
         }
     }
 
-    /// The one-value range `value`. The caller guarantees `value` is not
-    /// `i64::MIN`.
+    /// The one-value range `value`.
     fn single(value: i64) -> Self {
         Self {
             start: value,
@@ -471,7 +461,7 @@ fn capped_canonical_runs(progressions: &[IntRange]) -> (Vec<IntRange>, usize) {
             break;
         };
         // Values increase, so this is the difference itself. It can exceed
-        // i64::MAX (for -i64::MAX and i64::MAX), but not u64::MAX.
+        // i64::MAX, up to u64::MAX (for i64::MIN and i64::MAX).
         let step = value(second.0, second.1).abs_diff(first);
         let (mut end_p, mut end_o) = second;
         let mut length: u64 = 2;
@@ -494,7 +484,7 @@ fn capped_canonical_runs(progressions: &[IntRange]) -> (Vec<IntRange>, usize) {
             }
         }
         if length >= 3 {
-            // Three values span 2 * step <= 2^64 - 2, so the step of a run
+            // Three values span 2 * step <= 2^64 - 1, so the step of a run
             // of three or more values fits i64.
             emit(IntRange {
                 start: first,
@@ -561,14 +551,10 @@ impl RangeExpr {
     /// as `"1,2-6:2"` where Python's `from_list` writes `"1,2,4,6"`.
     ///
     /// Runs in O(n log n) for the sort, then O(n) to find the runs of the
-    /// canonical form. Returns an integer-overflow error if any value is
-    /// `i64::MIN`, and an error if the canonical form has more than
+    /// canonical form. Returns an error if the canonical form has more than
     /// [`MAX_RANGE_EXPR_CHUNKS`] runs (for example 50,001 values no three
     /// of which, consecutive in sorted order, are equally spaced).
     pub fn from_values(mut values: Vec<i64>) -> Result<Self, ExpressionError> {
-        for v in &values {
-            check_range_value(*v)?;
-        }
         values.sort_unstable();
         values.dedup();
         // A Vec holds at most isize::MAX values, within MAX_RANGE_EXPR_LEN.
@@ -1026,8 +1012,8 @@ fn parse_integer(expr: &str, pos: &mut usize) -> Result<i64, ExpressionError> {
         )));
     }
 
-    let negative = bytes[*pos] == b'-';
-    if negative {
+    let sign_start = *pos;
+    if bytes[*pos] == b'-' {
         *pos += 1;
     }
 
@@ -1042,12 +1028,12 @@ fn parse_integer(expr: &str, pos: &mut usize) -> Result<i64, ExpressionError> {
         *pos += 1;
     }
 
+    // Parse the sign with the digits, so that -2^63 (i64::MIN), whose
+    // digits alone overflow i64, is read too.
     let num_str = &expr[start..*pos];
-    let value: i64 = num_str.parse().map_err(|_| {
+    expr[sign_start..*pos].parse().map_err(|_| {
         ExpressionError::parse_error(format!("Invalid integer '{num_str}' in '{expr}'"))
-    })?;
-
-    Ok(if negative { -value } else { value })
+    })
 }
 
 #[cfg(test)]
@@ -1418,34 +1404,74 @@ mod tests {
     }
 
     #[test]
-    fn i64_min_rejected() {
-        // i64::MIN is the one excluded value: as an endpoint, a step, or a
-        // list value.
+    fn i64_min_accepted_as_a_value_and_an_endpoint() {
+        let min = i64::MIN;
+        // As a start, with a step that the span is a multiple of.
+        let r = IntRange::new(min, min + 4, 2).unwrap();
+        assert_eq!(r.iter().collect::<Vec<_>>(), vec![min, min + 2, min + 4]);
+        assert!(r.contains(min));
+        assert!(!r.contains(min + 1));
+        // As the end of a descending range: it becomes the start.
+        let r = IntRange::new(min + 2, min, -2).unwrap();
+        assert_eq!((r.start(), r.end(), r.step()), (min, min + 2, 2));
+        // An end of i64::MIN that the step reaches after 2^62 steps.
+        let r = IntRange::new(0, min, -2).unwrap();
+        assert_eq!((r.start(), r.end(), r.len()), (min, 0, (1 << 62) + 1));
+        assert_eq!(r.get(1), Some(min + 2));
+        // The whole domain, span 2^64 - 1, with step i64::MAX: three values.
+        let r = IntRange::new(min, i64::MAX, i64::MAX).unwrap();
+        assert_eq!(r.iter().collect::<Vec<_>>(), vec![min, -1, i64::MAX - 1]);
+        // As a list value.
+        let r = RangeExpr::from_values(vec![1, min]).unwrap();
+        assert_eq!(r.to_vec(), vec![min, 1]);
+        assert_eq!(r.to_string(), "-9223372036854775808,1");
+    }
+
+    #[test]
+    fn i64_min_step_rejected() {
+        // Normalizing a step of i64::MIN to its positive magnitude, 2^63,
+        // overflows: rejected whether the progression has one value or two.
         let overflow = "Integer overflow: result is outside the 64-bit signed range";
-        assert_eq!(
-            IntRange::new(i64::MIN, 0, 1).unwrap_err().to_string(),
-            overflow
-        );
         assert_eq!(
             IntRange::new(0, 0, i64::MIN).unwrap_err().to_string(),
             overflow
         );
-        // An end of i64::MIN, even one the step would not reach.
         assert_eq!(
-            IntRange::new(0, i64::MIN, -2).unwrap_err().to_string(),
-            overflow
-        );
-        assert_eq!(
-            IntRange::new(i64::MIN + 2, i64::MIN, -2)
+            IntRange::new(0, i64::MIN, i64::MIN)
                 .unwrap_err()
                 .to_string(),
             overflow
         );
+    }
+
+    #[test]
+    fn i64_min_counts_like_any_other_value() {
+        // From i64::MIN the most values a progression can hold, i64::MAX,
+        // end at -2; one more is too many, and so is the whole domain.
+        let min = i64::MIN;
+        let r = IntRange::new(min, -2, 1).unwrap();
+        assert_eq!(r.len(), MAX_RANGE_EXPR_LEN);
+        assert_eq!(r.get(MAX_RANGE_EXPR_LEN - 1), Some(-2));
+        let too_many = "Range expression has too many values; the maximum is 9223372036854775807";
+        assert_eq!(IntRange::new(min, -1, 1).unwrap_err().to_string(), too_many);
         assert_eq!(
-            RangeExpr::from_values(vec![1, i64::MIN])
+            IntRange::new(min, i64::MAX, 1).unwrap_err().to_string(),
+            too_many
+        );
+    }
+
+    #[test]
+    fn i64_min_parses() {
+        let r: RangeExpr = "-9223372036854775808".parse().unwrap();
+        assert_eq!(r.to_vec(), vec![i64::MIN]);
+        assert_eq!(r.to_string(), "-9223372036854775808");
+        // One past it is still an invalid integer.
+        assert_eq!(
+            "-9223372036854775809"
+                .parse::<RangeExpr>()
                 .unwrap_err()
                 .to_string(),
-            overflow
+            "Invalid integer '9223372036854775809' in '-9223372036854775809'"
         );
     }
 

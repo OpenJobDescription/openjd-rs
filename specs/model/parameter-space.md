@@ -142,7 +142,7 @@ are combined:
 Chunking divides a parameter's range into groups (chunks) for batch processing.
 
 `CHUNK[INT]` values are bounded to magnitudes below 2^62 (`CHUNK_INT_VALUE_BOUND`), a
-narrower domain than a range expression accepts (every `i64` except `i64::MIN`; see
+narrower domain than a range expression accepts (every `i64`; see
 [expr range-expr.md](../expr/range-expr.md#value-bounds)). The chunking arithmetic
 (`last - first + 1`, `value + 1` adjacency) is plain i64, which is exact inside that bound.
 `check_chunk_int_value_bound` rejects a list or range-expression range with a value at or

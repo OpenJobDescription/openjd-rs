@@ -6538,11 +6538,22 @@ fn chunk_int_values_just_inside_range_bound_accepted() {
     }
 }
 
+/// The values of the one INT task parameter `Frame` of the job that
+/// `template` (with `range` in place of `@RANGE@`) and `params` create.
+fn int_task_param_values(template: &str, range: &str, params: &[(&str, &str)]) -> Vec<String> {
+    let job = parse_and_create(&template.replace("@RANGE@", range), params);
+    let ps = job.steps[0].parameter_space.as_ref().unwrap();
+    openjd_model::StepParameterSpaceIterator::new(ps)
+        .unwrap()
+        .map(|set| set["Frame"].value.to_display_string())
+        .collect()
+}
+
 #[test]
 fn int_range_expr_reaches_the_i64_edges() {
-    // A plain INT range expression accepts every i64 except i64::MIN.
-    let job = parse_and_create(
-        r#"{
+    // A plain INT range accepts every i64, i64::MIN included, in each of
+    // its forms (Template Schemas §3.4.1.1, §3.4.1.1.1).
+    let template = r#"{
         "specificationVersion": "jobtemplate-2023-09",
         "name": "Test",
         "steps": [{
@@ -6551,20 +6562,74 @@ fn int_range_expr_reaches_the_i64_edges() {
                 "taskParameterDefinitions": [{
                     "name": "Frame",
                     "type": "INT",
-                    "range": "-9223372036854775807,9223372036854775807"
+                    "range": @RANGE@
                 }]
             },
             "script": {"actions": {"onRun": {"command": "echo"}}}
         }]
-    }"#,
-        &[],
+    }"#;
+    let min = "-9223372036854775808";
+    for range in [
+        r#""-9223372036854775808""#,
+        r#"[-9223372036854775808]"#,
+        r#"["-9223372036854775808"]"#,
+    ] {
+        assert_eq!(
+            int_task_param_values(template, range, &[]),
+            [min],
+            "{range}"
+        );
+    }
+    assert_eq!(
+        int_task_param_values(
+            template,
+            r#""-9223372036854775808,9223372036854775807""#,
+            &[]
+        ),
+        [min, "9223372036854775807"]
     );
-    let ps = job.steps[0].parameter_space.as_ref().unwrap();
-    let values: Vec<String> = openjd_model::StepParameterSpaceIterator::new(ps)
-        .unwrap()
-        .map(|set| set["Frame"].value.to_display_string())
-        .collect();
-    assert_eq!(values, vec!["-9223372036854775807", "9223372036854775807"]);
+    assert_eq!(
+        int_task_param_values(
+            template,
+            r#""-9223372036854775806--9223372036854775808:-1""#,
+            &[]
+        ),
+        [min, "-9223372036854775807", "-9223372036854775806"]
+    );
+}
+
+#[test]
+fn range_expr_job_parameter_holds_i64_min() {
+    // A RANGE_EXPR job parameter, from its default and from a submitted
+    // value, feeds an INT task parameter.
+    let template = r#"{
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["EXPR"],
+        "name": "Test",
+        "parameterDefinitions": [
+            {"name": "Frames", "type": "RANGE_EXPR", "default": "-9223372036854775808"}
+        ],
+        "steps": [{
+            "name": "S",
+            "parameterSpace": {
+                "taskParameterDefinitions": [{
+                    "name": "Frame",
+                    "type": "INT",
+                    "range": @RANGE@
+                }]
+            },
+            "script": {"actions": {"onRun": {"command": "echo"}}}
+        }]
+    }"#;
+    let range = r#""{{Param.Frames}}""#;
+    assert_eq!(
+        int_task_param_values(template, range, &[]),
+        ["-9223372036854775808"]
+    );
+    assert_eq!(
+        int_task_param_values(template, range, &[("Frames", "-9223372036854775808,0")]),
+        ["-9223372036854775808", "0"]
+    );
 }
 
 #[test]

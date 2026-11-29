@@ -455,22 +455,124 @@ fn range_expr_max_large_range_perf() {
     );
 }
 
-// === Value bounds: values in (i64::MIN, i64::MAX], at most i64::MAX values ===
-// A range accepts every i64 value except i64::MIN, and at most
+// === Value bounds: every i64 value, at most i64::MAX values ===
+// A range accepts every i64 value, i64::MIN included, and at most
 // MAX_RANGE_EXPR_LEN (i64::MAX) values so that len() and every index fit
-// an int. Spans between values can exceed i64 (up to 2^64 - 2); the
-// arithmetic over them must be exact.
+// an int. Spans between values can exceed i64 (up to 2^64 - 1); the
+// arithmetic over them must be exact. A step of -2^63 is rejected.
 
 #[test]
-fn value_i64_min_rejected_with_overflow_error() {
+fn i64_min_value_and_endpoint_accepted() {
+    // (text, canonical form, values); openjd-model-for-python 0.14 writes
+    // the same canonical text for each.
+    let min = i64::MIN;
+    let max = i64::MAX;
+    let cases: &[(&str, &str, &[i64])] = &[
+        ("-9223372036854775808", "-9223372036854775808", &[min]),
+        (
+            "-9223372036854775808--9223372036854775806",
+            "-9223372036854775808--9223372036854775806",
+            &[min, min + 1, min + 2],
+        ),
+        (
+            "-9223372036854775806--9223372036854775808:-1",
+            "-9223372036854775808--9223372036854775806",
+            &[min, min + 1, min + 2],
+        ),
+        (
+            "-9223372036854775808-9223372036854775807:9223372036854775807",
+            "-9223372036854775808-9223372036854775806:9223372036854775807",
+            &[min, -1, max - 1],
+        ),
+        // Two values 2^64 - 1 apart, the widest span.
+        (
+            "-9223372036854775808,9223372036854775807",
+            "-9223372036854775808,9223372036854775807",
+            &[min, max],
+        ),
+    ];
+    for &(text, canonical, values) in cases {
+        let r: RangeExpr = text.parse().unwrap();
+        assert_eq!(r.to_vec(), values, "{text}");
+        assert_eq!(r.to_string(), canonical, "{text}");
+        // The canonical form parses back to the same value.
+        assert_eq!(canonical.parse::<RangeExpr>().unwrap(), r, "{text}");
+        assert_eq!(r.get(0), Some(min), "{text}");
+        assert_eq!(r.get(-(values.len() as i64)), Some(min), "{text}");
+        assert!(r.contains(min), "{text}");
+    }
+    assert_eq!(
+        eval("range_expr([1, -9223372036854775807 - 1])").to_display_string(),
+        "-9223372036854775808,1"
+    );
+    assert_eq!(
+        eval("min(range_expr('-9223372036854775808-0:4611686018427387904'))").to_display_string(),
+        "-9223372036854775808"
+    );
+    assert_eq!(
+        eval("-9223372036854775807 - 1 in range_expr('-9223372036854775808,5')")
+            .to_display_string(),
+        "true"
+    );
+    assert_eq!(
+        eval("sum(range_expr('-9223372036854775808,1'))").to_display_string(),
+        "-9223372036854775807"
+    );
     assert_err(
-        "range_expr([1, -9223372036854775807 - 1])",
+        "sum(range_expr('-9223372036854775808,-1'))",
         &[
             "Integer overflow: result is outside the 64-bit signed range\n",
-            "  range_expr([1, -9223372036854775807 - 1])\n",
-            "  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+            "  sum(range_expr('-9223372036854775808,-1'))\n",
+            "  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
         ],
     );
+    // A slice whose two values are more than i64::MAX apart.
+    assert_eq!(
+        eval("range_expr('-9223372036854775808-9223372036854775807:9223372036854775807')[::2]")
+            .to_display_string(),
+        "-9223372036854775808,9223372036854775806"
+    );
+}
+
+#[test]
+fn i64_min_step_rejected_with_overflow_error() {
+    // The step's positive magnitude, 2^63, does not fit an int.
+    assert_err(
+        "range_expr('0--9223372036854775808:-9223372036854775808')",
+        &[
+            "Integer overflow: result is outside the 64-bit signed range\n",
+            "  range_expr('0--9223372036854775808:-9223372036854775808')\n",
+            "  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+        ],
+    );
+    assert_err(
+        "range_expr('5-5:-9223372036854775808')",
+        &["Integer overflow: result is outside the 64-bit signed range\n"],
+    );
+}
+
+#[test]
+fn largest_count_from_i64_min_parses_and_indexes() {
+    // i64::MAX values starting at i64::MIN end at -2: an implementation that
+    // lists them never finishes.
+    within_deadline(Duration::from_secs(10), || {
+        let range: RangeExpr = "-9223372036854775808--2".parse().unwrap();
+        assert_eq!(range.len(), openjd_expr::MAX_RANGE_EXPR_LEN);
+        assert_eq!(range.get(0), Some(i64::MIN));
+        assert_eq!(range.get(-1), Some(-2));
+        assert_eq!(range.to_string(), "-9223372036854775808--2");
+        // One more is too many, and so is the whole domain (2^64 values).
+        for text in [
+            "-9223372036854775808--1",
+            "-9223372036854775808-9223372036854775807",
+        ] {
+            assert_eq!(
+                text.parse::<RangeExpr>().unwrap_err().to_string(),
+                "Range expression has too many values; the maximum is 9223372036854775807",
+                "{text}"
+            );
+        }
+    });
 }
 
 #[test]
@@ -787,13 +889,16 @@ fn coerce_large_range_to_list_rejected() {
 
 #[test]
 fn from_values_far_apart_values_stay_singletons() {
-    // The gap between two values can be 2^64 - 2, beyond i64: the pair
-    // is two runs of one value, and computing the gap must not overflow.
+    // The gap between two values can be up to 2^64 - 1, beyond i64: the
+    // pair is two runs of one value, and computing the gap must not
+    // overflow.
     let max = i64::MAX;
-    let r = RangeExpr::from_values(vec![-max, max]).unwrap();
-    assert_eq!(r.ranges().len(), 2);
-    assert_eq!(r.get(0), Some(-max));
-    assert_eq!(r.get(1), Some(max));
+    for low in [-max, i64::MIN] {
+        let r = RangeExpr::from_values(vec![low, max]).unwrap();
+        assert_eq!(r.ranges().len(), 2);
+        assert_eq!(r.get(0), Some(low));
+        assert_eq!(r.get(1), Some(max));
+    }
     // Three equally-spaced values form one run, whose step (i64::MAX)
     // always fits i64.
     let r = RangeExpr::from_values(vec![-max, 0, max]).unwrap();

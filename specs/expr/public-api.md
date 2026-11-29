@@ -1331,14 +1331,14 @@ impl IntRange {
 An `IntRange` is one arithmetic progression. `new` normalizes a
 descending range to ascending form and replaces an end the step does not
 reach with the last value reached (`new(1, 10, 4)` has `end()` 9). It
-errors on a zero step, a direction/step mismatch, an endpoint or step of
-`i64::MIN` (integer overflow error), or more than `MAX_RANGE_EXPR_LEN`
-values. Spans between values can exceed i64 (up to 2^64 - 2) and are
-computed exactly; see `range-expr.md` (Value Bounds).
+errors on a zero step, a direction/step mismatch, a step of `i64::MIN`
+(integer overflow error), or more than `MAX_RANGE_EXPR_LEN` values. An
+endpoint may be any `i64`. Spans between values can exceed i64 (up to
+2^64 - 1) and are computed exactly; see `range-expr.md` (Value Bounds).
 
 Fields are private so the construction invariants (`start <= end`,
-`step > 0`, `end` on the progression, no `i64::MIN`, at most
-`MAX_RANGE_EXPR_LEN` values) hold for every live value: read access is
+`step > 0`, `end` on the progression, at most `MAX_RANGE_EXPR_LEN`
+values) hold for every live value: read access is
 via `start()`/`end()`/`step()`, `Deserialize` re-validates through
 `new`, and `RangeExpr::from_ranges` re-normalizes its inputs the same
 way. `Display` writes one progression as `x`, `x,y`, `x-y`, or `x-y:s`.
@@ -1371,8 +1371,8 @@ Maximum chunk count:
 pub const range_expr::MAX_RANGE_EXPR_CHUNKS: usize = 50_000;
 
 /// Maximum number of values in a range expression: i64::MAX, so that
-/// len() and every index fit an int. Values may be any i64 except
-/// i64::MIN. Re-exported at the crate root.
+/// len() and every index fit an int. Values may be any i64.
+/// Re-exported at the crate root.
 pub const range_expr::MAX_RANGE_EXPR_LEN: u64 = i64::MAX as u64;
 ```
 
@@ -1380,7 +1380,7 @@ Construction + inspection:
 
 ```rust
 impl RangeExpr {
-    /// Any order, duplicates allowed. Errors on i64::MIN, or on more than
+    /// Any order, duplicates allowed. Errors on more than
     /// MAX_RANGE_EXPR_CHUNKS runs in the canonical form.
     pub fn from_values(values: Vec<i64>) -> Result<Self, ExpressionError>;
     /// Any order. Errors on no ranges, more than MAX_RANGE_EXPR_CHUNKS

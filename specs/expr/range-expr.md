@@ -44,7 +44,7 @@ pub struct RangeExpr {
 }
 
 struct IntRange {
-    start: i64,  // first value; never i64::MIN (see Value Bounds)
+    start: i64,  // first value
     end: i64,    // inclusive, actual last value
     step: i64,   // always positive after construction
 }
@@ -106,7 +106,7 @@ Each of these also rejects a value with more than `MAX_RANGE_EXPR_CHUNKS` runs (
 Defensive Caps), within the same bounds.
 
 Differences between consecutive values are computed as `u64` (`abs_diff`), since two
-values can be up to 2^64 - 2 apart. The step of a run of three or more values is at most
+values can be up to 2^64 - 1 apart. The step of a run of three or more values is at most
 half its span, so it always fits `i64`.
 
 ## Canonical Form (`Display`)
@@ -242,25 +242,29 @@ existing diagnostic style.
 
 ## Value Bounds
 
-A range value, endpoint, or step may be **any `i64` except `i64::MIN`**, and a range
-expression holds **at most `MAX_RANGE_EXPR_LEN` = `i64::MAX` values**:
+A range value or endpoint may be **any `i64`**, a step may be any nonzero `i64` except
+`i64::MIN`, and a range expression holds **at most `MAX_RANGE_EXPR_LEN` = `i64::MAX`
+values**:
 
-- `i64::MIN` is rejected with an integer overflow error
-  (`ExpressionErrorKind::IntegerOverflow`), through `IntRange::new`,
-  `RangeExpr::from_values`, and `RangeExpr::from_ranges`. Its negation overflows, and the
-  parser cannot read it either (see below), so excluding it keeps every canonical form
-  parseable.
+- `i64::MIN` (-2^63) is a value like any other, through parsing, `IntRange::new`,
+  `RangeExpr::from_values`, and `RangeExpr::from_ranges`. The parser reads an integer's
+  sign together with its digits, so `"-9223372036854775808"` parses, and the canonical
+  form of a value that holds it parses back to the same value.
+- A step of `i64::MIN` is rejected with an integer overflow error
+  (`ExpressionErrorKind::IntegerOverflow`), because `IntRange` stores a step as its positive
+  magnitude, an `i64`, and 2^63 is not one (see the deviation below).
 - A range or element with more than `i64::MAX` values is rejected with
   `Range expression has too many values; the maximum is 9223372036854775807`. So
-  `"-9223372036854775807,9223372036854775807"` (two values) and `"1-9223372036854775807"`
-  (the largest count) are accepted, and `"-9223372036854775807-9223372036854775807"`
-  (2^64 - 1 values) is not.
+  `"-9223372036854775808,9223372036854775807"` (two values), `"1-9223372036854775807"` and
+  `"-9223372036854775808--2"` (the largest count) are accepted, and
+  `"-9223372036854775808--1"` (2^63 values) and `"-9223372036854775808-9223372036854775807"`
+  (2^64 values) are not.
 
 The count bound exists because the expression language's `int` is 64-bit: `len(r)` and
 every index into `r` must fit one. With it, counts and cumulative lengths are exact in
 `u64` and convert to `i64` exactly, index arithmetic in `slice` and `get` is plain
 `i64`/`u64`, and the element count never reaches the contiguous flag packed into the
-length field's high bit. Spans between values, however, can reach 2^64 - 2, so
+length field's high bit. Spans between values, however, can reach 2^64 - 1, so
 `IntRange` computes them with `abs_diff` (u64) and applies offsets with
 `wrapping_add_unsigned`, which is exact because each result is a value of the range.
 
@@ -287,20 +291,18 @@ can report the length of such a range, and every range of practical size is far 
 bound. (Accepting such a range and failing only in `len()` and indexing would remove the
 deviation at the cost of making those operations partial.)
 
-**Deviation from Template Schemas §3.4.1.1.1:** the specification allows any integer as a
-value, and the Expression Language's `int` includes `i64::MIN` (-2^63). openjd-rs rejects
-`i64::MIN` as a range value, endpoint, or step (for the reasons above: its negation
-overflows, and the parser reads `-<digits>` as a negated non-negative literal, so
-`"-9223372036854775808"` fails with `Invalid integer`). openjd-model-for-python accepts it.
-No conformance case uses `i64::MIN`.
+**Deviation from Template Schemas §3.4.1.1.1:** the specification allows any nonzero
+integer as a `<Skip>`, and the Expression Language's `int` includes -2^63. openjd-rs rejects
+a step of -2^63, as in `"0--9223372036854775808:-9223372036854775808"` (the two values
+-2^63 and 0) or `"5-5:-9223372036854775808"` (the one value 5), with
+`Integer overflow: result is outside the 64-bit signed range`. A progression stores its
+step as a positive `i64` (`IntRange::step`), and the magnitude 2^63 is not one; a step that
+large selects at most two values. openjd-model-for-python accepts both expressions. No
+conformance case uses this step.
 
 **Divergence from the Python reference:** Python's implementation uses arbitrary-precision
 integers and accepts any endpoint and any count. Values beyond `i64` cannot occur in an
 openjd-rs expression, whose `int` is 64-bit.
-
-**Known gap:** the parser reads an integer's digits as a positive `i64` and then negates
-it, so `"-9223372036854775808"` (`i64::MIN`) fails to parse with `Invalid integer`. That
-value is out of the domain above anyway.
 
 The model narrows the domain further for `CHUNK[INT]` task parameters (magnitudes below
 2^62), whose chunking arithmetic is plain i64; see
