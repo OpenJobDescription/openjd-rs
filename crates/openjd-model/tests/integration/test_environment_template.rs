@@ -1157,6 +1157,28 @@ fn env_template_complex_expr_in_variables_requires_expr() {
     );
 }
 
+/// An action's `timeout` is a template-scope format string, and needs EXPR
+/// for more than a bare reference, as the host-resolved fields do.
+#[test]
+fn env_template_complex_expr_in_timeout_requires_expr() {
+    let v = yaml_val(
+        r#"{
+        "specificationVersion": "environment-2023-09",
+        "extensions": ["FEATURE_BUNDLE_1"],
+        "parameterDefinitions": [{"name": "P", "type": "INT", "default": 1}],
+        "environment": {"name": "Foo", "script": {"actions": {"onEnter": {"command": "echo", "timeout": "{{ Param.P + 1 }}"}}}}
+    }"#,
+    );
+    let err = decode_environment_template(v, Some(&["FEATURE_BUNDLE_1"]), &CallerLimits::default())
+        .expect_err("Expected validation error");
+    assert_eq!(
+        err.to_string(),
+        "Model validation error: 1 validation error for EnvironmentTemplate\n\
+         environment -> script -> actions -> onEnter -> timeout:\n\t\
+         complex expressions require the EXPR extension."
+    );
+}
+
 #[test]
 fn env_template_complex_expr_with_expr_succeeds() {
     decode_with_exts(

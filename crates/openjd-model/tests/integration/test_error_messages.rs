@@ -857,6 +857,212 @@ steps:
     );
 }
 
+/// Without EXPR, a STRING, PATH or FLOAT `range` is a list (Template
+/// Schemas §3.4.1). The whole-field format string form is an EXPR form
+/// (Expression Language §1.3.12), whatever it holds.
+#[test]
+fn without_expr_a_whole_field_string_path_or_float_range_is_rejected() {
+    let template = r#"{
+        "specificationVersion": "jobtemplate-2023-09",
+        "name": "J",
+        "parameterDefinitions": [{"name": "P", "type": "STRING", "default": "s"}],
+        "steps": [{"name": "S",
+            "parameterSpace": {"taskParameterDefinitions": [
+                {"name": "N", "type": "TYPE", "range": "RANGE"}]},
+            "script": {"actions": {"onRun": {"command": "echo"}}}}]
+    }"#;
+    for ty in ["STRING", "PATH", "FLOAT"] {
+        for range in [
+            "{{ [Param.P + '_a', Param.P + '_b'] }}",
+            "{{ Param.P }}",
+            "a",
+        ] {
+            assert_message(
+                &[],
+                &template.replace("TYPE", ty).replace("RANGE", range),
+                "Model validation error: 1 validation error for JobTemplate\n\
+                 steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range:\n\t\
+                 A range expression (format string) requires the EXPR extension.",
+            );
+        }
+    }
+}
+
+/// Without EXPR, every format string may use only bare references
+/// (Template Schemas §7.3): a whole-field interpolation, one inside a
+/// longer string, and a list element alike, in the template-scope fields
+/// as well as the host-resolved ones.
+#[test]
+fn without_expr_every_format_string_rejects_complex_expressions() {
+    for name in [
+        "J{{ Param.P + 'x' }}",
+        "{{ Param.P.upper() }}",
+        "J{{ Param.P[0] }}",
+        "J{{ 1 }}",
+        "J{{ 'x' }}",
+    ] {
+        let template = r#"
+specificationVersion: jobtemplate-2023-09
+name: "NAME"
+parameterDefinitions: [{name: P, type: STRING, default: s}]
+steps:
+- {name: S, script: {actions: {onRun: {command: x}}}}
+"#
+        .replace("NAME", name);
+        assert_message(
+            &[],
+            &template,
+            "Model validation error: 1 validation error for JobTemplate\n\
+             name:\n\tcomplex expressions require the EXPR extension.",
+        );
+    }
+    assert_message(
+        &[],
+        r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [TASK_CHUNKING]
+name: J
+parameterDefinitions:
+- {name: P, type: STRING, default: s}
+- {name: I, type: INT, default: 2}
+- {name: F, type: FLOAT, default: 1.5}
+steps:
+- name: S
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: A, type: INT, range: ["{{ Param.I + 1 }}"]}
+    - {name: B, type: INT, range: "1-{{ Param.I + 1 }}"}
+    - {name: C, type: FLOAT, range: [1.0, "{{ Param.F * 2 }}"]}
+    - {name: D, type: STRING, range: ["{{ Param.P + 'x' }}"]}
+    - {name: E, type: PATH, range: ["a{{ Param.P + 'x' }}"]}
+  script:
+    actions: {onRun: {command: x}}
+    embeddedFiles: [{name: f, type: TEXT, data: "{{ Param.P + 'x' }}"}]
+- name: T
+  parameterSpace:
+    taskParameterDefinitions:
+    - name: G
+      type: "CHUNK[INT]"
+      range: ["{{ Param.I + 1 }}"]
+      chunks: {defaultTaskCount: "{{ Param.I + 1 }}", rangeConstraint: CONTIGUOUS}
+  script: {actions: {onRun: {command: x}}}
+"#,
+        "Model validation error: 8 validation errors for JobTemplate\n\
+         steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range[0]:\n\t\
+         complex expressions require the EXPR extension.\n\
+         steps[0] -> parameterSpace -> taskParameterDefinitions[1] -> range:\n\t\
+         complex expressions require the EXPR extension.\n\
+         steps[0] -> parameterSpace -> taskParameterDefinitions[2] -> range[1]:\n\t\
+         complex expressions require the EXPR extension.\n\
+         steps[0] -> parameterSpace -> taskParameterDefinitions[3] -> range[0]:\n\t\
+         complex expressions require the EXPR extension.\n\
+         steps[0] -> parameterSpace -> taskParameterDefinitions[4] -> range[0]:\n\t\
+         complex expressions require the EXPR extension.\n\
+         steps[0] -> script -> embeddedFiles[0] -> data:\n\t\
+         complex expressions require the EXPR extension.\n\
+         steps[1] -> parameterSpace -> taskParameterDefinitions[0] -> range[0]:\n\t\
+         complex expressions require the EXPR extension.\n\
+         steps[1] -> parameterSpace -> taskParameterDefinitions[0] -> chunks -> defaultTaskCount:\n\t\
+         complex expressions require the EXPR extension.",
+    );
+    // The FEATURE_BUNDLE_1 format string fields: host requirement amounts
+    // and attribute values, action timing, a Job Environment's action
+    // timing, and a SimpleAction's `script`.
+    assert_message(
+        &[],
+        r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [FEATURE_BUNDLE_1]
+name: J
+parameterDefinitions:
+- {name: P, type: STRING, default: s}
+- {name: I, type: INT, default: 2}
+jobEnvironments:
+- name: E
+  script:
+    actions: {onEnter: {command: x, timeout: "{{ Param.I + 1 }}"}}
+steps:
+- name: S
+  hostRequirements:
+    amounts: [{name: amount.worker.vcpu, min: "{{ Param.I + 1 }}"}]
+    attributes: [{name: attr.worker.os.family, anyOf: ["{{ Param.P + 'x' }}"]}]
+  script:
+    actions:
+      onRun:
+        command: x
+        timeout: "{{ Param.I + 1 }}"
+        cancelation: {mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: "{{ Param.I + 1 }}"}
+- name: T
+  bash: {script: "echo {{ Param.P + 'x' }}"}
+"#,
+        "Model validation error: 6 validation errors for JobTemplate\n\
+         steps[0] -> hostRequirements -> amounts[0] -> min:\n\t\
+         complex expressions require the EXPR extension.\n\
+         steps[0] -> hostRequirements -> attributes[0] -> anyOf[0]:\n\t\
+         complex expressions require the EXPR extension.\n\
+         jobEnvironments[0] -> script -> actions -> onEnter -> timeout:\n\t\
+         complex expressions require the EXPR extension.\n\
+         steps[0] -> script -> actions -> onRun -> timeout:\n\t\
+         complex expressions require the EXPR extension.\n\
+         steps[0] -> script -> actions -> onRun -> cancelation:\n\t\
+         complex expressions require the EXPR extension.\n\
+         steps[1] -> bash -> script:\n\t\
+         complex expressions require the EXPR extension.",
+    );
+}
+
+/// The fields `without_expr_every_format_string_rejects_complex_expressions`
+/// checks accept bare references without EXPR.
+#[test]
+fn without_expr_every_format_string_accepts_bare_references() {
+    let yaml = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [FEATURE_BUNDLE_1, TASK_CHUNKING]
+name: "J{{ Param.P }}"
+parameterDefinitions:
+- {name: P, type: STRING, default: s}
+- {name: I, type: INT, default: 2}
+- {name: F, type: FLOAT, default: 1.5}
+jobEnvironments:
+- name: E
+  script:
+    actions: {onEnter: {command: x, timeout: "{{ Param.I }}"}}
+steps:
+- name: S
+  hostRequirements:
+    amounts: [{name: amount.worker.vcpu, min: "{{ Param.I }}"}]
+    attributes: [{name: attr.worker.os.family, anyOf: ["{{ Param.P }}"]}]
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: A, type: INT, range: ["{{ Param.I }}"]}
+    - {name: B, type: INT, range: "1-{{ Param.I }}"}
+    - {name: C, type: FLOAT, range: ["{{ Param.F }}"]}
+    - {name: D, type: STRING, range: ["{{ Param.P }}x"]}
+    - {name: E, type: PATH, range: ["a{{ Param.P }}"]}
+  script:
+    actions:
+      onRun:
+        command: x
+        timeout: "{{ Param.I }}"
+        cancelation: {mode: NOTIFY_THEN_TERMINATE, notifyPeriodInSeconds: "{{ Param.I }}"}
+    embeddedFiles: [{name: f, type: TEXT, data: "{{ Param.P }}"}]
+- name: T
+  parameterSpace:
+    taskParameterDefinitions:
+    - name: G
+      type: "CHUNK[INT]"
+      range: ["{{ Param.I }}"]
+      chunks: {defaultTaskCount: "{{ Param.I }}", rangeConstraint: CONTIGUOUS}
+  bash: {script: "echo {{ Param.P }}"}
+"#;
+    decode_job_template(
+        yaml_val(yaml),
+        Some(&["FEATURE_BUNDLE_1", "TASK_CHUNKING"]),
+        &CallerLimits::default(),
+    )
+    .expect("bare references need no extension");
+}
+
 /// A duplicated Job Parameter name is set by each definition in turn, and
 /// the template scope has no PATH `Param.*`, so there an INT definition
 /// followed by a PATH one types `Param.X` as an int.

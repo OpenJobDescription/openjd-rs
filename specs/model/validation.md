@@ -63,7 +63,8 @@ checks have nothing to walk):
   **template scope** instead — no `Session.*`/`Env.File.*`. `let` bindings require
   EXPR; with EXPR they are validated and type-checked into the symbol table. Complex
   expressions (anything beyond a bare `{{Name.Path}}` reference) require EXPR in
-  variables, action commands/args, and embedded-file data. Embedded-file
+  every format string (see [Format String Grammar Without
+  EXPR](#format-string-grammar-without-expr)). Embedded-file
   `filename` is a plain string (not `@fmtstring`) — brace syntax in it is
   literal text and no format-string validation applies.
 - **Pass 10** — WRAP_ACTIONS gating (see below).
@@ -190,6 +191,27 @@ Validates or rejects features gated behind `FEATURE_BUNDLE_1`:
 The most complex pass. Validates that all format string references resolve to defined
 variables by building scope-appropriate symbol tables.
 
+### Format String Grammar Without EXPR
+
+Without EXPR, each interpolation is a `<ValueReference>`, a bare dotted name such as
+`{{ Param.Name }}` (Template Schemas §7.3). `validate_fs_with`, which checks every format
+string field in every scope, reports an interpolation that is more than a bare dotted name
+(`FormatString::has_complex_expressions`): an operator, a call or method call, a
+subscript, or a literal. This applies to the template-scope fields (`name`, the
+`parameterSpace` ranges and `chunks` counts, `hostRequirements`, action `timeout` and
+`notifyPeriodInSeconds`) as to the host-resolved ones (`variables`, action `command` and
+`args`, embedded-file `data`, and the SimpleAction fields through their desugared script).
+The message is `complex expressions require the EXPR extension.` at the field's path. The
+format string is still evaluated against its scope, so an undefined name in the same
+interpolation is also reported. The reference implementation reports the same templates
+as a parse error (`Failed to parse interpolation expression ... Unexpected ...`).
+
+A STRING, PATH or FLOAT `range` written as one format string, instead of a list, is the
+`<ListExpressionString>` form of Expression Language §1.3.12, so without EXPR it is
+reported at the `range` path as `A range expression (format string) requires the EXPR
+extension.`, the reference implementation's message. An INT or CHUNK[INT] `range` string
+is an `<IntRangeExpr>` (Template Schemas §3.4.1.1), which needs no extension.
+
 ### Symbol Table Construction
 
 Pass 8 checks, in order, the Job Template's `name`, the `let` bindings and `hostRequirements`
@@ -241,8 +263,7 @@ message (see `specs/model/job-creation.md`).
 ### Step Scripts and SimpleActions
 
 One helper (`validate_step_script`) validates a `StepScript`
-in full — script-level `let` bindings (into the task symtab), the
-EXPR-gated complex-expression rejection, the `onRun` action's
+in full — script-level `let` bindings (into the task symtab), the `onRun` action's
 `command`/`args` in task scope with the opt-in `max_resolved_arg_len`
 bound, `timeout`/`cancelation` in the Step template scope, each embedded file's
 `data` in task scope with the opt-in `max_resolved_data_len` bound, and

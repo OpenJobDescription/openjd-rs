@@ -356,6 +356,12 @@ pub enum FloatRange {
 }
 ```
 
+The `Expression` form of `StringRange` and `FloatRange` is the `<ListExpressionString>`
+of Expression Language §1.3.12, so decode accepts it but pass 8 rejects it in a template
+without EXPR (see [validation.md](validation.md#format-string-grammar-without-expr)).
+`IntRange::Expression` is an `<IntRangeExpr>` (Template Schemas §3.4.1.1) and needs no
+extension.
+
 `IntRange::List` holds `IntOrFormatString` elements (Template Schemas §3.4.1.1
 `<IntRangeList>`, shared by `CHUNK[INT]`): a YAML integer, an integer-valued float, or a
 string that parses as an integer becomes `Int`; a string containing `{{` becomes a
