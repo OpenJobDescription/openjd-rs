@@ -979,3 +979,154 @@ steps:
          'attr.custom.a'.",
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+// Template Schemas §7.2 <Description>: length 1 to 2048 characters
+// ══════════════════════════════════════════════════════════════
+
+/// The full error for an empty `<Description>` in a template of
+/// `specification_version`.
+fn empty_description_message(specification_version: &str) -> String {
+    format!(
+        "Validation error: '{specification_version}' failed checks: \
+         Validation error: Description should have at least 1 character"
+    )
+}
+
+/// Every parameter type, as a parameter definition with `description: ""`.
+const DESCRIPTION_PARAMETER_TYPES: &[&str] = &[
+    "STRING",
+    "PATH",
+    "INT",
+    "FLOAT",
+    "BOOL",
+    "RANGE_EXPR",
+    "LIST[STRING]",
+    "LIST[PATH]",
+    "LIST[INT]",
+    "LIST[FLOAT]",
+    "LIST[BOOL]",
+    "LIST[LIST[INT]]",
+];
+
+/// An empty description is refused in every job template field that is a
+/// `<Description>`: the job, a step, a job environment, a step environment,
+/// and a parameter definition of each type.
+#[test]
+fn an_empty_description_is_refused_in_every_job_template_field() {
+    let step = r#"{name: S, script: {actions: {onRun: {command: x}}}}"#;
+    let mut cases = vec![
+        (
+            "job",
+            format!(
+                "{{specificationVersion: jobtemplate-2023-09, name: T, description: '', \
+                 steps: [{step}]}}"
+            ),
+        ),
+        (
+            "step",
+            "{specificationVersion: jobtemplate-2023-09, name: T, steps: [{name: S, description: '', \
+             script: {actions: {onRun: {command: x}}}}]}"
+                .to_string(),
+        ),
+        (
+            "job environment",
+            format!(
+                "{{specificationVersion: jobtemplate-2023-09, name: T, \
+                 jobEnvironments: [{{name: E, description: '', variables: {{A: b}}}}], \
+                 steps: [{step}]}}"
+            ),
+        ),
+        (
+            "step environment",
+            "{specificationVersion: jobtemplate-2023-09, name: T, steps: [{name: S, \
+             stepEnvironments: [{name: E, description: '', variables: {A: b}}], \
+             script: {actions: {onRun: {command: x}}}}]}"
+                .to_string(),
+        ),
+    ];
+    for param_type in DESCRIPTION_PARAMETER_TYPES {
+        cases.push((
+            param_type,
+            format!(
+                "{{specificationVersion: jobtemplate-2023-09, extensions: [EXPR], name: T, \
+                 parameterDefinitions: [{{name: P, type: '{param_type}', description: ''}}], \
+                 steps: [{step}]}}"
+            ),
+        ));
+    }
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(field, yaml)| {
+            let result = decode_job_template(
+                yaml_val(yaml),
+                Some(&["EXPR", "FEATURE_BUNDLE_1", "TASK_CHUNKING"]),
+                &CallerLimits::default(),
+            );
+            match result {
+                Err(e) if e.to_string() == empty_description_message("jobtemplate-2023-09") => None,
+                Err(e) => Some(format!("{field}: {e}")),
+                Ok(_) => Some(format!("{field}: accepted")),
+            }
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An empty description is refused in an environment template's environment
+/// and in its parameter definitions.
+#[test]
+fn an_empty_description_is_refused_in_an_environment_template() {
+    let env = r#"{name: E, variables: {A: b}}"#;
+    let cases = [
+        (
+            "environment",
+            "{specificationVersion: environment-2023-09, \
+             environment: {name: E, description: '', variables: {A: b}}}"
+                .to_string(),
+        ),
+        (
+            "parameter",
+            format!(
+                "{{specificationVersion: environment-2023-09, \
+                 parameterDefinitions: [{{name: P, type: INT, description: ''}}], \
+                 environment: {env}}}"
+            ),
+        ),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(field, yaml)| {
+            let result = decode_environment_template(
+                yaml_val(yaml),
+                Some(&["EXPR", "FEATURE_BUNDLE_1"]),
+                &CallerLimits::default(),
+            );
+            match result {
+                Err(e) if e.to_string() == empty_description_message("environment-2023-09") => None,
+                Err(e) => Some(format!("{field}: {e}")),
+                Ok(_) => Some(format!("{field}: accepted")),
+            }
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A description of one character is accepted, white space included.
+#[test]
+fn a_one_character_description_is_accepted() {
+    for description in ["A", " ", "\t", "\n", "一"] {
+        let template = serde_json::json!({
+            "specificationVersion": "jobtemplate-2023-09",
+            "name": "T",
+            "description": description,
+            "steps": [{
+                "name": "S",
+                "description": description,
+                "script": {"actions": {"onRun": {"command": "x"}}}
+            }]
+        });
+        decode_job_template(template, None, &CallerLimits::default())
+            .unwrap_or_else(|e| panic!("{description:?}: {e}"));
+    }
+}

@@ -15,7 +15,7 @@ Three string types enforce spec constraints at deserialization time via custom `
 | Type | Pattern | Length | Usage |
 |------|---------|--------|-------|
 | `Identifier` | `[A-Za-z_][A-Za-z0-9_]*` | 1–512 | Parameter names, embedded file names |
-| `Description` | Unicode except Cc control chars (allows `\n`, `\r`, `\t`) | 0–2048 | Description fields |
+| `Description` | Unicode except Cc control chars (allows `\n`, `\r`, `\t`) | 1–2048 | Description fields |
 | `ExtensionName` | `[A-Z_0-9]{3,128}` | 3–128 | Extension names in `extensions` list |
 
 These types implement `Deserialize`, `Serialize`, and `Display`. Validation happens during

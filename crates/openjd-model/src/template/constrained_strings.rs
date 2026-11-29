@@ -64,7 +64,7 @@ impl std::fmt::Display for Identifier {
     }
 }
 
-/// §7.2 Description: any unicode except Cc category, length 0..=2048
+/// §7.2 Description: any unicode except Cc category, length 1..=2048
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Description(pub String);
 
@@ -74,6 +74,11 @@ impl Description {
         reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
     )]
     pub fn new(s: &str) -> Result<Self, ModelError> {
+        if s.is_empty() {
+            return Err(ModelError::DecodeValidation(
+                "Description should have at least 1 character".into(),
+            ));
+        }
         if s.chars().count() > 2048 {
             return Err(ModelError::DecodeValidation(
                 "Description exceeds 2048 characters".into(),
@@ -370,8 +375,12 @@ mod tests {
     }
 
     #[test]
-    fn description_empty_ok() {
-        Description::new("").unwrap();
+    fn description_empty() {
+        let err = Description::new("").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Description should have at least 1 character"
+        );
     }
 
     #[test]
