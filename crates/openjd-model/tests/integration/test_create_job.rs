@@ -8308,6 +8308,121 @@ fn path_submitted_relative_value_normalized() {
     );
 }
 
+/// Submitted relative values for a working directory of `.`, and the lexically
+/// normalized result each must have (as `posixpath.normpath` / `ntpath.normpath` give
+/// it): a `..` with no component left to cancel is kept, and an empty result is `.`.
+fn dot_cwd_cases(fmt: PathFormat) -> Vec<(&'static str, &'static str)> {
+    match fmt {
+        PathFormat::Windows => vec![
+            (".", "."),
+            (r"sub\..", "."),
+            (r"..\x", r"..\x"),
+            (r"a\..\..\x", r"..\x"),
+            ("a/../../x", r"..\x"),
+            (r"..\..", r"..\.."),
+        ],
+        _ => vec![
+            (".", "."),
+            ("sub/..", "."),
+            ("../x", "../x"),
+            ("a/../../x", "../x"),
+            ("./../x", "../x"),
+            ("../..", "../.."),
+            ("../a/../b", "../b"),
+        ],
+    }
+}
+
+fn dot_cwd_options(fmt: PathFormat, walk_up: bool) -> openjd_model::PathParameterOptions<'static> {
+    openjd_model::PathParameterOptions {
+        job_template_dir: if fmt == PathFormat::Windows {
+            r"C:\a\job1"
+        } else {
+            "/a/job1"
+        },
+        current_working_dir: ".",
+        path_format: fmt,
+        allow_template_dir_walk_up: walk_up,
+        allow_uri_path_values: false,
+    }
+}
+
+#[test]
+fn path_submitted_value_with_dot_cwd_keeps_unmatched_dotdot() {
+    let jt = decode_job_template(
+        minimal_job_template(r#"{"name": "P", "type": "PATH"}"#),
+        None,
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    for fmt in [PathFormat::Posix, PathFormat::Windows] {
+        for walk_up in [true, false] {
+            for (value, expected) in dot_cwd_cases(fmt) {
+                let mut input = JobParameterInputValues::new();
+                input.insert("P".into(), openjd_expr::ExprValue::String(value.into()));
+                let params =
+                    preprocess_job_parameters(&jt, &input, &[], &dot_cwd_options(fmt, walk_up))
+                        .unwrap_or_else(|e| panic!("{fmt:?} {value:?}: {e}"));
+                assert_eq!(
+                    params["P"].value.to_display_string(),
+                    expected,
+                    "{fmt:?} walk_up={walk_up} value={value:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn list_path_submitted_elements_with_dot_cwd_keep_unmatched_dotdot() {
+    for fmt in [PathFormat::Posix, PathFormat::Windows] {
+        let cases = dot_cwd_cases(fmt);
+        let values: Vec<&str> = cases.iter().map(|(v, _)| *v).collect();
+        let expected: Vec<&str> = cases.iter().map(|(_, e)| *e).collect();
+        let mut input = JobParameterInputValues::new();
+        input.insert(
+            "Paths".into(),
+            openjd_expr::ExprValue::String(serde_json::to_string(&values).unwrap()),
+        );
+        let params = preprocess_expr_params(
+            r#"{"name": "Paths", "type": "LIST[PATH]"}"#,
+            &input,
+            &dot_cwd_options(fmt, true),
+        )
+        .unwrap_or_else(|e| panic!("{fmt:?}: {e}"));
+        assert_eq!(
+            list_path_strings(&params["Paths"].value),
+            expected,
+            "{fmt:?}"
+        );
+    }
+}
+
+#[test]
+fn path_submitted_value_with_relative_cwd_cancels_cwd_components_first() {
+    // A `..` cancels the working directory's own components; only a `..` left over
+    // after those is kept.
+    let options = openjd_model::PathParameterOptions {
+        job_template_dir: "/a/job1",
+        current_working_dir: "rel/dir",
+        path_format: PathFormat::Posix,
+        allow_template_dir_walk_up: true,
+        allow_uri_path_values: false,
+    };
+    for (value, expected) in [
+        ("..", "rel"),
+        ("../..", "."),
+        ("../../../x", "../x"),
+        ("x/../../../..", ".."),
+    ] {
+        let mut input = JobParameterInputValues::new();
+        input.insert("P".into(), openjd_expr::ExprValue::String(value.into()));
+        let params = preprocess_expr_params(r#"{"name": "P", "type": "PATH"}"#, &input, &options)
+            .unwrap_or_else(|e| panic!("{value:?}: {e}"));
+        assert_eq!(params["P"].value.to_display_string(), expected, "{value:?}");
+    }
+}
+
 #[test]
 fn list_path_item_allowed_values_checked_after_join() {
     // The template is valid (the literal default is in allowedValues), but the joined

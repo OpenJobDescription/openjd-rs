@@ -1226,48 +1226,63 @@ fn join_for_format(
 /// drive-letter and UNC roots are recognized. Under POSIX only `/` is a
 /// separator; a backslash is an ordinary filename character, as in Python's
 /// `posixpath.normpath`.
+///
+/// As in `posixpath.normpath` and `ntpath.normpath`, a `..` at the root of a
+/// rooted path is dropped, while a relative path keeps each `..` that has no
+/// earlier component to cancel (`./a/../../x` gives `../x`), and a relative path
+/// that normalizes to nothing gives `.`. A Windows drive-relative path (`C:x`)
+/// keeps its drive and is otherwise relative (`C:a\..\..\x` gives `C:..\x`).
 fn normalize_path_str(path: &str, format: openjd_expr::path_mapping::PathFormat) -> String {
     use openjd_expr::path_mapping::PathFormat;
     let is_windows = format == PathFormat::Windows;
     let sep = if is_windows { '\\' } else { '/' };
     let is_sep = |c: char| c == '/' || (is_windows && c == '\\');
     let bytes = path.as_bytes();
+    let has_drive =
+        is_windows && bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
 
-    // Detect and preserve the root prefix
-    let (root, rest, min_components) = if is_windows
+    // Detect and preserve the prefix: the root of a rooted path, or the drive of a
+    // drive-relative path.
+    let (root, rest, min_components, rooted) = if has_drive
         && bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
         && is_sep(bytes[2] as char)
     {
         // Windows drive root: "C:\" or "C:/"
         let root = format!("{}:{sep}", path.chars().next().unwrap());
-        (root, &path[3..], 0)
+        (root, &path[3..], 0, true)
+    } else if has_drive {
+        // Windows drive-relative: "C:x"
+        (path[..2].to_string(), &path[2..], 0, false)
     } else if is_windows && bytes.len() >= 2 && is_sep(bytes[0] as char) && is_sep(bytes[1] as char)
     {
         // UNC path — server and share components must be preserved
-        (format!("{sep}{sep}"), &path[2..], 2)
+        (format!("{sep}{sep}"), &path[2..], 2, true)
     } else if !is_windows && path.starts_with("//") && !path.starts_with("///") {
         // POSIX permits an implementation-defined meaning for exactly two leading
         // slashes; preserve them as posixpath.normpath does.
-        ("//".to_string(), &path[2..], 0)
+        ("//".to_string(), &path[2..], 0, true)
     } else if path.starts_with(is_sep) {
-        (sep.to_string(), &path[1..], 0)
+        (sep.to_string(), &path[1..], 0, true)
     } else {
-        (String::new(), path, 0)
+        (String::new(), path, 0, false)
     };
 
     let mut components: Vec<&str> = Vec::new();
     for part in rest.split(is_sep) {
         match part {
             ".." => {
-                if components.len() > min_components {
+                if components.len() > min_components && components.last() != Some(&"..") {
                     components.pop();
+                } else if !rooted {
+                    components.push(part);
                 }
             }
             "." | "" => {}
             _ => components.push(part),
         }
+    }
+    if root.is_empty() && components.is_empty() {
+        return ".".to_string();
     }
     format!("{root}{}", components.join(&sep.to_string()))
 }
@@ -1572,6 +1587,64 @@ mod tests {
             normalize_path_str("///srv/./x", PathFormat::Posix),
             "/srv/x"
         );
+    }
+
+    #[test]
+    fn normalize_relative_posix_matches_posixpath_normpath() {
+        // Expected values are posixpath.normpath's.
+        for (path, expected) in [
+            (".", "."),
+            ("./.", "."),
+            ("a/..", "."),
+            ("./sub/..", "."),
+            ("..", ".."),
+            ("./../x", "../x"),
+            ("./a/../../x", "../x"),
+            ("../..", "../.."),
+            ("../a/../b", "../b"),
+            ("a/../../b/../..", "../.."),
+            ("a/b/../c/", "a/c"),
+            (r"..\x", r"..\x"),
+        ] {
+            assert_eq!(
+                normalize_path_str(path, PathFormat::Posix),
+                expected,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_relative_windows_matches_ntpath_normpath() {
+        // Expected values are ntpath.normpath's. A drive-relative path (`C:x`) keeps its
+        // drive and is otherwise relative.
+        for (path, expected) in [
+            (".", "."),
+            (r"a\..", "."),
+            (r"..\x", r"..\x"),
+            (r".\a\..\..\x", r"..\x"),
+            ("a/../../x", r"..\x"),
+            (r"..\..", r"..\.."),
+            (r"C:a\..", "C:"),
+            (r"C:a\..\..\x", r"C:..\x"),
+            (r"C:..\x", r"C:..\x"),
+        ] {
+            assert_eq!(
+                normalize_path_str(path, PathFormat::Windows),
+                expected,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_rooted_drops_dotdot_at_root() {
+        // Expected values are posixpath.normpath's and ntpath.normpath's.
+        assert_eq!(normalize_path_str("/..", PathFormat::Posix), "/");
+        assert_eq!(normalize_path_str("/../x", PathFormat::Posix), "/x");
+        assert_eq!(normalize_path_str("//../x", PathFormat::Posix), "//x");
+        assert_eq!(normalize_path_str(r"C:\..\x", PathFormat::Windows), r"C:\x");
+        assert_eq!(normalize_path_str(r"\..\x", PathFormat::Windows), r"\x");
     }
 
     #[test]
