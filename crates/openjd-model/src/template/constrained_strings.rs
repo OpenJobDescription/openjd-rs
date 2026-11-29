@@ -403,40 +403,55 @@ mod tests {
     #[test]
     fn description_too_long() {
         let err = Description::new(&"a".repeat(2049)).unwrap_err();
-        assert!(
-            err.to_string().contains("exceeds 2048 characters"),
-            "Got: {err}"
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Description exceeds 2048 characters"
         );
     }
 
     #[test]
     fn description_control_char_null() {
         let err = Description::new("\u{0000}").unwrap_err();
-        assert!(err.to_string().contains("control characters"), "Got: {err}");
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Description contains control characters"
+        );
     }
 
     #[test]
     fn description_control_char_1f() {
         let err = Description::new("\u{001f}").unwrap_err();
-        assert!(err.to_string().contains("control characters"), "Got: {err}");
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Description contains control characters"
+        );
     }
 
     #[test]
     fn description_control_char_del() {
         let err = Description::new("\u{007f}").unwrap_err();
-        assert!(err.to_string().contains("control characters"), "Got: {err}");
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Description contains control characters"
+        );
     }
 
     #[test]
     fn description_control_char_9f() {
         let err = Description::new("\u{009f}").unwrap_err();
-        assert!(err.to_string().contains("control characters"), "Got: {err}");
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Description contains control characters"
+        );
     }
 
     #[test]
     fn description_disallowed_after_newline() {
         let err = Description::new("a\n\u{0000}").unwrap_err();
-        assert!(err.to_string().contains("control characters"), "Got: {err}");
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Description contains control characters"
+        );
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -710,14 +725,32 @@ mod tests {
         );
     }
 
+    /// The full error for a `<Description>` that fails `Description::new`
+    /// with `message`, in a template of `specification_version`. A
+    /// `Description` is checked as it is deserialized, so the error carries
+    /// no field path.
+    fn description_error(specification_version: &str, message: &str) -> String {
+        format!("Validation error: '{specification_version}' failed checks: Validation error: {message}")
+    }
+
     /// The full error for an empty `<Description>` in a template of
-    /// `specification_version`. A `Description` is checked as it is
-    /// deserialized, so the message carries no field path.
+    /// `specification_version`.
     fn empty_description_message(specification_version: &str) -> String {
-        format!(
-            "Validation error: '{specification_version}' failed checks: \
-             Validation error: Description should have at least 1 character"
+        description_error(
+            specification_version,
+            "Description should have at least 1 character",
         )
+    }
+
+    /// Decoding the job template `s` fails with exactly the error for a
+    /// `<Description>` that fails with `message`.
+    fn check_description_err(s: &str, message: &str) {
+        let err = decode_job_template(yaml_val(s), None, &CallerLimits::default())
+            .expect_err(&format!("Expected error for: {s}"));
+        assert_eq!(
+            err.to_string(),
+            description_error("jobtemplate-2023-09", message)
+        );
     }
 
     /// Every job parameter type.
@@ -867,58 +900,58 @@ mod tests {
             "steps": [{{"name": "S", "script": {{"actions": {{"onRun": {{"command": "foo"}}}}}}}}]
         }}"#
         );
-        check_serde_err(&tmpl, &["Description exceeds 2048 characters"]);
+        check_description_err(&tmpl, "Description exceeds 2048 characters");
     }
 
     #[test]
     fn description_control_char_null_in_template() {
-        check_serde_err(
+        check_description_err(
             r#"{
             "specificationVersion": "jobtemplate-2023-09",
             "name": "Job",
             "description": "\u0000",
             "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "foo"}}}}]
         }"#,
-            &["Description contains control characters"],
+            "Description contains control characters",
         );
     }
 
     #[test]
     fn description_control_char_1f_in_template() {
-        check_serde_err(
+        check_description_err(
             r#"{
             "specificationVersion": "jobtemplate-2023-09",
             "name": "Job",
             "description": "\u001f",
             "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "foo"}}}}]
         }"#,
-            &["Description contains control characters"],
+            "Description contains control characters",
         );
     }
 
     #[test]
     fn description_control_char_del_in_template() {
-        check_serde_err(
+        check_description_err(
             r#"{
             "specificationVersion": "jobtemplate-2023-09",
             "name": "Job",
             "description": "\u007f",
             "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "foo"}}}}]
         }"#,
-            &["Description contains control characters"],
+            "Description contains control characters",
         );
     }
 
     #[test]
     fn description_control_char_9f_in_template() {
-        check_serde_err(
+        check_description_err(
             r#"{
             "specificationVersion": "jobtemplate-2023-09",
             "name": "Job",
             "description": "\u009f",
             "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "foo"}}}}]
         }"#,
-            &["Description contains control characters"],
+            "Description contains control characters",
         );
     }
 
@@ -1082,9 +1115,9 @@ mod tests {
     fn description_too_long_multibyte_unicode() {
         let desc: String = std::iter::repeat_n('一', 2049).collect();
         let err = Description::new(&desc).unwrap_err();
-        assert!(
-            err.to_string().contains("exceeds 2048 characters"),
-            "Got: {err}"
+        assert_eq!(
+            err.to_string(),
+            "Validation error: Description exceeds 2048 characters"
         );
     }
 }

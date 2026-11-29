@@ -21,7 +21,9 @@ Three string types enforce spec constraints at deserialization time via custom `
 These types implement `Deserialize`, `Serialize`, and `Display`. Validation happens during
 deserialization — invalid values produce serde errors before the validation pipeline runs.
 
-A `Description` that breaks §7.2 fails to decode with one of these messages:
+A `Description` that breaks §7.2 fails to decode with one of these messages. Decoding
+reports it inside the template's error, for example
+`Validation error: 'jobtemplate-2023-09' failed checks: Validation error: Description should have at least 1 character`.
 
 | Value | Message |
 |-------|---------|
