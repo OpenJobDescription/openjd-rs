@@ -99,7 +99,17 @@ All template types use `#[serde(deny_unknown_fields)]`, so unexpected fields pro
 
 Custom deserializers handle:
 - **`ExtensionName`** — Validates regex pattern during deserialization
-- **`FormatString`** — Parses `{{...}}` interpolation syntax
+- **`FormatString`** — Parses `{{...}}` interpolation syntax. It takes only a string: a
+  format-string field such as the job `name`, an action's `command` and `args`, an
+  environment variable value, or embedded-file `data` refuses a number or boolean
+  (``invalid type: integer `5`, expected a string``), as Template Schemas §7.3 makes a
+  format string a string
+- **`numeric_format_string`** — The fields whose schema is a number or a numeric format
+  string: an action `timeout` (§5, and a SimpleAction's in §8), `notifyPeriodInSeconds`
+  (§5.3.2), and an amount requirement's `min` and `max` (§3.3.1), on the template types
+  and the job types. A string is the format string, and a number or boolean is kept as
+  its text, so the field's numeric validation reports a value that is not a number with
+  the field's path (for example `timeout must be a positive integer.`)
 - **`JobParameterDefinition`** — Case-insensitive `type` field matching, strips `type` before
   delegating to variant-specific deserialization
 - **`TaskParameterDefinition`** — Uses serde's `#[serde(tag = "type")]`

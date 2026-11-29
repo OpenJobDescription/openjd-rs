@@ -1173,8 +1173,14 @@ impl std::fmt::Display for FormatString;  // displays the raw source
 impl PartialEq for FormatString;          // compares the raw source only
 impl Eq for FormatString;
 impl std::hash::Hash for FormatString;    // hashes the raw source only
-impl<'de> serde::Deserialize<'de> for FormatString;  // accepts str/int/float/bool
+impl<'de> serde::Deserialize<'de> for FormatString;  // accepts a string only
 ```
+
+`FormatString` deserializes from a string and parses it with `FormatString::new`.
+Any other value, such as a JSON or YAML number, boolean, or `null`, fails with
+serde's `invalid type: ..., expected a string` error, because a Format String
+is a string (Template Schemas §7.3). See
+[format-string.md](format-string.md#serde-integration).
 
 ```rust
 /// Options for `FormatString::resolve_with` / `resolve_string_with` /

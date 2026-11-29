@@ -207,6 +207,12 @@ pub struct EnvironmentActions {
 }
 ```
 
+`command` and each `args` element are format strings (§5, §5.2) and take only a
+string. `timeout` is a number or a numeric format string, so it deserializes
+from a JSON or YAML number as well as a string, as do a SimpleAction's
+`timeout` and a cancelation's `notifyPeriodInSeconds` (see
+[parsing.md](parsing.md#pass-3-serde-deserialization)).
+
 ### CancelationMode
 
 Discriminated union on the `mode` field, implemented as a Rust enum with a custom
@@ -309,6 +315,11 @@ pub struct AttributeRequirement {
 `name` is `@fmtstring` (§3.3.1 / §3.3.2): it is resolved at job creation, and
 the §3.3.1.1 / §3.3.2.1 constraints apply to the resolved name. The job types
 carry the resolved name as a `String`.
+
+`min` and `max` are a number or a numeric format string (§3.3.1), so they
+deserialize from a JSON or YAML number as well as a string. `name`, `anyOf`,
+and `allOf` are format strings and take only a string (see
+[parsing.md](parsing.md#pass-3-serde-deserialization)).
 
 ## Task Parameter Space (§3.4)
 

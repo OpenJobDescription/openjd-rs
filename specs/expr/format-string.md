@@ -381,6 +381,14 @@ impl<'de> Deserialize<'de> for FormatString {
 This catches format string syntax errors at template deserialization time, matching the
 Python behavior where Pydantic validates format strings on model construction.
 
+Only a string deserializes. A Format String is a string (Template Schemas §7.3), so a JSON
+or YAML number, boolean, or `null` fails with serde's `invalid type: ..., expected a
+string` error rather than being converted to its text, as the Python implementation
+refuses it with `String required`. A field whose schema is a number or a numeric format
+string, such as an action `timeout`, does not use this impl: openjd-model deserializes
+those fields through its own number-or-format-string deserializer (see
+`specs/model/parsing.md` § Pass 3).
+
 ## Utility
 
 ```rust

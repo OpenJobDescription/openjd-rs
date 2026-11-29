@@ -31,7 +31,15 @@ pub struct HostRequirements {
 )]
 pub struct AmountRequirement {
     pub name: FormatString,
+    #[serde(
+        default,
+        deserialize_with = "super::numeric_format_string::deserialize_option"
+    )]
     pub min: Option<FormatString>,
+    #[serde(
+        default,
+        deserialize_with = "super::numeric_format_string::deserialize_option"
+    )]
     pub max: Option<FormatString>,
 }
 

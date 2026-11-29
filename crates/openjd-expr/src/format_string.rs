@@ -659,34 +659,14 @@ impl std::hash::Hash for FormatString {
         self.raw.hash(state);
     }
 }
+/// A format string is a string (Template Schemas §7.3), so only a string
+/// deserializes. A number, boolean, or null fails with serde's
+/// `invalid type: ..., expected a string` error rather than being converted
+/// to its text.
 impl<'de> serde::Deserialize<'de> for FormatString {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct FsVisitor;
-        impl<'de> serde::de::Visitor<'de> for FsVisitor {
-            type Value = FormatString;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "a string or number")
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<FormatString, E> {
-                FormatString::new(v).map_err(de::Error::custom)
-            }
-            fn visit_string<E: de::Error>(self, v: String) -> Result<FormatString, E> {
-                FormatString::new(&v).map_err(de::Error::custom)
-            }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<FormatString, E> {
-                FormatString::new(&v.to_string()).map_err(de::Error::custom)
-            }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<FormatString, E> {
-                FormatString::new(&v.to_string()).map_err(de::Error::custom)
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<FormatString, E> {
-                FormatString::new(&v.to_string()).map_err(de::Error::custom)
-            }
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<FormatString, E> {
-                FormatString::new(&v.to_string()).map_err(de::Error::custom)
-            }
-        }
-        deserializer.deserialize_any(FsVisitor)
+        let s = <String as serde::Deserialize>::deserialize(deserializer)?;
+        FormatString::new(&s).map_err(de::Error::custom)
     }
 }
 impl serde::Serialize for FormatString {

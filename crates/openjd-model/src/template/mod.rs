@@ -13,6 +13,7 @@ mod environment_template;
 mod expr_parameters;
 mod host_requirements;
 mod job_template;
+pub(crate) mod numeric_format_string;
 mod parameters;
 mod step;
 mod task_parameters;
