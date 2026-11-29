@@ -10,7 +10,7 @@
 //! `notifyPeriodInSeconds` (§5.3.2) or an amount's `min` and `max` (§3.3.1),
 //! accepts both.
 
-use openjd_model::job::{Action, CancelationMode, Environment};
+use openjd_model::job::{Action, CancelationMode, EmbeddedFile, Environment};
 use openjd_model::template::parse::{document_string_to_object, DocumentType};
 use openjd_model::template::JobTemplate;
 use openjd_model::{decode_environment_template, decode_job_template};
@@ -300,7 +300,7 @@ fn numeric_fields_accept_numbers_and_strings() {
         });
         let jt = decode_job_template(template.clone(), Some(EXTENSIONS), &CallerLimits::default())
             .unwrap_or_else(|e| panic!("{template} must decode: {e}"));
-        // The value is kept as its text, and an integral float as an integer.
+        // A number becomes its `Display` text, so an integral float reads as an integer.
         let text = |v: &serde_json::Value| match v {
             serde_json::Value::String(s) => s.clone(),
             other => other.as_f64().unwrap().to_string(),
@@ -352,6 +352,20 @@ fn job_action_args_must_be_strings_and_timeout_may_be_a_number() {
 }
 
 #[test]
+fn job_embedded_file_data_must_be_a_string() {
+    let err = serde_json::from_value::<EmbeddedFile>(serde_json::json!({
+        "name": "F",
+        "type": "TEXT",
+        "data": 5
+    }))
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "invalid type: integer `5`, expected a string"
+    );
+}
+
+#[test]
 fn job_environment_variable_values_must_be_strings() {
     let err = serde_json::from_value::<Environment>(serde_json::json!({
         "name": "E",
@@ -364,10 +378,10 @@ fn job_environment_variable_values_must_be_strings() {
     );
 }
 
-/// A number or boolean in a numeric field is kept as its text, so the
-/// field's own numeric validation reports it with the field's path.
+/// A number or boolean in a numeric field becomes its text, so the field's
+/// own numeric validation reports it with a located message.
 #[test]
-fn numeric_fields_report_a_non_number_scalar_with_their_path() {
+fn numeric_fields_report_a_non_number_scalar_with_a_located_message() {
     for (timeout, message) in [
         (
             serde_json::json!(true),
@@ -500,6 +514,7 @@ fn yaml_numbers_are_refused_in_format_string_fields() {
         ("123", "integer `123`"),
         ("1.5", "floating point `1.5`"),
         ("1e3", "floating point `1000.0`"),
+        ("1.5e3", "floating point `1500.0`"),
         ("0o17", "integer `15`"),
         ("true", "boolean `true`"),
     ] {
@@ -517,11 +532,15 @@ fn yaml_numbers_are_refused_in_format_string_fields() {
         decode_yaml(&yaml_job("J", "[x]").replace("PORT: '8080'", "PORT: 8080")).unwrap_err(),
         not_a_string("integer `8080`"),
     );
-    // Strings under the Core schema, quoted or not.
+    // Strings for Pass 1, quoted or not.
     for (name, text) in [
         ("'123'", "123"),
         ("yes", "yes"),
+        ("no", "no"),
         ("on", "on"),
+        ("off", "off"),
+        ("2001-12-14", "2001-12-14"),
+        ("1:30", "1:30"),
         ("'true'", "true"),
     ] {
         let jt = decode_yaml(&yaml_job(name, "[x]")).unwrap();

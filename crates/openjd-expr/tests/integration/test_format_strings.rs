@@ -892,7 +892,11 @@ fn format_string_usable_in_hash_set() {
 
 /// A format string is a string (Template Schemas §7.3), so it deserializes
 /// from a string and from nothing else: a JSON or YAML number, boolean or
-/// null is refused, not converted to its text.
+/// null is refused, not converted to its text. This crate has no YAML
+/// deserializer; openjd-model's
+/// `test_format_string_scalars::format_string_refuses_a_yaml_number_from_serde_saphyr`
+/// covers a YAML number, which reaches the impl as a number only through
+/// `deserialize_any`.
 #[test]
 fn format_string_deserializes_only_from_a_string() {
     let fs: FormatString = serde_json::from_value(serde_json::json!("a {{Param.X}}")).unwrap();

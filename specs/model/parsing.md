@@ -107,16 +107,26 @@ Custom deserializers handle:
   resolves it as one, so `name: 1e3` and `name: 0o17` are refused, while `name: yes` is the
   string `yes`. A non-finite float reaches this pass as its lowercase text (Pass 1), so
   `name: .inf` is the string `.inf`. The Python implementation resolves YAML by YAML 1.1,
-  where `1e3` and `0o17` are strings, `yes` and `on` are booleans, `.inf` is a float,
-  `2001-12-14` is a timestamp, and `1:30` is a base-60 integer, so for these unquoted scalars in a format-string field the two implementations give
-  opposite results. Quoting the value gives the same result in both
+  so an unquoted scalar that the two YAML versions type differently gives opposite results
+  in a format-string field:
+  - YAML 1.1 reads a float only with a `.`, and an exponent only with a sign, so `1e3`,
+    `1.5e3` and `6.02E23` are strings there and accepted by Python, while Pass 1 reads them
+    as floats and refuses them. Both refuse `1.5e+3`. YAML 1.1 also reads `0o17` as a
+    string.
+  - YAML 1.1 reads `yes`, `no`, `on` and `off` as booleans, `.inf` and `.nan` as floats,
+    `2001-12-14` as a timestamp, and `1:30` as a base-60 integer, so Python refuses them,
+    while Pass 1 reads them as strings and accepts them.
+
+  Quoting the value gives the same result in both.
 - **`numeric_format_string`** — The fields whose schema is a number or a numeric format
   string: an action `timeout` (§5, and a SimpleAction's in §8), `notifyPeriodInSeconds`
   (§5.3.2), and an amount requirement's `min` and `max` (§3.3.1) on the template types,
   and `timeout` and `notifyPeriodInSeconds` on the job types (a job amount holds a resolved
-  `f64`). A string is the format string, and a number or boolean is kept as
-  its text, so the field's numeric validation reports a value that is not a number with
-  the field's path (for example `timeout must be a positive integer.`)
+  `f64`). A string is the format string, and a number or boolean becomes its text as Rust
+  renders it (`2.50` becomes `2.5`, `30.0` becomes `30`, `true` becomes `true`), so the
+  field's numeric validation reports a value that is not a number with a located message
+  (for example `steps[0] -> script -> actions -> onRun: timeout must be a positive
+  integer.`)
 - **`JobParameterDefinition`** — Case-insensitive `type` field matching, strips `type` before
   delegating to variant-specific deserialization
 - **`TaskParameterDefinition`** — Uses serde's `#[serde(tag = "type")]`

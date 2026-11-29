@@ -12,9 +12,9 @@
 //! whose amounts hold resolved `f64` values. [`FormatString`]'s own
 //! `Deserialize` takes only a string, because every other format-string
 //! field is a string (§7.3). Here a string is the format string, and a JSON
-//! or YAML number or boolean is kept as its text, so that the field's
-//! numeric validation reports a value that is not a number with the field's
-//! path.
+//! or YAML number or boolean becomes its text as Rust's `Display` renders it
+//! (`2.50` becomes `2.5`, `30.0` becomes `30`), so that the field's numeric
+//! validation reports a value that is not a number with a located message.
 
 use crate::format_string::FormatString;
 use serde::de::{self, Deserializer, Visitor};

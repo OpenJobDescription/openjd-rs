@@ -19,7 +19,7 @@ Sixteen documents in `specs/expr/` were reviewed and spot-checked claim-by-claim
 | `parser.md` | Good. Omits the underscore allowance in the loop-variable rule (2 sites); paraphrases some rejection messages; missing the `u'...'` prefix rejection row; "200 characters" fast-path claim is actually bytes. |
 | `evaluator.md` | Accurate on limits and dispatch; `_track`/`_release` naming drift vs `track`/`release` in code. |
 | `function-library.md` | **F1:** the `EvalContext` listing omits the required `check_memory` method. **F2:** the `get_or_compile_regex` default-impl snippet shows `Regex::new`, contradicting both the code and the doc's own prose (RegexBuilder + 1 MiB size limit). These are the errors most likely to break a downstream trait implementer. |
-| `format-string.md` | **FS1:** `FormatStringValidationError` listing omits the `expression_error` field. **FS2:** the Deserialize snippet claims string-only input; code accepts str/int/float/bool. `resolve_string_with` rendering Null as empty string is undocumented. |
+| `format-string.md` | **FS1:** `FormatStringValidationError` listing omits the `expression_error` field. ~~**FS2:** the Deserialize snippet claims string-only input; code accepts str/int/float/bool.~~ **Resolved** — the impl accepts only a string. `resolve_string_with` rendering Null as empty string is undocumented. |
 | `range-expr.md` | **R1:** claims `RangeExpr: IntoIterator`; no such impl exists. Uses `r[i]` indexing syntax with no `Index` impl. |
 | `path-mapping.md`, `symbol-table.md`, `profile.md`, `edit-distance.md` | Verified essentially line-perfect against code. All documented constants/limits match exactly (100 MB / 10 M ops / depth 64 / 64 KiB parse input / 1 MiB regex / etc.). |
 | `path-parse.md` | **PP1:** documents `with_name` and related `with_*` builders as living in `path_parse.rs`; they live in `functions/path.rs` with different signatures. |
@@ -161,7 +161,7 @@ Additional note for spec cross-check: `cmd_quote` does not double backslashes pr
 
 15. **Fix `public-api.md`** (PA1–PA4, PM1–PM7); consider a `cargo public-api` CI diff to keep it honest. *(The CI diff part is done: `scripts/check_public_api.sh` and the `public-api` CI job check `specs/expr/public-api.txt`. The `public-api.md` fixes remain.)*
 16. ~~**Privatize `IntRange` fields** (or document the invariant risk) — the spec already believes they're private, and `len()` panics on invariant-violating values.~~ **Resolved** — fields are private with `start()`/`end()`/`step()` accessors; deserialization and `from_ranges` re-validate through `IntRange::new`, so the construction invariants hold everywhere.
-17. **Fix the spec/code contradictions** A1, T1, V1, F1, F2, FS1, FS2, R1, PP1 (§1) and the stale `default_library.rs` module doc; decide whether `copy_symbol_value` should be public, and make `set_table` dotted-path aware (or reject dotted keys).
+17. **Fix the spec/code contradictions** A1, T1, V1, F1, F2, FS1, ~~FS2~~ (**Resolved**), R1, PP1 (§1) and the stale `default_library.rs` module doc; decide whether `copy_symbol_value` should be public, and make `set_table` dotted-path aware (or reject dotted keys).
 18. **Unify stringly-typed `Result<_, String>` returns** (`coerce`, `from_str_coerce`, `to_symtab`, `ExprType::parse`, `register_sig`) on structured error types.
 
 ### Priority 4 — Tests and robustness
