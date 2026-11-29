@@ -420,7 +420,7 @@ Several wrapper types handle YAML's flexible value representations:
 |------|---------|---------|--------|
 | `FlexInt(i64)` | Integers, floats with `.0`, strings of integers | Bools, nulls | INT parameter defaults/constraints |
 | `FlexFloat(f64, Option<String>)` | Numbers, string representations | Bools, nulls | FLOAT parameter defaults/constraints |
-| `FlexUint(u64)` | Non-negative integers, string representations | Negatives, bools | Timeout values |
+| `numeric_format_string` (a deserializer into `Option<FormatString>`) | Numbers, booleans and strings, a number or boolean as its `Display` text; `null` as unset | Lists, objects | Action and SimpleAction `timeout`, `notifyPeriodInSeconds`, amount `min`/`max`; validation checks the text (see [parsing.md](parsing.md#pass-3-serde-deserialization)) |
 | `BoolValue(bool)` | `true`/`false`, `0`/`1`, `"yes"`/`"no"`, `"on"`/`"off"` | Other strings | BOOL parameter defaults |
 | `NullableVec<T>` | Absent field, list of T | Explicit `null` | INT/FLOAT `allowedValues` |
 

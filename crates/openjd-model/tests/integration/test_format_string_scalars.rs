@@ -240,9 +240,11 @@ fn string_and_path_range_elements_must_be_strings() {
     }
 }
 
-/// The numeric fields take a number or a string: their schema is
-/// `<posinteger> | <posintstring>` or `<nonnegativefloat> |
-/// <nonnegativefloatstring>`, not a format string alone.
+/// The numeric fields take a number or a string: their schema is a number
+/// or a numeric string, such as `<posinteger> | <posintstring>` for
+/// `timeout`, `<nonnegativefloat> | <nonnegativefloatstring>` for `min`, and
+/// `<positivefloat> | <positivefloatstring>` for `max`, not a format string
+/// alone.
 #[test]
 fn numeric_fields_accept_numbers_and_strings() {
     for (timeout, notify, min, max) in [
@@ -584,5 +586,46 @@ fn format_string_refuses_a_yaml_number_from_serde_saphyr() {
          2 | name: 123\n  | ^ invalid type: integer `123`, expected a string\n\
          3 | jobEnvironments:\n\
          4 | - name: E\n  |"
+    );
+}
+
+/// A string in a numeric field is a format string, so malformed `{{ ... }}`
+/// syntax fails at decode, as it does in every other format-string field.
+#[test]
+fn numeric_fields_refuse_a_malformed_format_string() {
+    let message = "Validation error: 'jobtemplate-2023-09' failed checks: \
+                   Failed to parse interpolation expression at [0, 10]. Reason: Braces mismatch.\n  \
+                   {{ Param.X\n  ^~";
+    assert_job_err(
+        job(
+            serde_json::json!({"command": "echo", "timeout": "{{ Param.X"}),
+            serde_json::json!({}),
+        ),
+        message,
+    );
+    assert_job_err(
+        job_with_step(serde_json::json!({
+            "name": "S",
+            "bash": {"script": "echo", "timeout": "{{ Param.X"}
+        })),
+        message,
+    );
+    assert_job_err(
+        job(
+            serde_json::json!({"command": "echo", "cancelation": {
+                "mode": "NOTIFY_THEN_TERMINATE",
+                "notifyPeriodInSeconds": "{{ Param.X"
+            }}),
+            serde_json::json!({}),
+        ),
+        message,
+    );
+    assert_job_err(
+        job_with_step(serde_json::json!({
+            "name": "S",
+            "hostRequirements": {"amounts": [{"name": "amount.worker.vcpu", "min": "{{ Param.X"}]},
+            "script": {"actions": {"onRun": echo()}}
+        })),
+        message,
     );
 }

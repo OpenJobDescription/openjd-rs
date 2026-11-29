@@ -106,18 +106,15 @@ Custom deserializers handle:
   format string a string. In YAML, a plain scalar is a number or a boolean when Pass 1
   resolves it as one, so `name: 1e3` and `name: 0o17` are refused, while `name: yes` is the
   string `yes`. A non-finite float reaches this pass as its lowercase text (Pass 1), so
-  `name: .inf` is the string `.inf`. The Python implementation resolves YAML by YAML 1.1,
-  so an unquoted scalar that the two YAML versions type differently gives opposite results
-  in a format-string field:
-  - YAML 1.1 reads a float only with a `.`, and an exponent only with a sign, so `1e3`,
-    `1.5e3` and `6.02E23` are strings there and accepted by Python, while Pass 1 reads them
-    as floats and refuses them. Both refuse `1.5e+3`. YAML 1.1 also reads `0o17` as a
-    string.
-  - YAML 1.1 reads `yes`, `no`, `on` and `off` as booleans, `.inf` and `.nan` as floats,
-    `2001-12-14` as a timestamp, and `1:30` as a base-60 integer, so Python refuses them,
-    while Pass 1 reads them as strings and accepts them.
-
-  Quoting the value gives the same result in both.
+  `name: .inf` is the string `.inf`. The Python implementation resolves plain scalars by
+  the YAML 1.1 type rules, which differ from Pass 1 in many spellings, so an unquoted scalar
+  that the two type differently gives opposite results in a format-string field. Python
+  accepts, and openjd-rs refuses, a scalar that is a string in YAML 1.1 and a number for
+  Pass 1, for example `1e3`, `1.5e3`, `0o17`, `08` and `+.5`. Python refuses, and openjd-rs
+  accepts, a scalar that is a boolean, number or timestamp in YAML 1.1 and a string for
+  Pass 1, for example `yes`, `off`, `.inf`, `1_000.5`, `1:30` and `2001-12-14`. These are
+  examples, not the full set, which follows from the YAML 1.1 type definitions. A quoted
+  value is a string in both, so quoting gives the same result in both
 - **`numeric_format_string`** — The fields whose schema is a number or a numeric format
   string: an action `timeout` (§5, and a SimpleAction's in §8), `notifyPeriodInSeconds`
   (§5.3.2), and an amount requirement's `min` and `max` (§3.3.1) on the template types,

@@ -170,8 +170,9 @@ as `name: 123` or `args: [5]`, fails with `ModelError::DecodeValidation`
 (``'jobtemplate-2023-09' failed checks: invalid type: integer `123`,
 expected a string``). The fields whose schema is a number or a numeric
 format string (action and SimpleAction `timeout`, `notifyPeriodInSeconds`,
-and amount `min` and `max`) take a number or a string. The job types'
-`Deserialize` impls apply the same rule, where the numeric fields are
+and amount `min` and `max`) take a number, a boolean or a string, a number
+or boolean as its text, which template validation then checks (a boolean
+fails it). The job types' `Deserialize` impls apply the same rule, where the numeric fields are
 `timeout` and `notifyPeriodInSeconds` (a `job::AmountRequirement` holds
 resolved `f64` bounds). See
 [parsing.md](parsing.md#pass-3-serde-deserialization).
