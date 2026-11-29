@@ -11,8 +11,10 @@
 //! accepts both.
 
 use openjd_model::job::{Action, CancelationMode, Environment};
-use openjd_model::CallerLimits;
+use openjd_model::template::parse::{document_string_to_object, DocumentType};
+use openjd_model::template::JobTemplate;
 use openjd_model::{decode_environment_template, decode_job_template};
+use openjd_model::{CallerLimits, FormatString};
 
 const EXTENSIONS: &[&str] = &["EXPR", "FEATURE_BUNDLE_1", "TASK_CHUNKING"];
 
@@ -238,7 +240,7 @@ fn string_and_path_range_elements_must_be_strings() {
     }
 }
 
-/// The numeric fields keep taking a number or a string: their schema is
+/// The numeric fields take a number or a string: their schema is
 /// `<posinteger> | <posintstring>` or `<nonnegativefloat> |
 /// <nonnegativefloatstring>`, not a format string alone.
 #[test]
@@ -276,8 +278,19 @@ fn numeric_fields_accept_numbers_and_strings() {
                         }
                     }}}
                 },
-                {"name": "B", "bash": {"script": "echo", "timeout": timeout}}
-            ]
+                {"name": "B", "bash": {"script": "echo", "timeout": timeout}},
+                {
+                    "name": "C",
+                    "script": {"actions": {"onRun": {
+                        "command": "echo",
+                        "cancelation": {
+                            "mode": "{{Param.M}}",
+                            "notifyPeriodInSeconds": notify
+                        }
+                    }}}
+                }
+            ],
+            "parameterDefinitions": [{"name": "M", "type": "STRING", "default": "TERMINATE"}]
         });
         decode_job_template(template.clone(), Some(EXTENSIONS), &CallerLimits::default())
             .unwrap_or_else(|e| panic!("{template} must decode: {e}"));
@@ -363,5 +376,172 @@ fn numeric_fields_report_a_non_number_scalar_with_their_path() {
         })),
         "Model validation error: 1 validation error for JobTemplate\n\
          steps[0] -> hostRequirements -> amounts[0] -> min:\n\tmust be a number.",
+    );
+}
+
+/// A `null` numeric field is the same as an absent one.
+#[test]
+fn numeric_fields_read_null_as_unset() {
+    let template = serde_json::json!({
+        "specificationVersion": "jobtemplate-2023-09",
+        "name": "J",
+        "extensions": ["FEATURE_BUNDLE_1"],
+        "steps": [
+            {
+                "name": "A",
+                "hostRequirements": {"amounts": [
+                    {"name": "amount.worker.vcpu", "min": 1, "max": null}
+                ]},
+                "script": {"actions": {"onRun": {"command": "echo", "timeout": null}}}
+            },
+            {"name": "B", "bash": {"script": "echo", "timeout": null}}
+        ]
+    });
+    let jt = decode_job_template(template, Some(EXTENSIONS), &CallerLimits::default()).unwrap();
+    let a = &jt.steps[0];
+    assert!(a.script.as_ref().unwrap().actions.on_run.timeout.is_none());
+    let amount = &a
+        .host_requirements
+        .as_ref()
+        .unwrap()
+        .amounts
+        .as_ref()
+        .unwrap()[0];
+    assert_eq!(amount.min.as_ref().unwrap().to_string(), "1");
+    assert!(amount.max.is_none());
+    assert!(jt.steps[1].bash.as_ref().unwrap().timeout.is_none());
+
+    let action: Action =
+        serde_json::from_value(serde_json::json!({"command": "echo", "timeout": null})).unwrap();
+    assert!(action.timeout.is_none());
+}
+
+/// A list or object in a numeric field names both accepted kinds.
+#[test]
+fn numeric_field_refuses_a_list() {
+    assert_job_err(
+        job(
+            serde_json::json!({"command": "echo", "timeout": [1]}),
+            serde_json::json!({}),
+        ),
+        "Validation error: 'jobtemplate-2023-09' failed checks: \
+         invalid type: sequence, expected a string or number",
+    );
+}
+
+#[test]
+fn job_deferred_cancelation_notify_period_may_be_a_number() {
+    let mode: CancelationMode = serde_json::from_value(serde_json::json!({
+        "mode": "{{WrappedAction.Cancelation.Mode}}",
+        "notifyPeriodInSeconds": 30
+    }))
+    .unwrap();
+    match mode {
+        CancelationMode::DeferredMode {
+            mode,
+            notify_period_in_seconds,
+        } => {
+            assert_eq!(mode.to_string(), "{{WrappedAction.Cancelation.Mode}}");
+            assert_eq!(notify_period_in_seconds.unwrap().to_string(), "30");
+        }
+        other => panic!("unexpected cancelation {other:?}"),
+    }
+}
+
+/// Decode a YAML job template document through the same passes as
+/// `openjd check`.
+fn decode_yaml(doc: &str) -> Result<JobTemplate, String> {
+    let value = document_string_to_object(doc, DocumentType::Yaml, &CallerLimits::default())
+        .map_err(|e| e.to_string())?;
+    decode_job_template(value, Some(EXTENSIONS), &CallerLimits::default())
+        .map_err(|e| e.to_string())
+}
+
+/// A YAML job template with job name `name` and step args `args`.
+fn yaml_job(name: &str, args: &str) -> String {
+    format!(
+        "specificationVersion: jobtemplate-2023-09\n\
+         name: {name}\n\
+         jobEnvironments:\n\
+         - name: E\n  variables:\n    PORT: '8080'\n\
+         steps:\n\
+         - name: S\n  script:\n    actions:\n      onRun:\n        command: echo\n        args: {args}\n"
+    )
+}
+
+/// YAML scalars resolve by the YAML 1.2 Core schema (`specs/model/parsing.md`
+/// § Pass 1), so a plain scalar that is a number there is refused in a
+/// format-string field, and one that is a string there is accepted.
+#[test]
+fn yaml_numbers_are_refused_in_format_string_fields() {
+    for (name, got) in [
+        ("123", "integer `123`"),
+        ("1.5", "floating point `1.5`"),
+        ("1e3", "floating point `1000.0`"),
+        ("0o17", "integer `15`"),
+        ("true", "boolean `true`"),
+    ] {
+        assert_eq!(
+            decode_yaml(&yaml_job(name, "[x]")).unwrap_err(),
+            not_a_string(got),
+            "for name: {name}"
+        );
+    }
+    assert_eq!(
+        decode_yaml(&yaml_job("J", "[x, 5]")).unwrap_err(),
+        not_a_string("integer `5`"),
+    );
+    assert_eq!(
+        decode_yaml(&yaml_job("J", "[x]").replace("PORT: '8080'", "PORT: 8080")).unwrap_err(),
+        not_a_string("integer `8080`"),
+    );
+    // Strings under the Core schema, quoted or not.
+    for (name, text) in [
+        ("'123'", "123"),
+        ("yes", "yes"),
+        ("on", "on"),
+        ("'true'", "true"),
+    ] {
+        let jt = decode_yaml(&yaml_job(name, "[x]")).unwrap();
+        assert_eq!(jt.name.to_string(), text, "for name: {name}");
+    }
+}
+
+/// Pass 1 turns a YAML non-finite float into its lowercase text, because the
+/// JSON value tree cannot hold one, so a format-string field reads that text.
+#[test]
+fn yaml_non_finite_float_reaches_a_format_string_field_as_text() {
+    for (name, text) in [(".inf", ".inf"), ("-.Inf", "-.inf"), (".NaN", ".nan")] {
+        let jt = decode_yaml(&yaml_job(name, "[x]")).unwrap();
+        assert_eq!(jt.name.to_string(), text, "for name: {name}");
+    }
+}
+
+/// A self-describing deserializer used directly, not through a
+/// `serde_json::Value`, also refuses a number for a format string.
+#[test]
+fn format_string_refuses_a_yaml_number_from_serde_saphyr() {
+    for (yaml, expected) in [
+        ("123", "invalid type: integer `123`, expected a string"),
+        ("true", "invalid type: boolean `true`, expected a string"),
+        (
+            "1.5",
+            "invalid type: floating point `1.5`, expected a string",
+        ),
+    ] {
+        let err = serde_saphyr::from_str::<FormatString>(yaml).unwrap_err();
+        assert_eq!(err.to_string(), expected, "for {yaml}");
+    }
+    let fs: FormatString = serde_saphyr::from_str("'123'").unwrap();
+    assert_eq!(fs.to_string(), "123");
+    let err = serde_saphyr::from_str::<JobTemplate>(&yaml_job("123", "[x]")).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "error: line 2 column 1: invalid type: integer `123`, expected a string\n \
+         --> <input>:2:1\n  |\n\
+         1 | specificationVersion: jobtemplate-2023-09\n\
+         2 | name: 123\n  | ^ invalid type: integer `123`, expected a string\n\
+         3 | jobEnvironments:\n\
+         4 | - name: E\n  |"
     );
 }

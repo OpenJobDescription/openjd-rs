@@ -165,6 +165,15 @@ loosen a spec limit.
 [`decode_template`] auto-detects the template kind from
 `specificationVersion` and dispatches to the matching decoder.
 
+A format-string field takes only a string. A number or boolean in one, such
+as `name: 123` or `args: [5]`, fails with `ModelError::DecodeValidation`
+(``'jobtemplate-2023-09' failed checks: invalid type: integer `123`,
+expected a string``). The fields whose schema is a number or a numeric
+format string (action and SimpleAction `timeout`, `notifyPeriodInSeconds`,
+and amount `min` and `max`) take a number or a string. The job types'
+`Deserialize` impls apply the same rule. See
+[parsing.md](parsing.md#pass-3-serde-deserialization).
+
 ### Job Instantiation
 
 ```rust

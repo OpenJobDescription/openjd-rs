@@ -663,10 +663,23 @@ impl std::hash::Hash for FormatString {
 /// deserializes. A number, boolean, or null fails with serde's
 /// `invalid type: ..., expected a string` error rather than being converted
 /// to its text.
+///
+/// The impl asks for any value and accepts only a string, rather than
+/// asking for a string, because a self-describing deserializer such as a
+/// YAML one hands a plain scalar like `123` to a string request as its text.
 impl<'de> serde::Deserialize<'de> for FormatString {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = <String as serde::Deserialize>::deserialize(deserializer)?;
-        FormatString::new(&s).map_err(de::Error::custom)
+        struct StringVisitor;
+        impl de::Visitor<'_> for StringVisitor {
+            type Value = FormatString;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "a string")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<FormatString, E> {
+                FormatString::new(v).map_err(de::Error::custom)
+            }
+        }
+        deserializer.deserialize_any(StringVisitor)
     }
 }
 impl serde::Serialize for FormatString {

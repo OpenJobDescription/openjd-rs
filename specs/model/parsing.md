@@ -103,7 +103,13 @@ Custom deserializers handle:
   format-string field such as the job `name`, an action's `command` and `args`, an
   environment variable value, or embedded-file `data` refuses a number or boolean
   (``invalid type: integer `5`, expected a string``), as Template Schemas §7.3 makes a
-  format string a string
+  format string a string. In YAML, a plain scalar is a number or a boolean when Pass 1
+  resolves it as one, so `name: 1e3` and `name: 0o17` are refused, while `name: yes` is the
+  string `yes`. A non-finite float reaches this pass as its lowercase text (Pass 1), so
+  `name: .inf` is the string `.inf`. The Python implementation resolves YAML by YAML 1.1,
+  where `1e3` and `0o17` are strings, `yes` and `on` are booleans, and `.inf` is a float, so
+  for these unquoted scalars in a format-string field the two implementations give
+  opposite results. Quoting the value gives the same result in both
 - **`numeric_format_string`** — The fields whose schema is a number or a numeric format
   string: an action `timeout` (§5, and a SimpleAction's in §8), `notifyPeriodInSeconds`
   (§5.3.2), and an amount requirement's `min` and `max` (§3.3.1), on the template types
