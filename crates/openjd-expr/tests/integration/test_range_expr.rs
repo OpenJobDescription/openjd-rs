@@ -908,6 +908,25 @@ fn from_values_far_apart_values_stay_singletons() {
 }
 
 #[test]
+fn i64_min_survives_serde_round_trip() {
+    // Deserialization re-validates through IntRange::new, which accepts
+    // i64::MIN as an endpoint.
+    let r: RangeExpr = "-9223372036854775808,1-5".parse().unwrap();
+    let json = serde_json::to_string(&r).unwrap();
+    assert!(
+        json.contains(r#""start":-9223372036854775808,"end":-9223372036854775808"#),
+        "got: {json}"
+    );
+    assert_eq!(serde_json::from_str::<RangeExpr>(&json).unwrap(), r);
+    let ir = openjd_expr::range_expr::IntRange::new(-9223372036854775806, i64::MIN, -2).unwrap();
+    let json = serde_json::to_string(&ir).unwrap();
+    assert_eq!(
+        serde_json::from_str::<openjd_expr::range_expr::IntRange>(&json).unwrap(),
+        ir
+    );
+}
+
+#[test]
 fn int_range_deserialize_revalidates_invariants() {
     // Fields are private, and the manual Deserialize implementation
     // re-validates serialized input through IntRange::new.

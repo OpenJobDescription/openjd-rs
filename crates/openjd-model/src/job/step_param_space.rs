@@ -80,7 +80,7 @@ fn tokenize(expr: &str) -> Vec<String> {
 ///
 /// Chunking computes interval lengths and adjacency (`last - first + 1`,
 /// `value + 1`) in i64, which is exact for values below this bound. Range
-/// expressions accept nearly the whole i64 domain (see
+/// expressions accept every i64 value (see
 /// `openjd_expr::MAX_RANGE_EXPR_LEN`), so `CHUNK[INT]` keeps its own,
 /// narrower bound. 2^62 is about 4.6e18, far beyond any frame range.
 pub(crate) const CHUNK_INT_VALUE_BOUND: i64 = 1 << 62;

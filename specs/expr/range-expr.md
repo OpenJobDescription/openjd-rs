@@ -297,8 +297,8 @@ a step of -2^63, as in `"0--9223372036854775808:-9223372036854775808"` (the two 
 -2^63 and 0) or `"5-5:-9223372036854775808"` (the one value 5), with
 `Integer overflow: result is outside the 64-bit signed range`. A progression stores its
 step as a positive `i64` (`IntRange::step`), and the magnitude 2^63 is not one; a step that
-large selects at most two values. openjd-model-for-python accepts both expressions. No
-conformance case uses this step.
+large selects at most two values. The `IntRangeExpr` of openjd-model-for-python (0.14)
+accepts both expressions. No conformance case uses this step.
 
 **Divergence from the Python reference:** Python's implementation uses arbitrary-precision
 integers and accepts any endpoint and any count. Values beyond `i64` cannot occur in an

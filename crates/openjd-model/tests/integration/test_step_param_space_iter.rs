@@ -1491,6 +1491,42 @@ fn test_contains_rejects_invalid_nested_values() {
 }
 
 #[test]
+fn directly_constructed_space_with_i64_min_chunk_range_expr_rejected() {
+    // A range expression can hold i64::MIN, which is beyond the CHUNK[INT]
+    // bound; the iterator constructor rejects it in a space that bypassed
+    // create_job.
+    use indexmap::IndexMap;
+    use openjd_model::job;
+    use openjd_model::template::RangeConstraint;
+
+    let mut defs = IndexMap::new();
+    defs.insert(
+        "Frame".to_string(),
+        job::TaskParameter::ChunkInt {
+            range: job::TaskParamRange::RangeExpr("-9223372036854775808,0".parse().unwrap()),
+            chunks: job::ResolvedChunks {
+                default_task_count: 2,
+                target_runtime_seconds: None,
+                range_constraint: RangeConstraint::Noncontiguous,
+            },
+        },
+    );
+    let space = job::StepParameterSpace {
+        task_parameter_definitions: defs,
+        combination: None,
+    };
+    let err = match StepParameterSpaceIterator::new(&space) {
+        Err(e) => e,
+        Ok(_) => panic!("expected an i64::MIN chunk value to be rejected"),
+    };
+    assert_eq!(
+        err.to_string(),
+        "Validation error: Task parameter 'Frame': value -9223372036854775808 \
+         exceeds the CHUNK[INT] range value bound (magnitude must be below 2^62)"
+    );
+}
+
+#[test]
 fn directly_constructed_space_with_out_of_bound_chunk_values_rejected() {
     // StepParameterSpace is publicly constructible (and deserializable),
     // bypassing create_job's validation. The iterator constructor must

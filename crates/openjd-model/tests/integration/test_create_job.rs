@@ -6413,13 +6413,14 @@ fn chunk_int_list_value_beyond_range_bound_rejected() {
 
 #[test]
 fn chunk_int_range_expr_value_beyond_range_bound_rejected() {
-    // A range expression accepts nearly all of i64, so the CHUNK[INT]
-    // bound applies to a range-expression range too, at either end. The
+    // A range expression accepts every i64, so the CHUNK[INT] bound
+    // applies to a range-expression range too, at either end. The
     // range comes from a job parameter, so job creation (not template
     // validation, which checks literal ranges) is what rejects it.
     for (range, value) in [
         ("1-3,4611686018427387904", "4611686018427387904"),
         ("-4611686018427387904,1-3", "-4611686018427387904"),
+        ("-9223372036854775808,0", "-9223372036854775808"),
     ] {
         let template = r#"{
             "specificationVersion": "jobtemplate-2023-09",
