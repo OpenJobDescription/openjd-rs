@@ -87,9 +87,11 @@ pub struct PathParameterOptions<'a> {
   components; under POSIX only `/` does, and a backslash is an ordinary filename character.
   As in `posixpath.normpath` and `ntpath.normpath`, a `..` at the root of a rooted path is dropped,
   while a relative result keeps each `..` that has no earlier component to cancel, and a relative
-  result with no components is `.`. A relative result comes from a relative `current_working_dir`:
-  with `.`, the submitted values `.`, `sub/..`, `../x`, and `a/../../x` give `.`, `.`, `../x`, and
-  `../x`. An empty `current_working_dir` leaves a relative submitted value as written.
+  result with no components is `.`. A Windows drive-relative result (`C:x`) keeps its drive and is
+  otherwise relative, so `C:a\..` gives `C:` and `C:a\..\..\x` gives `C:..\x`. For example, with a
+  `current_working_dir` of `.`, the submitted values `.`, `sub/..`, `../x`, and `a/../../x` give `.`,
+  `.`, `../x`, and `../x`. An empty `current_working_dir` leaves a relative submitted value as
+  written.
 - `allowedValues`, `minLength`, and `maxLength` (and `item.*` for `LIST[PATH]`) are checked at two
   stages (Template Schemas §2.2, §2.12). Template validation checks a default as written. Job
   creation checks the joined value, for submitted values and defaults alike, because the join is done
