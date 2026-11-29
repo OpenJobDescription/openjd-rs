@@ -521,10 +521,15 @@ impl FormatString {
         })
     }
 
-    /// Names of all bare dotted-name interpolations (`{{Param.Name}}`-style).
-    /// Complex expressions (arithmetic, function calls, etc.) are not
-    /// included — callers that want all referenced symbols should use
-    /// [`accessed_symbols`](Self::accessed_symbols).
+    /// Names of all interpolations whose expression is a dotted-name lookup
+    /// (`{{Param.Name}}`-style). Other expressions (arithmetic, function
+    /// calls, etc.) are not included — callers that want all referenced
+    /// symbols should use [`accessed_symbols`](Self::accessed_symbols).
+    ///
+    /// The test is the expression's meaning, so `{{ (Param.Name) }}` is
+    /// included. [`has_complex_expressions`](Self::has_complex_expressions)
+    /// also checks how the name is written, and counts that interpolation
+    /// as complex.
     pub fn expression_names(&self) -> Vec<&str> {
         self.segments
             .iter()
@@ -1208,6 +1213,9 @@ mod tests {
             let fs = FormatString::new(complex).unwrap();
             assert!(fs.has_complex_expressions(), "{complex}");
         }
+        // `expression_names` reads the meaning, not the spelling.
+        let fs = FormatString::new("{{ (Param.X) }}").unwrap();
+        assert_eq!(fs.expression_names(), vec!["Param.X"]);
     }
     #[test]
     fn missing_close() {

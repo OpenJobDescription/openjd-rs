@@ -1349,7 +1349,9 @@ fn check_values_for_static_name(
 ///
 /// Without `EXPR`, an interpolation that is more than a bare dotted name
 /// is reported first (Template Schemas §7.3). Every format string field
-/// is checked here, so this is the one place that rule is applied.
+/// except a whole-field STRING, PATH or FLOAT `range` (which needs `EXPR`
+/// whatever it holds, see `validate_parameter_space`) is checked here, so
+/// this is the one place that rule is applied.
 ///
 /// Returns that resolution, so a caller can apply checks that span more
 /// than one field — such as the uniqueness of `hostRequirements` names —
@@ -1456,8 +1458,7 @@ fn add_fs_validation_error(
 
 /// Pass-8 checks for one step script (§3.5), rooted at `script_path`:
 /// script-level `let` bindings (evaluated into `task_symtab`, the Step's
-/// task scope), the EXPR-gated complex-expression rejection, the body
-/// ([`validate_step_script_body`]), and comprehension-variable rules against
+/// task scope), the body ([`validate_step_script_body`]), and comprehension-variable rules against
 /// the Step and script `let` names. `step_lets` are the Step's `let`
 /// bindings and `step_template_symtab` its template scope. Their names are
 /// collected where they are needed and dropped before the body is checked.

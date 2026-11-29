@@ -1012,6 +1012,27 @@ steps:
     );
 }
 
+/// Without EXPR, a complex interpolation is still evaluated against its
+/// scope, so an undefined name in it is reported too.
+#[test]
+fn without_expr_a_complex_expression_is_still_checked_for_undefined_names() {
+    assert_message(
+        &[],
+        r#"
+specificationVersion: jobtemplate-2023-09
+name: "J{{ Param.Q + 1 }}"
+parameterDefinitions: [{name: P, type: INT, default: 1}]
+steps:
+- {name: S, script: {actions: {onRun: {command: x}}}}
+"#,
+        "Model validation error: 2 validation errors for JobTemplate\n\
+         name:\n\tcomplex expressions require the EXPR extension.\n\
+         name:\n\tFailed to parse interpolation expression at [1, 18]. \
+         Undefined variable: 'Param.Q'. Did you mean: Param.P\n  \
+         Param.Q + 1\n  ~~~~~~^",
+    );
+}
+
 /// The fields `without_expr_every_format_string_rejects_complex_expressions`
 /// checks accept bare references without EXPR.
 #[test]

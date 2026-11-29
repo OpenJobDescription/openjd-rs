@@ -1134,8 +1134,10 @@ impl FormatString {
     /// "can I skip the EXPR extension type-check pass?"
     pub fn has_complex_expressions(&self) -> bool;
 
-    /// Names of the symbols referenced by simple-name interpolations.
-    /// Complex expressions are skipped.
+    /// Names of the symbols referenced by interpolations whose expression
+    /// is a dotted-name lookup. Other expressions are skipped. A name in
+    /// parentheses is included, although `has_complex_expressions` counts
+    /// it as complex: this reads the expression's meaning, not its spelling.
     pub fn expression_names(&self) -> Vec<&str>;
 
     /// True iff this format string contains no `{{...}}` interpolations.

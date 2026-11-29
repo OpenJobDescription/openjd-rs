@@ -195,24 +195,32 @@ variables by building scope-appropriate symbol tables.
 
 Without EXPR, each interpolation is a `<ValueReference>`, a bare dotted name such as
 `{{ Param.Name }}` (Template Schemas §7.3). `validate_fs_with`, which checks every format
-string field in every scope, reports an interpolation that is more than a bare dotted name
+string field in every scope except a whole-field STRING, PATH or FLOAT `range` (see below),
+reports an interpolation that is more than a bare dotted name
 (`FormatString::has_complex_expressions`): an operator, a call or method call, a
-subscript, a literal, or a name in parentheses. White space between the tokens of a name is
-allowed, as in the reference implementation. This applies to the template-scope fields (`name`, the
-`parameterSpace` ranges and `chunks` counts, `hostRequirements`, action `timeout` and
-`notifyPeriodInSeconds`) as to the host-resolved ones (`variables`, action `command` and
-`args`, embedded-file `data`, and the SimpleAction fields through their desugared script).
-The message is `complex expressions require the EXPR extension.` at the field's path. The
+subscript, a literal, or a name in parentheses. White space that the expression parser
+accepts between the tokens of a name is allowed, as in the reference implementation. This
+applies to the template-scope fields (`name`, the `parameterSpace` range elements, the INT
+and CHUNK[INT] range string, the `chunks` counts, `hostRequirements`, action `timeout`,
+`notifyPeriodInSeconds` and cancelation `mode`) as to the host-resolved ones (`variables`,
+action `command` and `args`, embedded-file `data`, and the SimpleAction fields through
+their desugared script). The message is `complex expressions require the EXPR extension.`
+at the field's path; for `notifyPeriodInSeconds` and `mode`, at the `cancelation` path,
+where their other errors are reported too. The
 format string is still evaluated against its scope, so an undefined name in the same
 interpolation is also reported. The reference implementation also rejects these templates,
 with its own messages: mostly a parse error (`Failed to parse interpolation expression ...
-Unexpected ...`), and an undefined variable for `{{ True }}` or `{{ None }}`.
+Unexpected ...`), and an undefined variable for `{{ True }}` or `{{ None }}`. Its result for
+these two, and for a name in non-Latin letters, depends on the extensions the caller
+supports, not on the ones the template declares: with EXPR supported but not declared, it
+accepts them. This implementation reports each of them as a complex expression whatever the
+caller supports.
 
 A STRING, PATH or FLOAT `range` written as one format string, instead of a list, is the
 `<ListExpressionString>` form of Expression Language §1.3.12, so without EXPR it is
 reported at the `range` path as `A range expression (format string) requires the EXPR
 extension.`, the reference implementation's message. An INT or CHUNK[INT] `range` string
-is an `<IntRangeExpr>` (Template Schemas §3.4.1.1), which needs no extension.
+is an `<IntRangeExpr>` (Template Schemas §3.4.1.1.1), which needs no extension.
 
 ### Symbol Table Construction
 
@@ -541,7 +549,7 @@ Consequences of the target types worth naming:
   each flattened element. Because null-skips can empty a list whose
   non-emptiness was checked on field presence at decode, job creation
   re-checks after resolution ("has no elements after resolution"). A
-  range that is entirely one expression can also use the whole-field
+  range that is entirely one expression can also, with EXPR, use the whole-field
   `<ListExpressionString>` form (Expression Language §1.3.12 "Task
   Parameter Range Field Extensions").
 - The length bound for list-item fields only applies when the resolution

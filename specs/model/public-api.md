@@ -499,6 +499,11 @@ pub struct StepParameterSpaceDefinition {
 }
 ```
 
+The `Expression` form of `StringRange` and `FloatRange` is the whole-field
+`<ListExpressionString>` of Expression Language §1.3.12. A template that
+does not declare EXPR and uses it fails to decode, with `A range expression
+(format string) requires the EXPR extension.` at the `range` path.
+
 `IntOrFormatString` is an integer or a format string. It is the element
 type of `IntRange::List` (Template Schemas §3.4.1.1 `<IntRangeList>`, used
 by both `INT` and `CHUNK[INT]`) and the type of the two `ChunksDefinition`
