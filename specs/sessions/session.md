@@ -159,9 +159,9 @@ Python, and the caller must still exit it. When the caller didn't pass an `ident
 the environment is `environments_entered().last()`. A failed `exit_environment` has
 already removed the environment, so it still counts as an exit. When it failed before
 its action started, its `onExit` has not run. `exit_environment` doesn't fail when the
-symbol table can't be built from its exit-time input (its `resolved_symtab`, or the
-from-scratch table when none is given) while the table the environment was entered with
-still builds; it runs the `onExit` with that one (see [Exit](#exit) step 5).
+symbol table can't be built from its `resolved_symtab` argument while the table the
+environment was entered with still builds; it runs the `onExit` with that one (see
+[Exit](#exit) step 5).
 
 Which callbacks a pre-start failure fires depends on when it happens relative to the
 `Running` notification. `enter_environment` and `exit_environment` report only a `Failed`
@@ -333,14 +333,16 @@ where `resolved_symtab`, `identifier` and `os_env_vars` are all optional:
    nothing (see [Failures before an action starts](#failures-before-an-action-starts))
 2. Stores the environment, folding the `resolved_symtab` argument onto the stored copy's
    `Environment::resolved_symtab` field. A caller may supply an environment's resolved
-   symbol table either way, and the two are equivalent: readers that run after this call
-   returns — notably the RFC 0008 wrap hooks, which resolve a wrap environment's own
-   scope off the stored `Environment` — see the same table whichever route was used.
-   When a caller supplies both, the argument wins, being the more specific input for
-   this entry.
+   symbol table either way, and the two are equivalent: this call and every reader that
+   runs after it returns — `exit_environment` and the RFC 0008 wrap hooks, which resolve
+   a wrap environment's own scope off the stored `Environment` — use the same table
+   whichever route was used. When a caller supplies both, the argument wins, being the
+   more specific input for this entry. A Job Environment from `create_job` carries its
+   own table, so it needs no argument.
 3. Pushes the environment onto `environments_entered` (LIFO stack). From here on, a
    failure fails the action and leaves the environment on the stack
-4. Builds the symbol table (see [Symbol Table Construction](#symbol-table-construction))
+4. Builds the symbol table from the stored copy's `resolved_symtab`, or from scratch when
+   it has none (see [Symbol Table Construction](#symbol-table-construction))
 5. Resolves environment `variables` format strings against that symbol table,
    with target type `string` for whole-field expressions (Expression Language §1.3.2),
    and rejects a resolved value that contains a NUL byte or exceeds 2048 characters
@@ -374,11 +376,12 @@ where `resolved_symtab`, `identifier` and `os_env_vars` are all optional:
 4. Pops the environment from `environments_entered` and removes it, so its variable
    changes no longer apply. This happens before anything that can fail, so a failed exit
    still counts as an exit
-5. Builds the symbol table from the `resolved_symtab` argument (or from scratch when it
-   is absent). If that fails, for example because the table can't be deserialized, it
-   builds the table from the one stored on the environment at enter (§ Enter step 2, or
-   from scratch when none was stored) and logs the exit-time error as a warning after
-   the "Exiting Environment" banner. The `onExit` then runs with the enter-time table,
+5. Builds the symbol table from the `resolved_symtab` argument, or, when it is absent,
+   from the one stored on the environment at enter (§ Enter step 2), or from scratch
+   when neither exists. If the argument fails, for example because the table can't be
+   deserialized, it builds the table from the stored one (or from scratch when none was
+   stored) and logs the exit-time error as a warning after the "Exiting Environment"
+   banner. The `onExit` then runs with the enter-time table,
    so whatever the `onEnter` started is still stopped: How Jobs Are Run says a Session
    exits every Environment it entered. The action and the call's result are the
    `onExit`'s own; the warning is the only trace of the bad input. The stored table is

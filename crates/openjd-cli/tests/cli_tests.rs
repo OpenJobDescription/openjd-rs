@@ -1575,6 +1575,36 @@ steps:
         assert!(stdout.contains("EXIT_LABEL:item_21"), "stdout: {stdout}");
     }
 
+    // --- Job Environments see job-level symbols ---
+
+    #[test]
+    fn test_job_env_variables_and_actions_see_job_name() {
+        let tdir = templates_dir();
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            tdir.join("job_env_job_name.yaml").to_str().unwrap(),
+            "-p",
+            "Tag=t2",
+        ]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(stdout.contains("ENTER:JobEnv-t2:t2"), "stdout: {stdout}");
+        assert!(stdout.contains("TASK_VAR:JobEnv-t2/t2"), "stdout: {stdout}");
+        assert!(stdout.contains("EXIT:JobEnv-t2:t2"), "stdout: {stdout}");
+    }
+
+    #[test]
+    fn test_job_env_variable_referencing_job_name() {
+        let mut f = tempfile::NamedTempFile::with_suffix(".json").unwrap();
+        std::io::Write::write_all(
+            &mut f,
+            br#"{"specificationVersion":"jobtemplate-2023-09","extensions":["EXPR"],"name":"TJ","jobEnvironments":[{"name":"JE","variables":{"V":"{{Job.Name}}"}}],"steps":[{"name":"S","script":{"actions":{"onRun":{"command":"python","args":["-c","import os; print('V=' + os.environ['V'])"]}}}}]}"#,
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_cli(&["run", f.path().to_str().unwrap()]);
+        assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+        assert!(stdout.contains("V=TJ"), "stdout: {stdout}");
+    }
+
     #[test]
     fn test_task_timeout() {
         // Action-level timeout is enforced: the task should be killed before
