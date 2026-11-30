@@ -256,15 +256,16 @@ Environment template environments (from `--environment` files) are converted fro
 `openjd_model::convert_environment_with_symtab()`, passing a symbol table built from
 the preprocessed parameter values (`openjd_model::build_symbol_table(&param_values)`).
 This freezes the environment template's own `Param.*`/`RawParam.*` values into its
-`resolved_symtab`, which the session's RFC 0008 wrap-hook dispatch merges into hook
-scope — a wrap hook resolved against a step's symbol table could not otherwise see
-the environment template's own parameters.
+`resolved_symtab`. The session resolves the environment's own `variables` and actions
+against it, and its RFC 0008 wrap-hook dispatch merges it into hook scope — a wrap hook
+resolved against a step's symbol table could not otherwise see the environment
+template's own parameters.
 
 Step environments receive the step's symbol table (`step_symtab`) for format string
 resolution. Job and template environments receive `None` for the step symbol table, so
 the session resolves each against its own `resolved_symtab`: the table `create_job`
-gives a job environment, which has `Job.Name`, or the frozen table above for an
-environment template (see [session.md § Enter](../sessions/session.md#enter) step 2).
+gives a job environment, which holds the job-level symbols it references, such as
+`Job.Name`, or the frozen table above for an environment template (see [session.md § Enter](../sessions/session.md#enter) step 2).
 
 **Single-wrap-layer preflight (RFC 0008).** Before entering any environment,
 the CLI validates every session stack this run will build — external

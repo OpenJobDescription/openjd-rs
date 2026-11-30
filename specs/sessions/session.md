@@ -333,10 +333,10 @@ where `resolved_symtab`, `identifier` and `os_env_vars` are all optional:
    nothing (see [Failures before an action starts](#failures-before-an-action-starts))
 2. Stores the environment, folding the `resolved_symtab` argument onto the stored copy's
    `Environment::resolved_symtab` field. A caller may supply an environment's resolved
-   symbol table either way, and the two are equivalent: this call and every reader that
-   runs after it returns — `exit_environment` and the RFC 0008 wrap hooks, which resolve
-   a wrap environment's own scope off the stored `Environment` — use the same table
-   whichever route was used. When a caller supplies both, the argument wins, being the
+   symbol table either way, and the two are equivalent: this call and the readers that
+   run after it returns — `exit_environment` when it is given no table, and the RFC 0008
+   wrap hooks, which resolve a wrap environment's own scope off the stored
+   `Environment` — use the same table whichever route was used. When a caller supplies both, the argument wins, being the
    more specific input for this entry. A Job Environment from `create_job` carries its
    own table, so it needs no argument.
 3. Pushes the environment onto `environments_entered` (LIFO stack). From here on, a
