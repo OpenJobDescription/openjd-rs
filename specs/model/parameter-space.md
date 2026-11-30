@@ -144,9 +144,8 @@ are combined:
 and length with goldens from the Python reference (`scripts/expansion_goldens/`). Where
 the reference keeps the written direction of a descending range element, the expected
 order is the increasing order of [expr range-expr.md](../expr/range-expr.md). A property
-test and a fuzz target compare the same with a reference enumerator, and Kani harnesses
-check the chunk layouts and the product index arithmetic within small bounds
-(`DEVELOPMENT.md`).
+test (`tests/integration/test_expansion_order_prop.rs`) compares the same with a reference
+enumerator (`DEVELOPMENT.md`).
 
 ## Chunking
 

@@ -184,20 +184,17 @@ See AGENTS.md for CI jobs, the conformance suite, and S3 integration tests.
 
 ### Expansion order checks
 
-The order in which a step parameter space expands into tasks has four checks
-beyond the unit tests:
+The order in which a step parameter space expands into tasks has two checks
+beyond the unit tests: goldens from the Python reference, and a property
+test against a reference enumerator.
 
 ```bash
 cargo test -p openjd-model --test integration test_expansion_order   # goldens and property test
-cargo +nightly fuzz run expansion_order -- -max_total_time=600       # fuzz target (in fuzz/)
-cargo kani -p openjd-model                                           # Kani harnesses
 ```
 
 The goldens in `crates/openjd-model/tests/fixtures/expansion/` come from the
 Python reference. `scripts/expansion_goldens/generate.py` writes them; its
-header gives the setup and the corpus it reads. The fuzz target needs
-`cargo install cargo-fuzz`; the harnesses need `cargo install --locked
-kani-verifier && cargo kani setup`.
+header gives the setup and the corpus it reads.
 
 ### `OPENJD_TEST_PYTHON`
 

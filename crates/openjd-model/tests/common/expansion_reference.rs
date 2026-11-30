@@ -3,9 +3,8 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 //! A reference enumerator for step parameter spaces, and a generator of
-//! spaces from a byte string, shared by the property test
-//! (`tests/integration/test_expansion_order_prop.rs`) and the fuzz target
-//! (`fuzz/fuzz_targets/expansion_order.rs`).
+//! spaces from a byte string, used by the property test
+//! (`tests/integration/test_expansion_order_prop.rs`).
 //!
 //! The reference writes the expansion rule out directly, by listing every
 //! task, with none of the library's index arithmetic:

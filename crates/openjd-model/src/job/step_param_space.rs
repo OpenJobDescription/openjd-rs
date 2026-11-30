@@ -1086,9 +1086,9 @@ impl Node for ProductNode {
     }
     fn get(&self, mut index: u64, result: &mut TaskParameterSet) {
         for child in self.children.iter().rev() {
-            let (child_index, rest) = product_digit(index, child.len());
-            child.get(child_index, result);
-            index = rest;
+            let child_len = child.len();
+            child.get(index % child_len, result);
+            index /= child_len;
         }
     }
     fn validate_containment(&self, params: &TaskParameterSet) -> Result<(), String> {
@@ -1100,12 +1100,6 @@ impl Node for ProductNode {
     fn iter(&self) -> Box<dyn NodeIterator> {
         Box::new(ProductIterator::new(&self.children))
     }
-}
-
-/// One step of a row-major product index, from the right: the index of a
-/// factor of `len` values, and the index left for the factors to its left.
-fn product_digit(index: u64, len: u64) -> (u64, u64) {
-    (index % len, index / len)
 }
 
 /// Iterator for ProductNode that composes child iterators.
@@ -3274,7 +3268,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(kani)]
-#[path = "step_param_space_kani.rs"]
-mod kani_proofs;

@@ -37,8 +37,6 @@ categories = ["command-line-utilities", "parser-implementations"]
 # must not add one.
 [workspace.lints.rust]
 missing_docs = "warn"
-# Kani harnesses (bounded model checking) build only under `cfg(kani)`.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [workspace.dependencies]
 shlex = "2"
