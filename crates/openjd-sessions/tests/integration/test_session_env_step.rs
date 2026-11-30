@@ -639,7 +639,8 @@ async fn test_step_with_let_bindings_and_embedded_files() {
 // === An environment's own resolved symbol table ===
 
 /// A job whose name and Job Environment use `Param.P` and `Job.Name`. The
-/// environment's `variables`, `onEnter` and `onExit` all reference both.
+/// environment's `variables`, `onEnter` and `onExit` all reference both, and
+/// its actions also print a script `let` binding that uses `Job.Name`.
 fn job_with_job_environment() -> (
     openjd_model::job::Job,
     openjd_model::types::JobParameterValues,
@@ -652,10 +653,13 @@ fn job_with_job_environment() -> (
         "jobEnvironments": [{
             "name": "JE",
             "variables": {"V": "{{Job.Name}}/{{Param.P}}"},
-            "script": {"actions": {
-                "onEnter": {"command": "sh", "args": ["-c", "echo ENTER:{{Job.Name}}:{{Param.P}}:$V"]},
-                "onExit": {"command": "sh", "args": ["-c", "echo EXIT:{{Job.Name}}:{{Param.P}}:$V"]}
-            }}
+            "script": {
+                "let": ["jn = Job.Name + '!'"],
+                "actions": {
+                    "onEnter": {"command": "sh", "args": ["-c", "echo ENTER:{{Job.Name}}:{{Param.P}}:$V:{{jn}}"]},
+                    "onExit": {"command": "sh", "args": ["-c", "echo EXIT:{{Job.Name}}:{{Param.P}}:$V:{{jn}}"]}
+                }
+            }
         }],
         "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "echo"}}}}]
     });
@@ -731,7 +735,7 @@ async fn test_job_env_without_argument_uses_its_own_resolved_symtab() {
         .enter_environment_with_output(env, None, None, None)
         .await
         .unwrap();
-    assert!(out.contains("ENTER:TJ-pv:pv:TJ-pv/pv"), "{out:?}");
+    assert!(out.contains("ENTER:TJ-pv:pv:TJ-pv/pv:TJ-pv!"), "{out:?}");
     assert_eq!(
         session
             .evaluate_env_vars(None)
@@ -746,7 +750,7 @@ async fn test_job_env_without_argument_uses_its_own_resolved_symtab() {
         .exit_environment(&id, None, true, None)
         .await
         .unwrap();
-    assert!(out.contains("EXIT:TJ-pv:pv:TJ-pv/pv"), "{out:?}");
+    assert!(out.contains("EXIT:TJ-pv:pv:TJ-pv/pv:TJ-pv!"), "{out:?}");
     assert_eq!(session.state(), SessionState::Ready);
 }
 
@@ -766,13 +770,19 @@ async fn test_env_resolved_symtab_argument_wins_over_the_field() {
         .enter_environment_with_output(env, Some(&arg), None, None)
         .await
         .unwrap();
-    assert!(out.contains("ENTER:ArgJob:argp:ArgJob/argp"), "{out:?}");
+    assert!(
+        out.contains("ENTER:ArgJob:argp:ArgJob/argp:ArgJob!"),
+        "{out:?}"
+    );
 
     let out = session
         .exit_environment(&id, None, true, None)
         .await
         .unwrap();
-    assert!(out.contains("EXIT:ArgJob:argp:ArgJob/argp"), "{out:?}");
+    assert!(
+        out.contains("EXIT:ArgJob:argp:ArgJob/argp:ArgJob!"),
+        "{out:?}"
+    );
 }
 
 /// An `exit_environment` argument wins over the table the environment was
@@ -792,5 +802,8 @@ async fn test_exit_resolved_symtab_argument_wins_over_the_stored_table() {
         .exit_environment(&id, Some(&job_name_symtab("ExitJob", "exitp")), true, None)
         .await
         .unwrap();
-    assert!(out.contains("EXIT:ExitJob:exitp:TJ-pv/pv"), "{out:?}");
+    assert!(
+        out.contains("EXIT:ExitJob:exitp:TJ-pv/pv:ExitJob!"),
+        "{out:?}"
+    );
 }

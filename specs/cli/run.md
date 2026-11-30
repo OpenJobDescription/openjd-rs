@@ -261,7 +261,10 @@ scope — a wrap hook resolved against a step's symbol table could not otherwise
 the environment template's own parameters.
 
 Step environments receive the step's symbol table (`step_symtab`) for format string
-resolution. Job and template environments receive `None` for the step symbol table.
+resolution. Job and template environments receive `None` for the step symbol table, so
+the session resolves each against its own `resolved_symtab`: the table `create_job`
+gives a job environment, which has `Job.Name`, or the frozen table above for an
+environment template (see [session.md § Enter](../sessions/session.md#enter) step 2).
 
 **Single-wrap-layer preflight (RFC 0008).** Before entering any environment,
 the CLI validates every session stack this run will build — external
