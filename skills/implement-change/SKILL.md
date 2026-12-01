@@ -175,10 +175,12 @@ and run `cargo mutants --in-diff ../change.diff` with `--output` outside the
 repository, never `--in-place`. This is the one mutation run outside a
 dedicated worktree (quality-criteria §6 "Mutation testing"): no auditor shares
 the tree yet, and cargo-mutants edits only its copies of the tree. The copies
-include untracked files, so move scratch files out first. Add a test for each
-`MISSED` mutant, or say in the implement commit's body why the mutant is
-equivalent. If `cargo mutants --version` fails, say so there and in the audit
-inputs, as for any check that cannot run locally.
+include untracked files, so move scratch files out first. Keep the output
+directory, because later audit rounds cite it. Quality-criteria §6 "Mutation
+testing" says when `-j 2` is allowed. Add a test for each `MISSED` mutant, or
+say in the implement commit's body why the mutant is equivalent. If
+`cargo mutants --version` fails, say so there and in the audit inputs, as for
+any check that cannot run locally.
 
 If a check cannot run locally (no Docker, no test user, no S3 bucket), say so
 in the audit inputs and the final summary, and rely on CI for it.
@@ -224,7 +226,10 @@ Give the auditor these inputs:
    base (`git log -p $(git merge-base HEAD origin/main)..HEAD`, using the PR's
    target branch in place of `origin/main` if it differs);
 3. the gate results from step 4;
-4. `docs/dev/quality-criteria.md`, which the auditor MUST read.
+4. `docs/dev/quality-criteria.md`, which the auditor MUST read;
+5. from round 2 on, the commit the previous round audited and the
+   cargo-mutants results of the implementer's run and of every earlier round,
+   which §6 "Mutation testing" carries forward.
 
 The working tree MUST be clean when the audit starts, with everything under
 audit committed.
@@ -252,8 +257,8 @@ Instruct the auditor to:
 - leave the working tree as it found it, removing every `audit_probe_*` file
   it created. Mutation checks MUST follow §6 "Mutation testing": they run in
   the auditor's own worktree of the branch head, with `cargo mutants
-  --in-diff` on the change's diff first, and hand mutations only for what
-  cargo-mutants does not generate;
+  --in-diff` first, on the diff §6 names for this round, and hand mutations
+  only for what cargo-mutants does not generate;
 - not commit, stage, or otherwise touch git history. The implementer records
   the audit's results.
 

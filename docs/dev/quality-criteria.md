@@ -473,7 +473,41 @@ working tree:
   parallel jobs cannot compile against each other. A `MISSED` mutant is the
   evidence for "this is untested". Quote its line from the output. If
   `cargo mutants --version` fails, say so in the output and fall back to hand
-  mutations.
+  mutations. A verifier reports, for each run, the command, the commit range
+  of its diff, the output directory, the summary line, and every `MISSED`
+  line, so that a later round can cite them.
+- The implementer's run before the implement commit (`implement-change`
+  step 4) and the first audit round use the whole change's diff, as above.
+  From the second round on, a mutation verifier runs `--in-diff` on that
+  round's fix diff only, `git diff --output=../fix-<id>.diff <audited> HEAD`,
+  where `<audited>` is the commit the previous round audited. For code the
+  fix diff does not touch, the earlier outcomes (the implementer's run and
+  every earlier round's) carry forward: cite the run they come from and quote
+  each `MISSED` line. An earlier `MISSED` mutant stays missed until a run
+  shows it caught, so rerun each one a fix claims to cover, with
+  `-f <path> --re '<regex>'`. Match the regex on the mutation's text, such as
+  `replace parse_foo -> bool with true`, not on its line number, which the
+  fix can move, and escape regex characters such as `(`. Adding `--list`
+  shows which mutants a regex selects, without building. Run the whole
+  change's diff again instead when either of these holds:
+  - The branch was rebased, or had its target merged in, after the earlier
+    run, and that changed code in the change's diff. Write the whole change's
+    diff again and compare it with the earlier run's diff file; a changed
+    hunk in a non-test file that the fix diff does not explain means a full
+    run.
+  - The fix diff edits code that the earlier diff's tests depend on but that
+    lies outside the earlier diff: a test helper, a fixture, shared test data,
+    or a function that the earlier diff's code calls. `git grep` each function
+    and file the fix diff edits in the files the earlier diff touched; a hit
+    means a full run. So does a fix diff that deletes or weakens a test.
+- cargo-mutants runs one job at a time by default. `-j 2` is allowed when the
+  host has the cores and memory for two jobs. `nproc` should report at least
+  4: cargo-mutants' jobserver shares the CPUs among its jobs, so two jobs do
+  not oversubscribe them, but each builds with half. The `available` column
+  of `free -g` should be at least twice what one job uses, which you can see
+  by watching `free -g` during the first build of a one-job run. Count the
+  builds of other verifiers on the same host. Each job also has its own copy
+  of the tree and its own build output, which take disk.
 - cargo-mutants applies a fixed set of mutations. Among others, it replaces
   function bodies with default values, swaps operators, deletes `!` and
   unary `-`, deletes match arms and struct-literal fields, and forces match
