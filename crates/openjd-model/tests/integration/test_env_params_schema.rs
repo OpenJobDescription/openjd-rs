@@ -484,6 +484,10 @@ fn exclusive_group() {
             ),
         ),
         (
+            "64 characters",
+            decoding(&env(&format!("name: E, exclusiveGroup: {}", &long[1..])), &[]),
+        ),
+        (
             "c1: not on an ALWAYS Environment",
             decoding(
                 &jt_step("jobEnvironments:\n- {name: E, activation: ALWAYS, exclusiveGroup: G, variables: {V: v}}\n"),
@@ -811,6 +815,16 @@ fn environment_entry_form_and_name() {
                     "steps[0] -> dependencies[1] -> environment:\n\texceeds 64 characters.",
                     "steps[0] -> dependencies[2] -> environment:\n\tcontains control characters.",
                 ],
+            ),
+        ),
+        (
+            "a 64-character name",
+            decoding(
+                &jt(&format!(
+                    "steps:\n- name: S\n  dependencies: [{{environment: {}}}]\n  {RUN}\n",
+                    &long_name[1..]
+                )),
+                &[],
             ),
         ),
         (
