@@ -5,6 +5,7 @@
 //! Shared validation helpers.
 
 use regex::Regex;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use crate::error::{PathElement, ValidationErrors};
@@ -204,9 +205,66 @@ pub(crate) fn capped_name_list<'n>(names: impl Iterator<Item = &'n str>, total: 
     text
 }
 
+/// Values computed once per distinct key, with the members that share each,
+/// in the order they were added. The `WRAP_ACTIONS` single-layer rule
+/// groups Steps by their layer list with it.
+pub(crate) struct ByValues<T, M> {
+    by_key: HashMap<String, usize>,
+    groups: Vec<(T, Vec<M>)>,
+}
+
+impl<T, M> Default for ByValues<T, M> {
+    fn default() -> Self {
+        Self {
+            by_key: HashMap::new(),
+            groups: Vec::new(),
+        }
+    }
+}
+
+impl<T, M> ByValues<T, M> {
+    /// Add `member` to the group of `key`, computing its value with `value`
+    /// when the key is new; the group's value.
+    pub(crate) fn add(&mut self, key: String, member: M, value: impl FnOnce() -> T) -> &T {
+        let index = *self.by_key.entry(key).or_insert_with(|| {
+            self.groups.push((value(), Vec::new()));
+            self.groups.len() - 1
+        });
+        let (value, members) = &mut self.groups[index];
+        members.push(member);
+        value
+    }
+
+    /// Each group's value and members, in the order the keys were first
+    /// added.
+    pub(crate) fn groups(&self) -> &[(T, Vec<M>)] {
+        &self.groups
+    }
+}
+
+/// `Step 'A'`, or `Steps 'A' and 'B'`, for the Step names `names` (one or
+/// more), quoted and listed as [`name_list`] lists them.
+pub(crate) fn steps_phrase<S: AsRef<str>>(names: &[S]) -> String {
+    let noun = if names.len() == 1 { "Step" } else { "Steps" };
+    let quoted: Vec<String> = names.iter().map(|s| format!("'{}'", s.as_ref())).collect();
+    format!(
+        "{noun} {}",
+        name_list(&quoted.iter().map(String::as_str).collect::<Vec<_>>())
+    )
+}
+
+/// `labels` for a message: `a and b` for two, else a capped
+/// comma-separated list.
+fn name_list(labels: &[&str]) -> String {
+    match labels {
+        [a, b] => format!("{a} and {b}"),
+        _ => capped_name_list(labels.iter().copied(), labels.len()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::capped_name_list;
+    use super::{capped_name_list, steps_phrase, ByValues};
 
     fn names(n: usize, len: usize) -> Vec<String> {
         (0..n).map(|i| format!("{i:0>len$}")).collect()
@@ -241,5 +299,32 @@ mod tests {
             capped_name_list(short[..50].iter().map(String::as_str), 50),
             short[..50].join(", ")
         );
+    }
+
+    /// Each value is computed once per key, and each group lists its
+    /// members in the order they were added, the groups in first-key order.
+    #[test]
+    fn by_values_computes_once_per_key_and_keeps_order() {
+        let mut computed = 0;
+        let mut by: ByValues<usize, &str> = ByValues::default();
+        for (key, member) in [("x", "A"), ("y", "B"), ("x", "C"), ("y", "D"), ("z", "E")] {
+            let value = *by.add(key.to_string(), member, || {
+                computed += 1;
+                computed
+            });
+            assert_eq!(value, (key.as_bytes()[0] - b'w') as usize);
+        }
+        assert_eq!(computed, 3);
+        assert_eq!(
+            by.groups(),
+            [(1, vec!["A", "C"]), (2, vec!["B", "D"]), (3, vec!["E"])]
+        );
+    }
+
+    #[test]
+    fn steps_phrase_names_one_two_or_many_steps() {
+        assert_eq!(steps_phrase(&["A"]), "Step 'A'");
+        assert_eq!(steps_phrase(&["A", "B"]), "Steps 'A' and 'B'");
+        assert_eq!(steps_phrase(&["A", "B", "C"]), "Steps 'A', 'B', 'C'");
     }
 }

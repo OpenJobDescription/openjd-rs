@@ -22,8 +22,8 @@
 //! - **EXPR prerequisite.** A template that lists `WRAP_ACTIONS` in
 //!   `extensions:` must also list `EXPR`.
 
+use super::helpers::{steps_phrase, ByValues};
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
-use crate::job::create_job::{steps_phrase, ByValues};
 use crate::template::actions::EnvironmentActions;
 use crate::template::{Environment, EnvironmentTemplate, JobTemplate};
 use crate::types::{ModelExtension, ValidationContext};
