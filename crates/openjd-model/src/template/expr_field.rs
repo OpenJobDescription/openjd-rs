@@ -201,4 +201,14 @@ mod tests {
         assert_eq!(ExprField::Bool(true), ExprField::Bool(true));
         assert_ne!(ExprField::Bool(true), ExprField::Bool(false));
     }
+
+    #[test]
+    fn as_bool_reads_only_a_boolean_scalar() {
+        assert_eq!(ExprField::Bool(true).as_bool(), Some(true));
+        assert_eq!(ExprField::Bool(false).as_bool(), Some(false));
+        // A constant expression is evaluated like any other, not read.
+        assert_eq!(expr("true").as_bool(), None);
+        assert_eq!(ExprField::Int(1).as_bool(), None);
+        assert_eq!(ExprField::Null.as_bool(), None);
+    }
 }
