@@ -1689,8 +1689,8 @@ impl<'a> Evaluator<'a> {
     /// gives a concrete receiver and an unresolved one of the same type the
     /// same decision, so `openjd check` refuses what a run would. (A concrete
     /// list, string or range_expr is left to the dispatch, so with a library
-    /// that lacks an arity its message can differ: `__getitem__() takes 2
-    /// argument(s), but 4 were given`.) It runs after
+    /// that lacks an arity, the dispatch's message names the same type:
+    /// `Cannot subscript type string`.) It runs after
     /// the checks of the index and bounds themselves (an undefined name, a
     /// zero step, an index that cannot be an integer), so those come first,
     /// for every receiver. The index and bounds are then checked by the
@@ -1702,17 +1702,17 @@ impl<'a> Evaluator<'a> {
     /// is then typed from those members only: the returned `Some` is the
     /// receiver narrowed to them, so `X[0]` with `X` a `path | list[int]` is
     /// `int`, not the `int | string` a coerced `path` member would add. A
-    /// dispatch error after narrowing names the narrowed receiver
-    /// (`__getitem__(list[int], string)` for `X['a']`), the member whose
-    /// signature the index fails. An
+    /// dispatch error after narrowing names the narrowed receiver (`Cannot
+    /// subscript type list[int] with index of type string` for `X['a']`),
+    /// the member whose signature the index fails. An
     /// `any` receiver passes because the signatures' type variables match
     /// it. A concrete list, string or range_expr is not checked here: the
     /// dispatch decides it by the same signatures.
     ///
-    /// The message is the one a run gives: `Cannot subscript type path` for a
-    /// path, and otherwise the library's `No matching signature for
-    /// __getitem__(int, int)`, naming the arguments as they are. On refusal
-    /// the operands are released, as a failed dispatch releases them.
+    /// The message is the one a run gives, built by
+    /// `FunctionLibrary::subscript_error_message` for both: `Cannot
+    /// subscript type int`, naming the receiver's type as written. On
+    /// refusal the operands are released, as a failed dispatch releases them.
     fn check_subscript_receiver(
         &mut self,
         args: &[&ExprValue],
@@ -1750,18 +1750,11 @@ impl<'a> Evaluator<'a> {
             self.release(value);
             return self.track(narrowed).map(Some);
         }
-        let message = if receiver == ExprType::PATH {
-            "Cannot subscript type path".to_string()
-        } else {
-            let types: Vec<String> = args
-                .iter()
-                .map(|a| unwrap_unresolved(&a.expr_type()).to_string())
-                .collect();
-            format!(
-                "No matching signature for __getitem__({})",
-                types.join(", ")
-            )
-        };
+        let types: Vec<ExprType> = args
+            .iter()
+            .map(|a| unwrap_unresolved(&a.expr_type()))
+            .collect();
+        let message = self.library.subscript_error_message(&types);
         for operand in args {
             self.release(operand);
         }

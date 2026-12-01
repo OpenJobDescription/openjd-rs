@@ -561,17 +561,12 @@ fn not_subscriptable() -> Vec<(ExprValue, &'static str)> {
 fn unresolved_receiver_is_refused_as_a_concrete_one_is() {
     for (value, type_name) in not_subscriptable() {
         let unresolved = ExprValue::unresolved(value.expr_type());
-        for (expr, args, caret) in [
-            ("X[0]", "int", "~^~~"),
-            ("X[0:1]", "int, int, nulltype", "~^~~~~"),
-            ("X[::-1]", "nulltype, nulltype, int", "~^~~~~~"),
+        for (expr, caret) in [
+            ("X[0]", "~^~~"),
+            ("X[0:1]", "~^~~~~"),
+            ("X[::-1]", "~^~~~~~"),
         ] {
-            let message = if type_name == "path" {
-                "Cannot subscript type path".to_string()
-            } else {
-                format!("No matching signature for __getitem__({type_name}, {args})")
-            };
-            let expected = format!("{message}\n  {expr}\n  {caret}");
+            let expected = format!("Cannot subscript type {type_name}\n  {expr}\n  {caret}");
             for v in [value.clone(), unresolved.clone()] {
                 let unresolved = v.is_unresolved();
                 let err = eval_with(expr, "X", v).expect_err(&format!(
@@ -664,16 +659,16 @@ fn the_receiver_check_matches_signatures_of_the_calls_arity() {
     eval("X[0]").unwrap();
     assert_eq!(
         eval("X[0:1]").unwrap_err(),
-        "No matching signature for __getitem__(string, int, int, nulltype)\n  X[0:1]\n  ~^~~~~"
+        "Cannot subscript type string\n  X[0:1]\n  ~^~~~~"
     );
-    // A concrete string is left to the dispatch, which reports the arity.
+    // A concrete string is left to the dispatch, which names the same type.
     let concrete = ParsedExpression::new("'abc'[0:1]")
         .and_then(|p| p.with_library(&lib).evaluate(&[&SymbolTable::new()]))
         .unwrap_err()
         .to_string();
     assert_eq!(
         concrete,
-        "__getitem__() takes 2 argument(s), but 4 were given\n  'abc'[0:1]\n  ~~~~~^~~~~"
+        "Cannot subscript type string\n  'abc'[0:1]\n  ~~~~~^~~~~"
     );
 }
 
@@ -685,11 +680,12 @@ fn a_union_receiver_is_narrowed_for_an_index_and_a_slice() {
     for (expr, expected) in [
         (
             "X['a']",
-            "No matching signature for __getitem__(list[int], string)\n  X['a']\n  ~^~~~~",
+            "Cannot subscript type list[int] with index of type string\n  X['a']\n  ~^~~~~",
         ),
         (
             "X['a':]",
-            "No matching signature for __getitem__(list[int], string, nulltype, nulltype)\n  \
+            "Cannot subscript type list[int] with slice bounds of type string, nulltype, \
+             nulltype\n  \
              X['a':]\n  ~^~~~~~",
         ),
     ] {
@@ -701,14 +697,13 @@ fn a_union_receiver_is_narrowed_for_an_index_and_a_slice() {
     }
 }
 
-/// A `noreturn` receiver gets the library's message, the one every type that
-/// takes no subscript gets except a path.
+/// A `noreturn` receiver is refused as every type that takes no subscript is.
 #[test]
-fn a_noreturn_receiver_gets_the_librarys_message() {
+fn a_noreturn_receiver_is_refused_by_its_type() {
     let err = eval_with("fail(X)[0]", "X", ExprValue::unresolved(ExprType::STRING)).unwrap_err();
     assert_eq!(
         err,
-        "No matching signature for __getitem__(noreturn, int)\n  fail(X)[0]\n  ~~~~~~~^~~"
+        "Cannot subscript type noreturn\n  fail(X)[0]\n  ~~~~~~~^~~"
     );
 }
 

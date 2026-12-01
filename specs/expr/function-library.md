@@ -325,7 +325,15 @@ honors that flag in phase 2 by declining to coerce arg 0. Ordinary function call
 carry no such flag and coerce all arguments uniformly.
 
 If no match is found, the error message includes:
-- The function name (using operator symbols for dunders: `__add__` → `+`)
+- The function name (using operator symbols for dunders: `__add__` → `+`). A
+  subscript or slice, which users write as `x[i]` or `x[a:b:c]`, never names
+  `__getitem__` or its arity: `FunctionLibrary::subscript_error_message` gives
+  `Cannot subscript type int` when no signature of the call's arity takes the
+  receiver, and otherwise names the index or bounds that do not fit
+  (`Cannot subscript type list[int] with index of type string`, `Cannot
+  subscript type list[int] with slice bounds of type string, nulltype,
+  nulltype`). The evaluator's receiver check uses the same function, so
+  validation and a run give the same message.
 - The argument types provided
 - Available signatures for that name
 - "Did you mean?" suggestions via edit distance for unknown function names

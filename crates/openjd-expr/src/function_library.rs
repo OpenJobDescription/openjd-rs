@@ -129,6 +129,51 @@ impl FunctionLibrary {
         Ok(())
     }
 
+    /// The message for a subscript or slice that no `__getitem__`
+    /// signature takes, given the receiver's type followed by the index's
+    /// (one argument) or the three bounds' (three arguments), as written.
+    /// Users write `x[i]` and `x[a:b:c]`, never `__getitem__`, so the
+    /// message names the receiver's type and, when the receiver takes a
+    /// subscript of this form, the index or bounds that do not fit:
+    ///
+    /// - `Cannot subscript type int` for a receiver no signature of the
+    ///   call's arity takes (with a library that has no slice signatures
+    ///   for it, a slice of a `string` is refused the same way);
+    /// - `Cannot subscript type list[int] with index of type string`;
+    /// - `Cannot subscript type list[int] with slice bounds of type string,
+    ///   nulltype, nulltype`.
+    ///
+    /// The receiver is matched without coercion and with `int` indices, as
+    /// the evaluator's receiver check matches it, so the evaluator and the
+    /// dispatch agree on which of the two cases a call is.
+    pub(crate) fn subscript_error_message(&self, arg_types: &[ExprType]) -> String {
+        let Some((receiver, rest)) = arg_types.split_first() else {
+            return "Cannot subscript".to_string();
+        };
+        let receiver_fits = self.get_signatures("__getitem__").iter().any(|entry| {
+            let mut probe = Vec::with_capacity(arg_types.len());
+            probe.push(receiver.clone());
+            probe.resize(arg_types.len(), ExprType::INT);
+            entry.signature.sig_params().len() == arg_types.len()
+                && entry.signature.match_call(&probe).is_some()
+        });
+        if !receiver_fits || rest.is_empty() {
+            return format!("Cannot subscript type {receiver}");
+        }
+        let rest: Vec<String> = rest.iter().map(|t| t.to_string()).collect();
+        if rest.len() == 1 {
+            format!(
+                "Cannot subscript type {receiver} with index of type {}",
+                rest[0]
+            )
+        } else {
+            format!(
+                "Cannot subscript type {receiver} with slice bounds of type {}",
+                rest.join(", ")
+            )
+        }
+    }
+
     /// Get all entries for a function name.
     pub fn get_signatures(&self, name: &str) -> &[FunctionEntry] {
         self.functions
@@ -337,6 +382,14 @@ impl FunctionLibrary {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
+
+        // A subscript is written `x[i]` or `x[a:b:c]`, so its refusal names
+        // types, not `__getitem__` or its arity.
+        if name == "__getitem__" {
+            return Err(ExpressionError::new(
+                self.subscript_error_message(&arg_types),
+            ));
+        }
 
         // Check if it's a wrong arg count issue
         if !valid_arities.contains(&n_args) {
