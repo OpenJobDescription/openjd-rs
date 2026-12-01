@@ -45,10 +45,11 @@ pub struct Job {
 ```
 
 `parameters` uses `IndexMap` (not `HashMap`) so its order is deterministic. `create_job`
-lists the job template's parameters in definition order, then every other entry of the
-`JobParameterValues` it was given (such as parameters an environment template contributes)
-in name order. Equality and hashing ignore this order (see [public-api.md](public-api.md)),
-but serialization and iteration follow it.
+lists the entries of the `JobParameterValues` it was given for the job template's
+parameters in definition order, then every other entry (such as parameters an environment
+template contributes) in name order, which is byte order and so case-sensitive. Equality
+and hashing ignore this order (see [public-api.md](public-api.md)), but serialization and
+iteration follow it.
 
 **Divergence from the Python reference:** openjd-model-for-python 0.14's `create_job` builds
 `Job.parameters` from the job template, so it holds only the job template's parameters. Here

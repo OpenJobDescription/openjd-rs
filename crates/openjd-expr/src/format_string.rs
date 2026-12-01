@@ -618,7 +618,7 @@ impl FormatString {
 ///
 /// A symbol that resolves to a table is inserted into `dest` under the
 /// symbol's full text as one key, so a dotted symbol becomes a top-level
-/// entry whose name contains dots (item 18 of
+/// entry whose name contains dots (item 18 of §3 of
 /// `reports/expr-quality-evaluation-report.md`).
 ///
 /// A value whose path conflicts with an entry already in `dest` (a value at

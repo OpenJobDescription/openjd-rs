@@ -546,7 +546,10 @@ to list[path]`, or `Cannot coerce int to path` for a list of ints). An unresolve
 that coerce accepts has no path to map, so for either type it fails with `Cannot coerce
 unresolved[<value type>] to <target>`. Job parameters are
 seeded first, then task parameters, each in name order, so when several values are
-invalid the error names the same one every time. A PATH or LIST_PATH value longer than 32 KiB
+invalid the error names the same one every time. These rules are for the values a job
+was created with (`Job.parameters` from `create_job`), where PATH values are strings and
+LIST_PATH values lists of strings; `create_job`'s own inputs may take other forms, such as
+LIST_PATH given as JSON text, which it converts. A PATH or LIST_PATH value longer than 32 KiB
 (`openjd_expr::path_mapping::MAX_PATH_LEN`) fails symbol table construction with
 `SessionError::Runtime`: `Failed to apply path mapping to <key>: the path is <n>
 bytes long, more than the limit of 32768 bytes`, as `apply_path_mapping` does. The

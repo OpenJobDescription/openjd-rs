@@ -9410,7 +9410,7 @@ fn list_float_default_value_writes_a_string_item_as_a_json_string() {
 fn create_job_orders_parameters_by_template_definition_then_name() {
     // `Job.parameters` lists the job template's parameters in definition
     // order, then any other parameter in the values (here, those an
-    // environment template contributes) in name order. Each run builds a
+    // environment template contributes) in byte-wise name order. Each run builds a
     // fresh `JobParameterValues` HashMap, whose iteration order is seeded
     // per map, so an order taken from the map can differ between runs.
     let td = TestDirs::new();
@@ -9431,6 +9431,7 @@ fn create_job_orders_parameters_by_template_definition_then_name() {
         minimal_env_template(
             r#"{"name": "EnvY", "type": "STRING", "default": "y"},
                {"name": "EnvB", "type": "STRING", "default": "b"},
+               {"name": "envA", "type": "STRING", "default": "a"},
                {"name": "Mid", "type": "STRING", "default": "e"}"#,
         ),
         None,
@@ -9438,7 +9439,7 @@ fn create_job_orders_parameters_by_template_definition_then_name() {
     )
     .unwrap();
     let expected = [
-        "Zeta", "Alpha", "Mid", "Beta", "Omega", "Gamma", "EnvB", "EnvY",
+        "Zeta", "Alpha", "Mid", "Beta", "Omega", "Gamma", "EnvB", "EnvY", "envA",
     ];
     for run in 0..32 {
         let processed = preprocess_job_parameters(

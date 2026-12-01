@@ -1170,7 +1170,7 @@ impl FormatString {
     /// table is inserted into `dest` under the symbol's full text as one
     /// key: for a one-segment symbol this replaces `dest`'s entry at that
     /// name, and a dotted symbol becomes a top-level entry whose name
-    /// contains dots, which `get` does not find (item 18 of
+    /// contains dots, which `get` does not find (item 18 of §3 of
     /// `reports/expr-quality-evaluation-report.md`).
     pub fn copy_used_symtab_values(
         &self, source: &SymbolTable, dest: &mut SymbolTable,

@@ -218,7 +218,7 @@ pub fn create_job(
     // `job_parameter_values` is a HashMap, so its iteration order can
     // differ from one map to the next. List the job template's parameters in
     // definition order (`merged` is in that order), then the rest, such
-    // as those environment templates contribute, in name order.
+    // as those environment templates contribute, in byte-wise name order.
     let defined: std::collections::HashSet<&str> = merged.iter().map(|p| p.name.as_str()).collect();
     let mut others: Vec<_> = job_parameter_values
         .iter()
