@@ -242,6 +242,34 @@ impl RangeExprLengthCheck {
     }
 }
 
+/// The §2.10 length rule for one spelling `s` of the RANGE_EXPR parameter
+/// `name`: at least `min` and at most `max` characters. `what` names the
+/// spelling ("value" or "canonical form") in the message, "Parameter
+/// 'R': value '1,2,3' length 5 exceeds maximum 3". A definition's own
+/// check and a merged definition's
+/// (`MergedParameterDefinition::check_range_expr_written` and
+/// `check_constraints`) both apply it.
+pub(crate) fn check_range_expr_length(
+    name: &str,
+    what: &str,
+    s: &str,
+    min: Option<usize>,
+    max: Option<usize>,
+) -> Result<(), String> {
+    let len = s.chars().count();
+    if let Some(min) = min.filter(|&min| len < min) {
+        return Err(format!(
+            "Parameter '{name}': {what} '{s}' length {len} is less than minimum {min}"
+        ));
+    }
+    if let Some(max) = max.filter(|&max| len > max) {
+        return Err(format!(
+            "Parameter '{name}': {what} '{s}' length {len} exceeds maximum {max}"
+        ));
+    }
+    Ok(())
+}
+
 /// §2.10 JobRangeExprParameterDefinition
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -272,9 +300,7 @@ impl JobRangeExprParameterDefinition {
     /// expression or breaks a length constraint.
     pub fn check_value_constraints(&self, value: &ExprValue) -> Result<(), String> {
         match value {
-            ExprValue::RangeExpr(r) => {
-                self.check_length(&format!("canonical form '{r}'"), &r.to_string())
-            }
+            ExprValue::RangeExpr(r) => self.check_length("canonical form", &r.to_string()),
             ExprValue::String(s) => {
                 s.parse::<openjd_expr::RangeExpr>().map_err(|_| {
                     format!(
@@ -282,7 +308,7 @@ impl JobRangeExprParameterDefinition {
                         self.name, s
                     )
                 })?;
-                self.check_length(&format!("value '{s}'"), s)
+                self.check_length("value", s)
             }
             _ => Err(format!(
                 "Parameter '{}': expected range_expr, got {}",
@@ -308,30 +334,13 @@ impl JobRangeExprParameterDefinition {
         if canonical == *s {
             return Ok(());
         }
-        self.check_length(&format!("canonical form '{canonical}'"), &canonical)
+        self.check_length("canonical form", &canonical)
     }
 
-    /// Check one spelling of a value against `minLength` and `maxLength`,
-    /// counted in characters. `what` names the spelling in the message.
+    /// Check one spelling of a value against `minLength` and `maxLength`;
+    /// see [`check_range_expr_length`].
     fn check_length(&self, what: &str, s: &str) -> Result<(), String> {
-        let char_len = s.chars().count();
-        if let Some(min) = self.min_length {
-            if char_len < min {
-                return Err(format!(
-                    "Parameter '{}': {what} length {char_len} is less than minimum {min}",
-                    self.name
-                ));
-            }
-        }
-        if let Some(max) = self.max_length {
-            if char_len > max {
-                return Err(format!(
-                    "Parameter '{}': {what} length {char_len} exceeds maximum {max}",
-                    self.name
-                ));
-            }
-        }
-        Ok(())
+        check_range_expr_length(&self.name.0, what, s, self.min_length, self.max_length)
     }
 
     /// Check the definition at template validation: its `default` must be

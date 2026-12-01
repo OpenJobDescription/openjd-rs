@@ -722,7 +722,8 @@ impl MergedParameterDefinition {
     }
 
     /// One spelling `s` of the RANGE_EXPR parameter `name` against `min`
-    /// and `max`, counted in characters. `what` names it in the message.
+    /// and `max`: the definition's rule,
+    /// [`check_range_expr_length`](crate::template::check_range_expr_length).
     fn check_range_expr_length(
         name: &str,
         what: &str,
@@ -730,22 +731,8 @@ impl MergedParameterDefinition {
         min: Option<usize>,
         max: Option<usize>,
     ) -> Result<(), ModelError> {
-        let len = s.chars().count();
-        if let Some(min) = min {
-            if len < min {
-                return Err(ModelError::DecodeValidation(format!(
-                    "Parameter '{name}': {what} '{s}' length {len} is less than minimum {min}"
-                )));
-            }
-        }
-        if let Some(max) = max {
-            if len > max {
-                return Err(ModelError::DecodeValidation(format!(
-                    "Parameter '{name}': {what} '{s}' length {len} exceeds maximum {max}"
-                )));
-            }
-        }
-        Ok(())
+        crate::template::check_range_expr_length(name, what, s, min, max)
+            .map_err(ModelError::DecodeValidation)
     }
 }
 
@@ -1025,11 +1012,11 @@ pub fn preprocess_job_parameters(
             let Some(coerced) = coerced_opt else { continue };
             // With ENV_PARAMS, a RANGE_EXPR submitted as a string is checked
             // as written too (§2.10), once it has parsed, so an invalid
-            // string is reported as one. A number or a boolean is written as
-            // the string `coerce_to_job_parameter_type` parses it from, so
-            // `5` is checked as `'5'`. A `range_expr` has no spelling but its
-            // canonical form, which is checked with the other constraints
-            // below.
+            // string is reported as one. A number is written as the string
+            // `coerce_to_job_parameter_type` parses it from, so `5` is
+            // checked as `'5'`. (A boolean never parses as one.) A
+            // `range_expr` has no spelling but its canonical form, which is
+            // checked with the other constraints below.
             let written = match (param_type, &coerced) {
                 (JobParameterType::RangeExpr, openjd_expr::ExprValue::String(s)) => Some(s.clone()),
                 (JobParameterType::RangeExpr, openjd_expr::ExprValue::Int(i)) => {
@@ -1037,9 +1024,6 @@ pub fn preprocess_job_parameters(
                 }
                 (JobParameterType::RangeExpr, openjd_expr::ExprValue::Float(f)) => {
                     Some(f.to_string())
-                }
-                (JobParameterType::RangeExpr, openjd_expr::ExprValue::Bool(b)) => {
-                    Some(b.to_string())
                 }
                 _ => None,
             };

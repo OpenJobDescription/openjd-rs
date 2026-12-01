@@ -42,7 +42,9 @@ pub struct Environment {
     /// §4 item 5 `hostRequirements` (`ENV_PARAMS` extension): requirements
     /// on the Worker Host that every Session entering this Environment must
     /// satisfy, with the Step's type and constraints (§3.3), each object
-    /// checked on its own. Template validation rejects the field without
+    /// checked on its own. The §3.3 rules that `ENV_PARAMS` relaxes, such
+    /// as an empty object meaning no requirements, are not relaxed yet, so
+    /// they hold here as for a Step. Template validation rejects the field without
     /// `ENV_PARAMS` and on a `stepEnvironments` entry. Job creation does not
     /// read it.
     #[serde(default, deserialize_with = "super::deserialize_present")]

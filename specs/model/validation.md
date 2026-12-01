@@ -677,7 +677,10 @@ list only when its caller sets `CallerLimits::accept_unreleased_env_params` (see
   too.
 
 With ENV_PARAMS, an Environment's `hostRequirements` is checked by pass 6 against §3.3 on
-its own (§3.3.3), as a Step's is. This pass does not check a value that is a format string
+its own (§3.3.3), as a Step's is. The §3.3 and §3.3.2 rules that `ENV_PARAMS` relaxes (an
+empty `hostRequirements` meaning no requirements, `anyOf` written as one expression,
+discarded requirements) are not relaxed yet, for a Step's or an Environment's, so a document
+that lists `ENV_PARAMS` gets the rules of one that does not. This pass does not check a value that is a format string
 or an expression: an Environment parameter's `default`, an entry's `parameters`, an
 `enableIf`, or the format strings of an Environment's `hostRequirements`. Job creation does
 not read the ENV_PARAMS fields.

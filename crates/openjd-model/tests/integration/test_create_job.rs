@@ -3961,6 +3961,8 @@ enum Submit {
     Range(&'static str),
     /// An integer.
     Int(i64),
+    /// A float with this spelling.
+    Float(&'static str),
 }
 
 /// What preprocessing `Foo` must give in a RANGE_EXPR length row.
@@ -4002,7 +4004,7 @@ fn range_expr_job_parameter_length() {
     use Outcome::*;
     use Submit::*;
     type Row = (&'static [&'static str], &'static str, Env, Submit, Outcome);
-    let rows: [(&str, Row); 29] = [
+    let rows: [(&str, Row); 31] = [
         // Without ENV_PARAMS, no length is checked, as before ENV_PARAMS.
         (
             "no ENV_PARAMS: 1,2,3 is accepted under maxLength 3 and stored as 1-3",
@@ -4071,6 +4073,27 @@ fn range_expr_job_parameter_length() {
         (
             "as written: an integer 123 fits maxLength 3",
             (WITH_ENV_PARAMS, MAX3, None, Int(123), Stored("123")),
+        ),
+        // A float is written in its spelling, as it is coerced.
+        (
+            "as written: a float spelled 12345 is over maxLength 3",
+            (
+                WITH_ENV_PARAMS,
+                MAX3,
+                None,
+                Float("12345"),
+                ErrorMessage("Parameter 'Foo': value '12345' length 5 exceeds maximum 3"),
+            ),
+        ),
+        (
+            "as written: a float spelled 5 is under minLength 3",
+            (
+                WITH_ENV_PARAMS,
+                MIN3,
+                None,
+                Float("5"),
+                ErrorMessage("Parameter 'Foo': value '5' length 1 is less than minimum 3"),
+            ),
         ),
         (
             "as written: minLength is inclusive",
@@ -4243,6 +4266,9 @@ fn range_expr_job_parameter_length() {
             Nothing => None,
             Str(v) => Some(openjd_expr::ExprValue::String((*v).into())),
             Int(v) => Some(openjd_expr::ExprValue::Int(*v)),
+            Float(v) => Some(openjd_expr::ExprValue::Float(
+                openjd_expr::value::Float64::with_str(v.parse().unwrap(), (*v).into()).unwrap(),
+            )),
             Range(v) => Some(openjd_expr::ExprValue::RangeExpr(
                 v.parse::<openjd_expr::RangeExpr>().unwrap(),
             )),
