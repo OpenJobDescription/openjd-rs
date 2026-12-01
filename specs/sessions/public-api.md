@@ -355,7 +355,8 @@ impl Session {
     /// (if base is provided) everything already in the resolved
     /// step-scope symbol table. Fails with `SessionError::Runtime` when
     /// `base` cannot be deserialized; when, with no base, a job parameter
-    /// value cannot be coerced to its declared type; when a task parameter
+    /// value cannot be coerced to its declared type (a LIST[PATH] value may
+    /// also be a single path); when a task parameter
     /// value other than CHUNK[INT] cannot be coerced to its declared type;
     /// when a PATH or LIST[PATH] value, with or without a base, has no path
     /// to map (see session.md); when a path is longer than

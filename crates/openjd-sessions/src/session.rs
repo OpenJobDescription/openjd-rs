@@ -2929,8 +2929,9 @@ impl Session {
         use openjd_model::types::TaskParameterType;
 
         let host_path_format = openjd_expr::path_mapping::PathFormat::host();
-        // Parameters are seeded in name order, so that when several values
-        // are invalid the error names the same one every time.
+        // Parameters are seeded in byte-wise name order, so that when
+        // several values are invalid the error names the same one every
+        // time.
         let mut job_params: Vec<_> = self.job_parameter_values.iter().collect();
         job_params.sort_unstable_by(|a, b| a.0.cmp(b.0));
         let mut symtab = if let Some(base) = base {
@@ -4788,7 +4789,7 @@ mod typed_param_seeding_tests {
         // parameters (checked after every job parameter) the first by name
         // rather than the first inserted.
         for run in 0..32 {
-            let params = ["P5", "P3", "P1", "P4", "P2"]
+            let params = ["P5", "P3", "p0", "P1", "P4", "P2"]
                 .into_iter()
                 .map(|n| (n, JobParameterType::Path, ExprValue::Int(1)))
                 .collect();

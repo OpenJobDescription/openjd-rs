@@ -2868,6 +2868,15 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
             "One".to_string(),
             list_path(ExprValue::new_path("C:\\src\\c", PathFormat::Windows)),
         ),
+        // A list `ExprValue::coerce` takes to list[path] is mapped too.
+        (
+            "Coerced".to_string(),
+            list_path(ExprValue::ListList(
+                vec![ExprValue::String("C:\\src\\l".into())],
+                ExprType::STRING,
+                0,
+            )),
+        ),
     ]
     .into_iter()
     .collect();
@@ -2879,7 +2888,7 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
     let s = Session::with_config(config).unwrap();
     let base = SerializedSymbolTable::from_symtab(&SymbolTable::new());
     let values = |st: SymbolTable| {
-        ["Param.Strings", "Param.Paths", "Param.One"].map(|k| {
+        ["Param.Strings", "Param.Paths", "Param.One", "Param.Coerced"].map(|k| {
             st.get_value(k)
                 .unwrap_or_else(|| panic!("{k} is set"))
                 .to_display_string()
@@ -2894,6 +2903,7 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
             format!("[{:?}]", host("/dst/s")),
             format!("[{:?}]", host("/dst/a")),
             host("/dst/c"),
+            format!("[{:?}]", host("/dst/l")),
         ]
     );
     assert_eq!(with_base, without_base);

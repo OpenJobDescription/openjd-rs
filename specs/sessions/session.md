@@ -134,7 +134,8 @@ the callback reports it; and the session settles through `settle_after_action(Fa
 so it is ending-only (`ReadyEnding`). Two of these run before the action is reported
 `Running`, so they occur even for an environment with no `onEnter`/`onExit`: building the
 symbol table (an undeserializable `resolved_symtab`, a job parameter value that can't be
-coerced to its declared type, a `PATH` or `LIST[PATH]` value over the path mapping limit)
+coerced to its declared type, a `PATH` or `LIST[PATH]` value with no path to map or over
+the path mapping limit)
 and resolving an environment's `variables`. The rest run after `Running`: writing the path mapping rules file and resolving or
 writing an RFC 0008 wrap hook's symbols and embedded files (in the `onEnter`/`onExit`
 action branch), and, in `run_task` only, building the symbol table and coercing task
@@ -545,11 +546,11 @@ form, with coerce's message for the target `list[path]` (for example `Cannot coe
 to list[path]`, or `Cannot coerce int to path` for a list of ints). An unresolved value
 that coerce accepts has no path to map, so for either type it fails with `Cannot coerce
 unresolved[<value type>] to <target>`. Job parameters are
-seeded first, then task parameters, each in name order, so when several values are
-invalid the error names the same one every time. These rules are for the values a job
-was created with (`Job.parameters` from `create_job`), where PATH values are strings and
-LIST_PATH values lists of strings; `create_job`'s own inputs may take other forms, such as
-LIST_PATH given as JSON text, which it converts. A PATH or LIST_PATH value longer than 32 KiB
+seeded first, then task parameters, each in byte-wise name order, so when several values are
+invalid the error names the same one every time. Values `preprocess_job_parameters`
+produces always pass: PATH values are strings and LIST_PATH values lists of strings.
+`create_job` copies the values it is given into `Job.parameters` unchanged, so a job created
+from other forms (such as LIST_PATH given as JSON text, or a single string) fails here. A PATH or LIST_PATH value longer than 32 KiB
 (`openjd_expr::path_mapping::MAX_PATH_LEN`) fails symbol table construction with
 `SessionError::Runtime`: `Failed to apply path mapping to <key>: the path is <n>
 bytes long, more than the limit of 32768 bytes`, as `apply_path_mapping` does. The
