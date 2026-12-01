@@ -2890,6 +2890,17 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
             "EmptyListOfPaths".to_string(),
             list_path(ExprValue::ListList(vec![], ExprType::PATH, 0)),
         ),
+        (
+            "Mixed".to_string(),
+            list_path(ExprValue::ListList(
+                vec![
+                    ExprValue::new_path("C:\\src\\n", PathFormat::Windows),
+                    ExprValue::String("C:\\src\\o".into()),
+                ],
+                ExprType::PATH,
+                0,
+            )),
+        ),
     ]
     .into_iter()
     .collect();
@@ -2908,6 +2919,7 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
             "Param.Coerced",
             "Param.ListOfPaths",
             "Param.EmptyListOfPaths",
+            "Param.Mixed",
         ]
         .map(|k| {
             st.get_value(k)
@@ -2927,6 +2939,7 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
             format!("[{:?}]", host("/dst/l")),
             format!("[{:?}]", host("/dst/m")),
             "[]".to_string(),
+            format!("[{:?}, {:?}]", host("/dst/n"), host("/dst/o")),
         ]
     );
     assert_eq!(with_base, without_base);

@@ -2918,9 +2918,12 @@ impl Session {
     /// Populates job parameters (Param.* and RawParam.*), task parameters (Task.Param.* and Task.RawParam.*),
     /// and Session.WorkingDirectory.
     ///
-    /// If `base` is provided, clones it as the starting point (it already contains Param.*, RawParam.*,
-    /// Job.Name, Step.Name, and let bindings) and only layers Session.WorkingDirectory and Task.* on top.
+    /// If `base` is provided, clones it as the starting point (it already contains RawParam.*,
+    /// Param.* for parameters other than `PATH` and `LIST[PATH]`, Job.Name, Step.Name, and let
+    /// bindings), sets Param.* for the `PATH` and `LIST[PATH]` job parameters, path-mapped, from
+    /// self.job_parameter_values, and layers Session.WorkingDirectory and Task.* on top.
     /// If `base` is None, builds from scratch using self.job_parameter_values.
+    /// `specs/sessions/public-api.md` lists the errors.
     pub fn build_symbol_table(
         &self,
         task_parameter_values: Option<&openjd_model::types::TaskParameterSet>,
@@ -3097,9 +3100,10 @@ impl Session {
 
     /// The error for a PATH or LIST[PATH] parameter value that path mapping
     /// cannot take. When `ExprValue::coerce` refuses the value for `target`,
-    /// its error is the one returned. The one value it accepts without
-    /// producing text to map is an unresolved value, which gets a message
-    /// of the same form here.
+    /// its error is the one returned. A value it accepts without producing
+    /// text to map gets a message of the same form here: an unresolved
+    /// value, or a ListList whose elements don't match its element type
+    /// hint (which only direct construction of the variant gives).
     fn non_path_value_error(
         value: &openjd_expr::ExprValue,
         target: &openjd_expr::ExprType,
@@ -3152,7 +3156,8 @@ impl Session {
     /// strings becomes a list of host-format paths; a Path or ListPath
     /// value is mapped in place. Any other value is coerced to `list[path]`
     /// and mapped, which takes an empty list of any element type; a coerce
-    /// error, or an unresolved value, fails, naming the parameter (see
+    /// error, an unresolved value, or a ListList whose elements don't match
+    /// its element type hint fails, naming the parameter (see
     /// [`Session::non_path_value_error`]). Both
     /// branches of [`build_symbol_table`](Session::build_symbol_table) use
     /// this, so a value maps the same way with or without a base symbol

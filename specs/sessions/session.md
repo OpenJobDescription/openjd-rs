@@ -545,7 +545,10 @@ as an empty list of another element type (the Python bindings give `[]` as an em
 form, with coerce's message for the target `list[path]` (for example `Cannot coerce int
 to list[path]`, or `Cannot coerce int to path` for a list of ints). An unresolved value
 that coerce accepts has no path to map, so for either type it fails with `Cannot coerce
-unresolved[<value type>] to <target>`. Job parameters are
+<value type> to <target>`, the value type as `ExprType` displays it (such as
+`unresolved[string]`). A `ListList` built directly with elements that don't match its
+element type hint, which `make_list` and the Python bindings never produce, also fails,
+naming the parameter. Job parameters are
 seeded first, then task parameters, each in byte-wise name order, so when several values are
 invalid the error names the same one every time. Values `preprocess_job_parameters`
 produces always pass these type checks: PATH values are strings and LIST_PATH values lists
