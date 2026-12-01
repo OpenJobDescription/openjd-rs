@@ -3149,8 +3149,10 @@ impl Session {
 
     /// Map the value of the LIST[PATH] job parameter `key`. A list of
     /// strings becomes a list of host-format paths; a Path or ListPath
-    /// value is mapped in place. Any other value fails, naming the
-    /// parameter, as for PATH (see [`Session::path_param_text`]). Both
+    /// value is mapped in place. Any other value is coerced to `list[path]`
+    /// and mapped, which takes an empty list of any element type; a coerce
+    /// error, or an unresolved value, fails, naming the parameter (see
+    /// [`Session::non_path_value_error`]). Both
     /// branches of [`build_symbol_table`](Session::build_symbol_table) use
     /// this, so a value maps the same way with or without a base symbol
     /// table.
@@ -4641,6 +4643,28 @@ mod typed_param_seeding_tests {
     }
 
     #[test]
+    fn unresolved_values_coerce_accepts_still_fail() {
+        for (ptype, value, expected) in [
+            (
+                JobParameterType::Path,
+                ExprValue::Unresolved(ExprType::STRING),
+                "Failed to coerce parameter 'Param.X': Cannot coerce unresolved[string] to path",
+            ),
+            (
+                JobParameterType::ListPath,
+                ExprValue::Unresolved(ExprType::list(ExprType::STRING).unwrap()),
+                "Failed to coerce parameter 'Param.X': \
+                 Cannot coerce unresolved[list[string]] to list[path]",
+            ),
+        ] {
+            let msg = build_symtab_from_scratch(vec![("X", ptype, value)])
+                .expect_err("expected an error")
+                .to_string();
+            assert_eq!(msg, expected);
+        }
+    }
+
+    #[test]
     fn path_job_param_with_an_unresolved_non_path_value_errors_as_coerce_does() {
         let msg = build_symtab_from_scratch(vec![(
             "P",
@@ -4774,6 +4798,17 @@ mod typed_param_seeding_tests {
             assert_eq!(
                 msg, "Failed to coerce parameter 'Param.P1': Cannot coerce int to path",
                 "run {run}"
+            );
+            let params = ["P5", "P3", "P1", "P4", "P2"]
+                .into_iter()
+                .map(|n| (n, JobParameterType::Path, ExprValue::Int(1)))
+                .collect();
+            let msg = build_symtab_with_base(params)
+                .expect_err("expected an error with a base")
+                .to_string();
+            assert_eq!(
+                msg, "Failed to coerce parameter 'Param.P1': Cannot coerce int to path",
+                "run {run}, with a base"
             );
             let msg = build_symtab_with_task_params(
                 vec![],

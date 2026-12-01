@@ -616,6 +616,11 @@ impl FormatString {
 /// we copy Param.Name into dest. The ".upper" part is a method call, not a
 /// symtab key.
 ///
+/// A symbol that resolves to a table is inserted into `dest` under the
+/// symbol's full text as one key, so a dotted symbol becomes a top-level
+/// entry whose name contains dots (item 18 of
+/// `reports/expr-quality-evaluation-report.md`).
+///
 /// A value whose path conflicts with an entry already in `dest` (a value at
 /// one of its prefixes, or a table at its path) is not copied, and `dest` is
 /// left as it was. That cannot happen when every entry in `dest` was copied

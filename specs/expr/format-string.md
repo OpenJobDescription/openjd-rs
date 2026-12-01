@@ -335,8 +335,11 @@ Copies only the symbol table entries referenced by the format string's expressio
 the first `Value` entry (since the remainder is property/method access, not a symtab
 key), and copies that value into `dest` at the same path. A value whose path conflicts with
 an entry already in `dest` (a value at one of its prefixes, or a table at its path) is
-skipped, and `dest` is left as it was. A symbol that resolves to a table replaces the entry
-at that key in `dest` with the subtable. `openjd-model`'s `filter_symtab_for_step` and
+skipped, and `dest` is left as it was. A symbol that resolves to a table is inserted into
+`dest` under the symbol's full text as one key: for a one-segment symbol this replaces
+`dest`'s entry at that name, and a dotted symbol becomes a top-level entry whose name
+contains dots, which `get` does not find (item 18 of
+`reports/expr-quality-evaluation-report.md`). `openjd-model`'s `filter_symtab_for_step` and
 `filter_symtab_for_environment` start from an empty `dest` and copy only from one
 `source`, where a path is either a value or a table, so no copy they make conflicts.
 

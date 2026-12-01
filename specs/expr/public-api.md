@@ -1167,7 +1167,11 @@ impl FormatString {
     /// that resolves to a value whose path conflicts with an entry already
     /// in `dest` (a value at one of its prefixes, or a table at its path)
     /// is skipped, leaving `dest` unchanged. A symbol that resolves to a
-    /// table replaces the entry at that key in `dest` with the subtable.
+    /// table is inserted into `dest` under the symbol's full text as one
+    /// key: for a one-segment symbol this replaces `dest`'s entry at that
+    /// name, and a dotted symbol becomes a top-level entry whose name
+    /// contains dots, which `get` does not find (item 18 of
+    /// `reports/expr-quality-evaluation-report.md`).
     pub fn copy_used_symtab_values(
         &self, source: &SymbolTable, dest: &mut SymbolTable,
     );

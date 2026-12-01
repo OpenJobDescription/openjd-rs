@@ -535,15 +535,16 @@ PATH-type parameters have path mapping rules applied. A PATH value is a string o
 any other value, for `Param.*` (with or without a base symbol table) or `Task.Param.*`,
 fails symbol table construction with `SessionError::Runtime`: `Failed to coerce parameter
 '<key>': <message>`, where the message is `ExprValue::coerce`'s for the value and the
-target `path` (for example `Cannot coerce int to path`), or `Cannot coerce
-unresolved[path] to path` for an unresolved path. LIST_PATH parameters have rules
+target `path` (for example `Cannot coerce int to path`). LIST_PATH parameters have rules
 applied to each element, whether the value is a list of strings, a list of paths, or a
 single path, and the same way whether or not a base symbol table (`resolved_symtab`)
-is given. Any other value that `ExprValue::coerce` takes to `list[path]`, such as an
-empty list of another element type (the Python bindings give `[]` as an empty
+is given. Any other resolved value that `ExprValue::coerce` takes to `list[path]`, such
+as an empty list of another element type (the Python bindings give `[]` as an empty
 `list[nulltype]`), is mapped the same way. Any other LIST_PATH value fails in the same
 form, with coerce's message for the target `list[path]` (for example `Cannot coerce int
-to list[path]`, or `Cannot coerce int to path` for a list of ints). Job parameters are
+to list[path]`, or `Cannot coerce int to path` for a list of ints). An unresolved value
+that coerce accepts has no path to map, so for either type it fails with `Cannot coerce
+unresolved[<value type>] to <target>`. Job parameters are
 seeded first, then task parameters, each in name order, so when several values are
 invalid the error names the same one every time. A PATH or LIST_PATH value longer than 32 KiB
 (`openjd_expr::path_mapping::MAX_PATH_LEN`) fails symbol table construction with
