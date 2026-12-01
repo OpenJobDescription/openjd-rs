@@ -333,7 +333,9 @@ If no match is found, the error message includes:
   (`Cannot subscript type list[int] with index of type string`, `Cannot
   subscript type list[int] with slice bounds of type string, nulltype,
   nulltype`). The evaluator's receiver check uses the same function, so
-  validation and a run give the same message.
+  validation and a run make the same decision and, for a receiver and index
+  of one type each, give the same message (`specs/expr/evaluator.md` lists
+  the union and `any` exceptions).
 - The argument types provided
 - Available signatures for that name
 - "Did you mean?" suggestions via edit distance for unknown function names

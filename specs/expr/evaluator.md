@@ -803,7 +803,8 @@ Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
 - An unresolved index that cannot be an integer is refused before the
   receiver is checked, with the message a run gives: `Cannot subscript type
   list[int] with index of type string`. A union receiver is named by its
-  members that take an index. A union or `any` index is named as written
+  members that take an index; an `any` receiver, or a union whose members
+  all take one, is named as written, and so is a union or `any` index
   (`path | string`), where a run names the one type its value has. The test
   assumes the default library's `int` index: a library whose index is
   another type is judged by its signatures for the receiver only.
