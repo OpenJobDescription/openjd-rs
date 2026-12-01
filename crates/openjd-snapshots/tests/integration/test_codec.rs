@@ -850,3 +850,78 @@ fn v2023_diff_without_parent_manifest_hash() {
     let decoded = decode_v2023(&json).unwrap();
     assert!(decoded.parent_manifest_hash.is_none());
 }
+
+// ===== Negative mtimes =====
+
+/// 1960-01-01T00:00:00 UTC, in microseconds since 1970: a time before 1970.
+const MTIME_1960: i64 = -315_619_200_000_000;
+
+fn decoded_mtimes(d: DecodedManifest) -> Vec<Option<i64>> {
+    let files = match d {
+        DecodedManifest::Snapshot(m) => m.files,
+        DecodedManifest::SnapshotDiff(m) => m.files,
+        DecodedManifest::AbsSnapshot(m) => m.files,
+        DecodedManifest::AbsSnapshotDiff(m) => m.files,
+    };
+    files.into_iter().map(|f| f.mtime).collect()
+}
+
+/// Every encoder writes a negative mtime as a negative JSON integer, which
+/// decodes to the same value.
+#[test]
+fn every_encoder_writes_a_negative_mtime() {
+    let rel = vec![
+        file("a.txt", "h1", 1, MTIME_1960),
+        file("b.txt", "h2", 1, i64::MIN),
+    ];
+    let abs = vec![
+        file("/tmp/a.txt", "h1", 1, MTIME_1960),
+        file("/tmp/b.txt", "h2", 1, i64::MIN),
+    ];
+    let abs_snapshot: AbsSnapshot =
+        Manifest::new(HashAlgorithm::Xxh128, WHOLE_FILE_CHUNK_SIZE).with_files(abs.clone());
+    let abs_diff: AbsSnapshotDiff =
+        Manifest::new(HashAlgorithm::Xxh128, WHOLE_FILE_CHUNK_SIZE).with_files(abs);
+    let encoded = [
+        (
+            "encode_snapshot_v2023",
+            encode_snapshot_v2023(&make_snapshot(rel.clone())),
+        ),
+        (
+            "encode_snapshot_diff_v2023",
+            encode_snapshot_diff_v2023(&make_snapshot_diff(rel.clone())),
+        ),
+        (
+            "encode_snapshot_v2025",
+            encode_snapshot_v2025(&make_snapshot(rel.clone())),
+        ),
+        (
+            "encode_snapshot_diff_v2025",
+            encode_snapshot_diff_v2025(&make_snapshot_diff(rel)),
+        ),
+        (
+            "encode_abs_snapshot_v2025",
+            encode_abs_snapshot_v2025(&abs_snapshot),
+        ),
+        (
+            "encode_abs_snapshot_diff_v2025",
+            encode_abs_snapshot_diff_v2025(&abs_diff),
+        ),
+    ];
+    for (name, json) in encoded {
+        let json = json.unwrap();
+        assert!(
+            json.contains(r#""mtime":-315619200000000,"#),
+            "{name}: {json}"
+        );
+        assert!(
+            json.contains(r#""mtime":-9223372036854775808,"#),
+            "{name}: {json}"
+        );
+        assert_eq!(
+            decoded_mtimes(decode_manifest(&json).unwrap()),
+            [Some(MTIME_1960), Some(i64::MIN)],
+            "{name}"
+        );
+    }
+}

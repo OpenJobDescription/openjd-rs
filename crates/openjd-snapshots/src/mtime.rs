@@ -36,7 +36,12 @@ pub(crate) fn from_micros(micros: i64) -> Option<SystemTime> {
 /// The manifest `mtime` of `meta`, the metadata of the file at `path`. The
 /// error for a time outside the `i64` range names the file.
 pub(crate) fn of_metadata(meta: &std::fs::Metadata, path: &std::path::Path) -> crate::Result<i64> {
-    let modified = meta.modified()?;
+    of_time(meta.modified()?, path)
+}
+
+/// The manifest `mtime` of `modified`, the modification time of the file at
+/// `path`. The error for a time outside the `i64` range names the file.
+fn of_time(modified: SystemTime, path: &std::path::Path) -> crate::Result<i64> {
     to_micros(modified).ok_or_else(|| {
         crate::SnapshotError::Task(format!(
             "{}: file modification time {modified:?} is outside the range of a manifest mtime",
@@ -48,6 +53,24 @@ pub(crate) fn of_metadata(meta: &std::fs::Metadata, path: &std::path::Path) -> c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn of_time_in_range() {
+        let path = std::path::Path::new("dir/a.txt");
+        assert_eq!(of_time(UNIX_EPOCH, path).unwrap(), 0);
+    }
+
+    /// `SystemTime` on Unix reaches past the `i64` microsecond range.
+    #[cfg(unix)]
+    #[test]
+    fn of_time_out_of_range_is_a_task_error() {
+        let path = std::path::Path::new("dir/a.txt");
+        let t = UNIX_EPOCH + Duration::from_micros(i64::MAX as u64 + 1);
+        assert_eq!(
+            of_time(t, path).unwrap_err().to_string(),
+            "Task error: dir/a.txt: file modification time SystemTime { tv_sec: 9223372036854, tv_nsec: 775808000 } is outside the range of a manifest mtime"
+        );
+    }
 
     #[test]
     fn after_epoch() {

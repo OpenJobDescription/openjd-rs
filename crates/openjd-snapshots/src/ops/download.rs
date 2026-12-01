@@ -758,6 +758,8 @@ async fn download_manifest<P: Clone + Send + Sync + 'static, K: Clone + Send + S
         // 1. Set the file's mtime to the manifest value
         if let Some(system_time) = file.mtime.and_then(crate::mtime::from_micros) {
             // Opening with write(true) is required on Windows for set_modified to succeed.
+            // A failure is dropped on purpose: step 2 reads the time back, so the
+            // returned manifest has whatever time the file has on disk.
             let _ = std::fs::OpenOptions::new()
                 .write(true)
                 .open(&target_path)

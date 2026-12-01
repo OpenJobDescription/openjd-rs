@@ -188,6 +188,41 @@ async fn download_restores_pre_1970_mtime() {
     );
 }
 
+/// A manifest mtime at either end of the `i64` range is outside what some
+/// platforms or filesystems can store. Download still succeeds, and the
+/// returned manifest has the time the file has on disk.
+#[tokio::test]
+async fn download_with_extreme_mtime_returns_on_disk_mtime() {
+    for mtime in [i64::MIN, i64::MAX] {
+        let tmp = TempDir::new().unwrap();
+        let cache_dir = TempDir::new().unwrap();
+        let dc = new_data_cache(&cache_dir);
+        let dest = tmp.path().join("extreme.txt");
+
+        let mut entry = hashed_entry(&dest.to_string_lossy(), b"data", &*dc).await;
+        entry.mtime = Some(mtime);
+        let result = download_abs_manifest(
+            &AbsManifest::Snapshot(make_snapshot(vec![entry])),
+            dc.clone(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+
+        let on_disk = std::fs::metadata(&dest).unwrap().modified().unwrap();
+        // Microseconds since 1970, rounded down.
+        let on_disk_micros = match on_disk.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => i64::try_from(d.as_nanos().div_euclid(1000)).unwrap(),
+            Err(e) => -i64::try_from(e.duration().as_nanos().div_ceil(1000)).unwrap(),
+        };
+        assert_eq!(
+            result.manifest.files()[0].mtime,
+            Some(on_disk_micros),
+            "manifest mtime {mtime}"
+        );
+    }
+}
+
 /// Sets a file's modification time.
 fn set_mtime(path: &std::path::Path, time: std::time::SystemTime) {
     std::fs::File::options()
