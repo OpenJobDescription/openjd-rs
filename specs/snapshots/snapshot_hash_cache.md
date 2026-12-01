@@ -43,15 +43,15 @@ impl HashCache {
     pub fn open_default() -> Result<Self>;  // ~/.deadline/job_attachments/
 
     pub fn get(&self, file_path: &Path, algorithm: &str,
-               range_start: i64, range_end: i64) -> Option<(String, u64)>;
+               range_start: i64, range_end: i64) -> Option<(String, i64)>;
 
     pub fn put(&self, file_path: &Path, algorithm: &str,
                range_start: i64, range_end: i64,
-               hash: &str, mtime: u64) -> Result<()>;
+               hash: &str, mtime: i64) -> Result<()>;
 
     pub fn get_if_fresh(&self, file_path: &Path, algorithm: &str,
                         range_start: i64, range_end: i64,
-                        current_mtime: u64) -> Option<String>;
+                        current_mtime: i64) -> Option<String>;
 }
 ```
 

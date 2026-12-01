@@ -148,7 +148,7 @@ pub struct FileEntry {
     pub path: String,
     pub hash: Option<String>,
     pub size: Option<u64>,
-    pub mtime: Option<u64>,
+    pub mtime: Option<i64>,                  // µs since 1970-01-01 UTC, negative before
     pub chunk_hashes: Option<Vec<String>>,   // serialized as "chunkhashes"
     pub symlink_target: Option<String>,
     pub runnable: bool,
@@ -157,7 +157,7 @@ pub struct FileEntry {
 
 impl FileEntry {
     pub fn new(path: impl Into<String>) -> Self;
-    pub fn file(path: impl Into<String>, size: u64, mtime: u64) -> Self;
+    pub fn file(path: impl Into<String>, size: u64, mtime: i64) -> Self;
     pub fn symlink(path: impl Into<String>, target: impl Into<String>) -> Self;
     pub fn deleted(path: impl Into<String>) -> Self;
 }
@@ -548,11 +548,11 @@ impl HashCache {
     pub fn new(cache_dir: impl AsRef<Path>) -> Result<Self>;
     pub fn open_default() -> Result<Self>;
     pub fn get(&self, file_path: &Path, algorithm: &str,
-               range_start: i64, range_end: i64) -> Option<(String, u64)>;
+               range_start: i64, range_end: i64) -> Option<(String, i64)>;
     pub fn put(&self, file_path: &Path, algorithm: &str,
-               range_start: i64, range_end: i64, hash: &str, mtime: u64) -> Result<()>;
+               range_start: i64, range_end: i64, hash: &str, mtime: i64) -> Result<()>;
     pub fn get_if_fresh(&self, file_path: &Path, algorithm: &str,
-                        range_start: i64, range_end: i64, current_mtime: u64) -> Option<String>;
+                        range_start: i64, range_end: i64, current_mtime: i64) -> Option<String>;
 }
 ```
 

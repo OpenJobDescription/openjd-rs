@@ -17,7 +17,7 @@ use openjd_snapshots::{
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn make_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, u64) {
+fn make_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, i64) {
     let p = dir.join(name);
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -29,7 +29,7 @@ fn make_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, u64) {
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_micros() as u64;
+        .as_micros() as i64;
     (
         p.to_string_lossy().into_owned(),
         content.len() as u64,

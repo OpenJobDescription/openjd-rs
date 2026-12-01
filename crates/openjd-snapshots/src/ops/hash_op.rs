@@ -399,16 +399,11 @@ mod tests {
     use crate::DEFAULT_FILE_CHUNK_SIZE;
     use tempfile::TempDir;
 
-    fn make_test_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64) {
+    fn make_test_file(dir: &Path, name: &str, content: &[u8]) -> (String, i64) {
         let p = dir.join(name);
         std::fs::write(&p, content).unwrap();
         let meta = std::fs::metadata(&p).unwrap();
-        let mtime = meta
-            .modified()
-            .unwrap()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_micros() as u64;
+        let mtime = crate::mtime::of_metadata(&meta).unwrap();
         (p.to_string_lossy().into_owned(), mtime)
     }
 
@@ -574,12 +569,7 @@ mod tests {
         let data = vec![0u8; 1024];
         std::fs::write(&file_path, &data).unwrap();
         let meta = std::fs::metadata(&file_path).unwrap();
-        let mtime = meta
-            .modified()
-            .unwrap()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_micros() as u64;
+        let mtime = crate::mtime::of_metadata(&meta).unwrap();
 
         let chunk_size = 256i64; // small chunk for testing
         let manifest: AbsSnapshot =

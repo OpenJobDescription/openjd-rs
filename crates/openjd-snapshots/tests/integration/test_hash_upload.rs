@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 use tempfile::TempDir;
 
-fn make_test_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, u64) {
+fn make_test_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, i64) {
     let p = dir.join(name);
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -29,7 +29,7 @@ fn make_test_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, u64) 
         .unwrap()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_micros() as u64;
+        .as_micros() as i64;
     (
         p.to_string_lossy().into_owned(),
         content.len() as u64,
@@ -531,7 +531,7 @@ async fn hash_cache_miss_on_mtime_change() {
         .unwrap()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_micros() as u64;
+        .as_micros() as i64;
     let new_size = 16u64;
 
     let manifest2 = make_snapshot(vec![FileEntry::file(&path, new_size, new_mtime)]);

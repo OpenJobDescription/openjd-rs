@@ -82,7 +82,7 @@ impl HashCache {
         algorithm: &str,
         range_start: i64,
         range_end: i64,
-    ) -> Option<(String, u64)> {
+    ) -> Option<(String, i64)> {
         let path_bytes = normalize_cache_key(file_path);
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -92,9 +92,9 @@ impl HashCache {
             rusqlite::params![path_bytes, algorithm, range_start, range_end],
             |row| {
                 let hash: String = row.get(0)?;
-                let mtime: u64 = match row.get_ref(1)?.as_str() {
-                    Ok(s) => s.parse::<u64>().unwrap_or(0),
-                    Err(_) => row.get::<_, i64>(1)? as u64,
+                let mtime: i64 = match row.get_ref(1)?.as_str() {
+                    Ok(s) => s.parse::<i64>().unwrap_or(0),
+                    Err(_) => row.get::<_, i64>(1)?,
                 };
                 Ok((hash, mtime))
             },
@@ -113,7 +113,7 @@ impl HashCache {
         range_start: i64,
         range_end: i64,
         hash: &str,
-        mtime: u64,
+        mtime: i64,
     ) -> crate::Result<()> {
         let path_bytes = normalize_cache_key(file_path);
         let mtime_text = rusqlite::types::Value::Text(mtime.to_string());
@@ -145,7 +145,7 @@ impl HashCache {
         algorithm: &str,
         range_start: i64,
         range_end: i64,
-        current_mtime: u64,
+        current_mtime: i64,
     ) -> Option<String> {
         let (hash, cached_mtime) = self.get(file_path, algorithm, range_start, range_end)?;
         if cached_mtime == current_mtime {
@@ -177,6 +177,30 @@ mod tests {
         let (hash, mtime) = cache.get(path, "xxh128", 0, WHOLE_FILE_RANGE_END).unwrap();
         assert_eq!(hash, "abc123");
         assert_eq!(mtime, 1000);
+    }
+
+    /// A file dated before 1970 has a negative mtime, which the cache stores
+    /// and matches like any other.
+    #[test]
+    fn negative_mtime() {
+        let (_tmp, cache) = make_cache();
+        let path = Path::new("/tmp/old.txt");
+        let mtime = -315_619_200_000_000;
+        cache
+            .put(path, "xxh128", 0, WHOLE_FILE_RANGE_END, "abc123", mtime)
+            .unwrap();
+        assert_eq!(
+            cache.get(path, "xxh128", 0, WHOLE_FILE_RANGE_END),
+            Some(("abc123".to_string(), mtime))
+        );
+        assert_eq!(
+            cache.get_if_fresh(path, "xxh128", 0, WHOLE_FILE_RANGE_END, mtime),
+            Some("abc123".to_string())
+        );
+        assert_eq!(
+            cache.get_if_fresh(path, "xxh128", 0, WHOLE_FILE_RANGE_END, -mtime),
+            None
+        );
     }
 
     #[test]

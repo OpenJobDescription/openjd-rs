@@ -1,0 +1,106 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! Conversion between [`SystemTime`] and a manifest `mtime`: a signed count of
+//! microseconds since 1970-01-01T00:00:00 UTC, negative for earlier times.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The manifest `mtime` of `time`, rounded down to a whole microsecond, as
+/// the Python implementation's `st_mtime_ns // 1000` is.
+///
+/// Returns `None` when the result does not fit in `i64`, about 292,000 years
+/// from 1970.
+pub(crate) fn to_micros(time: SystemTime) -> Option<i64> {
+    let nanos = match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => i128::try_from(after.as_nanos()).ok()?,
+        Err(before) => i128::try_from(before.duration().as_nanos())
+            .ok()?
+            .checked_neg()?,
+    };
+    i64::try_from(nanos.div_euclid(1000)).ok()
+}
+
+/// The [`SystemTime`] of a manifest `mtime`, or `None` when the platform
+/// cannot represent it.
+pub(crate) fn from_micros(micros: i64) -> Option<SystemTime> {
+    let offset = Duration::from_micros(micros.unsigned_abs());
+    if micros >= 0 {
+        UNIX_EPOCH.checked_add(offset)
+    } else {
+        UNIX_EPOCH.checked_sub(offset)
+    }
+}
+
+/// The manifest `mtime` of a file's metadata.
+pub(crate) fn of_metadata(meta: &std::fs::Metadata) -> crate::Result<i64> {
+    let modified = meta.modified()?;
+    to_micros(modified).ok_or_else(|| {
+        crate::SnapshotError::Task(format!(
+            "file modification time {modified:?} is outside the range of a manifest mtime"
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn after_epoch() {
+        let t = UNIX_EPOCH + Duration::from_micros(1_577_836_800_000_000);
+        assert_eq!(to_micros(t), Some(1_577_836_800_000_000));
+        assert_eq!(from_micros(1_577_836_800_000_000), Some(t));
+    }
+
+    #[test]
+    fn epoch_is_zero() {
+        assert_eq!(to_micros(UNIX_EPOCH), Some(0));
+        assert_eq!(from_micros(0), Some(UNIX_EPOCH));
+    }
+
+    #[test]
+    fn before_epoch_is_negative() {
+        let t = UNIX_EPOCH - Duration::from_secs(315_619_200);
+        assert_eq!(to_micros(t), Some(-315_619_200_000_000));
+        assert_eq!(from_micros(-315_619_200_000_000), Some(t));
+    }
+
+    /// Sub-microsecond times round toward negative infinity on both sides of
+    /// the epoch, as Python's floor division does.
+    #[test]
+    fn rounds_down() {
+        assert_eq!(to_micros(UNIX_EPOCH + Duration::from_nanos(1_999)), Some(1));
+        assert_eq!(to_micros(UNIX_EPOCH - Duration::from_nanos(1)), Some(-1));
+        assert_eq!(
+            to_micros(UNIX_EPOCH - Duration::from_nanos(1_000)),
+            Some(-1)
+        );
+        assert_eq!(
+            to_micros(UNIX_EPOCH - Duration::from_nanos(1_001)),
+            Some(-2)
+        );
+    }
+
+    /// The `i64` bounds round-trip wherever the platform can represent them.
+    /// Unix can; Windows cannot represent times before 1601.
+    #[test]
+    fn i64_bounds() {
+        for micros in [i64::MIN, i64::MAX] {
+            if let Some(t) = from_micros(micros) {
+                assert_eq!(to_micros(t), Some(micros));
+            }
+        }
+        #[cfg(unix)]
+        assert!(from_micros(i64::MIN).is_some() && from_micros(i64::MAX).is_some());
+    }
+
+    #[test]
+    fn out_of_i64_range_is_none() {
+        let Some(t) = UNIX_EPOCH.checked_add(Duration::from_micros(i64::MAX as u64 + 1)) else {
+            return; // This platform cannot represent the time at all.
+        };
+        assert_eq!(to_micros(t), None);
+    }
+}

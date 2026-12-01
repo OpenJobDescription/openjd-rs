@@ -26,7 +26,7 @@
 //! These rules hold for serde_json's default number handling, which this
 //! crate uses. Under its `arbitrary_precision` feature, numbers that do not
 //! fit in `u64` or `i64` arrive as a private map that reads as absent, so
-//! `-0` in `fileChunkSizeBytes`, the only signed field, reads as absent
+//! `-0` in a signed field (`fileChunkSizeBytes` or `mtime`) reads as absent
 //! where `Value::as_i64` gives `0`.
 
 use crate::{Result, SnapshotError};
@@ -249,7 +249,7 @@ pub(super) struct RawV2023Path {
     pub(super) path: Option<String>,
     pub(super) hash: Option<String>,
     pub(super) size: Option<u64>,
-    pub(super) mtime: Option<u64>,
+    pub(super) mtime: Option<i64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -300,7 +300,7 @@ pub(super) struct RawV2025File {
     pub(super) chunkhashes: Option<Vec<Option<String>>>,
     pub(super) symlink: RawV2025Symlink,
     pub(super) size: Option<u64>,
-    pub(super) mtime: Option<u64>,
+    pub(super) mtime: Option<i64>,
     pub(super) runnable: Option<bool>,
     pub(super) delete: Option<bool>,
 }

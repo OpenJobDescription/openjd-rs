@@ -8,7 +8,6 @@ use crate::path_util::normalize_path;
 use crate::{SnapshotError, DEFAULT_FILE_CHUNK_SIZE};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 use tracing::{debug, warn};
 use walkdir::WalkDir;
 
@@ -34,13 +33,9 @@ impl Default for CollectOptions {
 }
 
 /// Metadata helper: get (size, mtime_micros, runnable) from std::fs::Metadata.
-fn file_meta(meta: &std::fs::Metadata) -> crate::Result<(u64, u64, bool)> {
+fn file_meta(meta: &std::fs::Metadata) -> crate::Result<(u64, i64, bool)> {
     let size = meta.len();
-    let mtime = meta
-        .modified()?
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| SnapshotError::Task(e.to_string()))?
-        .as_micros() as u64;
+    let mtime = crate::mtime::of_metadata(meta)?;
     #[cfg(unix)]
     let runnable = {
         use std::os::unix::fs::PermissionsExt;

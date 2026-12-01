@@ -40,7 +40,7 @@ fn abs_diff(files: Vec<FileEntry>) -> AbsSnapshotDiff {
     Manifest::new(HashAlgorithm::Xxh128, DEFAULT_FILE_CHUNK_SIZE).with_files(files)
 }
 
-fn hf(path: &str, hash: &str, size: u64, mtime: u64) -> FileEntry {
+fn hf(path: &str, hash: &str, size: u64, mtime: i64) -> FileEntry {
     let mut f = FileEntry::file(path, size, mtime);
     f.hash = Some(hash.into());
     f

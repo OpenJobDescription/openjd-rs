@@ -24,6 +24,7 @@ const ZERO_SIZE_FILE: &str = include_str!("data/v2023/zero_size_file.json");
 const EXTREME_VALUES: &str = include_str!("data/v2023/extreme_values.json");
 const CASE_SENSITIVE_SORT: &str = include_str!("data/v2023/case_sensitive_sort.json");
 const UTF16BE_SORT_ORDER: &str = include_str!("data/v2023/utf16be_sort_order.json");
+const PRE_EPOCH_MTIME: &str = include_str!("data/v2023/pre_epoch_mtime.json");
 
 const ALL_FIXTURES: &[(&str, &str)] = &[
     ("single_file", SINGLE_FILE),
@@ -37,6 +38,7 @@ const ALL_FIXTURES: &[(&str, &str)] = &[
     ("extreme_values", EXTREME_VALUES),
     ("case_sensitive_sort", CASE_SENSITIVE_SORT),
     ("utf16be_sort_order", UTF16BE_SORT_ORDER),
+    ("pre_epoch_mtime", PRE_EPOCH_MTIME),
 ];
 
 // --- Helper ---
@@ -83,6 +85,7 @@ round_trip_test!(round_trip_zero_size_file, ZERO_SIZE_FILE);
 round_trip_test!(round_trip_extreme_values, EXTREME_VALUES);
 round_trip_test!(round_trip_case_sensitive_sort, CASE_SENSITIVE_SORT);
 round_trip_test!(round_trip_utf16be_sort_order, UTF16BE_SORT_ORDER);
+round_trip_test!(round_trip_pre_epoch_mtime, PRE_EPOCH_MTIME);
 
 // ============================================================
 // 2. Scrambled order tests
@@ -115,6 +118,7 @@ scrambled_test!(scrambled_symlinks_collapsed, SYMLINKS_COLLAPSED);
 scrambled_test!(scrambled_case_sensitive_sort, CASE_SENSITIVE_SORT);
 scrambled_test!(scrambled_utf16be_sort_order, UTF16BE_SORT_ORDER);
 scrambled_test!(scrambled_extreme_values, EXTREME_VALUES);
+scrambled_test!(scrambled_pre_epoch_mtime, PRE_EPOCH_MTIME);
 
 // ============================================================
 // 3. Key order tests

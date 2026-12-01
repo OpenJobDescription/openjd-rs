@@ -53,13 +53,17 @@ All four decoders (`decode_manifest`, `decode_v2023`, `decode_v2023_as_diff`,
   and an optional one takes its default (a v2025 `runnable` of `"yes"` is
   `false`). An array entry that is not an object has no members. Non-string
   elements of a v2025 `chunkhashes` array are dropped.
+- `mtime` is a signed 64-bit integer, negative for a time before
+  1970-01-01T00:00:00 UTC. A value outside the `i64` range is of the wrong
+  type, so `{"mtime": 9223372036854775808}` fails as
+  `path entry missing 'mtime'`.
 - When an object has a key more than once, the last value is used.
 - Unknown members are ignored.
 
 These rules assume serde_json's default number handling. A build that turns
 on serde_json's `arbitrary_precision` feature (Cargo unifies features, so a
-dependent crate can) accepts out-of-range numbers, and reads `-0` in
-`fileChunkSizeBytes`, the only signed member, as absent instead of `0`.
+dependent crate can) accepts out-of-range numbers, and reads `-0` in a
+signed member (`fileChunkSizeBytes` or `mtime`) as absent instead of `0`.
 
 ### Error Order
 

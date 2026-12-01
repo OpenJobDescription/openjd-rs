@@ -239,6 +239,15 @@ fn v2023_entry_errors() {
             r#"{"hash":"h","mtime":true,"path":"a","size":2}"#,
             "path entry missing 'mtime'",
         ),
+        // mtime is a signed 64-bit count of microseconds.
+        (
+            r#"{"hash":"h","mtime":9223372036854775808,"path":"a","size":2}"#,
+            "path entry missing 'mtime'",
+        ),
+        (
+            r#"{"hash":"h","mtime":-9223372036854775809,"path":"a","size":2}"#,
+            "path entry missing 'mtime'",
+        ),
         // An entry that is not an object has no fields.
         ("1", "path entry missing 'path'"),
         (r#"["a.txt"]"#, "path entry missing 'path'"),
@@ -421,6 +430,17 @@ fn v2025_entry_members_of_the_wrong_type_are_absent() {
         err(decode_v2025(&json)),
         "Manifest validation error: regular file must have size and mtime: a.txt"
     );
+
+    // So is an mtime outside the i64 range.
+    let json = v2025(
+        "[]",
+        r#"[{"hash":"h","mtime":9223372036854775808,"name":"a.txt","size":2}]"#,
+        "",
+    );
+    assert_eq!(
+        err(decode_v2025(&json)),
+        "Manifest validation error: regular file must have size and mtime: a.txt"
+    );
 }
 
 #[test]
@@ -455,4 +475,37 @@ fn v2025_non_string_chunk_hashes_are_dropped() {
         decoded.files[0].chunk_hashes,
         Some(vec!["c1".to_string(), "c2".to_string()])
     );
+}
+
+/// A file dated before 1970 has a negative mtime. Every decoder reads it, and
+/// the `i64` bounds.
+#[test]
+fn negative_mtime_is_read() {
+    let paths = r#"[{"hash":"h1","mtime":-315619200000000,"path":"a.txt","size":2},{"hash":"h2","mtime":-9223372036854775808,"path":"b.txt","size":2},{"hash":"h3","mtime":9223372036854775807,"path":"c.txt","size":2}]"#;
+    let json = v2023(paths, "");
+    let expected = [Some(-315_619_200_000_000), Some(i64::MIN), Some(i64::MAX)];
+
+    let mtimes = |s: &Snapshot| s.files.iter().map(|f| f.mtime).collect::<Vec<_>>();
+    assert_eq!(mtimes(&decode_v2023(&json).unwrap()), expected);
+    assert_eq!(
+        mtimes(&rel_snapshot(decode_manifest(&json).unwrap())),
+        expected
+    );
+    let diff = decode_v2023_as_diff(&json).unwrap();
+    assert_eq!(
+        diff.files.iter().map(|f| f.mtime).collect::<Vec<_>>(),
+        expected
+    );
+
+    let mut streamed = Vec::new();
+    openjd_snapshots::decode_v2023_try_for_each_file(&json, |_, e| {
+        streamed.push(e.mtime);
+        Ok::<_, openjd_snapshots::SnapshotError>(())
+    })
+    .unwrap();
+    assert_eq!(streamed, expected);
+
+    let files = r#"[{"hash":"h","mtime":-1,"name":"a.txt","size":2}]"#;
+    let v2025 = rel_snapshot(decode_v2025(&v2025("[]", files, "")).unwrap());
+    assert_eq!(mtimes(&v2025), [Some(-1)]);
 }
