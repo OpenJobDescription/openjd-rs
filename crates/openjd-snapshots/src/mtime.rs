@@ -33,12 +33,14 @@ pub(crate) fn from_micros(micros: i64) -> Option<SystemTime> {
     }
 }
 
-/// The manifest `mtime` of a file's metadata.
-pub(crate) fn of_metadata(meta: &std::fs::Metadata) -> crate::Result<i64> {
+/// The manifest `mtime` of `meta`, the metadata of the file at `path`. The
+/// error for a time outside the `i64` range names the file.
+pub(crate) fn of_metadata(meta: &std::fs::Metadata, path: &std::path::Path) -> crate::Result<i64> {
     let modified = meta.modified()?;
     to_micros(modified).ok_or_else(|| {
         crate::SnapshotError::Task(format!(
-            "file modification time {modified:?} is outside the range of a manifest mtime"
+            "{}: file modification time {modified:?} is outside the range of a manifest mtime",
+            path.display()
         ))
     })
 }

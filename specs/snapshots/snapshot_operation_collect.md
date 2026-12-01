@@ -54,7 +54,8 @@ pub struct CollectOptions {
 - `file_meta()` helper extracts `(size, mtime_micros, runnable)` from `std::fs::Metadata`
   - `mtime` is the signed count of microseconds since 1970-01-01T00:00:00 UTC, negative for
     an earlier file, rounded down as the Python implementation's `st_mtime_ns // 1000` is.
-    A time outside the `i64` range is `SnapshotError::Task`
+    A time outside the `i64` range is `SnapshotError::Task`, with a message that starts with the
+    file's path
   - `runnable` checks POSIX execute bit (`mode & 0o111 != 0`); always `false` on non-Unix
 - `abs_normalized()` converts paths to absolute normalized form via `std::path::absolute()` + `normalize_path()`
 - Two-pass symlink handling for `CollapseEscaping`/`ExcludeEscaping`:

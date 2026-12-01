@@ -403,7 +403,7 @@ mod tests {
         let p = dir.join(name);
         std::fs::write(&p, content).unwrap();
         let meta = std::fs::metadata(&p).unwrap();
-        let mtime = crate::mtime::of_metadata(&meta).unwrap();
+        let mtime = crate::mtime::of_metadata(&meta, &p).unwrap();
         (p.to_string_lossy().into_owned(), mtime)
     }
 
@@ -569,7 +569,7 @@ mod tests {
         let data = vec![0u8; 1024];
         std::fs::write(&file_path, &data).unwrap();
         let meta = std::fs::metadata(&file_path).unwrap();
-        let mtime = crate::mtime::of_metadata(&meta).unwrap();
+        let mtime = crate::mtime::of_metadata(&meta, &file_path).unwrap();
 
         let chunk_size = 256i64; // small chunk for testing
         let manifest: AbsSnapshot =

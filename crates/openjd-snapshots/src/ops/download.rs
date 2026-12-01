@@ -936,7 +936,7 @@ fn handle_symlink(file: &mut FileEntry, symlink_policy: SymlinkPolicy) -> crate:
 }
 
 fn get_mtime(path: &Path) -> crate::Result<i64> {
-    crate::mtime::of_metadata(&std::fs::metadata(path)?)
+    crate::mtime::of_metadata(&std::fs::metadata(path)?, path)
 }
 
 fn create_copy_path(path: &Path) -> std::path::PathBuf {

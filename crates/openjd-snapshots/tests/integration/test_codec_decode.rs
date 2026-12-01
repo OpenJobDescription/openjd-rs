@@ -248,6 +248,11 @@ fn v2023_entry_errors() {
             r#"{"hash":"h","mtime":-9223372036854775809,"path":"a","size":2}"#,
             "path entry missing 'mtime'",
         ),
+        // serde_json reads `-0` as the float `-0.0`.
+        (
+            r#"{"hash":"h","mtime":-0,"path":"a","size":2}"#,
+            "path entry missing 'mtime'",
+        ),
         // An entry that is not an object has no fields.
         ("1", "path entry missing 'path'"),
         (r#"["a.txt"]"#, "path entry missing 'path'"),
@@ -504,8 +509,22 @@ fn negative_mtime_is_read() {
     })
     .unwrap();
     assert_eq!(streamed, expected);
+    let mut from_reader = Vec::new();
+    openjd_snapshots::decode_v2023_try_for_each_file_from_reader(json.as_bytes(), |_, e| {
+        from_reader.push(e.mtime);
+        Ok::<_, openjd_snapshots::SnapshotError>(())
+    })
+    .unwrap();
+    assert_eq!(from_reader, expected);
 
     let files = r#"[{"hash":"h","mtime":-1,"name":"a.txt","size":2}]"#;
-    let v2025 = rel_snapshot(decode_v2025(&v2025("[]", files, "")).unwrap());
-    assert_eq!(mtimes(&v2025), [Some(-1)]);
+    let json = v2025("[]", files, "");
+    assert_eq!(
+        mtimes(&rel_snapshot(decode_v2025(&json).unwrap())),
+        [Some(-1)]
+    );
+    assert_eq!(
+        mtimes(&rel_snapshot(decode_manifest(&json).unwrap())),
+        [Some(-1)]
+    );
 }

@@ -57,13 +57,14 @@ All four decoders (`decode_manifest`, `decode_v2023`, `decode_v2023_as_diff`,
   1970-01-01T00:00:00 UTC. A value outside the `i64` range is of the wrong
   type, so `{"mtime": 9223372036854775808}` fails as
   `path entry missing 'mtime'`.
+- `-0` is a float, not an integer, so it is of the wrong type for every
+  integer member: `{"mtime": -0}` fails as `path entry missing 'mtime'`.
 - When an object has a key more than once, the last value is used.
 - Unknown members are ignored.
 
 These rules assume serde_json's default number handling. A build that turns
 on serde_json's `arbitrary_precision` feature (Cargo unifies features, so a
-dependent crate can) accepts out-of-range numbers, and reads `-0` in a
-signed member (`fileChunkSizeBytes` or `mtime`) as absent instead of `0`.
+dependent crate can) accepts out-of-range numbers.
 
 ### Error Order
 

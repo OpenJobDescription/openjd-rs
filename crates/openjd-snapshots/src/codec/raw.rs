@@ -24,10 +24,10 @@
 //!   [`serde::de::IgnoredAny`], which accepts such input.
 //!
 //! These rules hold for serde_json's default number handling, which this
-//! crate uses. Under its `arbitrary_precision` feature, numbers that do not
-//! fit in `u64` or `i64` arrive as a private map that reads as absent, so
-//! `-0` in a signed field (`fileChunkSizeBytes` or `mtime`) reads as absent
-//! where `Value::as_i64` gives `0`.
+//! crate uses, and under which `-0` is the float `-0.0`, so it reads as
+//! absent in every integer field. Under its `arbitrary_precision` feature,
+//! numbers that do not fit in `u64` or `i64` arrive as a private map that
+//! reads as absent.
 
 use crate::{Result, SnapshotError};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
