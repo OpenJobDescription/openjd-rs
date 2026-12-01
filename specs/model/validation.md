@@ -51,7 +51,7 @@ checks have nothing to walk):
 - **Pass 5** — `enforce_environment_template_limits`: the Environment's limits, as for a
   Job or Step Environment (its name, and its embedded file names and filenames), at
   `environment`.
-- **Parameters + structure** — parameter-definition count/uniqueness (its own cap,
+- **Limits + structure** — parameter-definition count/uniqueness (its own cap,
   `max_env_template_param_count`), then `validate_single_environment` for the env body,
   which reports an environment with neither `script` nor `variables` once, as it does for
   a Job or Step Environment.
