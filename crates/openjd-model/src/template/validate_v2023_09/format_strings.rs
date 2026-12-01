@@ -124,22 +124,15 @@ fn let_names(bindings: Option<&[String]>) -> HashSet<String> {
         .collect()
 }
 
-/// Copy the values of `step`'s `let` bindings from `step_scope`, a scope
-/// that holds them, into `symtab`. They are copied last: a binding named like
+/// Copy the values of `step`'s `let` bindings from `step_scope`, its
+/// template scope, into `symtab`. They are copied last: a binding named like
 /// a scope root (`Session`, an error pass 8 reports) collides with it and is
-/// dropped, and a dotted name (an error too) sets the symbol it names. With
-/// `evaluated_only`, a binding with an empty name or no expression, which
-/// pass 8 reports and does not evaluate, is not copied: the task scope
-/// copies only evaluated bindings, and a Step Environment's scope copies
-/// every binding with an `=`. `symtab` is a host scope, so a value whose
-/// type contains `path` is then made unresolved
+/// dropped, and a dotted name (an error too) sets the symbol it names. A
+/// binding with an empty name or no expression, which pass 8 reports and
+/// does not evaluate, has no value and is not copied. `symtab` is a host
+/// scope, so a value whose type contains `path` is then made unresolved
 /// ([`unresolve_template_paths`]).
-fn copy_step_lets(
-    symtab: &mut SymbolTable,
-    step: &StepTemplate,
-    step_scope: &SymbolTable,
-    evaluated_only: bool,
-) {
+fn copy_step_lets(symtab: &mut SymbolTable, step: &StepTemplate, step_scope: &SymbolTable) {
     if step.let_bindings.is_none() {
         return;
     }
@@ -148,7 +141,7 @@ fn copy_step_lets(
             continue;
         };
         let name = binding[..eq].trim();
-        if evaluated_only && (name.is_empty() || binding[eq + 1..].trim().is_empty()) {
+        if name.is_empty() || binding[eq + 1..].trim().is_empty() {
             continue;
         }
         if let Some(value) = step_scope.get_value(name) {
@@ -359,44 +352,6 @@ impl<'a> FsCtx<'a> {
         StepLetScope { symtab, names }
     }
 
-    /// The `parameterSpace` range scope of a Step whose `let` bindings are
-    /// not clean. A range sees a failed binding as unbound, and the failure
-    /// is reported at the Step as `let binding '<name>': <error>`. For
-    /// clean bindings the result equals [`StepLetScope::symtab`], so this
-    /// runs only for the others, to keep their diagnostics. Bindings are
-    /// only evaluated, and so only fail to be clean, with `EXPR`, so the
-    /// scope always has `Job.Name` and `Step.Name`.
-    fn range_scope_for_unclean_lets(
-        &self,
-        step: &StepTemplate,
-        step_path: &[PathElement],
-        errors: &mut ValidationErrors,
-    ) -> SymbolTable {
-        let mut symtab = self.step_base_scope();
-        let ev = &self.template;
-        for binding in step.let_bindings.iter().flatten() {
-            let Some(eq_pos) = binding.find('=') else {
-                continue;
-            };
-            let name = binding[..eq_pos].trim();
-            let expr_str = binding[eq_pos + 1..].trim();
-            if name.is_empty() || expr_str.is_empty() {
-                continue;
-            }
-            let result = ParsedExpression::with_profile(expr_str, &ev.profile).and_then(|parsed| {
-                ev.budgeted(parsed.with_library(&ev.lib))
-                    .evaluate(&[&symtab as &SymbolTable])
-            });
-            match result {
-                Ok(val) => {
-                    let _ = symtab.set(name, val);
-                }
-                Err(e) => errors.add(step_path, format!("let binding '{name}': {e}")),
-            }
-        }
-        symtab
-    }
-
     /// What the session and task scopes share: every `Param.*` and
     /// `RawParam.*`, `Session.*`, and, with `EXPR`, `Job.Name` and, for a
     /// Step, `Step.Name`.
@@ -416,9 +371,8 @@ impl<'a> FsCtx<'a> {
     }
 
     /// `env`'s session scope: the host scope, the Environment's `Env.File.*`,
-    /// and for a Step Environment, with `EXPR`, `Step.Name` and the values
-    /// of the Step's `let` bindings from `step`, the Step and a scope that
-    /// holds them.
+    /// and for a Step Environment, with `EXPR`, `Step.Name` and the Step's
+    /// `let` values from `step`, the Step and its template scope.
     fn session_scope(
         &self,
         env: &Environment,
@@ -433,7 +387,7 @@ impl<'a> FsCtx<'a> {
                 .and_then(|s| s.embedded_files.as_deref()),
         );
         if let (true, Some((step, step_scope))) = (self.expr, step) {
-            copy_step_lets(&mut symtab, step, step_scope, false);
+            copy_step_lets(&mut symtab, step, step_scope);
         }
         symtab
     }
@@ -477,7 +431,7 @@ impl<'a> FsCtx<'a> {
             script.as_ref().and_then(|s| s.embedded_files.as_deref()),
         );
         if self.expr {
-            copy_step_lets(&mut symtab, step, step_scope, true);
+            copy_step_lets(&mut symtab, step, step_scope);
         }
         symtab
     }
@@ -1278,10 +1232,12 @@ fn known_capability_name(
 /// Check the §3.3 constraint that no two amounts, and no two attributes,
 /// have the same resolved name, for the names template validation knows.
 ///
-/// Structure reports duplicates between literal names, so a pair is only
-/// reported here when at least one of its names is fully static. A name
-/// that is not known yet is compared at job creation. Comparison is
-/// case-insensitive, and the message matches the one for literal names.
+/// Structure reports a literal name that repeats an earlier literal name
+/// (entries marked `literal`), so an entry is reported here when it
+/// repeats an earlier known name and structure did not already report it:
+/// each entry is reported at most once. A name that is not known yet is
+/// compared at job creation. Comparison is case-insensitive, and the
+/// message matches the one for literal names.
 fn check_known_names_unique(
     known: &[Option<KnownCapabilityName>],
     kind: helpers::CapabilityKind,
@@ -1292,10 +1248,14 @@ fn check_known_names_unique(
     for (index, k) in known.iter().enumerate() {
         let Some(k) = k else { continue };
         let lower = k.name.to_lowercase();
-        if seen
-            .iter()
-            .any(|(name, literal)| *name == lower && !(*literal && k.literal))
-        {
+        let matches = |literal: Option<bool>| {
+            seen.iter()
+                .any(|(name, l)| *name == lower && literal.is_none_or(|want| *l == want))
+        };
+        // Structure has already reported a literal name that repeats an
+        // earlier literal one.
+        let reported_by_structure = k.literal && matches(Some(true));
+        if !reported_by_structure && matches(None) {
             errors.add(
                 &path_index(list_path, index),
                 format!("duplicate {} name '{}'.", kind.noun(), k.name),
@@ -1940,10 +1900,11 @@ pub fn validate_format_strings(
         errors,
     );
     // The `let` bindings and `hostRequirements` of each Step that has
-    // `hostRequirements`. A clean scope's bindings are kept for the Step's
+    // `hostRequirements`; the `let` errors of such a Step are reported
+    // here and only here. A clean scope's bindings are kept for the Step's
     // ranges and body while all kept bindings stay within
-    // `RETAINED_SCOPE_BUDGET`; past it, those sites evaluate the bindings
-    // again.
+    // `RETAINED_SCOPE_BUDGET`; past it, or when they are not clean, those
+    // sites evaluate the bindings again without reporting.
     let mut retained = std::collections::VecDeque::new();
     let mut retained_bytes = RetainedBindings::DEQUE_MIN_BYTES;
     for (i, step) in jt.steps.iter().enumerate() {
@@ -2026,33 +1987,34 @@ fn validate_step(
     errors: &mut ValidationErrors,
 ) {
     // The ranges and the body share one evaluation of the Step's `let`
-    // bindings when it is clean.
-    let mut shared = kept.map(|kept| kept.into_scope(f.step_base_scope()));
+    // bindings. Their errors are reported once: with the Step's
+    // `hostRequirements` when it has them, otherwise here, after the
+    // ranges, as the body's.
+    let reported = step.host_requirements.is_some();
+    let mut scratch = ValidationErrors::default();
+    let scope = match kept {
+        Some(kept) => kept.into_scope(f.step_base_scope()),
+        None if reported || step.parameter_space.is_some() => {
+            f.step_let_scope(step, step_path, &mut scratch)
+        }
+        None => f.step_let_scope(step, step_path, errors),
+    }
+    .symtab;
+    let clean = scratch.is_empty();
+    drop(scratch);
     if let Some(ps) = &step.parameter_space {
         let ps_path = path_field(step_path, "parameterSpace");
-        // Shared only when evaluating them reported nothing (also when it
-        // did not run: no EXPR, or no bindings).
-        if shared.is_none() {
-            let mut let_errors = ValidationErrors::default();
-            let scope = f.step_let_scope(step, step_path, &mut let_errors);
-            shared = let_errors.is_empty().then_some(scope);
-        }
-        match &shared {
-            Some(scope) => validate_parameter_space(f, ps, &scope.symtab, &ps_path, errors),
-            None => {
-                let range_scope = f.range_scope_for_unclean_lets(step, step_path, errors);
-                validate_parameter_space(f, ps, &range_scope, &ps_path, errors);
-            }
-        }
+        validate_parameter_space(f, ps, &scope, &ps_path, errors);
     }
-    let StepLetScope {
-        symtab: step_scope,
-        names,
-    } = match shared {
-        Some(scope) => scope,
-        None => f.step_let_scope(step, step_path, errors),
+    let step_scope = if reported || clean || step.parameter_space.is_none() {
+        scope
+    } else {
+        // Reported here, after the ranges, which read the scratch
+        // evaluation (a failed binding is `unresolved(ANY)` there). Its
+        // errors are not held through the ranges.
+        drop(scope);
+        f.step_let_scope(step, step_path, errors).symtab
     };
-    drop(names);
     let step_scope = &step_scope;
     if step.let_bindings.is_some() && !f.expr {
         errors.add(
@@ -2108,9 +2070,7 @@ fn validate_step(
     let envs_path = path_field(step_path, "stepEnvironments");
     for (j, env) in step.step_environments.iter().flatten().enumerate() {
         let env_path = path_index(&envs_path, j);
-        // The Step's `let` values are read from the task scope, after its
-        // script's own `let` bindings.
-        let mut symtab = f.session_scope(env, Some((step, &task_scope)));
+        let mut symtab = f.session_scope(env, Some((step, step_scope)));
         if let Some(bindings) = env.script.as_ref().and_then(|s| s.let_bindings.as_deref()) {
             f.validate_lets(
                 Some(bindings),

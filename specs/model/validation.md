@@ -49,7 +49,9 @@ omitted (there are no steps, so passes 9's ChunkInt checks and pass 6's step/dep
 checks have nothing to walk):
 
 - **Limits + structure** — parameter-definition count/uniqueness (its own cap,
-  `max_env_template_param_count`), then `validate_single_environment` for the env body.
+  `max_env_template_param_count`), then `validate_single_environment` for the env body,
+  which reports an environment with neither `script` nor `variables` once, as it does for
+  a Job or Step Environment.
 - **Pass 7** — `validate_feature_bundle_1_environment_template`: `endOfLine` on the
   environment's embedded files requires FEATURE_BUNDLE_1.
 - **Pass 8** — `validate_format_strings_environment_template`: the environment body
@@ -122,7 +124,8 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   that is fully static (see the resolved-value table below), and at job creation for
   the resolved name. Uniqueness within `amounts` and within `attributes` is checked
   here between literal names, in pass 8 for any pair that includes a fully static name,
-  and at job creation between the resolved names. The standard-capability value checks
+  and at job creation between the resolved names. Pass 8 does not report a literal name
+  again that structure already reported, so each entry gets at most one error. The standard-capability value checks
   and the single-valued rule below key off the name, so they run for a literal name
   here, for a fully static name in pass 8, and for every other name at job creation.
 
@@ -239,13 +242,12 @@ no PATH `Param.*`, a PATH definition adds no `Param.<name>`.
 2. **Job scope** — the template scope and, with EXPR, `Job.Name`.
    The action timing fields of a Job Environment or an Environment Template.
 3. **Step template scope** — the job scope and, with EXPR, `Step.Name` and the Step's `let`
-   bindings (see [Let Binding Validation](#let-binding-validation) for how often they are
-   evaluated and reported). The Step's `hostRequirements`, `parameterSpace` and action timing
+   bindings, whose errors are reported once (see [Let Binding Validation](#let-binding-validation)). The Step's `hostRequirements`, `parameterSpace` and action timing
    fields, and its Step Environments' timing fields.
-4. **Session scope** — every `Param.*` and `RawParam.*`, `Session.*`, with EXPR `Job.Name`, the environment's
-   `Env.File.*`, and in a Step Environment, with EXPR, `Step.Name` and the values of the Step's
-   `let` names as the Step's task scope holds them after its script's `let` bindings (a
-   SimpleAction's `let` bindings are not in it); then the environment script's `let`
+4. **Session scope** — every `Param.*` and `RawParam.*`, `Session.*`, with EXPR `Job.Name`, the
+   environment's `Env.File.*`, and in a Step Environment, with EXPR, `Step.Name` and the Step's
+   `let` values from its Step template scope (its script's and SimpleActions' `let` bindings,
+   and a Step `let` with no expression, are not in it); then the environment script's `let`
    bindings. An environment's script body, for environments inside a Job Template and for
    Environment Templates (which never get `Step.Name`).
 5. **Task scope** — every `Param.*` and `RawParam.*`, `Session.*`, with EXPR `Job.Name` and `Step.Name`,
@@ -358,15 +360,22 @@ above) — so a value-dependent failure reads identically at both stages,
 including the `unresolved(ANY)` continuation. See
 `specs/model/job-creation.md`.
 
-A step's `let` block is read by three sites in pass 8: its host
-requirements, its parameterSpace ranges, and its body. When evaluating it
-reports nothing, the sites share one evaluation; otherwise each evaluates it
-and reports as before. Host requirements run for every step before the job
-environments, so sharing with them keeps the evaluated values until the
-step's ranges and body run. Pass 8 keeps at most `RETAINED_SCOPE_BUDGET`
-(4 MiB, counted as requested allocation bytes) of them at once, and only
-scalar values whose size it can measure; past that the later sites evaluate
-again. Output is the same either way.
+A Step's `let` block is read by three sites in pass 8: its host
+requirements, its parameterSpace ranges, and its body. Its errors are
+reported once, at `steps[i] -> let[j]`: with the host requirements when the
+Step has them, otherwise with the body, after the ranges; so are the errors
+about the block as a whole, at `steps[i] -> let` (an empty block, more than
+50 bindings). A site that does not report evaluates the block into a scratch
+collection, so a range reads a failed binding as `unresolved(ANY)`, as the
+body does, and an `Undefined variable` error's suggestions there include the
+failed binding's name. When evaluating it
+reports nothing, the sites share one evaluation. Host requirements run for
+every Step before the Job Environments, so sharing with them keeps the
+evaluated values until the Step's ranges and body run. Pass 8 keeps at most
+`RETAINED_SCOPE_BUDGET` (4 MiB, counted as requested allocation bytes) of
+them at once, and only scalar values whose size it can measure; past that
+the later sites evaluate again. Apart from the kept values, one Step's
+evaluation is alive at a time.
 
 ### Function Libraries
 
@@ -598,11 +607,17 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
   three. Defining a partial set is an error.
 - **Single-wrap-layer rule**: at most one environment reachable in a session may define
   wrap hooks. A session's environment stack is the job's `jobEnvironments` plus exactly
-  one step's `stepEnvironments`, so this is enforced per step: for every step, the count
-  of wrap-defining envs in `jobEnvironments` plus that step's `stepEnvironments` must be
-  ≤ 1. Multiple wrap envs in `jobEnvironments` alone are reported once at the
-  `jobEnvironments` path (reachable from every session); a step that adds its own wrap env
-  on top is reported at that step's `stepEnvironments` path.
+  one step's `stepEnvironments`, so this is enforced per step: a step's layers are the
+  `jobEnvironments` and its own `stepEnvironments` that define a wrap hook, and two or more
+  is an error at `steps[i]`, naming them in the order a session enters them, with
+  `(stepEnvironments)` after a step environment's name: `its Sessions would enter 2
+  Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit):
+  'A', 'B'. A Session may have at most one Environment defining wrap hooks (RFC 0008).`
+  Steps with the same layers get one error between them, at the first, which names them
+  (`the Sessions of Steps 'S1', 'S2', 'S3' would enter ...`); the names are capped as
+  `helpers::capped_name_list` caps them (at most 50 names and 512 bytes, then
+  `and N more`). The rule needs a Step: a template with no Steps gets only the error for
+  having none.
 
 The single-layer rule runs only in the job-template path. An environment template defines
 one environment, so the rule is trivially satisfied for an isolated env template; if

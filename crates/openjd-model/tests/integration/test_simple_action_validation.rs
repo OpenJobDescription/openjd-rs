@@ -427,9 +427,8 @@ fn non_ascii_step_name_desugars_and_validates() {
 fn malformed_script_format_string_fails_at_parse() {
     // `script` is a `<DataString>` (@fmtstring[host]); before, this parsed
     // as a plain string, passed `check`, and only failed inside
-    // `create_job` with no field path at all. Deserialization errors carry
-    // no field path for authored format-string fields either, so only the
-    // message is asserted here.
+    // `create_job` with no field path at all. Now decode fails with the
+    // field's path.
     check_err(
         r#"{
         "specificationVersion": "jobtemplate-2023-09",
@@ -437,7 +436,8 @@ fn malformed_script_format_string_fails_at_parse() {
         "name": "Test",
         "steps": [{"name": "S", "bash": {"script": "echo {{ "}}]
     }"#,
-        &["Failed to parse interpolation expression at [5, 8]. Reason: Braces mismatch."],
+        &["steps[0] -> bash -> script: \
+           Failed to parse interpolation expression at [5, 8]. Reason: Braces mismatch."],
     );
 }
 
