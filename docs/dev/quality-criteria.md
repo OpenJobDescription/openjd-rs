@@ -476,32 +476,36 @@ working tree:
   mutations. A verifier reports, for each run, the command, the commit range
   of its diff, the output directory, the summary line, and every `MISSED`
   line, so that a later round can cite them.
-- The implementer's run before the implement commit (`implement-change`
-  step 4) and the first audit round use the whole change's diff, as above.
-  From the second round on, the mutation verifier uses that round's fix diff
-  only, `git diff --output=../fix-<id>.diff <audited> HEAD`, where
-  `<audited>` is the commit the previous round audited. For code the fix
+- The implementer's run before the implement commit
+  (`implement-change` step 4) and the first audit round use the whole change's
+  diff, as above. From the second round on, the mutation verifier uses that
+  round's fix diff only, `git diff --output=../fix-<id>.diff <audited> HEAD`,
+  where `<audited>` is the commit the previous round audited. The earlier diff
+  is the whole change up to `<audited>`, `git diff <old-base> <audited>`,
+  where `<old-base>` is the merge base of the latest run on the whole change's
+  diff (the implementer's, unless a later round reran it). For code the fix
   diff does not touch, the earlier outcomes (the implementer's run and every
   earlier round's) carry forward: cite the run they come from and quote each
-  `MISSED` line. An earlier `MISSED` mutant stays missed until a run shows
-  it caught, so rerun each one a fix claims to cover, with
+  `MISSED` line. An earlier `MISSED` mutant stays missed until a run shows it
+  caught, so rerun each one a fix claims to cover, with
   `-f <path> --re '<regex>'`. Match the regex on the mutation's text, such as
-  `replace parse_foo -> bool with true`, not on its line number, which the
-  fix can move. Escape regex characters in the name (`(`, `)`, `|`, `+`,
-  `*`, `?`, `.`, `[`): an unescaped `||` matches every mutant in the file,
-  and an unescaped `(` usually matches none. Run the same command with
-  `--list` first, which does not build, and check that it prints exactly the
-  mutants you mean. A fix diff that touches only tests selects no mutants
-  (`No mutants to filter`), so those reruns are then the whole check. Run the
-  whole change's diff again instead when any of these holds:
+  `replace parse_foo -> bool with true`, not on its line number, which the fix
+  can move. Escape regex characters in the name (`(`, `)`, `{`, `}`, `[`, `|`,
+  `+`, `*`, `?`, `.`): an unescaped `||` matches every mutant in the file,
+  unescaped balanced parentheses match none, and an unbalanced one is an
+  error. Run the same command with `--list` first, which does not build, and
+  check that it prints exactly the mutants you mean. A fix diff that touches
+  only tests selects no mutants (`No mutants to filter`), so those reruns are
+  then the whole check. Run the whole change's diff again instead when any of
+  these holds:
   - The target branch was merged into the branch after `<audited>`.
   - The branch was rebased after `<audited>`, and
     `git range-diff <old-base>..<audited> <new-base>..HEAD` marks any of the
-    earlier commits as changed (`!`) or dropped (`<`). `<old-base>` is the
-    base of the commit range the earlier run reported, and `<new-base>` is
-    the merge base of `HEAD` and the target. If every one is identical (`=`), write the fix diff from the commit that range-diff
-    pairs with `<audited>`, not from `<audited>` itself: a diff from a commit
-    on the old base includes every target commit since.
+    earlier commits as changed (`!`) or dropped (`<`), where `<new-base>` is
+    the merge base of `HEAD` and the target. If every one is identical (`=`),
+    write the fix diff from the commit that range-diff pairs with `<audited>`,
+    not from `<audited>` itself: a diff from a commit on the old base includes
+    every target commit since.
   - The fix diff edits code that the earlier diff's tests depend on but that
     lies outside the earlier diff: a test helper, a fixture, shared test data,
     or a function that the earlier diff's code calls. For each function the
