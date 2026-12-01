@@ -548,7 +548,8 @@ that coerce accepts has no path to map, so for either type it fails with `Cannot
 unresolved[<value type>] to <target>`. Job parameters are
 seeded first, then task parameters, each in byte-wise name order, so when several values are
 invalid the error names the same one every time. Values `preprocess_job_parameters`
-produces always pass: PATH values are strings and LIST_PATH values lists of strings.
+produces always pass these type checks: PATH values are strings and LIST_PATH values lists
+of strings.
 `create_job` copies the values it is given into `Job.parameters` unchanged, so a job created
 from other forms (such as LIST_PATH given as JSON text, or a single string) fails here. A PATH or LIST_PATH value longer than 32 KiB
 (`openjd_expr::path_mapping::MAX_PATH_LEN`) fails symbol table construction with

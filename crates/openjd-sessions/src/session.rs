@@ -3172,12 +3172,27 @@ impl Session {
                 // Any other list that `ExprValue::coerce` takes to
                 // `list[path]` (an empty list of any element type, as the
                 // Python bindings give for `[]`) is mapped like a ListPath.
+                // Coerce returns a value whose type already satisfies the
+                // target as it is, so a ListList (of paths, say) is rebuilt
+                // as a typed list first.
                 let target = openjd_expr::ExprType::list(openjd_expr::ExprType::PATH)
                     .map_err(|e| SessionError::Runtime(e.message()))?;
                 let host = openjd_expr::path_mapping::PathFormat::host();
-                let coerced = Self::coerce_param_value(other, &target, host, key)?;
-                if matches!(coerced, ExprValue::ListPath(..)) {
-                    return self.apply_path_mapping_to_value(key, &coerced);
+                let coerced = match Self::coerce_param_value(other, &target, host, key)? {
+                    ExprValue::ListList(elements, _, _) => {
+                        ExprValue::make_list(elements, openjd_expr::ExprType::PATH).map_err(
+                            |e| {
+                                SessionError::Runtime(format!(
+                                    "Failed to coerce parameter '{key}': {}",
+                                    e.message()
+                                ))
+                            },
+                        )?
+                    }
+                    v => v,
+                };
+                if matches!(coerced, ExprValue::ListString(..) | ExprValue::ListPath(..)) {
+                    return self.map_list_path_param(key, &coerced);
                 }
                 return Err(Self::non_path_value_error(other, &target, key));
             }

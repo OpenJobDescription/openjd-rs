@@ -2868,7 +2868,8 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
             "One".to_string(),
             list_path(ExprValue::new_path("C:\\src\\c", PathFormat::Windows)),
         ),
-        // A list `ExprValue::coerce` takes to list[path] is mapped too.
+        // A list `ExprValue::coerce` takes to list[path] is mapped too,
+        // whether coerce converts it or returns it as it is.
         (
             "Coerced".to_string(),
             list_path(ExprValue::ListList(
@@ -2876,6 +2877,18 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
                 ExprType::STRING,
                 0,
             )),
+        ),
+        (
+            "ListOfPaths".to_string(),
+            list_path(ExprValue::ListList(
+                vec![ExprValue::new_path("C:\\src\\m", PathFormat::Windows)],
+                ExprType::PATH,
+                0,
+            )),
+        ),
+        (
+            "EmptyListOfPaths".to_string(),
+            list_path(ExprValue::ListList(vec![], ExprType::PATH, 0)),
         ),
     ]
     .into_iter()
@@ -2888,7 +2901,15 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
     let s = Session::with_config(config).unwrap();
     let base = SerializedSymbolTable::from_symtab(&SymbolTable::new());
     let values = |st: SymbolTable| {
-        ["Param.Strings", "Param.Paths", "Param.One", "Param.Coerced"].map(|k| {
+        [
+            "Param.Strings",
+            "Param.Paths",
+            "Param.One",
+            "Param.Coerced",
+            "Param.ListOfPaths",
+            "Param.EmptyListOfPaths",
+        ]
+        .map(|k| {
             st.get_value(k)
                 .unwrap_or_else(|| panic!("{k} is set"))
                 .to_display_string()
@@ -2904,9 +2925,56 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
             format!("[{:?}]", host("/dst/a")),
             host("/dst/c"),
             format!("[{:?}]", host("/dst/l")),
+            format!("[{:?}]", host("/dst/m")),
+            "[]".to_string(),
         ]
     );
     assert_eq!(with_base, without_base);
+}
+
+#[test]
+fn test_path_parameter_given_as_a_path_value_is_mapped() {
+    use openjd_expr::path_mapping::{PathFormat, PathMappingRule};
+    use openjd_expr::{ExprValue, SerializedSymbolTable, SymbolTable};
+    use openjd_model::types::{
+        JobParameterType, JobParameterValue, TaskParameterSet, TaskParameterType,
+        TaskParameterValue,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let mut config = config_in_root(tmp.path(), "test-path-value");
+    config.job_parameter_values = [(
+        "P".to_string(),
+        JobParameterValue {
+            param_type: JobParameterType::Path,
+            value: ExprValue::new_path("C:\\src\\p", PathFormat::Windows),
+        },
+    )]
+    .into_iter()
+    .collect();
+    config.path_mapping_rules = Some(vec![PathMappingRule {
+        source_path_format: PathFormat::Windows,
+        source_path: "C:\\src".into(),
+        destination_path: "/dst".into(),
+    }]);
+    let s = Session::with_config(config).unwrap();
+    let mut task = TaskParameterSet::new();
+    task.insert(
+        "F".to_string(),
+        TaskParameterValue {
+            param_type: TaskParameterType::Path,
+            value: ExprValue::new_path("C:\\src\\f", PathFormat::Windows),
+        },
+    );
+    let base = SerializedSymbolTable::from_symtab(&SymbolTable::new());
+    for st in [
+        s.build_symbol_table(Some(&task), None).unwrap(),
+        s.build_symbol_table(Some(&task), Some(&base)).unwrap(),
+    ] {
+        let shown = |k: &str| st.get_value(k).unwrap().to_display_string();
+        assert_eq!(shown("Param.P"), host("/dst/p"));
+        assert_eq!(shown("Task.Param.F"), host("/dst/f"));
+    }
 }
 
 #[tokio::test]

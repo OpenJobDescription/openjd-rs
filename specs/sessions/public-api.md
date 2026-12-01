@@ -358,8 +358,9 @@ impl Session {
     /// value cannot be coerced to its declared type (a LIST[PATH] value may
     /// also be a single path); when a task parameter
     /// value other than CHUNK[INT] cannot be coerced to its declared type;
-    /// when a PATH or LIST[PATH] value, with or without a base, has no path
-    /// to map (see session.md); when a path is longer than
+    /// when a PATH value, with or without a base, is not a string or path,
+    /// or a LIST[PATH] value is not a list of them or a single path (see
+    /// session.md); when a path is longer than
     /// `openjd_expr::path_mapping::MAX_PATH_LEN`; or when two keys
     /// conflict. Every error but the first names the symbol key.
     pub fn build_symbol_table(
