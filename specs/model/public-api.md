@@ -305,7 +305,11 @@ impl JobTemplate {
 
     /// Build a ModelProfile from the template's declared
     /// specificationVersion + extensions. Entries in `extensions` that
-    /// don't parse as a known `ModelExtension` are silently skipped.
+    /// don't name a known `ModelExtension` are silently skipped.
+    /// `ENV_PARAMS` is included; decoding accepts a template that lists
+    /// it only with `CallerLimits::accept_unreleased_env_params`, but a
+    /// template deserialized directly, without `decode_*`, is not
+    /// validated and keeps it.
     pub fn profile(&self) -> ModelProfile;
 
     /// Convenience: `ValidationContext::from_profile(self.profile())`.

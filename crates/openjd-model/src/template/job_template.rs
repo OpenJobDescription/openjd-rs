@@ -65,7 +65,10 @@ impl JobTemplate {
     /// Entries in the `extensions` list that don't name a known
     /// [`ModelExtension`](crate::types::ModelExtension) are silently
     /// skipped. `ENV_PARAMS` is included: decoding accepts a template that
-    /// lists it only with `CallerLimits::accept_unreleased_env_params`.
+    /// lists it only with `CallerLimits::accept_unreleased_env_params`, so
+    /// it is in the profile of a decoded template only when the caller
+    /// opted in. A template deserialized directly, without `decode_*`, is
+    /// not validated, and its profile includes `ENV_PARAMS` if it lists it.
     ///
     /// This is the "what the template says it needs" profile — the one
     /// to pass to sessions, to

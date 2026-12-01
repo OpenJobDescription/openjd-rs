@@ -1185,3 +1185,22 @@ fn a_present_null_is_a_decode_error() {
         Some(openjd_model::template::ExprField::Null)
     );
 }
+
+/// A template's profile is what the document says. Decoding accepts one
+/// that lists `ENV_PARAMS` only with the opt-in, so a decoded template has
+/// it in its profile only then; a template deserialized directly, without
+/// `decode_*`, is not validated, and its profile includes `ENV_PARAMS`.
+#[test]
+fn a_template_profile_lists_what_the_document_says() {
+    let decoded = job_ok(&jt_step(""));
+    assert!(decoded.profile().has_extension(ModelExtension::EnvParams));
+    let direct: openjd_model::template::JobTemplate =
+        serde_json::from_value(yaml(&jt_step(""))).expect("deserializes without validation");
+    assert!(direct.profile().has_extension(ModelExtension::EnvParams));
+    let et: openjd_model::template::EnvironmentTemplate =
+        serde_json::from_value(yaml(&env("name: E"))).expect("deserializes without validation");
+    assert!(et.profile().has_extension(ModelExtension::EnvParams));
+    let plain = job_ok(&jt_with("EXPR", STEP));
+    assert!(!plain.profile().has_extension(ModelExtension::EnvParams));
+    assert!(plain.profile().has_extension(ModelExtension::Expr));
+}

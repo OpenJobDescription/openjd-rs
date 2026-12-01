@@ -31,10 +31,12 @@ The validation pipeline is passes 5–11 of the overall decode pipeline (passes 
 the `parse` module — see [parsing.md](parsing.md)). Passes run sequentially. Each pass
 receives the template and the computed limits/rules, and appends errors to a shared
 `ValidationErrors` collector. All passes run regardless of earlier errors (no
-short-circuiting), so users see all problems at once. The one exception comes first: a
-document that lists `ENV_PARAMS` without `EXPR` gets only that error (Template Schemas §1.1
-item 3, §1.2 item 3), with `WRAP_ACTIONS`' own prerequisite error when it lists that too, and
-no pass runs, since every `ENV_PARAMS` rule assumes `EXPR`.
+short-circuiting), so users see all problems at once. The one exception comes first: once
+it has decoded (passes 1–4), a document that lists `ENV_PARAMS` without `EXPR` gets only
+that error (Template Schemas §1.1 item 3, §1.2 item 3), with `WRAP_ACTIONS`' own
+prerequisite error when it lists that too, and no pass runs, since every `ENV_PARAMS` rule
+assumes `EXPR`. A decode error, such as an unknown `activation` value, is reported instead,
+as for any other document.
 
 | Pass | File | Purpose |
 |------|------|---------|

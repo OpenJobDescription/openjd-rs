@@ -562,6 +562,13 @@ impl ModelProfile {
     /// profiles here (`JobTemplate::profile`, `EnvironmentTemplate::profile`).
     /// A decoded template has a known version; an unknown one falls back
     /// to the first revision.
+    ///
+    /// The profile is what the document says, not what its decoder
+    /// accepted: a template that lists `ENV_PARAMS` and was deserialized
+    /// directly, without `decode_*` and so without
+    /// [`CallerLimits::accept_unreleased_env_params`], has
+    /// [`ModelExtension::EnvParams`] in its profile. Such a template was not
+    /// validated either, so nothing protects it from other unvalidated input.
     pub(crate) fn of_document<'a>(
         specification_version: &str,
         extensions: impl IntoIterator<Item = &'a str>,
