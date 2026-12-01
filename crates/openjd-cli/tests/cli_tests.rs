@@ -3010,7 +3010,9 @@ mod new_cli_options {
 
     /// `Task.RawParam.<name>` of a PATH task parameter is a string when the
     /// value comes from `--task-param` or `--tasks`, as `openjd check` types
-    /// it and as it is when the CLI computes the tasks itself.
+    /// it and as it is when the CLI computes the tasks itself. The value has
+    /// no separator, so the host's path format writes it the same on every
+    /// host.
     #[test]
     fn test_run_task_param_path_raw_param_is_a_string() {
         let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
@@ -3023,7 +3025,7 @@ steps:
   - name: s1
     parameterSpace:
       taskParameterDefinitions:
-        - {{name: P, type: PATH, range: ["/a/b"]}}
+        - {{name: P, type: PATH, range: ["a.b"]}}
     script:
       actions:
         onRun:
@@ -3036,15 +3038,15 @@ steps:
         let (code, _stdout, stderr) = run_cli(&["check", path]);
         assert_eq!(code, 0, "check stderr: {stderr}");
         for args in [
-            vec!["--task-param", "P=/a/b"],
-            vec!["--tasks", r#"[{"P": "/a/b"}]"#],
+            vec!["--task-param", "P=a.b"],
+            vec!["--tasks", r#"[{"P": "a.b"}]"#],
             vec![],
         ] {
             let mut cmd = vec!["run", path, "--step", "s1"];
             cmd.extend(args.iter().copied());
             let (code, stdout, stderr) = run_cli(&cmd);
             assert_eq!(code, 0, "{args:?}: stdout: {stdout} stderr: {stderr}");
-            assert!(stdout.contains("RAW=/A/B"), "{args:?}: stdout: {stdout}");
+            assert!(stdout.contains("RAW=A.B"), "{args:?}: stdout: {stdout}");
         }
     }
 

@@ -4522,7 +4522,9 @@ mod typed_param_seeding_tests {
     /// `--task-param` passes a path value, the parameter space a string.
     /// Template validation types it `string`
     /// (`TaskParameterType::raw_expr_type`), so a string method such as
-    /// `upper()` that `openjd check` accepts must also run.
+    /// `upper()` that `openjd check` accepts must also run. The path value is
+    /// in POSIX format, so its text is `/a/b` on every host; a Windows path
+    /// value is written with `\` separators.
     #[test]
     fn task_raw_param_path_is_a_string_for_a_path_value() {
         let symtab = build_symtab_with_task_params(
@@ -4531,7 +4533,7 @@ mod typed_param_seeding_tests {
                 (
                     "P",
                     TaskParameterType::Path,
-                    ExprValue::new_path("/a/b".to_string(), openjd_expr::PathFormat::host()),
+                    ExprValue::new_path("/a/b".to_string(), openjd_expr::PathFormat::Posix),
                 ),
                 (
                     "Q",
