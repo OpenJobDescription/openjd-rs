@@ -528,3 +528,362 @@ fn slice_on_split_semicolon() {
         "[\"a\", \"b\", \"c\"]"
     );
 }
+
+// === A subscript's receiver is not coerced, concrete or unresolved ===
+//
+// 2026-02 §2.1.7 and §2.1.8 define `__getitem__` for `list`, `range_expr` and
+// `string` only, and §1.3.8 says a path takes neither. A `path`, `int`,
+// `float` or `bool` receiver is refused whether its value is known or only
+// its type is (`unresolved[T]`, as at template validation), with the same
+// message a run gives, so `openjd check` refuses what a run refuses.
+
+fn eval_with(expr: &str, name: &str, value: ExprValue) -> Result<ExprValue, String> {
+    let mut st = SymbolTable::new();
+    st.set(name, value).unwrap();
+    ParsedExpression::new(expr)
+        .and_then(|p| p.with_path_format(PathFormat::Posix).evaluate(&[&st]))
+        .map_err(|e| e.to_string())
+}
+
+fn not_subscriptable() -> Vec<(ExprValue, &'static str)> {
+    vec![
+        (ExprValue::new_path("/a/b", PathFormat::Posix), "path"),
+        (ExprValue::Int(5), "int"),
+        (
+            ExprValue::Float(openjd_expr::value::Float64::new(2.5).unwrap()),
+            "float",
+        ),
+        (ExprValue::Bool(true), "bool"),
+    ]
+}
+
+#[test]
+fn unresolved_receiver_is_refused_as_a_concrete_one_is() {
+    for (value, type_name) in not_subscriptable() {
+        let unresolved = ExprValue::unresolved(value.expr_type());
+        for (expr, caret) in [
+            ("X[0]", "~^~~"),
+            ("X[0:1]", "~^~~~~"),
+            ("X[::-1]", "~^~~~~~"),
+        ] {
+            let expected = format!("Cannot subscript type {type_name}\n  {expr}\n  {caret}");
+            for v in [value.clone(), unresolved.clone()] {
+                let unresolved = v.is_unresolved();
+                let err = eval_with(expr, "X", v).expect_err(&format!(
+                    "{expr} on a {type_name} (unresolved: {unresolved})"
+                ));
+                assert_eq!(
+                    err, expected,
+                    "{expr} on a {type_name} (unresolved: {unresolved})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn literal_path_receiver_is_refused_in_a_host_context_check() {
+    use openjd_expr::{ExprProfile, FunctionLibrary, HostContext};
+    // A host-context check reads `path('/a/b')` as `unresolved[path]`
+    // (specs/expr/function-library.md § Host Context).
+    let lib = FunctionLibrary::for_profile(
+        &ExprProfile::current().with_host_context(HostContext::Unresolved),
+    );
+    for (expr, caret) in [
+        ("path('/a/b')[0]", "~~~~~~~~~~~~^~~"),
+        ("path('/a/b')[0:1]", "~~~~~~~~~~~~^~~~~"),
+    ] {
+        let err = ParsedExpression::new(expr)
+            .and_then(|p| p.with_library(&lib).evaluate(&[&SymbolTable::new()]))
+            .expect_err(expr)
+            .to_string();
+        assert_eq!(
+            err,
+            format!("Cannot subscript type path\n  {expr}\n  {caret}")
+        );
+    }
+}
+
+#[test]
+fn unresolved_subscriptable_receivers_are_typed() {
+    let unresolved = |t: &str| ExprValue::unresolved(ExprType::parse(t).unwrap());
+    for (t, expr, result) in [
+        ("string", "X[0]", "string"),
+        ("string", "X[0:1]", "string"),
+        ("list[int]", "X[0]", "int"),
+        ("list[int]", "X[1:]", "list[int]"),
+        ("range_expr", "X[0]", "int"),
+        // A slice of a range_expr is a range_expr for a positive step and a
+        // list[int] for a negative one, so the type is both.
+        ("range_expr", "X[::-1]", "list[int] | range_expr"),
+        // One member that takes a subscript is enough: a run may hold it.
+        // The result is typed from the members that take one, so a `path`
+        // member adds nothing.
+        ("path | string", "X[0]", "string"),
+        ("list[int] | path", "X[0]", "int"),
+        ("list[int] | path", "X[0:1]", "list[int]"),
+        ("int | list[string] | path", "X[-1]", "string"),
+        ("any", "X[0]", "any"),
+        ("any", "X[0:1]", "any"),
+    ] {
+        let v = eval_with(expr, "X", unresolved(t)).unwrap_or_else(|e| panic!("{t} {expr}: {e}"));
+        assert_eq!(
+            v.expr_type(),
+            ExprType::unresolved(ExprType::parse(result).unwrap()).unwrap(),
+            "{t} {expr}"
+        );
+    }
+}
+
+/// The check matches the signatures of the call's arity: a library whose
+/// only `__getitem__` takes an index refuses a slice of the same receiver.
+#[test]
+fn the_receiver_check_matches_signatures_of_the_calls_arity() {
+    use openjd_expr::FunctionLibrary;
+    let mut lib = FunctionLibrary::new();
+    lib.register_sig("__getitem__", "(string, int) -> string", |_, args| {
+        Ok(args[0].clone())
+    })
+    .unwrap();
+    let st = {
+        let mut st = SymbolTable::new();
+        st.set("X", ExprValue::unresolved(ExprType::STRING))
+            .unwrap();
+        st
+    };
+    let eval = |expr: &str| {
+        ParsedExpression::new(expr)
+            .and_then(|p| p.with_library(&lib).evaluate(&[&st]))
+            .map_err(|e| e.to_string())
+    };
+    eval("X[0]").unwrap();
+    assert_eq!(
+        eval("X[0:1]").unwrap_err(),
+        "Cannot subscript type string\n  X[0:1]\n  ~^~~~~"
+    );
+    // A concrete string is left to the dispatch, which names the same type.
+    let concrete = ParsedExpression::new("'abc'[0:1]")
+        .and_then(|p| p.with_library(&lib).evaluate(&[&SymbolTable::new()]))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        concrete,
+        "Cannot subscript type string\n  'abc'[0:1]\n  ~~~~~^~~~~"
+    );
+}
+
+/// A union receiver is narrowed to its subscriptable members in both paths,
+/// so a bad index or bound is reported against the member that takes one.
+#[test]
+fn a_union_receiver_is_narrowed_for_an_index_and_a_slice() {
+    let x = ExprValue::unresolved(ExprType::parse("list[int] | path").unwrap());
+    for (expr, expected) in [
+        (
+            "X['a']",
+            "Cannot subscript type list[int] with index of type string\n  X['a']\n  ~^~~~~",
+        ),
+        (
+            "X['a':]",
+            "Cannot subscript type list[int] with slice bounds of type string, nulltype, \
+             nulltype\n  \
+             X['a':]\n  ~^~~~~~",
+        ),
+    ] {
+        assert_eq!(
+            eval_with(expr, "X", x.clone()).unwrap_err(),
+            expected,
+            "{expr}"
+        );
+    }
+}
+
+/// A `noreturn` receiver is refused as every type that takes no subscript is.
+#[test]
+fn a_noreturn_receiver_is_refused_by_its_type() {
+    let err = eval_with("fail(X)[0]", "X", ExprValue::unresolved(ExprType::STRING)).unwrap_err();
+    assert_eq!(
+        err,
+        "Cannot subscript type noreturn\n  fail(X)[0]\n  ~~~~~~~^~~"
+    );
+}
+
+/// The index and bounds are checked before the receiver, so an undefined
+/// name and a zero step keep their own messages, for a receiver that takes
+/// no subscript too, and an index that cannot be an integer is refused
+/// there, with the message a run gives.
+#[test]
+fn index_and_bound_errors_are_reported_before_the_receiver() {
+    let path = || ExprValue::new_path("/a/b", PathFormat::Posix);
+    for (expr, value, expected) in [
+        (
+            "X[Typo]",
+            ExprValue::Int(5),
+            "Undefined variable: 'Typo'. Did you mean: X\n  X[Typo]\n    ^~~~",
+        ),
+        (
+            "X[::0]",
+            ExprValue::Int(5),
+            "Slice step cannot be zero\n  X[::0]\n  ~^~~~~",
+        ),
+        (
+            "X[::0]",
+            ExprValue::unresolved(ExprType::PATH),
+            "Slice step cannot be zero\n  X[::0]\n  ~^~~~~",
+        ),
+        (
+            "X[::0]",
+            path(),
+            "Slice step cannot be zero\n  X[::0]\n  ~^~~~~",
+        ),
+    ] {
+        assert_eq!(eval_with(expr, "X", value).unwrap_err(), expected, "{expr}");
+    }
+    let mut st = SymbolTable::new();
+    st.set("X", ExprValue::unresolved(ExprType::INT)).unwrap();
+    st.set("S", ExprValue::unresolved(ExprType::STRING))
+        .unwrap();
+    let err = ParsedExpression::new("X[S]")
+        .and_then(|p| p.evaluate(&st))
+        .unwrap_err()
+        .to_string();
+    // Refused before the receiver is checked, with the message a run gives.
+    assert_eq!(err, "Cannot subscript type int\n  X[S]\n  ~^~~");
+}
+
+/// The first line of the error `expr` gives, with `I` and `Y` bound to
+/// unresolved values of the given types.
+fn first_error_line(expr: &str, i: &str, y: &str) -> String {
+    let mut st = SymbolTable::new();
+    st.set("I", ExprValue::unresolved(ExprType::parse(i).unwrap()))
+        .unwrap();
+    st.set("Y", ExprValue::unresolved(ExprType::parse(y).unwrap()))
+        .unwrap();
+    let err = ParsedExpression::new(expr)
+        .and_then(|p| p.evaluate(&st))
+        .expect_err(expr)
+        .to_string();
+    err.lines().next().unwrap().to_string()
+}
+
+/// A receiver that takes a subscript, given an index or bounds it cannot
+/// take, is refused naming both types, and a check (unresolved index or
+/// bound) gives the message a run (concrete one) gives.
+#[test]
+fn a_bad_index_or_bound_names_the_receiver_and_its_types() {
+    for (run, check, expected) in [
+        (
+            "[1, 2]['a']",
+            "[1, 2][Y]",
+            "Cannot subscript type list[int] with index of type string",
+        ),
+        (
+            "'ab'['a']",
+            "'ab'[Y]",
+            "Cannot subscript type string with index of type string",
+        ),
+        (
+            "range_expr('1-3')['a']",
+            "range_expr('1-3')[Y]",
+            "Cannot subscript type range_expr with index of type string",
+        ),
+        (
+            "[1, 2][0:'a']",
+            "[1, 2][0:Y]",
+            "Cannot subscript type list[int] with slice bounds of type int, string, nulltype",
+        ),
+        (
+            "'ab'[0:'a']",
+            "'ab'[0:Y]",
+            "Cannot subscript type string with slice bounds of type int, string, nulltype",
+        ),
+    ] {
+        assert_eq!(first_error_line(run, "int", "string"), expected, "{run}");
+        assert_eq!(
+            first_error_line(check, "int", "string"),
+            expected,
+            "{check}"
+        );
+    }
+}
+
+/// A concrete list or string with an unresolved bound a run may pass is
+/// typed by the receiver; one a run never passes is refused.
+#[test]
+fn a_concrete_receivers_slice_takes_only_bounds_a_run_may_pass() {
+    let mut st = SymbolTable::new();
+    for (name, t) in [("N", "int | nulltype"), ("A", "any"), ("Z", "nulltype")] {
+        st.set(name, ExprValue::unresolved(ExprType::parse(t).unwrap()))
+            .unwrap();
+    }
+    for expr in ["[1, 2][0:N]", "[1, 2][A:]", "'ab'[Z:N:A]"] {
+        ParsedExpression::new(expr)
+            .and_then(|p| p.evaluate(&st))
+            .unwrap_or_else(|e| panic!("{expr}: {e}"));
+    }
+    assert_eq!(
+        first_error_line("[1, 2][0:Y]", "int", "float"),
+        "Cannot subscript type list[int] with slice bounds of type int, float, nulltype"
+    );
+}
+
+/// A library with no `__getitem__` at all refuses every subscript by the
+/// receiver's type, never by the function's name.
+#[test]
+fn a_library_without_getitem_refuses_by_type() {
+    let lib = openjd_expr::FunctionLibrary::new();
+    for (expr, expected) in [
+        ("'abc'[0]", "Cannot subscript type string"),
+        ("[1][0:1]", "Cannot subscript type list[int]"),
+    ] {
+        let err = ParsedExpression::new(expr)
+            .and_then(|p| p.with_library(&lib).evaluate(&[&SymbolTable::new()]))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err.lines().next().unwrap(), expected, "{expr}");
+    }
+}
+
+/// A library whose index is a type variable bound by the receiver takes the
+/// receiver at check as a run does.
+#[test]
+fn a_type_variable_index_does_not_refuse_its_receiver() {
+    use openjd_expr::FunctionLibrary;
+    let mut lib = FunctionLibrary::new();
+    lib.register_sig("__getitem__", "(list[T1], T1) -> T1", |_, args| {
+        Ok(args[1].clone())
+    })
+    .unwrap();
+    let mut st = SymbolTable::new();
+    st.set(
+        "X",
+        ExprValue::unresolved(ExprType::parse("list[int]").unwrap()),
+    )
+    .unwrap();
+    for expr in ["X[0]", "[1][0]"] {
+        ParsedExpression::new(expr)
+            .and_then(|p| p.with_library(&lib).evaluate(&[&st]))
+            .unwrap_or_else(|e| panic!("{expr}: {e}"));
+    }
+}
+
+/// An index that cannot be an integer names a union receiver by its members
+/// that take an index.
+#[test]
+fn a_bad_index_names_a_union_receiver_by_its_subscriptable_members() {
+    let mut st = SymbolTable::new();
+    st.set(
+        "X",
+        ExprValue::unresolved(ExprType::parse("int | list[int]").unwrap()),
+    )
+    .unwrap();
+    st.set("Y", ExprValue::unresolved(ExprType::STRING))
+        .unwrap();
+    let err = ParsedExpression::new("X[Y]")
+        .and_then(|p| p.evaluate(&st))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err.lines().next().unwrap(),
+        "Cannot subscript type list[int] with index of type string"
+    );
+}

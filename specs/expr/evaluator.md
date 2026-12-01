@@ -211,7 +211,8 @@ better diagnostics, and all backed by explicit type checks that enforce
 the same constraint: `IfExp.test` uses `None` rather than `{BOOL}`
 (the explicit check produces "Condition must be a boolean, got X"
 instead of a generic coercion failure), subscript indices use `None`
-rather than `{INT}` ("Index must be an integer"), and list
+rather than `{INT}` (`Cannot subscript type list[int] with index of type
+string`, the message a run gives), and list
 comprehension conditions use `None` rather than `{BOOL}` ("List
 comprehension filter must be a boolean, got X"). An unresolved test or index of
 unknown type (`any`, a type variable) is accepted: a run's value may be one. So
@@ -758,8 +759,58 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
 ### Subscript (`eval_subscript`)
 Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
 
+- The receiver is not implicitly coerced (2026-02 §2.1.7 and §2.1.8 define
+  `__getitem__` for `list`, `range_expr` and `string` only, and §1.3.8 says a
+  `path` takes neither; §1.2.4 states the same rule for a method call's
+  receiver). `check_subscript_receiver` decides it from the receiver's
+  *type*, after the index or bounds are evaluated and before dispatch, by
+  matching the first parameter of the library's `__getitem__` signatures of
+  the call's arity (two for an index, four for a slice) with the signatures'
+  own index and bound types (type variables erased) and no coercion
+  (`FunctionLibrary::subscript_takes_receiver`). A concrete receiver and an unresolved one of the same type
+  therefore get the same decision and the message a run gives, `Cannot
+  subscript type int`, naming the receiver's type as written
+  (`FunctionLibrary::subscript_error_message` builds it for both). So a host-context check refuses `path("/a/b")[0]`, a PATH parameter's
+  `Param.P[0]` and an INT parameter's `Param.I[0:1]` as a run does. A union
+  receiver passes when one member does, and its result is typed from those
+  members only, so `X[0]` with `X` an unresolved `path | list[int]` is `int`
+  rather than `int | string`: `(Param.P if c else [1, 2])[0].upper()` is
+  refused at validation, as every run that reaches it fails. An error the
+  dispatch then reports names the narrowed receiver (`Cannot subscript type
+  list[int] with index of type string` for `X['a']`). An `any`
+  receiver passes because the signatures' type variables match it. A concrete
+  `list`, `string` or `range_expr` is left to the dispatch, which decides it by
+  the same signatures. The check runs after the index's and bounds' own checks
+  (an undefined name, a zero step, an index that cannot be an integer), so a
+  subscript with two defects reports those first, for every receiver: a
+  concrete path with a zero step gets `Slice step cannot be zero`. It matches
+  signatures only and builds no return type, and on refusal it releases the
+  operands, as a failed dispatch does. In a comprehension typed over an
+  unresolved list, a body that subscripts such a receiver fails to type, so the
+  comprehension is `list[nulltype]` (see ListComp) and indexing it is refused
+  as always empty: `[x[0] for x in Param.LP][0]` for a `LIST[PATH]` parameter
+  is refused at validation, as every run fails.
 - Negative indices wrap around (Python semantics)
-- Slices return the same type as the input (string→string, list→list)
+- Slices return the same type as the input (string→string, list→list). A
+  slice with an unresolved receiver, or of a concrete `range_expr` with an
+  unresolved bound, is typed by the `__getitem__` signatures, as an index is:
+  a `range_expr` slice is `range_expr | list[int]`, since a negative step
+  gives a list. A concrete `list[T]` or `string` with an unresolved bound
+  keeps its own type when every bound may be an `int` or null (an `int`,
+  `nulltype`, `any`, a type variable, or a union with such a member);
+  otherwise the slice goes to the dispatch, which refuses `[1, 2][0:Y]` with
+  `Y` a `string` as a run with `Y = 'a'` does.
+- An unresolved index that cannot be an integer is refused before the
+  receiver is checked, with the message a run gives: `Cannot subscript type
+  list[int] with index of type string`. A union receiver is named by its
+  members that take an index; an `any` receiver, or a union whose members
+  all take one, is named as written, and so is a union or `any` index
+  (`path | string`), where a run's message gives the one type its value
+  has. The test
+  assumes the default library's `int` index: a library whose index is
+  another type is judged by its signatures for the receiver only.
+- Known gap: an unresolved `any` receiver with a bound that cannot be an
+  integer (`X[0:Y]`, `Y` a `float`) passes check, though every run fails.
 - Out-of-bounds index raises an error; out-of-bounds slice clamps silently
 - Indexing a receiver every form of which is the empty list
   (`list[nulltype]`, e.g. `[None for x in L]`, or `[]` with an unresolved
@@ -781,9 +832,9 @@ Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
 - A slice's four operands (receiver, start, stop, step) are tracked and
   released symmetrically. An omitted bound is passed to `__getitem__` as
   a `Null` placeholder, which is tracked when created so that dispatch's
-  release of every operand matches. When the result is a type-only
-  `Unresolved` (the receiver or any bound is unresolved), the operands
-  are released before the result is tracked. This is a success path, so
+  release of every operand matches. When a concrete list or string with an
+  unresolved bound gives its own type (see above), the operands are released before the
+  result is tracked. This is a success path, so
   nothing else would reset the memory tracking.
 
 ## Dispatch Flow
