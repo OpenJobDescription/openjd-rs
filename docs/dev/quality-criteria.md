@@ -491,8 +491,9 @@ working tree:
   the mutation's text, such as `replace parse_foo -> bool with true`, not on
   its line number, which the fix can move. Escape regex characters in the name
   (`(`, `)`, `{`, `}`, `[`, `|`, `+`, `*`, `?`, `.`, `^`, `$`, `\`): an
-  unescaped `||` matches every mutant in the file, unescaped balanced
-  parentheses match none, and an unbalanced one is an error. A name that
+  unescaped `||` matches every mutant in the file, unescaped parentheses form
+  a group instead of matching themselves, so the regex can match none of the
+  mutants or the wrong ones, and an unbalanced one is an error. A name that
   contains `'` cannot go inside the single quotes, so match a part of the name
   that has none. Run the same command with `--list` first, which does not
   build, and check that it prints exactly the mutants you mean. A fix diff
@@ -511,13 +512,15 @@ working tree:
     out.
   - The fix diff edits a non-test function outside the earlier diff's hunks,
     and `git grep -w <name>` in the files the earlier diff touched finds it,
-    ignoring its own definition: the earlier diff's code calls it.
-
-  cargo-mutants' `--iterate` is not used for this. It skips every mutant that
-  an earlier run in the same output directory caught, matched by file, line,
-  column and text, without checking that the tests that caught it still
-  exist, and each run renames the earlier `mutants.out` to `mutants.out.old`,
-  which overwrites the runs a later round cites.
+    ignoring its own definition: the earlier diff's code calls it. A fix to a
+    function inside the earlier hunks does not trigger a full run, and its
+    callers' outcomes carry forward as they are; otherwise almost every fix
+    would rerun the whole change.
+- cargo-mutants' `--iterate` is not used for the fix-diff runs. It skips every
+  mutant that an earlier run in the same output directory caught, matched by
+  file, line, column and text, without checking that the tests that caught it
+  still exist, and each run renames the earlier `mutants.out` to
+  `mutants.out.old`, which overwrites the runs a later round cites.
 - cargo-mutants runs one job at a time by default. `-j 2` is allowed when the
   host has the cores and memory for two jobs and the tests under mutation do
   not share host state, such as the cross-user tests' user and containers. For
