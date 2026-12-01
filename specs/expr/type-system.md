@@ -64,11 +64,13 @@ ExprType::parse("(list[T1], int) -> T1")?        // From spec notation (Err is a
 
 ### Text form
 
-`Display` writes the spec notation and `parse` reads it back:
-`ExprType::parse(&t.to_string())` returns `t` whenever that text nests no
-deeper than `parse`'s limit (10 levels, § Depth limit). Normalization can put
-a type's text past that limit even when `parse` built the type: a union with
-an `unresolved` member is hoisted into `unresolved[...]`, so
+`Display` writes the spec notation and `parse` reads it back: for a type
+`parse` can build, `ExprType::parse(&t.to_string())` returns `t` whenever that
+text nests no deeper than `parse`'s limit (10 levels, § Depth limit). (A type
+`ExprType::new` builds with other parameters than `parse` gives its code,
+such as a bare `list`, has text that reads back as another type or not at
+all.) Normalization can put a parsed type's text past the limit: a union
+with an `unresolved` member is hoisted into `unresolved[...]`, so
 `list[...[int]...] | unresolved[string]` with nine lists displays as
 `unresolved[list[...[int]...] | string]`, one level deeper, which `parse`
 refuses.
