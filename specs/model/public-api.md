@@ -309,7 +309,8 @@ impl JobTemplate {
     /// `ENV_PARAMS` is included; decoding accepts a template that lists
     /// it only with `CallerLimits::accept_unreleased_env_params`, but a
     /// template deserialized directly, without `decode_*`, is not
-    /// validated and keeps it.
+    /// validated and keeps it, so `create_job` needs a context that
+    /// enables ENV_PARAMS for it.
     pub fn profile(&self) -> ModelProfile;
 
     /// Convenience: `ValidationContext::from_profile(self.profile())`.

@@ -3959,6 +3959,8 @@ enum Submit {
     Str(&'static str),
     /// A range_expr, parsed from this text.
     Range(&'static str),
+    /// An integer.
+    Int(i64),
 }
 
 /// What preprocessing `Foo` must give in a RANGE_EXPR length row.
@@ -4000,7 +4002,7 @@ fn range_expr_job_parameter_length() {
     use Outcome::*;
     use Submit::*;
     type Row = (&'static [&'static str], &'static str, Env, Submit, Outcome);
-    let rows: [(&str, Row); 25] = [
+    let rows: [(&str, Row); 29] = [
         // Without ENV_PARAMS, no length is checked, as before ENV_PARAMS.
         (
             "no ENV_PARAMS: 1,2,3 is accepted under maxLength 3 and stored as 1-3",
@@ -4009,6 +4011,10 @@ fn range_expr_job_parameter_length() {
         (
             "no ENV_PARAMS: 1-3:2 is accepted under minLength 4 and stored as 1,3",
             (EXPR_ONLY, MIN4, None, Str("1-3:2"), Stored("1,3")),
+        ),
+        (
+            "no ENV_PARAMS: an integer 12345 is accepted under maxLength 3",
+            (EXPR_ONLY, MAX3, None, Int(12345), Stored("12345")),
         ),
         (
             "no ENV_PARAMS: a submitted range_expr 1-1000 is accepted under maxLength 3",
@@ -4040,6 +4046,31 @@ fn range_expr_job_parameter_length() {
         (
             "as written: 1-3 fits and is stored as its range_expr",
             (WITH_ENV_PARAMS, MAX3, None, Str("1-3"), Stored("1-3")),
+        ),
+        // An integer is written as its decimal string, as it is coerced.
+        (
+            "as written: an integer 12345 is '12345', over maxLength 3",
+            (
+                WITH_ENV_PARAMS,
+                MAX3,
+                None,
+                Int(12345),
+                ErrorMessage("Parameter 'Foo': value '12345' length 5 exceeds maximum 3"),
+            ),
+        ),
+        (
+            "as written: an integer 5 is '5', under minLength 3",
+            (
+                WITH_ENV_PARAMS,
+                MIN3,
+                None,
+                Int(5),
+                ErrorMessage("Parameter 'Foo': value '5' length 1 is less than minimum 3"),
+            ),
+        ),
+        (
+            "as written: an integer 123 fits maxLength 3",
+            (WITH_ENV_PARAMS, MAX3, None, Int(123), Stored("123")),
         ),
         (
             "as written: minLength is inclusive",
@@ -4211,6 +4242,7 @@ fn range_expr_job_parameter_length() {
         let submitted = match submit {
             Nothing => None,
             Str(v) => Some(openjd_expr::ExprValue::String((*v).into())),
+            Int(v) => Some(openjd_expr::ExprValue::Int(*v)),
             Range(v) => Some(openjd_expr::ExprValue::RangeExpr(
                 v.parse::<openjd_expr::RangeExpr>().unwrap(),
             )),

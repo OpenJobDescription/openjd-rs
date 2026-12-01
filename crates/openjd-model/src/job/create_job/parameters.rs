@@ -1025,11 +1025,22 @@ pub fn preprocess_job_parameters(
             let Some(coerced) = coerced_opt else { continue };
             // With ENV_PARAMS, a RANGE_EXPR submitted as a string is checked
             // as written too (§2.10), once it has parsed, so an invalid
-            // string is reported as one. A `range_expr` has no spelling but
-            // its canonical form, which is checked with the other
-            // constraints below.
+            // string is reported as one. A number or a boolean is written as
+            // the string `coerce_to_job_parameter_type` parses it from, so
+            // `5` is checked as `'5'`. A `range_expr` has no spelling but its
+            // canonical form, which is checked with the other constraints
+            // below.
             let written = match (param_type, &coerced) {
                 (JobParameterType::RangeExpr, openjd_expr::ExprValue::String(s)) => Some(s.clone()),
+                (JobParameterType::RangeExpr, openjd_expr::ExprValue::Int(i)) => {
+                    Some(i.to_string())
+                }
+                (JobParameterType::RangeExpr, openjd_expr::ExprValue::Float(f)) => {
+                    Some(f.to_string())
+                }
+                (JobParameterType::RangeExpr, openjd_expr::ExprValue::Bool(b)) => {
+                    Some(b.to_string())
+                }
                 _ => None,
             };
             let coerced = coerce_to_job_parameter_type(&coerced, param_type)

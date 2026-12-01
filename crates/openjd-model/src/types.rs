@@ -567,7 +567,8 @@ impl ModelProfile {
     /// accepted: a template that lists `ENV_PARAMS` and was deserialized
     /// directly, without `decode_*` and so without
     /// [`CallerLimits::accept_unreleased_env_params`], has
-    /// [`ModelExtension::EnvParams`] in its profile. Such a template was not
+    /// [`ModelExtension::EnvParams`] in its profile, so `create_job` needs a
+    /// context that enables `ENV_PARAMS` for it. Such a template was not
     /// validated either, so nothing protects it from other unvalidated input.
     pub(crate) fn of_document<'a>(
         specification_version: &str,

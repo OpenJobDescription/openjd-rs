@@ -95,7 +95,9 @@ model reads a FLOAT number default as a `Decimal` and writes it with `Decimal`'s
 > lengths of the definitions whose document lists `ENV_PARAMS`, since each merged definition
 > keeps its own document's rule. In a document that does not list `ENV_PARAMS`, they check
 > no RANGE_EXPR length, as before the extension: `validate_definition` does not check the
-> `default`, so an EXPR-only template accepts `default: "1,2,3"` with `maxLength: 3`. The
+> `default`, so an EXPR-only template accepts `default: "1,2,3"` with `maxLength: 3`.
+> `preprocess_job_parameters` reads a value submitted as a number or a boolean as written in
+> the string it is parsed from, so `5` is checked as `'5'`. The
 > messages name the spelling checked: "Parameter 'R': value '1,2,3' length 5 exceeds maximum
 > 3", or "... canonical form '1,3' length 3 is less than minimum 4", with " (default)" after
 > a `default`'s. openjd-model-for-python's RANGE_EXPR definition does not read `minLength`
