@@ -8,8 +8,10 @@ pub mod parse;
 
 mod actions;
 mod constrained_strings;
+mod env_parameters;
 mod environment;
 mod environment_template;
+mod expr_field;
 mod expr_parameters;
 mod host_requirements;
 mod job_template;
@@ -48,7 +50,13 @@ pub use expr_parameters::{
 // step
 pub use step::{SimpleAction, SimpleActionKind, StepDependency, StepScript, StepTemplate};
 // environment
-pub use environment::{EmbeddedFile, Environment, EnvironmentScript};
+pub use environment::{EmbeddedFile, Environment, EnvironmentActivation, EnvironmentScript};
+// env_parameters (ENV_PARAMS extension)
+pub use env_parameters::{
+    EnvironmentParameterDefinition, EnvironmentParameterValue, EnvironmentParameterValueMap,
+};
+// expr_field (Template Schemas §7.6)
+pub use expr_field::ExprField;
 // actions
 pub(crate) use actions::impl_environment_actions_helpers;
 pub use actions::{Action, CancelationMode, EnvironmentActions, StepActions, WrapHookScope};
@@ -62,6 +70,7 @@ pub use task_parameters::{
     StringTaskParameterDefinition, TaskParameterDefinition,
 };
 // constrained_strings
+pub(crate) use constrained_strings::is_identifier;
 #[cfg(test)]
 pub use constrained_strings::Identifier;
 pub use constrained_strings::{Description, ExtensionName};

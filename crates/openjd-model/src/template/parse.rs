@@ -193,8 +193,13 @@ fn validate_extensions_list(
 /// it should be reported at.
 type WrittenTypeName = (Vec<PathElement>, String);
 
-/// Collect the `type` string of every parameter definition, as written, from the
-/// raw document.
+/// Collect the `type` string of every Job Parameter and Task Parameter
+/// definition, as written, from the raw document.
+///
+/// An Environment's `envParameterDefinitions` (ENV_PARAMS) are not collected:
+/// a document that lists `ENV_PARAMS` lists `EXPR` too (Template Schemas §1.1
+/// item 3), under which type names are case-insensitive, and template
+/// validation rejects any other document that has them.
 ///
 /// The two kinds are collected separately so each can be checked against its own
 /// type table. Deserialization matches the tag case-blind (§2 makes type names

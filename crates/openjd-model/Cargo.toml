@@ -25,6 +25,13 @@ serde-saphyr = { workspace = true }
 thiserror = { workspace = true }
 regex = { workspace = true }
 
+[features]
+# Recognize the `ENV_PARAMS` extension name (RFC 0010), which is not yet
+# fully implemented. Unstable: it may change or go away in any release.
+unstable-env-params = []
+
 [dev-dependencies]
+# The crate's own tests run with the unstable ENV_PARAMS support enabled.
+openjd-model = { path = ".", features = ["unstable-env-params"] }
 proptest = "1"
 tempfile = "3"

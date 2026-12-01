@@ -154,6 +154,9 @@ pub fn validate_structure(
     let fb1_active = ctx
         .profile
         .has_extension(crate::types::ModelExtension::FeatureBundle1);
+    let env_params_active = ctx
+        .profile
+        .has_extension(crate::types::ModelExtension::EnvParams);
     let mut step_names = HashSet::new();
     for (i, step) in jt.steps.iter().enumerate() {
         let step_path = vec![PathElement::Field("steps".into()), PathElement::Index(i)];
@@ -199,22 +202,22 @@ pub fn validate_structure(
             let mut dep_names = HashSet::new();
             for (j, dep) in deps.iter().enumerate() {
                 let dep_path = path_index(&deps_path, j);
-                if dep.depends_on == step.name {
+                validate_dependency_form(dep, &dep_path, env_params_active, errors);
+                // The Step checks apply to `dependsOn` and `step` entries
+                // alike (§3.2 item 2), so a `step` and a `dependsOn` entry
+                // naming one Step are duplicates. The
+                // `environment:` form (ENV_PARAMS) is checked in pass 11.
+                let Some(depends_on) = dep.step() else {
+                    continue;
+                };
+                if depends_on == step.name {
                     errors.add(&dep_path, "cannot depend on itself.");
                 }
-                if !step_names.contains(&dep.depends_on)
-                    && !all_step_names.contains(&dep.depends_on)
-                {
-                    errors.add(
-                        &dep_path,
-                        format!("dependency '{}' not found.", dep.depends_on),
-                    );
+                if !step_names.contains(depends_on) && !all_step_names.contains(depends_on) {
+                    errors.add(&dep_path, format!("dependency '{depends_on}' not found."));
                 }
-                if !dep_names.insert(&dep.depends_on) {
-                    errors.add(
-                        &dep_path,
-                        format!("duplicate dependency '{}'.", dep.depends_on),
-                    );
+                if !dep_names.insert(depends_on) {
+                    errors.add(&dep_path, format!("duplicate dependency '{depends_on}'."));
                 }
             }
         }
@@ -222,42 +225,7 @@ pub fn validate_structure(
         // Host requirements
         if let Some(hr) = &step.host_requirements {
             let hr_path = path_field(&step_path, "hostRequirements");
-            match (
-                capabilities::standard_amount_capability_names(
-                    ctx.profile.revision(),
-                    ctx.profile.extensions(),
-                ),
-                capabilities::standard_attribute_capability_names(
-                    ctx.profile.revision(),
-                    ctx.profile.extensions(),
-                ),
-            ) {
-                (Ok(std_amounts), Ok(std_attrs)) => {
-                    validate_host_requirements(
-                        hr,
-                        &hr_path,
-                        rules,
-                        std_amounts,
-                        &std_attrs,
-                        errors,
-                    );
-                }
-                _ => {
-                    let ext_list: Vec<_> = ctx
-                        .profile
-                        .extensions()
-                        .iter()
-                        .map(|e| e.as_str())
-                        .collect();
-                    errors.add(
-                        &hr_path,
-                        format!(
-                            "cannot validate: no capability definitions for revision {} with extensions {:?}.",
-                            ctx.profile.revision(), ext_list
-                        ),
-                    );
-                }
-            }
+            validate_host_requirements_in_profile(hr, &hr_path, rules, ctx, errors);
         }
 
         // Parameter space
@@ -313,7 +281,14 @@ pub fn validate_structure(
     if let Some(envs) = &jt.job_environments {
         let envs_path = path_field(&root, "jobEnvironments");
         for (i, env) in envs.iter().enumerate() {
-            validate_single_environment(env, limits, rules, &path_index(&envs_path, i), errors);
+            let env_path = path_index(&envs_path, i);
+            validate_single_environment(env, limits, rules, &env_path, errors);
+            // ENV_PARAMS §4 item 5: checked on their own (§3.3.3). Pass 11
+            // rejects them without the extension.
+            if let Some(hr) = env.host_requirements.as_ref().filter(|_| env_params_active) {
+                let hr_path = path_field(&env_path, "hostRequirements");
+                validate_host_requirements_in_profile(hr, &hr_path, rules, ctx, errors);
+            }
         }
     }
     for (i, step) in jt.steps.iter().enumerate() {
@@ -545,6 +520,48 @@ fn validate_action(
             }
         } else if !rules.allow_fmtstring_in_numeric_fields {
             errors.add(path, "format strings in timeout are not allowed.");
+        }
+    }
+}
+
+/// §3.3 checks of one `hostRequirements` object at `hr_path` against the
+/// standard capability tables of `ctx`'s profile: a Step's, or with
+/// `ENV_PARAMS` an Environment's (§4 item 5), each checked on its own
+/// (§3.3.3).
+pub(super) fn validate_host_requirements_in_profile(
+    hr: &HostRequirements,
+    hr_path: &[PathElement],
+    rules: &EffectiveRules,
+    ctx: &ValidationContext,
+    errors: &mut ValidationErrors,
+) {
+    match (
+        capabilities::standard_amount_capability_names(
+            ctx.profile.revision(),
+            ctx.profile.extensions(),
+        ),
+        capabilities::standard_attribute_capability_names(
+            ctx.profile.revision(),
+            ctx.profile.extensions(),
+        ),
+    ) {
+        (Ok(std_amounts), Ok(std_attrs)) => {
+            validate_host_requirements(hr, hr_path, rules, std_amounts, &std_attrs, errors);
+        }
+        _ => {
+            let ext_list: Vec<_> = ctx
+                .profile
+                .extensions()
+                .iter()
+                .map(|e| e.as_str())
+                .collect();
+            errors.add(
+                hr_path,
+                format!(
+                    "cannot validate: no capability definitions for revision {} with extensions {:?}.",
+                    ctx.profile.revision(), ext_list
+                ),
+            );
         }
     }
 }
@@ -1022,6 +1039,66 @@ fn validate_embedded_files(
     }
 }
 
+/// §3.2 constraint 1: an entry has exactly one of `dependsOn`, `step`, and
+/// `environment`, and `required`, `enableIf`, and `parameters` only with
+/// `environment`.
+///
+/// Without `ENV_PARAMS` neither the `step` nor the `environment` form
+/// exists, so an entry with none of the keys is reported as missing
+/// `dependsOn`, and an entry with more than one names only the keys it has.
+/// With it, the messages name all three forms. A `required`, `enableIf`, or
+/// `parameters` key without `environment` is reported here with or without
+/// the extension; a `step` or `environment` key without the extension is
+/// reported by the gates in pass 11.
+fn validate_dependency_form(
+    dep: &StepDependency,
+    dep_path: &[PathElement],
+    env_params_active: bool,
+    errors: &mut ValidationErrors,
+) {
+    let present: Vec<&str> = [
+        ("dependsOn", dep.depends_on.is_some()),
+        ("step", dep.step.is_some()),
+        ("environment", dep.environment.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(key, is)| is.then_some(key))
+    .collect();
+    const ALL_FORMS: &str = "must have exactly one of 'dependsOn', 'step', or 'environment'";
+    match (present.as_slice(), env_params_active) {
+        ([], true) => errors.add(dep_path, format!("{ALL_FORMS}.")),
+        ([], false) => errors.add(dep_path, "must have 'dependsOn'."),
+        ([_], _) => {}
+        ([a, b], true) => errors.add(dep_path, format!("{ALL_FORMS}, not both '{a}' and '{b}'.")),
+        ([a, b], false) => errors.add(
+            dep_path,
+            format!("must have exactly one of '{a}' or '{b}', not both."),
+        ),
+        (_, _) => errors.add(dep_path, format!("{ALL_FORMS}, not all three.")),
+    }
+    if dep.environment.is_none() {
+        for (key, present) in [
+            ("required", dep.required.is_some()),
+            ("enableIf", dep.enable_if.is_some()),
+            ("parameters", dep.parameters.is_some()),
+        ] {
+            if present {
+                // Without ENV_PARAMS the `environment` form does not exist,
+                // so the message names the extension as well.
+                let msg = if env_params_active {
+                    format!("'{key}' is permitted only with 'environment'.")
+                } else {
+                    format!(
+                        "'{key}' is permitted only with 'environment', which requires the \
+                         ENV_PARAMS extension."
+                    )
+                };
+                errors.add(&path_field(dep_path, key), msg);
+            }
+        }
+    }
+}
+
 fn detect_dependency_cycles(steps: &[StepTemplate], errors: &mut ValidationErrors) {
     let step_names: HashSet<String> = steps.iter().map(|s| s.name.clone()).collect();
     let mut adj: HashMap<String, Vec<String>> = HashMap::new();
@@ -1030,7 +1107,11 @@ fn detect_dependency_cycles(steps: &[StepTemplate], errors: &mut ValidationError
         let deps: Vec<String> = step
             .dependencies
             .as_ref()
-            .map(|d| d.iter().map(|dep| dep.depends_on.clone()).collect())
+            .map(|d| {
+                d.iter()
+                    .filter_map(|dep| dep.step().map(str::to_string))
+                    .collect()
+            })
             .unwrap_or_default();
         adj.insert(name, deps);
     }

@@ -76,7 +76,7 @@ fn check_env(env: &Environment, path: &[PathElement], active: bool, errors: &mut
 
 /// Enforce the EXPR prerequisite: when `WRAP_ACTIONS` is listed in a
 /// template's `extensions:`, `EXPR` must also be listed (RFC 0008).
-fn check_expr_prerequisite(ctx: &ValidationContext, errors: &mut ValidationErrors) {
+pub(super) fn check_expr_prerequisite(ctx: &ValidationContext, errors: &mut ValidationErrors) {
     let has_wrap = ctx.profile.has_extension(ModelExtension::WrapActions);
     let has_expr = ctx.profile.has_extension(ModelExtension::Expr);
     if has_wrap && !has_expr {

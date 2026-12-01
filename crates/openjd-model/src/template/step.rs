@@ -6,7 +6,9 @@
 
 use super::actions::{Action, CancelationMode, StepActions};
 use super::constrained_strings::Description;
+use super::env_parameters::EnvironmentParameterValueMap;
 use super::environment::{EmbeddedFile, Environment};
+use super::expr_field::ExprField;
 use super::host_requirements::HostRequirements;
 use super::task_parameters::StepParameterSpaceDefinition;
 use crate::error::PathElement;
@@ -294,15 +296,90 @@ impl StepTemplate {
     }
 }
 
-/// §3.2 StepDependency
-#[derive(Debug, Clone, Deserialize)]
+/// §3.2 StepDependency: one entry of a Step's `dependencies`.
+///
+/// It is one of `dependsOn: <StepName>` or, with the `ENV_PARAMS`
+/// extension, its synonym `step: <StepName>`, or `environment:
+/// <EnvironmentName>` with optional `required`, `enableIf`, and
+/// `parameters`. Every key is optional here so that an entry with more
+/// than one form, or none, decodes and template validation reports it at
+/// the entry's path (§3.2 constraint 1). Use [`step`](Self::step) and
+/// [`environment`](Self::environment) to read which form an entry has.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[allow(
     missing_docs,
     reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
 )]
 pub struct StepDependency {
-    pub depends_on: String,
+    /// The name of a Step of the same Job Template.
+    #[serde(default)]
+    pub depends_on: Option<String>,
+    /// The name of a Step of the same Job Template: the `ENV_PARAMS`
+    /// synonym of [`depends_on`](Self::depends_on) (§3.2 item 2).
+    #[serde(default)]
+    pub step: Option<String>,
+    /// The name of an Environment (`ENV_PARAMS`).
+    #[serde(default)]
+    pub environment: Option<String>,
+    /// Whether the Environment must be present; absent means `true`
+    /// (`ENV_PARAMS`). See [`is_required`](Self::is_required).
+    #[serde(default)]
+    pub required: Option<bool>,
+    /// Whether the entry is in effect (`ENV_PARAMS`, §3.2 item 3.2): an
+    /// expression field of type `bool` (§7.6). Absent means enabled. A
+    /// present `null` decodes as [`ExprField::Null`].
+    #[serde(default, deserialize_with = "super::expr_field::deserialize_enable_if")]
+    pub enable_if: Option<ExprField>,
+    /// The parameter values this Step supplies (`ENV_PARAMS`).
+    #[serde(default)]
+    pub parameters: Option<EnvironmentParameterValueMap>,
+}
+
+impl StepDependency {
+    /// An entry naming the Step `name`, written `dependsOn: <name>`.
+    #[must_use]
+    pub fn on_step(name: impl Into<String>) -> Self {
+        Self {
+            depends_on: Some(name.into()),
+            step: None,
+            environment: None,
+            required: None,
+            enable_if: None,
+            parameters: None,
+        }
+    }
+
+    /// The Step this entry names, if it is a well-formed `dependsOn` or
+    /// `step` entry: exactly one of `dependsOn`, `step`, and `environment`.
+    /// The two Step keys mean the same thing (§3.2 item 2). (The `step`
+    /// field holds only a `step:` key as written, whether or not the entry
+    /// is well-formed; this method reads either key.)
+    #[must_use]
+    pub fn step(&self) -> Option<&str> {
+        match (&self.depends_on, &self.step, &self.environment) {
+            (Some(name), None, None) | (None, Some(name), None) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The Environment this entry names, if it is a well-formed
+    /// `environment` entry. (The `environment` field holds the name as
+    /// written, whether or not the entry is well-formed.)
+    #[must_use]
+    pub fn environment(&self) -> Option<&str> {
+        match (&self.depends_on, &self.step, &self.environment) {
+            (None, None, Some(name)) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// `required` with its default applied (§3.2 item 3.1: absent means
+    /// `true`).
+    #[must_use]
+    pub fn is_required(&self) -> bool {
+        self.required.unwrap_or(true)
+    }
 }
 
 /// §3.5 StepScript

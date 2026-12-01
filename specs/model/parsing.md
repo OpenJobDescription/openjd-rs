@@ -47,8 +47,8 @@ pub enum DecodedTemplate {
 
 ## Decode Pipeline
 
-The `decode_*` functions run passes 1–9 of the template processing pipeline. Passes 1–4
-live in the `parse` module; passes 5–9 live in the `validate_v2023_09` module (see
+The `decode_*` functions run passes 1–11 of the template processing pipeline. Passes 1–4
+live in the `parse` module; passes 5–11 live in the `validate_v2023_09` module (see
 [validation.md](validation.md)).
 
 ### Pass 1: Raw Parsing
@@ -139,6 +139,10 @@ Custom deserializers handle:
   format string (`IntRange::List`, `FloatRange::List`, and the CHUNK[INT] chunks counts)
 - **`FlexInt`/`FlexFloat`** — Accepts multiple YAML value representations
 - **`BoolValue`** — Accepts boolean, numeric, and string representations
+- **`EnvironmentParameterDefinition`**, **`EnvironmentParameterValue`** (ENV_PARAMS) — see
+  [template-types.md](template-types.md#environment-parameters-45-env_params)
+- **`ExprField`** (ENV_PARAMS `enableIf`) — see
+  [template-types.md](template-types.md#expression-fields-76)
 
 ### Pass 4: Extension Resolution
 
@@ -149,11 +153,16 @@ defaults to an empty set — no extensions are supported.
 
 The resulting extension set is stored in a `ValidationContext`.
 
+`ENV_PARAMS` (RFC 0010) is a recognized extension name only when the crate is built with the
+`unstable-env-params` feature, and it is not in `ModelExtension::ALL`. Without the feature a
+template that lists it fails here with "Unsupported extension names: ENV_PARAMS", as for any
+unknown name (see [README.md](README.md#specification-version-coverage)).
+
 An empty `extensions: []` list is rejected for both job and environment templates during
 pass 4 with a `DecodeValidation` error. If a template does not use any extensions, the
 `extensions` field should be omitted entirely.
 
-### Passes 5–9: Validation
+### Passes 5–11: Validation
 
 The deserialized template is passed through the multi-pass validation pipeline
 (see [validation.md](validation.md)). Validation errors are accumulated and returned

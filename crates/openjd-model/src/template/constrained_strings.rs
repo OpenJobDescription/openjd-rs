@@ -13,8 +13,16 @@ use std::sync::LazyLock;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Identifier(pub String);
 
-static IDENTIFIER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap());
+/// Whether `s` is an `<Identifier>` (Template Schemas §7.1),
+/// `[A-Za-z_][A-Za-z0-9_]*`: an ASCII letter or `_`, then ASCII letters,
+/// digits, or `_`, of any length.
+pub(crate) fn is_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
 
 impl Identifier {
     #[allow(
@@ -28,7 +36,7 @@ impl Identifier {
                 s.len()
             )));
         }
-        if !IDENTIFIER_RE.is_match(s) {
+        if !is_identifier(s) {
             return Err(ModelError::DecodeValidation(format!(
                 "Identifier '{s}' does not match pattern [A-Za-z_][A-Za-z0-9_]*"
             )));
@@ -162,7 +170,7 @@ mod tests {
     //!
     //! Gold standard: failure tests assert the full error message including path.
 
-    use super::{Description, ExtensionName, Identifier};
+    use super::{is_identifier, Description, ExtensionName, Identifier};
     use crate::CallerLimits;
     use crate::{decode_environment_template, decode_job_template};
 
@@ -207,6 +215,18 @@ mod tests {
     // ══════════════════════════════════════════════════════════════
     // Identifier — unit-level tests via Identifier::new()
     // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn identifier_pattern() {
+        assert!(is_identifier("Packages"));
+        assert!(is_identifier("_x9"));
+        assert!(!is_identifier(""));
+        assert!(!is_identifier("9x"));
+        assert!(!is_identifier("a-b"));
+        assert!(!is_identifier("ü"));
+        assert!(!is_identifier("aü"));
+        assert!(!is_identifier("a٣"));
+    }
 
     #[test]
     fn identifier_valid_simple() {

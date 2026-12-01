@@ -79,8 +79,11 @@ the 11 `*UserInterface` struct types (`StringUserInterface`,
 `BoolUserInterface`, `RangeExprUserInterface`,
 `ListSimpleUserInterface`, `ListPathUserInterface`,
 `ListIntUserInterface`, `ListFloatUserInterface`,
-`HiddenOnlyUserInterface`), `template::FileFilter`, and
-`template::StepParameterSpaceDefinition` — are all reachable as
+`HiddenOnlyUserInterface`), `template::FileFilter`,
+`template::StepParameterSpaceDefinition`, and the ENV_PARAMS types
+`template::EnvironmentActivation`, `template::EnvironmentParameterDefinition`,
+`template::EnvironmentParameterValue`, `template::EnvironmentParameterValueMap`
+and `template::ExprField` (see [template-types.md](template-types.md)) — are all reachable as
 `openjd_model::template::*`. Callers can read fields, write
 function signatures that take `&template::StepTemplate`, and
 pattern-match on `template::JobParameterDefinition` variants to
@@ -775,6 +778,8 @@ pub enum ModelExtension {
     FeatureBundle1,    // RFC 0004 — "FEATURE_BUNDLE_1"
     Expr,              // RFC 0005 — "EXPR"
     WrapActions,       // RFC 0008 — "WRAP_ACTIONS"
+    #[doc(hidden)]
+    EnvParams,         // RFC 0010 — "ENV_PARAMS", unstable (see below)
 }
 
 impl ModelExtension {
@@ -783,7 +788,16 @@ impl ModelExtension {
 }
 
 pub type Extensions = HashSet<ModelExtension>;
+```
 
+`ModelExtension::ALL` lists the extensions the library fully supports, which callers use as
+their default allowlist. `EnvParams` is not in it. Its name parses only when the crate is
+built with the `unstable-env-params` Cargo feature, which is off by default: without it
+`"ENV_PARAMS".parse::<ModelExtension>()` fails as for any unknown name, so no template can
+list it. The variant is `#[doc(hidden)]` and the feature unstable; both may change in any
+release. See [README.md](README.md#specification-version-coverage).
+
+```rust
 /// Model-side profile: spec revision + enabled extensions.
 ///
 /// `ModelProfile` is the bridge to `openjd-expr`: call

@@ -688,6 +688,57 @@ impl core::fmt::Debug for openjd_model::template::CancelationMode
 pub fn openjd_model::template::CancelationMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::CancelationMode
 pub fn openjd_model::template::CancelationMode::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub enum openjd_model::template::EnvironmentActivation
+pub openjd_model::template::EnvironmentActivation::Always
+pub openjd_model::template::EnvironmentActivation::ByDefault
+pub openjd_model::template::EnvironmentActivation::OnRequest
+impl openjd_model::template::EnvironmentActivation
+pub fn openjd_model::template::EnvironmentActivation::as_str(self) -> &'static str
+impl core::clone::Clone for openjd_model::template::EnvironmentActivation
+pub fn openjd_model::template::EnvironmentActivation::clone(&self) -> openjd_model::template::EnvironmentActivation
+impl core::cmp::Eq for openjd_model::template::EnvironmentActivation
+impl core::cmp::PartialEq for openjd_model::template::EnvironmentActivation
+pub fn openjd_model::template::EnvironmentActivation::eq(&self, &openjd_model::template::EnvironmentActivation) -> bool
+impl core::default::Default for openjd_model::template::EnvironmentActivation
+pub fn openjd_model::template::EnvironmentActivation::default() -> openjd_model::template::EnvironmentActivation
+impl core::fmt::Debug for openjd_model::template::EnvironmentActivation
+pub fn openjd_model::template::EnvironmentActivation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::template::EnvironmentActivation
+pub fn openjd_model::template::EnvironmentActivation::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_model::template::EnvironmentActivation
+impl core::marker::StructuralPartialEq for openjd_model::template::EnvironmentActivation
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::EnvironmentActivation
+pub fn openjd_model::template::EnvironmentActivation::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub enum openjd_model::template::EnvironmentParameterValue
+pub openjd_model::template::EnvironmentParameterValue::FormatString(openjd_expr::format_string::FormatString)
+pub openjd_model::template::EnvironmentParameterValue::Literal(serde_json::value::Value)
+impl core::clone::Clone for openjd_model::template::EnvironmentParameterValue
+pub fn openjd_model::template::EnvironmentParameterValue::clone(&self) -> openjd_model::template::EnvironmentParameterValue
+impl core::cmp::Eq for openjd_model::template::EnvironmentParameterValue
+impl core::cmp::PartialEq for openjd_model::template::EnvironmentParameterValue
+pub fn openjd_model::template::EnvironmentParameterValue::eq(&self, &openjd_model::template::EnvironmentParameterValue) -> bool
+impl core::fmt::Debug for openjd_model::template::EnvironmentParameterValue
+pub fn openjd_model::template::EnvironmentParameterValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_model::template::EnvironmentParameterValue
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::EnvironmentParameterValue
+pub fn openjd_model::template::EnvironmentParameterValue::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub enum openjd_model::template::ExprField
+pub openjd_model::template::ExprField::Bool(bool)
+pub openjd_model::template::ExprField::Expression(alloc::string::String)
+pub openjd_model::template::ExprField::Float(f64)
+pub openjd_model::template::ExprField::Int(i64)
+pub openjd_model::template::ExprField::Null
+impl openjd_model::template::ExprField
+pub fn openjd_model::template::ExprField::as_bool(&self) -> core::option::Option<bool>
+impl core::clone::Clone for openjd_model::template::ExprField
+pub fn openjd_model::template::ExprField::clone(&self) -> openjd_model::template::ExprField
+impl core::cmp::Eq for openjd_model::template::ExprField
+impl core::cmp::PartialEq for openjd_model::template::ExprField
+pub fn openjd_model::template::ExprField::eq(&self, &Self) -> bool
+impl core::fmt::Debug for openjd_model::template::ExprField
+pub fn openjd_model::template::ExprField::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::ExprField
+pub fn openjd_model::template::ExprField::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub enum openjd_model::template::FloatRange
 pub openjd_model::template::FloatRange::Expression(openjd_expr::format_string::FormatString)
 pub openjd_model::template::FloatRange::List(alloc::vec::Vec<openjd_model::template::FloatRangeItem>)
@@ -943,10 +994,17 @@ pub fn openjd_model::template::EmbeddedFile::fmt(&self, &mut core::fmt::Formatte
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::EmbeddedFile
 pub fn openjd_model::template::EmbeddedFile::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::template::Environment
+pub openjd_model::template::Environment::activation: core::option::Option<openjd_model::template::EnvironmentActivation>
 pub openjd_model::template::Environment::description: core::option::Option<openjd_model::template::Description>
+pub openjd_model::template::Environment::enable_if: core::option::Option<openjd_model::template::ExprField>
+pub openjd_model::template::Environment::env_parameter_definitions: core::option::Option<alloc::vec::Vec<openjd_model::template::EnvironmentParameterDefinition>>
+pub openjd_model::template::Environment::exclusive_group: core::option::Option<alloc::string::String>
+pub openjd_model::template::Environment::host_requirements: core::option::Option<openjd_model::template::HostRequirements>
 pub openjd_model::template::Environment::name: alloc::string::String
 pub openjd_model::template::Environment::script: core::option::Option<openjd_model::template::EnvironmentScript>
 pub openjd_model::template::Environment::variables: core::option::Option<std::collections::hash::map::HashMap<alloc::string::String, openjd_expr::format_string::FormatString>>
+impl openjd_model::template::Environment
+pub fn openjd_model::template::Environment::activation(&self) -> openjd_model::template::EnvironmentActivation
 impl core::clone::Clone for openjd_model::template::Environment
 pub fn openjd_model::template::Environment::clone(&self) -> openjd_model::template::Environment
 impl core::fmt::Debug for openjd_model::template::Environment
@@ -972,6 +1030,32 @@ impl core::fmt::Debug for openjd_model::template::EnvironmentActions
 pub fn openjd_model::template::EnvironmentActions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::EnvironmentActions
 pub fn openjd_model::template::EnvironmentActions::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::template::EnvironmentParameterDefinition
+pub openjd_model::template::EnvironmentParameterDefinition::default: core::option::Option<openjd_model::template::EnvironmentParameterValue>
+pub openjd_model::template::EnvironmentParameterDefinition::definition: openjd_model::template::JobParameterDefinition
+impl openjd_model::template::EnvironmentParameterDefinition
+pub fn openjd_model::template::EnvironmentParameterDefinition::job_param_type(&self) -> openjd_model::types::JobParameterType
+pub fn openjd_model::template::EnvironmentParameterDefinition::name(&self) -> &str
+pub fn openjd_model::template::EnvironmentParameterDefinition::type_name(&self) -> &str
+impl core::clone::Clone for openjd_model::template::EnvironmentParameterDefinition
+pub fn openjd_model::template::EnvironmentParameterDefinition::clone(&self) -> openjd_model::template::EnvironmentParameterDefinition
+impl core::fmt::Debug for openjd_model::template::EnvironmentParameterDefinition
+pub fn openjd_model::template::EnvironmentParameterDefinition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::EnvironmentParameterDefinition
+pub fn openjd_model::template::EnvironmentParameterDefinition::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct openjd_model::template::EnvironmentParameterValueMap(pub alloc::collections::btree::map::BTreeMap<alloc::string::String, openjd_model::template::EnvironmentParameterValue>)
+impl core::clone::Clone for openjd_model::template::EnvironmentParameterValueMap
+pub fn openjd_model::template::EnvironmentParameterValueMap::clone(&self) -> openjd_model::template::EnvironmentParameterValueMap
+impl core::cmp::Eq for openjd_model::template::EnvironmentParameterValueMap
+impl core::cmp::PartialEq for openjd_model::template::EnvironmentParameterValueMap
+pub fn openjd_model::template::EnvironmentParameterValueMap::eq(&self, &openjd_model::template::EnvironmentParameterValueMap) -> bool
+impl core::default::Default for openjd_model::template::EnvironmentParameterValueMap
+pub fn openjd_model::template::EnvironmentParameterValueMap::default() -> openjd_model::template::EnvironmentParameterValueMap
+impl core::fmt::Debug for openjd_model::template::EnvironmentParameterValueMap
+pub fn openjd_model::template::EnvironmentParameterValueMap::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_model::template::EnvironmentParameterValueMap
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::EnvironmentParameterValueMap
+pub fn openjd_model::template::EnvironmentParameterValueMap::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::template::EnvironmentScript
 pub openjd_model::template::EnvironmentScript::actions: openjd_model::template::EnvironmentActions
 pub openjd_model::template::EnvironmentScript::embedded_files: core::option::Option<alloc::vec::Vec<openjd_model::template::EmbeddedFile>>
@@ -1421,11 +1505,25 @@ pub fn openjd_model::template::StepActions::fmt(&self, &mut core::fmt::Formatter
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::StepActions
 pub fn openjd_model::template::StepActions::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::template::StepDependency
-pub openjd_model::template::StepDependency::depends_on: alloc::string::String
+pub openjd_model::template::StepDependency::depends_on: core::option::Option<alloc::string::String>
+pub openjd_model::template::StepDependency::enable_if: core::option::Option<openjd_model::template::ExprField>
+pub openjd_model::template::StepDependency::environment: core::option::Option<alloc::string::String>
+pub openjd_model::template::StepDependency::parameters: core::option::Option<openjd_model::template::EnvironmentParameterValueMap>
+pub openjd_model::template::StepDependency::required: core::option::Option<bool>
+pub openjd_model::template::StepDependency::step: core::option::Option<alloc::string::String>
+impl openjd_model::template::StepDependency
+pub fn openjd_model::template::StepDependency::environment(&self) -> core::option::Option<&str>
+pub fn openjd_model::template::StepDependency::is_required(&self) -> bool
+pub fn openjd_model::template::StepDependency::on_step(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn openjd_model::template::StepDependency::step(&self) -> core::option::Option<&str>
 impl core::clone::Clone for openjd_model::template::StepDependency
 pub fn openjd_model::template::StepDependency::clone(&self) -> openjd_model::template::StepDependency
+impl core::cmp::Eq for openjd_model::template::StepDependency
+impl core::cmp::PartialEq for openjd_model::template::StepDependency
+pub fn openjd_model::template::StepDependency::eq(&self, &openjd_model::template::StepDependency) -> bool
 impl core::fmt::Debug for openjd_model::template::StepDependency
 pub fn openjd_model::template::StepDependency::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_model::template::StepDependency
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::StepDependency
 pub fn openjd_model::template::StepDependency::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::template::StepParameterSpaceDefinition

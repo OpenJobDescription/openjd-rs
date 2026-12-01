@@ -501,11 +501,20 @@ pub enum ModelExtension {
     /// `WRAP_ACTIONS` — enables `onWrapEnvEnter`, `onWrapTaskRun`, and
     /// `onWrapEnvExit` on `<EnvironmentActions>`. See RFC 0008.
     WrapActions,
+    /// `ENV_PARAMS` (RFC 0010), not yet fully implemented. A template's
+    /// `extensions` list can name it only when the crate is built with the
+    /// `unstable-env-params` feature; otherwise the name is unknown, as
+    /// for any other unrecognized extension. It is not in
+    /// [`ALL`](Self::ALL). A document that lists it must also list
+    /// [`Expr`](Self::Expr) (Template Schemas §1.1 item 3).
+    #[doc(hidden)]
+    EnvParams,
 }
 
 impl ModelExtension {
-    /// All extension variants, in a stable order for iteration and
-    /// for building default "enable all" allowlists.
+    /// All extension variants that the library fully supports, in a
+    /// stable order for iteration and for building default "enable all"
+    /// allowlists.
     pub const ALL: &'static [ModelExtension] = &[
         Self::TaskChunking,
         Self::RedactedEnvVars,
@@ -525,6 +534,7 @@ impl ModelExtension {
             Self::FeatureBundle1 => "FEATURE_BUNDLE_1",
             Self::Expr => "EXPR",
             Self::WrapActions => "WRAP_ACTIONS",
+            Self::EnvParams => "ENV_PARAMS",
         }
     }
 }
@@ -538,6 +548,8 @@ impl std::str::FromStr for ModelExtension {
             "FEATURE_BUNDLE_1" => Ok(Self::FeatureBundle1),
             "EXPR" => Ok(Self::Expr),
             "WRAP_ACTIONS" => Ok(Self::WrapActions),
+            #[cfg(feature = "unstable-env-params")]
+            "ENV_PARAMS" => Ok(Self::EnvParams),
             _ => Err(format!("Unknown extension: {s}")),
         }
     }
