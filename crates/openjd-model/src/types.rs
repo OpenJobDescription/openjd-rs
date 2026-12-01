@@ -578,6 +578,24 @@ pub struct CallerLimits {
     /// Maximum number of environments (job + all step environments combined)
     /// in a job template.
     pub max_env_count: Option<usize>,
+    /// Maximum number of `environment:` entries (`ENV_PARAMS`) in one
+    /// Step's `dependencies`. Template Schemas §3 sets no maximum on
+    /// `dependencies` but lets an implementation constrain it.
+    ///
+    /// Every entry with a non-null `environment` counts as written,
+    /// whatever its `enableIf` or `required`: a disabled entry counts
+    /// (whether `enableIf` is `false` or an expression), and so does a
+    /// `required: false` entry that names no Environment, and so does an
+    /// entry that also has another form, or one in a document that does not
+    /// list `ENV_PARAMS`, beside the error for it. `dependsOn` and `step`
+    /// entries do not count. Checked per Step at template validation, where
+    /// the count is literal, and reported at the Step's `dependencies` path.
+    /// Job creation does not check it again, since Job Parameter values do
+    /// not change how many entries a Step has, so set it in the limits
+    /// passed to template decoding: setting it only on a later stage's
+    /// context has no effect, as for [`max_step_count`](Self::max_step_count)
+    /// and [`max_env_count`](Self::max_env_count).
+    pub max_step_environment_entries: Option<usize>,
     /// Maximum total task count across all steps in a job template.
     /// Checked after parameter space ranges are resolved in `create_job`.
     pub max_task_count: Option<u64>,

@@ -289,6 +289,11 @@ impl JsCallerLimits {
         openjd_model::CallerLimits {
             max_step_count: self.max_step_count,
             max_env_count: self.max_env_count,
+            // Counts `environment:` entries (ENV_PARAMS). This crate does not
+            // enable openjd-model's `unstable-env-params` feature, so no
+            // template it decodes can list ENV_PARAMS, and the JS surface
+            // has no field for the limit.
+            max_step_environment_entries: None,
             max_task_count: self.max_task_count,
             max_step_script_size: self.max_step_script_size,
             max_environment_size: self.max_environment_size,

@@ -126,6 +126,14 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   through `StepDependency::step()`, so a `step` and a `dependsOn` entry naming one Step are
   duplicates, and only those entries are edges for cycle detection. An `environment:`
   entry is not a Step dependency (§3.2 item 3).
+- Caller limit `CallerLimits::max_step_environment_entries` (opt-in, §3 item 4): the number of
+  entries with a non-null `environment` in one Step's `dependencies`, counted as written, so a
+  disabled entry and a `required: false` entry that names no Environment count. The error is
+  at `steps[i] -> dependencies`: "exceeds caller limit of N 'environment' entries (M
+  entries).". Only this pass checks it, so a caller sets it in the limits passed to decoding;
+  job creation does not, even when its context sets it. Entries are counted with or without
+  ENV_PARAMS. The limit accepts any value, including one below the 50 entries that §3 item 4
+  requires an implementation to accept.
 - Host requirements: amounts/attributes validation, capability name patterns,
   reserved scope checks (reserved scopes: `worker`, `job`, `step`, `task`),
   standard capability value validation. Expression-free amount `min`/`max` values must

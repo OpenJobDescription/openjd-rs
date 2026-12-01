@@ -8,6 +8,8 @@ use openjd_model::{
     create_job, decode_job_template, preprocess_job_parameters, CallerLimits, PathParameterOptions,
 };
 
+use crate::env_params_common::table;
+
 fn yaml_val(s: &str) -> serde_json::Value {
     serde_saphyr::from_str(s).unwrap()
 }
@@ -737,6 +739,7 @@ fn caller_limits_default_is_all_none() {
     let limits = CallerLimits::default();
     assert!(limits.max_step_count.is_none());
     assert!(limits.max_env_count.is_none());
+    assert!(limits.max_step_environment_entries.is_none());
     assert!(limits.max_task_count.is_none());
     assert!(limits.max_step_script_size.is_none());
     assert!(limits.max_environment_size.is_none());
@@ -763,4 +766,310 @@ fn multiple_caller_limits_all_checked() {
         msg.contains("total environments (1) exceeds caller limit of 0"),
         "Expected env count error, got: {msg}"
     );
+}
+
+// ══════════════════════════════════════════════════════════════
+// max_step_environment_entries
+// ══════════════════════════════════════════════════════════════
+
+/// The extension allowlist for the `ENV_PARAMS` templates below.
+const ENV_PARAMS: &[&str] = &["EXPR", "ENV_PARAMS"];
+
+/// A template whose Steps are `steps`, each a name and its `dependencies`
+/// entries (JSON objects; no `dependencies` when there are none), listing
+/// the `EXPR` and `ENV_PARAMS` extensions when `env_params` is set.
+fn template_with_steps(steps: &[(&str, &[&str])], env_params: bool) -> serde_json::Value {
+    let steps: Vec<String> = steps
+        .iter()
+        .map(|(name, entries)| {
+            let deps = if entries.is_empty() {
+                String::new()
+            } else {
+                format!(r#""dependencies": [{}], "#, entries.join(", "))
+            };
+            format!(
+                r#"{{"name": "{name}", {deps}"script": {{"actions": {{"onRun": {{"command": "echo"}}}}}}}}"#
+            )
+        })
+        .collect();
+    let extensions = if env_params {
+        r#""extensions": ["EXPR", "ENV_PARAMS"], "#
+    } else {
+        ""
+    };
+    yaml_val(&format!(
+        r#"{{"specificationVersion": "jobtemplate-2023-09", {extensions}"name": "Test", "steps": [{}]}}"#,
+        steps.join(", ")
+    ))
+}
+
+/// An `ENV_PARAMS` template whose Step `B` has the given `dependencies`
+/// entries (each a JSON object) and whose Step `A` has none.
+fn template_with_dependencies(entries: &[&str]) -> serde_json::Value {
+    template_with_steps(&[("A", &[]), ("B", entries)], true)
+}
+
+/// [`template_with_dependencies`] with `n` optional entries for `Env0`,
+/// `Env1`, ...
+fn with_optional_entries(n: usize) -> serde_json::Value {
+    let entries: Vec<String> = (0..n)
+        .map(|i| format!(r#"{{"environment": "Env{i}", "required": false}}"#))
+        .collect();
+    let refs: Vec<&str> = entries.iter().map(String::as_str).collect();
+    template_with_dependencies(&refs)
+}
+
+fn step_env_entries_limits(max: Option<usize>) -> CallerLimits {
+    CallerLimits {
+        max_step_environment_entries: max,
+        ..Default::default()
+    }
+}
+
+/// The whole error for Step `step` with `n` entries over a `limit`.
+fn over_limit(step: usize, limit: usize, n: usize) -> String {
+    format!(
+        "Model validation error: 1 validation error for JobTemplate\n\
+         steps[{step}] -> dependencies:\n\
+         \texceeds caller limit of {limit} 'environment' entries ({n} entries)."
+    )
+}
+
+/// `CallerLimits::max_step_environment_entries` at template validation:
+/// each Step's entries with a non-null `environment` are counted as written
+/// and compared with the limit, if any. Beside the §3.2 constraint 1 and
+/// ENV_PARAMS errors, an entry with `environment` and another form counts,
+/// an entry without ENV_PARAMS counts, and a null or formless entry does
+/// not. Each row is a template, the extension allowlist, a limit, and what
+/// decoding gives: success, the whole error, or errors that must and must
+/// not contain some text.
+#[test]
+fn max_step_environment_entries() {
+    enum Expect {
+        Accepted,
+        Whole(String),
+        Contains(&'static [&'static str], &'static [&'static str]),
+    }
+    use Expect::*;
+    type Row = (
+        serde_json::Value,
+        Option<&'static [&'static str]>,
+        Option<usize>,
+        Expect,
+    );
+    let rows: Vec<(&str, Row)> = vec![
+        ("at the limit", (with_optional_entries(3), Some(ENV_PARAMS), Some(3), Accepted)),
+        (
+            "one over, at the dependencies path",
+            (
+                with_optional_entries(4),
+                Some(ENV_PARAMS),
+                Some(3),
+                Whole(over_limit(1, 3, 4)),
+            ),
+        ),
+        (
+            "None imposes no limit",
+            (with_optional_entries(200), Some(ENV_PARAMS), None, Accepted),
+        ),
+        (
+            // One `environment:` entry plus a `dependsOn` and a `step`
+            // entry (naming Step A in two entries is a duplicate, so the
+            // `step` entry names a third Step).
+            "dependsOn and step entries are not counted",
+            (
+                template_with_steps(
+                    &[
+                        ("A", &[]),
+                        ("C", &[]),
+                        (
+                            "B",
+                            &[
+                                r#"{"dependsOn": "A"}"#,
+                                r#"{"step": "C"}"#,
+                                r#"{"environment": "E", "required": false}"#,
+                            ],
+                        ),
+                    ],
+                    true,
+                ),
+                Some(ENV_PARAMS),
+                Some(1),
+                Accepted,
+            ),
+        ),
+        (
+            // One entry disabled by a literal `false`, one by an
+            // expression that resolves to `false`: both count.
+            "disabled entries count",
+            (
+                template_with_dependencies(&[
+                    r#"{"environment": "E0", "required": false}"#,
+                    r#"{"environment": "E1", "required": false, "enableIf": false}"#,
+                    r#"{"environment": "E2", "required": false, "enableIf": "1 == 2"}"#,
+                ]),
+                Some(ENV_PARAMS),
+                Some(2),
+                Whole(over_limit(1, 2, 3)),
+            ),
+        ),
+        (
+            // Step A (index 0) is over the limit and Step B after it is
+            // not: only A is reported.
+            "a Step before a compliant one",
+            (
+                template_with_steps(
+                    &[
+                        (
+                            "A",
+                            &[
+                                r#"{"environment": "E0", "required": false}"#,
+                                r#"{"environment": "E1", "required": false}"#,
+                            ],
+                        ),
+                        ("B", &[r#"{"environment": "E0", "required": false}"#]),
+                    ],
+                    true,
+                ),
+                Some(ENV_PARAMS),
+                Some(1),
+                Whole(over_limit(0, 1, 2)),
+            ),
+        ),
+        (
+            // Two Steps with 2 entries each, at a limit of 2: the limit is
+            // per Step, not summed over the template.
+            "each Step separately",
+            (
+                template_with_steps(
+                    &[
+                        (
+                            "A",
+                            &[
+                                r#"{"environment": "E0", "required": false}"#,
+                                r#"{"environment": "E1", "required": false}"#,
+                            ],
+                        ),
+                        (
+                            "B",
+                            &[
+                                r#"{"environment": "E0", "required": false}"#,
+                                r#"{"environment": "E1", "required": false}"#,
+                            ],
+                        ),
+                    ],
+                    true,
+                ),
+                Some(ENV_PARAMS),
+                Some(2),
+                Accepted,
+            ),
+        ),
+        (
+            "zero rejects any entry",
+            (
+                with_optional_entries(1),
+                Some(ENV_PARAMS),
+                Some(0),
+                Whole(over_limit(1, 0, 1)),
+            ),
+        ),
+        (
+            // An entry with `environment` and also `dependsOn` or `step`
+            // is rejected by §3.2 constraint 1, and it still counts: every
+            // entry with a non-null `environment` counts as written.
+            "an entry that also has another form counts",
+            (
+                template_with_dependencies(&[
+                    r#"{"environment": "E0", "required": false}"#,
+                    r#"{"dependsOn": "A", "environment": "E1"}"#,
+                    r#"{"step": "A", "environment": "E2"}"#,
+                ]),
+                Some(ENV_PARAMS),
+                Some(1),
+                Contains(&[
+                    "steps[1] -> dependencies:\n\texceeds caller limit of 1 'environment' entries (3 entries).",
+                    // Constraint 1 also reports the entry.
+                    "steps[1] -> dependencies[1]:\n\tmust have exactly one of",
+                ], &[]),
+            ),
+        ),
+        (
+            // Without ENV_PARAMS template validation rejects each
+            // `environment:` entry; the limit still counts them as written.
+            "entries without ENV_PARAMS count",
+            (
+                template_with_steps(
+                    &[("B", &[r#"{"environment": "E0"}"#, r#"{"environment": "E1"}"#])],
+                    false,
+                ),
+                None,
+                Some(1),
+                Contains(&[
+                    "steps[0] -> dependencies:\n\texceeds caller limit of 1 'environment' entries (2 entries).",
+                    // The entries are also reported.
+                    "ENV_PARAMS",
+                ], &[]),
+            ),
+        ),
+        (
+            // An entry whose `environment` is null, and one with no form
+            // at all, name no Environment and do not count; §3.2
+            // constraint 1 rejects both.
+            "a null or formless entry does not count",
+            (
+                template_with_dependencies(&[
+                    r#"{"environment": "E0", "required": false}"#,
+                    r#"{"environment": null}"#,
+                    r#"{"required": false}"#,
+                ]),
+                Some(ENV_PARAMS),
+                Some(1),
+                Contains(&[
+                    "steps[1] -> dependencies[1]:\n\tmust have exactly one of 'dependsOn', 'step', or 'environment'.",
+                    "steps[1] -> dependencies[2]:\n\tmust have exactly one of 'dependsOn', 'step', or 'environment'.",
+                ], &["exceeds caller limit"]),
+            ),
+        ),
+    ];
+    table(&rows, |(doc, allow, limit, expected)| {
+        let result = decode_job_template(doc.clone(), *allow, &step_env_entries_limits(*limit));
+        match expected {
+            Accepted => assert!(result.is_ok(), "{:?}", result.err()),
+            Whole(whole) => assert_eq!(result.unwrap_err().to_string(), *whole),
+            Contains(contains, not_contains) => {
+                let msg = result.unwrap_err().to_string();
+                for text in *not_contains {
+                    assert!(!msg.contains(text), "{msg}");
+                }
+                for text in *contains {
+                    assert!(msg.contains(text), "{text:?} in {msg}");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn max_step_environment_entries_is_not_checked_after_decoding() {
+    // The limit is checked only by template validation. A template decoded
+    // with no limit passes `create_job` even when its context sets it to 0.
+    let jt = decode_job_template(
+        with_optional_entries(2),
+        Some(ENV_PARAMS),
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    let ctx = jt
+        .default_validation_context()
+        .with_caller_limits(step_env_entries_limits(Some(0)));
+    let params = preprocess_job_parameters(
+        &jt,
+        &Default::default(),
+        &[],
+        &PathParameterOptions::new(test_tmp_dir(), test_tmp_dir()),
+    )
+    .unwrap();
+    let job = create_job(&jt, &params, &ctx);
+    assert!(job.is_ok(), "{:?}", job.err());
 }
