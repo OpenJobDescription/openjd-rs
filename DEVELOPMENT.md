@@ -182,6 +182,20 @@ whole crate has thousands of mutants and takes hours.
 
 See AGENTS.md for CI jobs, the conformance suite, and S3 integration tests.
 
+### Expansion order checks
+
+The order in which a step parameter space expands into tasks has two checks
+beyond the unit tests: goldens from the Python reference, and a property
+test against a reference enumerator.
+
+```bash
+cargo test -p openjd-model --test integration test_expansion_order   # goldens and property test
+```
+
+The goldens in `crates/openjd-model/tests/fixtures/expansion/` come from the
+Python reference. `scripts/expansion_goldens/generate.py` writes them; its
+header gives the setup and the corpus it reads.
+
 ### `OPENJD_TEST_PYTHON`
 
 The `openjd-cli` integration tests run templates whose actions invoke

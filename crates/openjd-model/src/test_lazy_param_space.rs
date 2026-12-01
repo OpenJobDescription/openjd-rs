@@ -1523,9 +1523,18 @@ struct ChunkLayout {
     lead: bool,
 }
 
+/// The size of chunk `i` of `chunks` chunks of `small` values with `larger`
+/// of them one value larger, spread evenly as static NONCONTIGUOUS chunking
+/// spreads them: chunk `i` is larger when
+/// `ceil((i+1)*larger/chunks) > ceil(i*larger/chunks)`.
+fn spread_size(i: u64, small: u64, larger: u64, chunks: u64) -> u64 {
+    let before = |j: u64| (j * larger).div_ceil(chunks);
+    small + u64::from(before(i + 1) > before(i))
+}
+
 impl ChunkLayout {
     fn size(&self, i: u64) -> u64 {
-        self.small + u64::from(i < self.larger)
+        spread_size(i, self.small, self.larger, self.chunks)
     }
 
     /// The range, the `defaultTaskCount` that gives this layout, the
@@ -1583,18 +1592,18 @@ fn static_noncontiguous_error(range: RangeExpr, dtc: u64) -> Option<String> {
 
 #[test]
 fn test_noncontiguous_static_check_finds_the_failing_chunk_anywhere() {
-    // The check examines one chunk, found by index arithmetic: cover a
-    // failing chunk in the middle among the larger chunks, the last larger
-    // chunk, among the smaller chunks, a failing chunk that misses the
+    // The check examines one chunk, found by a search over the chunk
+    // starts: cover a failing chunk in the middle among the larger chunks,
+    // the last larger chunk, among the smaller chunks, a failing chunk that misses the
     // range's first run (`lead`), and both 49,999 and 50,000 runs. (A
     // failing first or last chunk is tested above.) Each row: chunks,
     // small, larger, failing, lead, expected runs.
     let rows = [
-        (6, 50_001, 4, 2, false, 50_000),
         (6, 50_001, 4, 3, false, 50_000),
+        (6, 50_001, 4, 4, false, 50_000),
         (6, 50_002, 2, 4, false, 50_000),
         (6, 50_001, 0, 3, false, 49_999),
-        (6, 50_000, 3, 1, false, 49_999),
+        (6, 50_000, 3, 2, false, 49_999),
         (6, 50_001, 0, 3, true, 50_000),
         (6, 50_000, 5, 2, true, 50_000),
     ];
@@ -1640,8 +1649,8 @@ fn test_noncontiguous_static_check_finds_the_failing_chunk_anywhere() {
 #[test]
 fn test_noncontiguous_static_check_with_many_leftovers() {
     // 50,001 chunks, the first 50,000 of 50,002 values and the last of
-    // 50,001: the last larger chunk fails. Locating it depends on the span
-    // of the larger chunks, `larger * (small + 1)`.
+    // 50,001 (the spread puts the one smaller chunk last): the last larger
+    // chunk fails.
     let layout = ChunkLayout {
         chunks: 50_001,
         small: 50_001,
@@ -1670,7 +1679,7 @@ fn first_chunk_beyond_the_cap(range: &RangeExpr, dtc: u64) -> Option<(u64, Strin
     let (small, larger) = (total / chunks, total % chunks);
     let mut offset = 0;
     (0..chunks).find_map(|i| {
-        let size = small + u64::from(i < larger);
+        let size = spread_size(i, small, larger, chunks);
         let (start, stop) = (offset as i64, (offset + size) as i64);
         offset += size;
         range.slice(start, stop, 1).err().map(|e| {
@@ -1695,7 +1704,7 @@ fn test_noncontiguous_static_check_agrees_with_building_every_chunk() {
     for (chunks, small, larger, failing, lead) in [
         (3, 50_001, 0, 1, false),
         (4, 50_000, 3, 2, false),
-        (4, 50_001, 2, 2, true),
+        (4, 50_001, 2, 1, true),
     ] {
         let (range, _, _, _, _) = ChunkLayout {
             chunks,

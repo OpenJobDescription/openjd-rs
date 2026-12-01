@@ -23,9 +23,13 @@ enum Segment {
 
 Every `{{...}}` — whether a bare dotted name like `{{Param.Frame}}` or a full
 expression like `{{Param.X + 1}}` — is parsed into a `ParsedExpression` when
-the format string is constructed. `ParsedExpression::as_name_lookup()` is
-used downstream to distinguish the base-spec case (bare dotted name) from
-complex expressions that require the EXPR extension.
+the format string is constructed. `FormatString::has_complex_expressions()`
+distinguishes the base-spec case (a bare dotted name, Template Schemas §7.3)
+from complex expressions that require the EXPR extension. An interpolation is
+a bare dotted name when `ParsedExpression::as_name_lookup()` finds one and the
+interpolation's text is that name apart from white space between its tokens.
+The AST keeps no parentheses, comments or line continuations, so the text
+check is what makes `{{ (Param.X) }}` a complex expression.
 
 Parsing validates:
 - Matched `{{` and `}}` delimiters
@@ -363,19 +367,32 @@ caret-style diagnostics or structured error responses.
 
 ## Serde Integration
 
-`FormatString` implements `Deserialize` by deserializing as a `String` then parsing:
+`FormatString` implements `Deserialize` with a visitor that accepts only a string, then
+parses it:
 
 ```rust
 impl<'de> Deserialize<'de> for FormatString {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        FormatString::new(&s).map_err(serde::de::Error::custom)
+        // StringVisitor: expecting "a string"; visit_str calls FormatString::new.
+        deserializer.deserialize_any(StringVisitor)
     }
 }
 ```
 
 This catches format string syntax errors at template deserialization time, matching the
 Python behavior where Pydantic validates format strings on model construction.
+
+Only a string deserializes. A Format String is a string (Template Schemas §7.3), so a JSON
+or YAML number, boolean, or `null` fails with serde's `invalid type: ..., expected a
+string` error rather than being converted to its text. The Python implementation also
+refuses a non-string here, with `String required`. The impl calls `deserialize_any`
+rather than `deserialize_str` or `String::deserialize`, because a self-describing
+deserializer such as a YAML one answers a string request for a plain scalar like `123`
+with its text. Which YAML plain scalars are numbers depends on the YAML schema the caller
+parses with; `specs/model/parsing.md` § Pass 1 gives openjd-model's. A field whose
+schema is a number or a numeric format string, such as an action `timeout`, does not use
+this impl: openjd-model deserializes those fields through its own
+number-or-format-string deserializer (see `specs/model/parsing.md` § Pass 3).
 
 ## Utility
 

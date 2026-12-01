@@ -6413,13 +6413,14 @@ fn chunk_int_list_value_beyond_range_bound_rejected() {
 
 #[test]
 fn chunk_int_range_expr_value_beyond_range_bound_rejected() {
-    // A range expression accepts nearly all of i64, so the CHUNK[INT]
-    // bound applies to a range-expression range too, at either end. The
+    // A range expression accepts every i64, so the CHUNK[INT] bound
+    // applies to a range-expression range too, at either end. The
     // range comes from a job parameter, so job creation (not template
     // validation, which checks literal ranges) is what rejects it.
     for (range, value) in [
         ("1-3,4611686018427387904", "4611686018427387904"),
         ("-4611686018427387904,1-3", "-4611686018427387904"),
+        ("-9223372036854775808,0", "-9223372036854775808"),
     ] {
         let template = r#"{
             "specificationVersion": "jobtemplate-2023-09",
@@ -6538,11 +6539,22 @@ fn chunk_int_values_just_inside_range_bound_accepted() {
     }
 }
 
+/// The values of the one INT task parameter `Frame` of the job that
+/// `template` (with `range` in place of `@RANGE@`) and `params` create.
+fn int_task_param_values(template: &str, range: &str, params: &[(&str, &str)]) -> Vec<String> {
+    let job = parse_and_create(&template.replace("@RANGE@", range), params);
+    let ps = job.steps[0].parameter_space.as_ref().unwrap();
+    openjd_model::StepParameterSpaceIterator::new(ps)
+        .unwrap()
+        .map(|set| set["Frame"].value.to_display_string())
+        .collect()
+}
+
 #[test]
 fn int_range_expr_reaches_the_i64_edges() {
-    // A plain INT range expression accepts every i64 except i64::MIN.
-    let job = parse_and_create(
-        r#"{
+    // A plain INT range accepts every i64, i64::MIN included, in each of
+    // its forms (Template Schemas §3.4.1.1, §3.4.1.1.1).
+    let template = r#"{
         "specificationVersion": "jobtemplate-2023-09",
         "name": "Test",
         "steps": [{
@@ -6551,20 +6563,74 @@ fn int_range_expr_reaches_the_i64_edges() {
                 "taskParameterDefinitions": [{
                     "name": "Frame",
                     "type": "INT",
-                    "range": "-9223372036854775807,9223372036854775807"
+                    "range": @RANGE@
                 }]
             },
             "script": {"actions": {"onRun": {"command": "echo"}}}
         }]
-    }"#,
-        &[],
+    }"#;
+    let min = "-9223372036854775808";
+    for range in [
+        r#""-9223372036854775808""#,
+        r#"[-9223372036854775808]"#,
+        r#"["-9223372036854775808"]"#,
+    ] {
+        assert_eq!(
+            int_task_param_values(template, range, &[]),
+            [min],
+            "{range}"
+        );
+    }
+    assert_eq!(
+        int_task_param_values(
+            template,
+            r#""-9223372036854775808,9223372036854775807""#,
+            &[]
+        ),
+        [min, "9223372036854775807"]
     );
-    let ps = job.steps[0].parameter_space.as_ref().unwrap();
-    let values: Vec<String> = openjd_model::StepParameterSpaceIterator::new(ps)
-        .unwrap()
-        .map(|set| set["Frame"].value.to_display_string())
-        .collect();
-    assert_eq!(values, vec!["-9223372036854775807", "9223372036854775807"]);
+    assert_eq!(
+        int_task_param_values(
+            template,
+            r#""-9223372036854775806--9223372036854775808:-1""#,
+            &[]
+        ),
+        [min, "-9223372036854775807", "-9223372036854775806"]
+    );
+}
+
+#[test]
+fn range_expr_job_parameter_holds_i64_min() {
+    // A RANGE_EXPR job parameter, from its default and from a submitted
+    // value, feeds an INT task parameter.
+    let template = r#"{
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["EXPR"],
+        "name": "Test",
+        "parameterDefinitions": [
+            {"name": "Frames", "type": "RANGE_EXPR", "default": "-9223372036854775808"}
+        ],
+        "steps": [{
+            "name": "S",
+            "parameterSpace": {
+                "taskParameterDefinitions": [{
+                    "name": "Frame",
+                    "type": "INT",
+                    "range": @RANGE@
+                }]
+            },
+            "script": {"actions": {"onRun": {"command": "echo"}}}
+        }]
+    }"#;
+    let range = r#""{{Param.Frames}}""#;
+    assert_eq!(
+        int_task_param_values(template, range, &[]),
+        ["-9223372036854775808"]
+    );
+    assert_eq!(
+        int_task_param_values(template, range, &[("Frames", "-9223372036854775808,0")]),
+        ["-9223372036854775808", "0"]
+    );
 }
 
 #[test]
@@ -8306,6 +8372,121 @@ fn path_submitted_relative_value_normalized() {
         params["Interior"].value.to_display_string(),
         "/tmp/cwd/other"
     );
+}
+
+/// Submitted relative values for a working directory of `.`, and the lexically
+/// normalized result each must have (as `posixpath.normpath` / `ntpath.normpath` give
+/// it): a `..` with no component left to cancel is kept, and an empty result is `.`.
+fn dot_cwd_cases(fmt: PathFormat) -> Vec<(&'static str, &'static str)> {
+    match fmt {
+        PathFormat::Windows => vec![
+            (".", "."),
+            (r"sub\..", "."),
+            (r"..\x", r"..\x"),
+            (r"a\..\..\x", r"..\x"),
+            ("a/../../x", r"..\x"),
+            (r"..\..", r"..\.."),
+        ],
+        _ => vec![
+            (".", "."),
+            ("sub/..", "."),
+            ("../x", "../x"),
+            ("a/../../x", "../x"),
+            ("./../x", "../x"),
+            ("../..", "../.."),
+            ("../a/../b", "../b"),
+        ],
+    }
+}
+
+fn dot_cwd_options(fmt: PathFormat, walk_up: bool) -> openjd_model::PathParameterOptions<'static> {
+    openjd_model::PathParameterOptions {
+        job_template_dir: if fmt == PathFormat::Windows {
+            r"C:\a\job1"
+        } else {
+            "/a/job1"
+        },
+        current_working_dir: ".",
+        path_format: fmt,
+        allow_template_dir_walk_up: walk_up,
+        allow_uri_path_values: false,
+    }
+}
+
+#[test]
+fn path_submitted_value_with_dot_cwd_keeps_unmatched_dotdot() {
+    let jt = decode_job_template(
+        minimal_job_template(r#"{"name": "P", "type": "PATH"}"#),
+        None,
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    for fmt in [PathFormat::Posix, PathFormat::Windows] {
+        for walk_up in [true, false] {
+            for (value, expected) in dot_cwd_cases(fmt) {
+                let mut input = JobParameterInputValues::new();
+                input.insert("P".into(), openjd_expr::ExprValue::String(value.into()));
+                let params =
+                    preprocess_job_parameters(&jt, &input, &[], &dot_cwd_options(fmt, walk_up))
+                        .unwrap_or_else(|e| panic!("{fmt:?} {value:?}: {e}"));
+                assert_eq!(
+                    params["P"].value.to_display_string(),
+                    expected,
+                    "{fmt:?} walk_up={walk_up} value={value:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn list_path_submitted_elements_with_dot_cwd_keep_unmatched_dotdot() {
+    for fmt in [PathFormat::Posix, PathFormat::Windows] {
+        let cases = dot_cwd_cases(fmt);
+        let values: Vec<&str> = cases.iter().map(|(v, _)| *v).collect();
+        let expected: Vec<&str> = cases.iter().map(|(_, e)| *e).collect();
+        let mut input = JobParameterInputValues::new();
+        input.insert(
+            "Paths".into(),
+            openjd_expr::ExprValue::String(serde_json::to_string(&values).unwrap()),
+        );
+        let params = preprocess_expr_params(
+            r#"{"name": "Paths", "type": "LIST[PATH]"}"#,
+            &input,
+            &dot_cwd_options(fmt, true),
+        )
+        .unwrap_or_else(|e| panic!("{fmt:?}: {e}"));
+        assert_eq!(
+            list_path_strings(&params["Paths"].value),
+            expected,
+            "{fmt:?}"
+        );
+    }
+}
+
+#[test]
+fn path_submitted_value_with_relative_cwd_cancels_cwd_components_first() {
+    // A `..` cancels the working directory's own components; only a `..` left over
+    // after those is kept.
+    let options = openjd_model::PathParameterOptions {
+        job_template_dir: "/a/job1",
+        current_working_dir: "rel/dir",
+        path_format: PathFormat::Posix,
+        allow_template_dir_walk_up: true,
+        allow_uri_path_values: false,
+    };
+    for (value, expected) in [
+        ("..", "rel"),
+        ("../..", "."),
+        ("../../../x", "../x"),
+        ("x/../../../..", ".."),
+    ] {
+        let mut input = JobParameterInputValues::new();
+        input.insert("P".into(), openjd_expr::ExprValue::String(value.into()));
+        let params = preprocess_expr_params(r#"{"name": "P", "type": "PATH"}"#, &input, &options)
+            .unwrap_or_else(|e| panic!("{value:?}: {e}"));
+        assert_eq!(params["P"].value.to_display_string(), expected, "{value:?}");
+    }
 }
 
 #[test]

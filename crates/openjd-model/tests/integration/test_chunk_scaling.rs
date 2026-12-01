@@ -311,14 +311,26 @@ fn random_values(rng: &mut Rng) -> Vec<i64> {
 }
 
 /// Static NONCONTIGUOUS chunks: `ceil(n / dtc)` windows of consecutive
-/// values, the first `n % chunks` one value larger.
+/// values, sized by the reference's `divide_chunk_sizes`:
+/// `chunk_sizes[(i * chunk_count) // leftovers] += 1`.
 fn oracle_static_noncontiguous(values: &[i64], dtc: usize) -> Result<Vec<String>, String> {
     let chunks = values.len().div_ceil(dtc);
     let (small, leftovers) = (values.len() / chunks, values.len() % chunks);
+    let mut sizes = vec![small; chunks];
+    for i in 0..leftovers {
+        sizes[(i * chunks) / leftovers] += 1;
+    }
+    let offsets: Vec<usize> = sizes
+        .iter()
+        .scan(0, |acc, size| {
+            let offset = *acc;
+            *acc += size;
+            Some(offset)
+        })
+        .collect();
     (0..chunks)
         .map(|i| {
-            let size = small + usize::from(i < leftovers);
-            let offset = i * small + i.min(leftovers);
+            let (size, offset) = (sizes[i], offsets[i]);
             let window = &values[offset..offset + size];
             RangeExpr::from_values(window.to_vec())
                 .map(|r| r.to_string())

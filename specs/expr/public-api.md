@@ -125,7 +125,10 @@ impl ParsedExpression {
     /// If the expression is exactly a simple dotted name (e.g. `Param.Name`),
     /// return that name. Returns None for anything more complex — arithmetic,
     /// function calls, subscripts, etc. Callers use this to detect the
-    /// "just a lookup" case and skip full evaluation.
+    /// "just a lookup" case and skip full evaluation. It reads the AST, so
+    /// `(Param.Name)` also returns `Some("Param.Name")`; to check that an
+    /// interpolation is written as a bare reference (a template without
+    /// EXPR), use `FormatString::has_complex_expressions`.
     pub fn as_name_lookup(&self) -> Option<&str>;
 
     // ── Shortcut evaluation ──
@@ -1129,11 +1132,15 @@ impl FormatString {
     ) -> Result<(), ExpressionError>;
 
     /// Does this format string contain any non-simple-name interpolation?
-    /// A cheap check for "can I skip the EXPR extension type-check pass?"
+    /// A simple name is written as a dotted name, with white space allowed
+    /// between its tokens; `{{ (Param.X) }}` is not one. A cheap check for
+    /// "can I skip the EXPR extension type-check pass?"
     pub fn has_complex_expressions(&self) -> bool;
 
-    /// Names of the symbols referenced by simple-name interpolations.
-    /// Complex expressions are skipped.
+    /// Names of the symbols referenced by interpolations whose expression
+    /// is a dotted-name lookup. Other expressions are skipped. A name in
+    /// parentheses is included, although `has_complex_expressions` counts
+    /// it as complex: this reads the expression's meaning, not its spelling.
     pub fn expression_names(&self) -> Vec<&str>;
 
     /// True iff this format string contains no `{{...}}` interpolations.
@@ -1166,8 +1173,14 @@ impl std::fmt::Display for FormatString;  // displays the raw source
 impl PartialEq for FormatString;          // compares the raw source only
 impl Eq for FormatString;
 impl std::hash::Hash for FormatString;    // hashes the raw source only
-impl<'de> serde::Deserialize<'de> for FormatString;  // accepts str/int/float/bool
+impl<'de> serde::Deserialize<'de> for FormatString;  // accepts a string only
 ```
+
+`FormatString` deserializes from a string and parses it with `FormatString::new`.
+Any other value, such as a JSON or YAML number, boolean, or `null`, fails with
+serde's `invalid type: ..., expected a string` error, because a Format String
+is a string (Template Schemas §7.3). See
+[format-string.md](format-string.md#serde-integration).
 
 ```rust
 /// Options for `FormatString::resolve_with` / `resolve_string_with` /
@@ -1331,14 +1344,14 @@ impl IntRange {
 An `IntRange` is one arithmetic progression. `new` normalizes a
 descending range to ascending form and replaces an end the step does not
 reach with the last value reached (`new(1, 10, 4)` has `end()` 9). It
-errors on a zero step, a direction/step mismatch, an endpoint or step of
-`i64::MIN` (integer overflow error), or more than `MAX_RANGE_EXPR_LEN`
-values. Spans between values can exceed i64 (up to 2^64 - 2) and are
-computed exactly; see `range-expr.md` (Value Bounds).
+errors on a zero step, a direction/step mismatch, a step of `i64::MIN`
+(integer overflow error), or more than `MAX_RANGE_EXPR_LEN` values. An
+endpoint may be any `i64`. Spans between values can exceed i64 (up to
+2^64 - 1) and are computed exactly; see `range-expr.md` (Value Bounds).
 
 Fields are private so the construction invariants (`start <= end`,
-`step > 0`, `end` on the progression, no `i64::MIN`, at most
-`MAX_RANGE_EXPR_LEN` values) hold for every live value: read access is
+`step > 0`, `end` on the progression, at most `MAX_RANGE_EXPR_LEN`
+values) hold for every live value: read access is
 via `start()`/`end()`/`step()`, `Deserialize` re-validates through
 `new`, and `RangeExpr::from_ranges` re-normalizes its inputs the same
 way. `Display` writes one progression as `x`, `x,y`, `x-y`, or `x-y:s`.
@@ -1371,8 +1384,8 @@ Maximum chunk count:
 pub const range_expr::MAX_RANGE_EXPR_CHUNKS: usize = 50_000;
 
 /// Maximum number of values in a range expression: i64::MAX, so that
-/// len() and every index fit an int. Values may be any i64 except
-/// i64::MIN. Re-exported at the crate root.
+/// len() and every index fit an int. Values may be any i64.
+/// Re-exported at the crate root.
 pub const range_expr::MAX_RANGE_EXPR_LEN: u64 = i64::MAX as u64;
 ```
 
@@ -1380,7 +1393,7 @@ Construction + inspection:
 
 ```rust
 impl RangeExpr {
-    /// Any order, duplicates allowed. Errors on i64::MIN, or on more than
+    /// Any order, duplicates allowed. Errors on more than
     /// MAX_RANGE_EXPR_CHUNKS runs in the canonical form.
     pub fn from_values(values: Vec<i64>) -> Result<Self, ExpressionError>;
     /// Any order. Errors on no ranges, more than MAX_RANGE_EXPR_CHUNKS

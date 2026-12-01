@@ -828,9 +828,13 @@ for simple variable substitution, which is the common case for base-spec format 
 Note that `as_name_lookup` returns the raw dotted name without interpreting it — for
 `Param.OutputDir.name` it returns `"Param.OutputDir.name"`, and the caller must determine
 that `"Param.OutputDir"` is the symbol table entry and `"name"` is a property access on
-it. Most callers will want to use regular evaluation instead; this fast path is primarily
-for letting implementations validate templates correctly without EXPR enabled, where
-expressions must be simple dotted name lookups.
+it. Most callers will want to use regular evaluation instead.
+
+`as_name_lookup` reads the AST, which keeps no parentheses or comments, so it also returns
+`"Param.Frame"` for `(Param.Frame)`. A template without EXPR may use only a bare dotted name
+as written (Template Schemas §7.3), so validation without EXPR uses
+`FormatString::has_complex_expressions`, which also checks the interpolation's text (see
+[format-string.md](format-string.md)).
 
 ## Regex Cache
 
