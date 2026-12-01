@@ -842,3 +842,48 @@ fn a_library_without_getitem_refuses_by_type() {
         assert_eq!(err.lines().next().unwrap(), expected, "{expr}");
     }
 }
+
+/// A library whose index is a type variable bound by the receiver takes the
+/// receiver at check as a run does.
+#[test]
+fn a_type_variable_index_does_not_refuse_its_receiver() {
+    use openjd_expr::FunctionLibrary;
+    let mut lib = FunctionLibrary::new();
+    lib.register_sig("__getitem__", "(list[T1], T1) -> T1", |_, args| {
+        Ok(args[1].clone())
+    })
+    .unwrap();
+    let mut st = SymbolTable::new();
+    st.set(
+        "X",
+        ExprValue::unresolved(ExprType::parse("list[int]").unwrap()),
+    )
+    .unwrap();
+    for expr in ["X[0]", "[1][0]"] {
+        ParsedExpression::new(expr)
+            .and_then(|p| p.with_library(&lib).evaluate(&[&st]))
+            .unwrap_or_else(|e| panic!("{expr}: {e}"));
+    }
+}
+
+/// An index that cannot be an integer names a union receiver by its members
+/// that take an index.
+#[test]
+fn a_bad_index_names_a_union_receiver_by_its_subscriptable_members() {
+    let mut st = SymbolTable::new();
+    st.set(
+        "X",
+        ExprValue::unresolved(ExprType::parse("int | list[int]").unwrap()),
+    )
+    .unwrap();
+    st.set("Y", ExprValue::unresolved(ExprType::STRING))
+        .unwrap();
+    let err = ParsedExpression::new("X[Y]")
+        .and_then(|p| p.evaluate(&st))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err.lines().next().unwrap(),
+        "Cannot subscript type list[int] with index of type string"
+    );
+}

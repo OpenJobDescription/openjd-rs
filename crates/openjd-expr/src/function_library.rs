@@ -172,8 +172,9 @@ impl FunctionLibrary {
     /// Whether some `__getitem__` signature of `arity` parameters (the
     /// receiver, then one index or three slice bounds) takes `receiver`
     /// without coercion, whatever its index or bounds. The receiver is
-    /// matched with the signature's own index and bound types, so a library
-    /// whose index is not an `int` is judged by its own signatures.
+    /// matched with the signature's own index and bound types (their type
+    /// variables erased to `any`), so a library whose index is not an `int`
+    /// is judged by its own signatures.
     pub(crate) fn subscript_takes_receiver(&self, receiver: &ExprType, arity: usize) -> bool {
         self.get_signatures("__getitem__").iter().any(|entry| {
             let params = entry.signature.sig_params();
@@ -182,7 +183,14 @@ impl FunctionLibrary {
             }
             let mut probe = Vec::with_capacity(arity);
             probe.push(receiver.clone());
-            probe.extend(params[1..].iter().cloned());
+            // A type variable in an index is erased, so the receiver binding
+            // it first (`(list[T1], T1)`) cannot make the probe fail.
+            for p in &params[1..] {
+                match p.erase_type_vars() {
+                    Ok(t) => probe.push(t),
+                    Err(_) => return false,
+                }
+            }
             entry.signature.match_call(&probe).is_some()
         })
     }

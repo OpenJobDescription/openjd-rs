@@ -765,8 +765,9 @@ Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
   receiver). `check_subscript_receiver` decides it from the receiver's
   *type*, after the index or bounds are evaluated and before dispatch, by
   matching the first parameter of the library's `__getitem__` signatures of
-  the call's arity (two for an index, four for a slice) with `int` indices and
-  no coercion. A concrete receiver and an unresolved one of the same type
+  the call's arity (two for an index, four for a slice) with the signatures'
+  own index and bound types (type variables erased) and no coercion
+  (`FunctionLibrary::subscript_takes_receiver`). A concrete receiver and an unresolved one of the same type
   therefore get the same decision and the message a run gives, `Cannot
   subscript type int`, naming the receiver's type as written
   (`FunctionLibrary::subscript_error_message` builds it for both). So a host-context check refuses `path("/a/b")[0]`, a PATH parameter's
@@ -795,7 +796,19 @@ Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
   unresolved bound, is typed by the `__getitem__` signatures, as an index is:
   a `range_expr` slice is `range_expr | list[int]`, since a negative step
   gives a list. A concrete `list[T]` or `string` with an unresolved bound
-  keeps its own type.
+  keeps its own type when every bound may be an `int` or null (an `int`,
+  `nulltype`, `any`, a type variable, or a union with such a member);
+  otherwise the slice goes to the dispatch, which refuses `[1, 2][0:Y]` with
+  `Y` a `string` as a run with `Y = 'a'` does.
+- An unresolved index that cannot be an integer is refused before the
+  receiver is checked, with the message a run gives: `Cannot subscript type
+  list[int] with index of type string`. A union receiver is named by its
+  members that take an index. A union or `any` index is named as written
+  (`path | string`), where a run names the one type its value has. The test
+  assumes the default library's `int` index: a library whose index is
+  another type is judged by its signatures for the receiver only.
+- Known gap: an unresolved `any` receiver with a bound that cannot be an
+  integer (`X[0:Y]`, `Y` a `float`) passes check, though every run fails.
 - Out-of-bounds index raises an error; out-of-bounds slice clamps silently
 - Indexing a receiver every form of which is the empty list
   (`list[nulltype]`, e.g. `[None for x in L]`, or `[]` with an unresolved
@@ -818,7 +831,7 @@ Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
   released symmetrically. An omitted bound is passed to `__getitem__` as
   a `Null` placeholder, which is tracked when created so that dispatch's
   release of every operand matches. When a concrete list or string with an
-  unresolved bound gives its own type, the operands are released before the
+  unresolved bound gives its own type (see above), the operands are released before the
   result is tracked. This is a success path, so
   nothing else would reset the memory tracking.
 

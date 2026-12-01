@@ -1698,7 +1698,8 @@ impl<'a> Evaluator<'a> {
     /// (§1.2.4). The decision is the library's: the receiver's type is
     /// matched against the first parameter of its `__getitem__` signatures
     /// of the call's arity (`args`: the receiver, then the index or the three
-    /// bounds), with `int` indices and without coercion. Deciding at the type
+    /// bounds), with the signatures' own index types and without coercion
+    /// (`FunctionLibrary::subscript_takes_receiver`). Deciding at the type
     /// gives a concrete receiver and an unresolved one of the same type the
     /// same decision, so `openjd check` refuses what a run would. (A concrete
     /// list, string or range_expr is left to the dispatch, so with a library
@@ -1852,8 +1853,21 @@ impl<'a> Evaluator<'a> {
             // An integer, or a type a run's value may make one: `any`, a
             // type variable, or a union with such a member.
             if !index_can_be_int(&inner) {
-                // The message a run gives for a value of this type.
-                let receiver = unwrap_unresolved(&value.expr_type());
+                // The message a run gives for a value of this type. A union
+                // receiver is named by its members that take a subscript,
+                // the ones a run's value could reach the index with.
+                let mut receiver = unwrap_unresolved(&value.expr_type());
+                if receiver.code() == crate::types::TypeCode::Union {
+                    let takes: Vec<ExprType> = receiver
+                        .params()
+                        .iter()
+                        .filter(|m| self.library.subscript_takes_receiver(m, 2))
+                        .cloned()
+                        .collect();
+                    if !takes.is_empty() {
+                        receiver = ExprType::union(takes)?;
+                    }
+                }
                 let mut err = ExpressionError::new(
                     self.library
                         .subscript_error_message(&[receiver, inner.clone()]),
