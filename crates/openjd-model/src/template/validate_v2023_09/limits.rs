@@ -6,8 +6,8 @@
 //!
 //! Walks the template and checks every name length, list count, and string length
 //! against `EffectiveLimits`. No extension checks — just enforces computed limits.
-//! A Job Template's `parameterDefinitions` count and name lengths are checked
-//! with their other rules in pass 6.
+//! A Job Template's `parameterDefinitions` count and name lengths, and every
+//! Environment's name length, are checked with their other rules in pass 6.
 
 use super::EffectiveLimits;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
@@ -94,18 +94,28 @@ pub fn enforce_limits(jt: &JobTemplate, limits: &EffectiveLimits, errors: &mut V
     }
 }
 
+/// Pass 5 for an Environment Template: the limits of its Environment, at
+/// `environment`. Its parameter-definition count has its own cap,
+/// `max_env_template_param_count`, which `validate_environment_template`
+/// checks with the other parameter-definition rules.
+pub fn enforce_environment_template_limits(
+    et: &EnvironmentTemplate,
+    limits: &EffectiveLimits,
+    errors: &mut ValidationErrors,
+) {
+    let env_path = vec![PathElement::Field("environment".into())];
+    enforce_environment_limits(&et.environment, &env_path, limits, errors);
+}
+
+/// The limits of one Environment at `path`: its script's embedded file
+/// names and filenames. Its name's length is checked with its other
+/// rules in pass 6 (`validate_environment_name`).
 fn enforce_environment_limits(
     env: &Environment,
     path: &[PathElement],
     limits: &EffectiveLimits,
     errors: &mut ValidationErrors,
 ) {
-    if env.name.chars().count() > limits.max_env_name_len {
-        errors.add(
-            &path_field(path, "name"),
-            format!("exceeds {} characters.", limits.max_env_name_len),
-        );
-    }
     if let Some(script) = &env.script {
         if let Some(files) = &script.embedded_files {
             let files_path = path_field(&path_field(path, "script"), "embeddedFiles");

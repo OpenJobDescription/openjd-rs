@@ -54,7 +54,9 @@ as for any other document.
 omitted (there are no steps, so passes 9's ChunkInt checks and pass 6's step/dependency
 checks have nothing to walk):
 
-- **Limits + structure** — `parameterDefinitions` through `validate_parameter_definitions`
+- **Pass 5** — `enforce_environment_template_limits`: the Environment's embedded file names
+  and filenames, at `environment`, as for a Job or Step Environment.
+- **Parameters + structure** — `parameterDefinitions` through `validate_parameter_definitions`
   (see [Shared Helpers](#utility-functions)) with its own cap,
   `max_env_template_param_count`, then `validate_single_environment` for the env body, which
   reports an environment with neither `script` nor `variables` once, as it does for a Job or
@@ -96,14 +98,19 @@ checks have nothing to walk):
 
 Walks the template tree checking every name length, list count, and string length against
 `EffectiveLimits`. Pure numeric checks with no extension branching. A Job Template's
-`parameterDefinitions` count and name lengths are checked with their other rules in pass 6.
+`parameterDefinitions` count and name lengths, and every Environment's name length, are
+checked with their other rules in pass 6.
 
 Checks include:
 - Job name length vs `max_job_name_len`
 - Step name lengths vs `max_step_name_len`
 - Embedded file name/filename lengths
 - Task parameter name lengths
-- Environment name lengths vs `max_env_name_len`
+
+An Environment name's length is checked only by `validate_environment_name`, which pass 6's
+`validate_single_environment` calls for Job, Step and Environment Template Environments
+alike, with the name's other rules (non-empty, no control characters). So an over-long name
+gets one error.
 
 ## Pass 6: Structural Validation
 
