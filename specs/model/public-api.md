@@ -601,6 +601,10 @@ pub struct job::Job {
     pub job_environments: Option<Vec<Environment>>,
 }
 
+// `parameters` order: the job template's parameters in definition order,
+// then any other parameter `create_job` was given (such as one an
+// environment template contributes) in name order.
+
 pub struct job::JobParameter {
     pub name: String,
     pub param_type: JobParameterType,

@@ -44,8 +44,11 @@ pub struct Job {
 }
 ```
 
-`parameters` uses `IndexMap` (not `HashMap`) to preserve insertion order for deterministic
-output.
+`parameters` uses `IndexMap` (not `HashMap`) so its order is deterministic. `create_job`
+lists the job template's parameters in definition order, then every other entry of the
+`JobParameterValues` it was given (such as parameters an environment template contributes)
+in name order. Equality and hashing ignore this order (see [public-api.md](public-api.md)),
+but serialization and iteration follow it.
 
 ### JobParameter
 

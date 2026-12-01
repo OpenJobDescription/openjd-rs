@@ -9405,3 +9405,60 @@ fn list_float_default_value_writes_a_string_item_as_a_json_string() {
     let merged = openjd_model::merge_job_parameter_definitions(&jt, &[]).unwrap();
     assert_eq!(merged[0].default, params[0].default_value());
 }
+
+#[test]
+fn create_job_orders_parameters_by_template_definition_then_name() {
+    // `Job.parameters` lists the job template's parameters in definition
+    // order, then any other parameter in the values (here, those an
+    // environment template contributes) in name order. Each run builds a
+    // fresh `JobParameterValues` HashMap, whose iteration order is seeded
+    // per map, so an order taken from the map differs between runs.
+    let td = TestDirs::new();
+    let jt = decode_job_template(
+        minimal_job_template(
+            r#"{"name": "Zeta", "type": "STRING", "default": "z"},
+               {"name": "Alpha", "type": "INT", "default": 1},
+               {"name": "Mid", "type": "STRING", "default": "m"},
+               {"name": "Beta", "type": "FLOAT", "default": 2.5},
+               {"name": "Omega", "type": "STRING", "default": "o"},
+               {"name": "Gamma", "type": "STRING", "default": "g"}"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    let env = decode_environment_template(
+        minimal_env_template(
+            r#"{"name": "EnvY", "type": "STRING", "default": "y"},
+               {"name": "EnvB", "type": "STRING", "default": "b"},
+               {"name": "Mid", "type": "STRING", "default": "e"}"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .unwrap();
+    let expected = [
+        "Zeta", "Alpha", "Mid", "Beta", "Omega", "Gamma", "EnvB", "EnvY",
+    ];
+    for run in 0..32 {
+        let processed = preprocess_job_parameters(
+            &jt,
+            &JobParameterInputValues::new(),
+            std::slice::from_ref(&env),
+            &openjd_model::PathParameterOptions {
+                job_template_dir: td.template(),
+                current_working_dir: td.cwd(),
+                allow_template_dir_walk_up: false,
+                path_format: PathFormat::host(),
+                allow_uri_path_values: true,
+            },
+        )
+        .unwrap();
+        let job = create_job(&jt, &processed, &jt.default_validation_context()).unwrap();
+        let names: Vec<&str> = job.parameters.keys().map(String::as_str).collect();
+        assert_eq!(names, expected, "run {run}");
+        for (key, param) in &job.parameters {
+            assert_eq!(key, &param.name, "run {run}");
+        }
+    }
+}

@@ -71,9 +71,10 @@ The summary preserves the order in which parameters are defined in the template 
 is important for human-readable output — users expect to see parameters in the order they
 wrote them, not sorted alphabetically or in hash map iteration order.
 
-The implementation captures the order from `job_template.parameter_definitions_list()` before
-job creation (which stores parameters in a `HashMap`), then uses that order vector when
-iterating over `job.parameters` for display.
+The implementation captures the parameter names from `job_template.parameter_definitions_list()`
+before job creation, then looks each one up in `job.parameters` for display. `job.parameters`
+lists the job template's parameters in the same order, but after them it also holds the
+parameters that `--environment` templates contribute, which the summary does not show.
 
 ## Task Count Calculation
 

@@ -76,6 +76,9 @@ pub struct Job {
     pub name: String,
     pub description: Option<String>,
     pub extensions: Option<Vec<crate::types::ModelExtension>>,
+    /// The job's parameters, keyed by name: the job template's parameters
+    /// in definition order, then any other parameter `create_job` was given
+    /// (such as one an environment template contributes) in name order.
     pub parameters: IndexMap<String, JobParameter>,
     pub steps: Vec<Step>,
     pub job_environments: Option<Vec<Environment>>,
