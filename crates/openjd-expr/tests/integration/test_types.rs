@@ -186,6 +186,14 @@ fn signature_display_round_trips() {
             union(vec![sig(vec![], ExprType::INT), ExprType::STRING]),
             "(() -> int) | string",
         ),
+        // A union that starts and ends with a signature.
+        (
+            union(vec![
+                sig(vec![], ExprType::INT),
+                sig(vec![], ExprType::STRING),
+            ]),
+            "(() -> int) | (() -> string)",
+        ),
         // Nullable, alone and with other members.
         (or_null(int_to_int.clone()), "((int) -> int)?"),
         (
@@ -272,6 +280,33 @@ fn signature_return_extends_to_the_end() {
         sig(vec![ExprType::INT], or_null(ExprType::INT))
     );
     assert_eq!(returns_nullable.to_string(), "(int) -> int?");
+    // Text that does not start with a signature splits at each ` | ` first,
+    // so a bare signature after the first member returns only `int`.
+    assert_eq!(
+        p("int | (int) -> int | string"),
+        union(vec![
+            sig(vec![ExprType::INT], ExprType::INT),
+            ExprType::INT,
+            ExprType::STRING
+        ])
+    );
+}
+
+/// Normalization can display a parsed type deeper than `parse`'s limit: a
+/// union with an `unresolved` member is hoisted into `unresolved[...]`.
+#[test]
+fn hoisted_unresolved_can_display_past_the_parse_limit() {
+    let lists = |n: usize| format!("{}int{}", "list[".repeat(n), "]".repeat(n));
+    let t = p(&format!("{} | unresolved[string]", lists(9)));
+    let shown = t.to_string();
+    assert_eq!(shown, format!("unresolved[{} | string]", lists(9)));
+    assert_eq!(
+        ExprType::parse(&shown).unwrap_err(),
+        "Type nesting depth exceeded"
+    );
+    // One level shallower, the text parses back.
+    let t = p(&format!("{} | unresolved[string]", lists(8)));
+    assert_eq!(p(&t.to_string()), t);
 }
 
 /// Parentheses group only a signature, once.
@@ -285,6 +320,9 @@ fn parenthesised_type_must_be_one_signature() {
         ("((int) -> int", "Unknown type string: ((int) -> int"),
         ("(int) -> int)", "Unknown type string: int)"),
         ("()", "Unknown type string: ()"),
+        ("(int] -> int", "Unknown type string: (int] -> int"),
+        ("(int) ->  int", "Unknown type string:  int"),
+        ("(int) ->int", "Unknown type string: (int) ->int"),
     ] {
         assert_eq!(ExprType::parse(text).unwrap_err(), err, "{text}");
     }

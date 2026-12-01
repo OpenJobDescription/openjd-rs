@@ -40,9 +40,10 @@ pub enum DocumentType {
 /// containers deep, counting the top-level mapping, and fails on a deeper
 /// one. A JSON document has `serde_json`'s own recursion limit instead,
 /// which parses one up to 127 containers deep, so the two formats differ
-/// by one level. Parsing YAML at this limit takes between 2 and 3 MiB of
-/// stack in a debug build, and between 256 and 512 KiB in a release build
-/// (measured on Linux aarch64).
+/// by one level. Parsing a YAML document at this limit takes up to about
+/// 3.25 MiB of stack in a debug build and up to 512 KiB in a release build,
+/// for nested mappings (measured on Linux aarch64); nested sequences take
+/// somewhat less.
 pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
 /// Parse a string into a generic YAML/JSON object.

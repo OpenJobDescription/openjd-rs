@@ -648,7 +648,8 @@ impl ExprType {
 `ExprType` implements `PartialEq` / `Eq` / `Hash` / `Display` / `Serialize`.
 Display produces the canonical spec form (e.g., `"list[int]"`, `"int?"`,
 `"int | string"`, `"(int) -> string"`, `"((int) -> int) | string"`), which
-`parse` reads back to the same type (type-system.md § Text form).
+`parse` reads back to the same type whenever the text nests no deeper than
+`parse`'s limit (type-system.md § Text form).
 
 **Normalization invariants** (enforced by constructors and preserved by
 `new`):

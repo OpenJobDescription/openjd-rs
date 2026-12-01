@@ -1448,6 +1448,9 @@ pub fn types(data: &[u8]) {
                 back == t,
                 "type {t:?} displays as {shown:?} which parses to {back:?}"
             ),
+            // Normalization can display a type deeper than `parse`'s limit
+            // (type-system.md § Text form).
+            Err(e) if e == "Type nesting depth exceeded" => {}
             Err(e) => oracle!(
                 false,
                 "type {t:?} displays as {shown:?} which does not parse: {e}"

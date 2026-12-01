@@ -1286,9 +1286,11 @@ impl ExprType {
 
     /// Parse a type string like "int", "list\[string\]", "int?", "int | string", "unresolved\[int\]".
     ///
-    /// A signature's return type runs to the end of the text, so a signature
-    /// in a union or a nullable is written in parentheses, as `Display`
-    /// writes it: "((int) -> int) | string", "((int) -> int)?".
+    /// Text that starts with a signature is that signature, and its return
+    /// type runs to the end of the text. Any other text splits at each
+    /// " | " outside brackets and parentheses. `Display` writes a signature
+    /// in a union or a nullable in parentheses: "((int) -> int) | string",
+    /// "((int) -> int)?".
     ///
     /// Parsing stops at 10 levels of nesting, so a parsed type is at most 11
     /// deep, well below [`MAX_TYPE_DEPTH`].

@@ -62,9 +62,9 @@ live in the `parse` module; passes 5–9 live in the `validate_v2023_09` module 
 The two formats stop at different depths, counting the top-level object as one level:
 
 - YAML parses a document nested up to 128 containers deep. A deeper one fails with
-  `... budget breached: Depth { depth: 129 } ...`. Parsing one at the limit takes between
-  2 and 3 MiB of stack in a debug build, and between 256 and 512 KiB in a release build
-  (measured on Linux aarch64).
+  `... budget breached: Depth { depth: 129 } ...`. Parsing one at the limit takes up to
+  about 3.25 MiB of stack in a debug build and up to 512 KiB in a release build, for
+  nested mappings (measured on Linux aarch64); nested sequences take somewhat less.
 - JSON parses a document nested up to 127 containers deep, the limit of `serde_json`'s own
   recursion check, which `MAX_DOCUMENT_DEPTH` does not set. A deeper one fails with
   `... recursion limit exceeded at line 1 column N`.
