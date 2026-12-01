@@ -531,7 +531,10 @@ Populates a `SymbolTable` with:
 | `Task.Param.<name>` | Task parameter value (path-mapped) | `run_task()` call |
 | `Task.RawParam.<name>` | Task parameter value (no path mapping) | `run_task()` call |
 
-PATH-type parameters have path mapping rules applied. LIST_PATH parameters have rules
+PATH-type parameters have path mapping rules applied. A PATH value is a string or a path;
+any other value, for `Param.*` (with or without a base symbol table) or `Task.Param.*`,
+fails symbol table construction with `SessionError::Runtime`: `Failed to coerce parameter
+'<key>': Cannot coerce <type> to path`. LIST_PATH parameters have rules
 applied to each element, whether the value is a list of strings, a list of paths, or a
 single path, and the same way whether or not a base symbol table (`resolved_symtab`)
 is given. A PATH or LIST_PATH value longer than 32 KiB
