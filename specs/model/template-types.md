@@ -15,11 +15,26 @@ Three string types enforce spec constraints at deserialization time via custom `
 | Type | Pattern | Length | Usage |
 |------|---------|--------|-------|
 | `Identifier` | `[A-Za-z_][A-Za-z0-9_]*` | 1–512 | Parameter names, embedded file names |
-| `Description` | Unicode except Cc control chars (allows `\n`, `\r`, `\t`) | 0–2048 | Description fields |
+| `Description` | Unicode except Cc control chars (allows `\n`, `\r`, `\t`) | 1–2048 | Description fields |
 | `ExtensionName` | `[A-Z_0-9]{3,128}` | 3–128 | Extension names in `extensions` list |
 
 These types implement `Deserialize`, `Serialize`, and `Display`. Validation happens during
 deserialization — invalid values produce serde errors before the validation pipeline runs.
+
+A `Description` that breaks §7.2 fails to decode with one of these messages. Decoding
+reports it inside the template's error, for example
+`Validation error: 'jobtemplate-2023-09' failed checks: Validation error: Description should have at least 1 character`.
+
+| Value | Message | Python message |
+|-------|---------|----------------|
+| Empty | `Description should have at least 1 character` | `String should have at least 1 character` |
+| Longer than 2048 characters | `Description exceeds 2048 characters` | `String should have at most 2048 characters` |
+| Contains a disallowed control character | `Description contains control characters` | `String should match pattern '...'`, with the regular expression |
+
+**Divergence from openjd-model-for-python.** Python puts a field path, such as
+`steps[0] -> description:`, before its message. A serde error carries no field path, so
+each message names the type instead of the generic `String`. The control-character message
+names the rule instead of printing a regular expression.
 
 ## Root Templates
 
@@ -192,6 +207,12 @@ pub struct EnvironmentActions {
 }
 ```
 
+`command` and each `args` element are format strings (§5, §5.2) and take only a
+string. `timeout` is a number or a numeric format string, so it deserializes
+from a JSON or YAML number as well as a string, as do a SimpleAction's
+`timeout` and a cancelation's `notifyPeriodInSeconds` (see
+[parsing.md](parsing.md#pass-3-serde-deserialization)).
+
 ### CancelationMode
 
 Discriminated union on the `mode` field, implemented as a Rust enum with a custom
@@ -295,6 +316,11 @@ pub struct AttributeRequirement {
 the §3.3.1.1 / §3.3.2.1 constraints apply to the resolved name. The job types
 carry the resolved name as a `String`.
 
+`min` and `max` are a number or a numeric format string (§3.3.1), so they
+deserialize from a JSON or YAML number as well as a string. `name`, `anyOf`,
+and `allOf` are format strings and take only a string (see
+[parsing.md](parsing.md#pass-3-serde-deserialization)).
+
 ## Task Parameter Space (§3.4)
 
 ### StepParameterSpaceDefinition
@@ -340,6 +366,13 @@ pub enum FloatRange {
     Expression(FormatString),
 }
 ```
+
+The `Expression` form of `StringRange` and `FloatRange` is the `<ListExpressionString>`
+of Expression Language §1.3.12, so deserialization (passes 1–4) accepts it but pass 8
+rejects it in a template without EXPR (see
+[validation.md](validation.md#format-string-grammar-without-expr)).
+`IntRange::Expression` is an `<IntRangeExpr>` (Template Schemas §3.4.1.1.1) and needs no
+extension.
 
 `IntRange::List` holds `IntOrFormatString` elements (Template Schemas §3.4.1.1
 `<IntRangeList>`, shared by `CHUNK[INT]`): a YAML integer, an integer-valued float, or a
@@ -387,7 +420,7 @@ Several wrapper types handle YAML's flexible value representations:
 |------|---------|---------|--------|
 | `FlexInt(i64)` | Integers, floats with `.0`, strings of integers | Bools, nulls | INT parameter defaults/constraints |
 | `FlexFloat(f64, Option<String>)` | Numbers, string representations | Bools, nulls | FLOAT parameter defaults/constraints |
-| `FlexUint(u64)` | Non-negative integers, string representations | Negatives, bools | Timeout values |
+| `numeric_format_string` (a deserializer into `Option<FormatString>`) | Numbers, booleans and strings, a number or boolean as its `Display` text; `null` as unset | Lists, objects | Action and SimpleAction `timeout`, `notifyPeriodInSeconds`, amount `min`/`max`; validation checks the text (see [parsing.md](parsing.md#pass-3-serde-deserialization)) |
 | `BoolValue(bool)` | `true`/`false`, `0`/`1`, `"yes"`/`"no"`, `"on"`/`"off"` | Other strings | BOOL parameter defaults |
 | `NullableVec<T>` | Absent field, list of T | Explicit `null` | INT/FLOAT `allowedValues` |
 

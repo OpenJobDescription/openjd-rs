@@ -104,6 +104,11 @@ fn bad_symtab() -> SerializedSymbolTable {
     SerializedSymbolTable::from_json_str("{}").unwrap()
 }
 
+/// A resolved symbol table that deserializes and binds nothing.
+fn empty_symtab() -> SerializedSymbolTable {
+    SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new())
+}
+
 const BAD_SYMTAB_MESSAGE: &str =
     "Failed to deserialize resolved_symtab: SerializedSymbolTable: expected JSON array";
 
@@ -220,12 +225,14 @@ async fn assert_refused_until_cleared(s: &mut Session) {
 
 /// Python returns the identifier and leaves the environment entered, so the
 /// caller exits it. Rust returns the error; the environment is still the
-/// last entry of `environments_entered()`, and exiting it runs its onExit.
+/// last entry of `environments_entered()`, and exiting it with
+/// `exit_symtab` runs its onExit.
 async fn check_enter_failure(
     s: &mut Session,
     seen: &Seen,
     e: &Environment,
     symtab: Option<&SerializedSymbolTable>,
+    exit_symtab: Option<&SerializedSymbolTable>,
     expected: &str,
 ) {
     let result = s.enter_environment(e, symtab, Some("env-1"), None).await;
@@ -236,7 +243,7 @@ async fn check_enter_failure(
     assert_refused_until_cleared(s).await;
 
     let out = s
-        .exit_environment(&"env-1".to_string(), None, true, None)
+        .exit_environment(&"env-1".to_string(), exit_symtab, true, None)
         .await
         .unwrap();
     assert!(out.contains("exited"), "onExit must run: {out:?}");
@@ -281,7 +288,15 @@ async fn enter_with_undeserializable_resolved_symtab_fails_the_action() {
         Some(action("echo entered")),
         Some(action("echo exited")),
     );
-    check_enter_failure(&mut s, &seen, &e, Some(&bad_symtab()), BAD_SYMTAB_MESSAGE).await;
+    check_enter_failure(
+        &mut s,
+        &seen,
+        &e,
+        Some(&bad_symtab()),
+        Some(&empty_symtab()),
+        BAD_SYMTAB_MESSAGE,
+    )
+    .await;
 }
 
 /// The same failure without an onEnter: no action would have run, but the
@@ -291,7 +306,15 @@ async fn enter_without_on_enter_with_undeserializable_resolved_symtab_fails_the_
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
     let e = env("Env", None, Some(action("echo exited")));
-    check_enter_failure(&mut s, &seen, &e, Some(&bad_symtab()), BAD_SYMTAB_MESSAGE).await;
+    check_enter_failure(
+        &mut s,
+        &seen,
+        &e,
+        Some(&bad_symtab()),
+        Some(&empty_symtab()),
+        BAD_SYMTAB_MESSAGE,
+    )
+    .await;
 }
 
 /// A job parameter value that can't be coerced to its declared type fails
@@ -361,6 +384,7 @@ async fn enter_with_nul_in_variable_fails_the_action() {
         &seen,
         &e,
         None,
+        None,
         "Failed to resolve env var 'V': resolved value contains a NUL byte, which cannot \
          be represented in a process environment.",
     )
@@ -377,6 +401,7 @@ async fn enter_with_overlong_variable_fails_the_action() {
         &mut s,
         &seen,
         &e,
+        None,
         None,
         "Failed to resolve env var 'V': resolved value is 2049 characters, exceeding the \
          maximum of 2048.",
@@ -611,13 +636,12 @@ async fn exit_without_on_exit_falls_back_and_succeeds() {
     assert_fallback_warning_logged("Plain", BAD_SYMTAB_MESSAGE);
 }
 
-/// The fallback applies to any failure to build the exit-time table, not
-/// only deserialization. Here the exit passes no table, so the session builds
-/// one from its job parameter values, and an INT value that can't be coerced
-/// fails that; the table supplied at enter (which carries the parameters
-/// already resolved) still builds.
+/// An exit with no table uses the table the environment was entered with,
+/// so it doesn't build one from the job parameter values. Here an INT value
+/// that can't be coerced would fail that build; the exit runs its onExit
+/// with the enter-time table and logs no fallback warning.
 #[tokio::test]
-async fn exit_without_a_table_falls_back_when_the_job_parameters_fail() {
+async fn exit_without_a_table_uses_the_enter_time_table() {
     testing_logger::setup();
     let root = TempDir::new().unwrap();
     let (mut s, _seen) = session(&root, job_param("N", JobParameterType::Int, "abc"));
@@ -632,17 +656,19 @@ async fn exit_without_a_table_falls_back_when_the_job_parameters_fail() {
         .unwrap();
     let out = s.exit_environment(&id, None, true, None).await.unwrap();
     assert!(out.contains("greeting=from-enter"), "{out:?}");
-    assert_fallback_warning_logged(
-        "GreetEnv",
-        "Failed to coerce parameter 'RawParam.N': Cannot convert 'abc' to int: invalid digit found in string",
-    );
+    assert_eq!(s.state(), SessionState::Ready);
+    testing_logger::validate(|logs| {
+        assert!(
+            !logs.iter().any(|l| l.level == log::Level::Warn),
+            "no warning is logged: {:?}",
+            logs.iter().map(|l| &l.body).collect::<Vec<_>>()
+        );
+    });
 }
 
-/// An environment entered with a stored table that can't be deserialized
-/// either: there is no usable enter-time table to fall back to, so the exit
-/// fails before its onExit starts, as it did before the fallback. Its
-/// enter succeeded only because enter builds from the `resolved_symtab`
-/// argument, which was absent.
+/// An environment whose own stored table can't be deserialized. Entering it
+/// fails on that table before its onEnter runs, and leaves it entered, so
+/// its exit has no usable enter-time table to fall back to.
 fn env_with_bad_stored_table(e: Environment) -> Environment {
     Environment {
         resolved_symtab: Some(bad_symtab()),
@@ -650,36 +676,46 @@ fn env_with_bad_stored_table(e: Environment) -> Environment {
     }
 }
 
+/// Enter `e`, which has a bad stored table, as `id`: the enter fails the
+/// action on that table, and the environment stays entered.
+async fn enter_with_bad_stored_table(s: &mut Session, seen: &Seen, e: Environment, id: &str) {
+    let result = s
+        .enter_environment(&env_with_bad_stored_table(e), None, Some(id), None)
+        .await;
+    assert_failed_action(s, seen, result, BAD_SYMTAB_MESSAGE);
+    assert_eq!(
+        s.environments_entered().last().map(String::as_str),
+        Some(id)
+    );
+}
+
 /// When the stored table is no better, the exit fails before onExit starts
 /// and reports the exit-time table's error; the failed exit still counts
-/// as an exit. Whatever onEnter started keeps running (documented in
-/// specs/sessions/session.md § Exit).
+/// as an exit (documented in specs/sessions/session.md § Exit). With no
+/// exit-time table, the exit-time input is the stored table itself.
 #[tokio::test]
 async fn exit_with_no_usable_table_fails_the_action() {
-    // The same bad table at exit as stored, and a different bad one, whose
-    // own error is the one reported.
+    // No table at exit, the same bad table as stored, and a different bad
+    // one, whose own error is the one reported.
     let other_bad = SerializedSymbolTable::from_json_str("[1]").unwrap();
-    let cases: [(&SerializedSymbolTable, &str); 2] = [
-        (&bad_symtab(), BAD_SYMTAB_MESSAGE),
-        (&other_bad, OTHER_BAD_SYMTAB_MESSAGE),
+    let bad = bad_symtab();
+    let cases: [(Option<&SerializedSymbolTable>, &str); 3] = [
+        (None, BAD_SYMTAB_MESSAGE),
+        (Some(&bad), BAD_SYMTAB_MESSAGE),
+        (Some(&other_bad), OTHER_BAD_SYMTAB_MESSAGE),
     ];
     for (exit_table, expected) in cases {
         for keep_session_running in [true, false] {
             let root = TempDir::new().unwrap();
-            let marker = root.path().join("on-enter-started-this");
+            let marker = root.path().join("left-for-on-exit");
             let (mut s, seen) = session(&root, JobParameterValues::new());
-            let id = s
-                .enter_environment(
-                    &env_with_bad_stored_table(marker_env("Env", &marker)),
-                    None,
-                    None,
-                    None,
-                )
-                .await
-                .unwrap();
+            let id = "env-1".to_string();
+            enter_with_bad_stored_table(&mut s, &seen, marker_env("Env", &marker), &id).await;
+            // The onExit would remove the marker if it ran.
+            std::fs::write(&marker, "").unwrap();
             let before = seen.lock().unwrap().len();
             let result = s
-                .exit_environment(&id, Some(exit_table), keep_session_running, None)
+                .exit_environment(&id, exit_table, keep_session_running, None)
                 .await;
             assert_failed_action(&s, &seen, result, expected);
             // Exit builds the symbol table after removing the environment
@@ -711,16 +747,16 @@ async fn exit_with_no_usable_table_fails_the_action() {
 async fn exit_pre_start_failure_resets_status_and_logs_banner() {
     testing_logger::setup();
     let root = TempDir::new().unwrap();
-    let (mut s, _seen) = session(&root, JobParameterValues::new());
-    let id = s
-        .enter_environment(
-            &env_with_bad_stored_table(env("MyEnv", None, Some(action("echo exited")))),
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
+    let (mut s, seen) = session(&root, JobParameterValues::new());
+    let id = "env-1".to_string();
+    enter_with_bad_stored_table(
+        &mut s,
+        &seen,
+        env("MyEnv", None, Some(action("echo exited"))),
+        &id,
+    )
+    .await;
+    s.clear_ending_only().unwrap();
     // A task that reports progress and status, so a leak would be visible.
     let r = s
         .run_task(
@@ -773,15 +809,8 @@ async fn exit_failure_leaves_the_outer_environment_exitable() {
         )
         .await
         .unwrap();
-    let inner = s
-        .enter_environment(
-            &env_with_bad_stored_table(env("Inner", None, None)),
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
+    let inner = "inner".to_string();
+    enter_with_bad_stored_table(&mut s, &seen, env("Inner", None, None), &inner).await;
     let result = s
         .exit_environment(&inner, Some(&bad_symtab()), true, None)
         .await;

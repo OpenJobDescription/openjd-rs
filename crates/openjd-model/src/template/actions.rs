@@ -18,6 +18,10 @@ pub struct Action {
     pub command: FormatString,
     pub args: Option<Vec<FormatString>>,
     pub cancelation: Option<CancelationMode>,
+    #[serde(
+        default,
+        deserialize_with = "super::numeric_format_string::deserialize_option"
+    )]
     pub timeout: Option<FormatString>,
 }
 
@@ -88,7 +92,7 @@ impl<'de> Deserialize<'de> for CancelationMode {
                 let notify = map
                     .get("notifyPeriodInSeconds")
                     .filter(|v| !v.is_null())
-                    .map(|v| FormatString::deserialize(v.clone()))
+                    .map(|v| super::numeric_format_string::deserialize(v.clone()))
                     .transpose()
                     .map_err(serde::de::Error::custom)?;
                 Ok(CancelationMode::NotifyThenTerminate {
@@ -118,7 +122,7 @@ impl<'de> Deserialize<'de> for CancelationMode {
                 let notify = map
                     .get("notifyPeriodInSeconds")
                     .filter(|v| !v.is_null())
-                    .map(|v| FormatString::deserialize(v.clone()))
+                    .map(|v| super::numeric_format_string::deserialize(v.clone()))
                     .transpose()
                     .map_err(serde::de::Error::custom)?;
                 Ok(CancelationMode::DeferredMode {

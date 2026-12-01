@@ -424,6 +424,12 @@ impl ParsedExpression {
     /// If this expression is a simple dotted name (e.g. `Param.Name`),
     /// return it as a string. Returns `None` for anything more complex
     /// (arithmetic, function calls, subscripts, etc.).
+    ///
+    /// This reads the AST, which keeps no parentheses or comments, so
+    /// `(Param.Name)` also returns `Some("Param.Name")`. To check that an
+    /// interpolation is written as a bare reference, as a template without
+    /// the EXPR extension requires, use
+    /// [`FormatString::has_complex_expressions`](crate::FormatString::has_complex_expressions).
     pub fn as_name_lookup(&self) -> Option<&str> {
         if self.called_functions.is_empty()
             && self.local_bindings.is_empty()

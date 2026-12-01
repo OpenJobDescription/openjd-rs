@@ -509,17 +509,28 @@ impl FormatString {
     /// True if any `{{...}}` segment is more than a bare dotted-name lookup
     /// (e.g., contains arithmetic, function calls, or list comprehensions —
     /// anything that requires the EXPR extension).
+    ///
+    /// A bare dotted name is written as one: identifiers joined by `.`
+    /// (Template Schemas §7.3 `<ValueReference>`), with any white space
+    /// that the expression parser accepts between them, as the reference
+    /// implementation allows. A name in parentheses such as `{{ (Param.X) }}`,
+    /// or one with a comment or line continuation in it, is an expression.
     pub fn has_complex_expressions(&self) -> bool {
         self.segments.iter().any(|s| match s {
-            Segment::Expression { parsed, .. } => parsed.as_name_lookup().is_none(),
+            Segment::Expression { parsed, .. } => !is_written_as_name(parsed),
             Segment::Literal(_) => false,
         })
     }
 
-    /// Names of all bare dotted-name interpolations (`{{Param.Name}}`-style).
-    /// Complex expressions (arithmetic, function calls, etc.) are not
-    /// included — callers that want all referenced symbols should use
-    /// [`accessed_symbols`](Self::accessed_symbols).
+    /// Names of all interpolations whose expression is a dotted-name lookup
+    /// (`{{Param.Name}}`-style). Other expressions (arithmetic, function
+    /// calls, etc.) are not included — callers that want all referenced
+    /// symbols should use [`accessed_symbols`](Self::accessed_symbols).
+    ///
+    /// The test is the expression's meaning, so `{{ (Param.Name) }}` is
+    /// included. [`has_complex_expressions`](Self::has_complex_expressions)
+    /// also checks how the name is written, and counts that interpolation
+    /// as complex.
     pub fn expression_names(&self) -> Vec<&str> {
         self.segments
             .iter()
@@ -648,34 +659,27 @@ impl std::hash::Hash for FormatString {
         self.raw.hash(state);
     }
 }
+/// A format string is a string (Template Schemas §7.3), so only a string
+/// deserializes. A number, boolean, or null fails with serde's
+/// `invalid type: ..., expected a string` error rather than being converted
+/// to its text.
+///
+/// The impl asks for any value and accepts only a string, rather than
+/// asking for a string, because a self-describing deserializer such as a
+/// YAML one hands a plain scalar like `123` to a string request as its text.
 impl<'de> serde::Deserialize<'de> for FormatString {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct FsVisitor;
-        impl<'de> serde::de::Visitor<'de> for FsVisitor {
+        struct StringVisitor;
+        impl de::Visitor<'_> for StringVisitor {
             type Value = FormatString;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "a string or number")
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "a string")
             }
             fn visit_str<E: de::Error>(self, v: &str) -> Result<FormatString, E> {
                 FormatString::new(v).map_err(de::Error::custom)
             }
-            fn visit_string<E: de::Error>(self, v: String) -> Result<FormatString, E> {
-                FormatString::new(&v).map_err(de::Error::custom)
-            }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<FormatString, E> {
-                FormatString::new(&v.to_string()).map_err(de::Error::custom)
-            }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<FormatString, E> {
-                FormatString::new(&v.to_string()).map_err(de::Error::custom)
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<FormatString, E> {
-                FormatString::new(&v.to_string()).map_err(de::Error::custom)
-            }
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<FormatString, E> {
-                FormatString::new(&v.to_string()).map_err(de::Error::custom)
-            }
         }
-        deserializer.deserialize_any(FsVisitor)
+        deserializer.deserialize_any(StringVisitor)
     }
 }
 impl serde::Serialize for FormatString {
@@ -761,6 +765,19 @@ fn check_comprehension_vars(
         _ => {}
     }
     Ok(())
+}
+
+/// True if `parsed` is a dotted name and its text is that name, apart from
+/// white space between the tokens. `as_name_lookup` reads the AST, which
+/// keeps no parentheses, comments, or line continuations.
+fn is_written_as_name(parsed: &crate::eval::ParsedExpression) -> bool {
+    parsed.as_name_lookup().is_some_and(|name| {
+        parsed
+            .expression()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .eq(name.chars())
+    })
 }
 
 fn parse_segments(input: &str, profile: &ExprProfile) -> Result<Vec<Segment>, ExpressionError> {
@@ -1161,6 +1178,38 @@ mod tests {
     fn complex_parses() {
         let fs = FormatString::new("{{Param.X + 1}}").unwrap();
         assert!(fs.has_complex_expressions());
+    }
+    /// A bare reference is a dotted name as written (Template Schemas
+    /// §7.3); white space between its tokens is allowed, as in the
+    /// reference implementation.
+    #[test]
+    fn complex_expressions_by_how_a_name_is_written() {
+        for simple in [
+            "{{Param.X}}",
+            "{{ Param.X }}",
+            "{{ Param . X }}",
+            "{{Param.\nX}}",
+            "{{ Task.Param.if }}",
+            "a{{Param.X}}b{{RawParam.Y}}",
+        ] {
+            let fs = FormatString::new(simple).unwrap();
+            assert!(!fs.has_complex_expressions(), "{simple}");
+        }
+        for complex in [
+            "{{ (Param.X) }}",
+            "{{ ((Param.X)) }}",
+            "a{{ Param.X }}{{ (Param.Y) }}",
+            "{{ Param#c\n.X }}",
+            "{{ Param\\\n.X }}",
+            "{{ 1 }}",
+            "{{ Param.X[0] }}",
+        ] {
+            let fs = FormatString::new(complex).unwrap();
+            assert!(fs.has_complex_expressions(), "{complex}");
+        }
+        // `expression_names` reads the meaning, not the spelling.
+        let fs = FormatString::new("{{ (Param.X) }}").unwrap();
+        assert_eq!(fs.expression_names(), vec!["Param.X"]);
     }
     #[test]
     fn missing_close() {

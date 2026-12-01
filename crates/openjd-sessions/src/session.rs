@@ -1462,10 +1462,14 @@ impl Session {
     /// Returns the environment identifier on success.
     ///
     /// `resolved_symtab` is optional, and supplying it here is equivalent to
-    /// setting [`Environment::resolved_symtab`]: the argument is folded onto the
-    /// stored environment, so readers that run after this call returns — notably
-    /// the RFC 0008 wrap hooks — see it either way. If both are supplied, the
-    /// argument wins.
+    /// setting [`Environment::resolved_symtab`]. The environment's `variables`,
+    /// script `let` bindings and actions resolve against the argument when it
+    /// is given, and against `env.resolved_symtab` otherwise; with neither, the
+    /// session builds the table from its job parameter values. If both are
+    /// supplied, the argument wins. The table used is folded onto the stored
+    /// environment, so readers that run after this call returns, such as
+    /// [`exit_environment`](Self::exit_environment) and the RFC 0008 wrap
+    /// hooks, see the same table either way.
     ///
     /// # Errors
     ///
@@ -1570,7 +1574,13 @@ impl Session {
         // caller learns of it from the error and the action status, and
         // exits the environment as usual.
         let banner = format!("Entering Environment: {}", env.name);
-        let symtab = match self.build_symbol_table(None, resolved_symtab) {
+        // The stored copy's table is the argument when one was given, and
+        // the environment's own `resolved_symtab` otherwise.
+        let stored_symtab = self
+            .environments
+            .get(&identifier)
+            .and_then(|stored| stored.resolved_symtab.as_ref());
+        let symtab = match self.build_symbol_table(None, stored_symtab) {
             Ok(symtab) => symtab,
             Err(e) => return Err(self.fail_action_before_start(&banner, e)),
         };
@@ -1867,6 +1877,10 @@ impl Session {
     /// `Timeout`, stays `ReadyEnding` until the caller calls
     /// [`clear_ending_only`](Self::clear_ending_only).
     ///
+    /// The `onExit` resolves against `resolved_symtab` when it is given, and
+    /// against the table the environment was entered with otherwise (see
+    /// [`enter_environment`](Self::enter_environment)).
+    ///
     /// # Errors
     ///
     /// [`SessionError::InvalidState`] if the session isn't `Ready` or
@@ -1957,7 +1971,9 @@ impl Session {
         // environment is off the stack: a failure here fails the action, and
         // the failed exit still counts as an exit.
         //
-        // If the exit-time input can't build the table, build it from the
+        // The exit-time input is the `resolved_symtab` argument, or the
+        // table the environment was entered with when there is none. If the
+        // exit-time input can't build the table, build it from the
         // table the environment was entered with instead, so the onExit
         // still runs and stops whatever the onEnter started (How Jobs Are
         // Run: a Session exits every Environment it entered). The stored
@@ -1965,6 +1981,7 @@ impl Session {
         // same way. Only when neither builds does the exit fail here, with
         // the exit-time error. The bad exit-time input is logged as a
         // warning after the banner; the action is the onExit's own.
+        let resolved_symtab = resolved_symtab.or(env.resolved_symtab.as_ref());
         let built = match self.build_symbol_table(None, resolved_symtab) {
             Ok(symtab) => Ok((symtab, None)),
             Err(e) if env.resolved_symtab.as_ref() != resolved_symtab => {

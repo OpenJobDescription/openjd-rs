@@ -126,6 +126,12 @@ the session runtime, but validation restricts them to template-scope symbols (th
 plain `@fmtstring` in the spec — job-creation stage), so no `Session.*`, `Task.*`, or
 `Env.File.*` references can appear in them.
 
+`timeout` and `notifyPeriodInSeconds` deserialize from a number, a boolean or a string,
+like the template side; a number or boolean is kept as its `Display` text (`false` as
+`"false"`), and the job types run no validation on it. Every other `FormatString` field on the job types (`command`,
+`args`, environment `variables` values, embedded-file `data`) takes only a string
+(see [parsing.md](parsing.md#pass-3-serde-deserialization)).
+
 `let_bindings` deserializes from the `let` wire key, matching the template side and the
 OpenJD wire format, and serializes back out as `let`. The legacy `letBindings` spelling
 is accepted as an alias on input for backward compatibility. `EnvironmentScript` (below)

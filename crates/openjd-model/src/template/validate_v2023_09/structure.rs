@@ -61,19 +61,8 @@ pub fn validate_structure(
     }
 
     // Empty extensions list is rejected early in parse.rs (pass 4).
-
-    if let Some(desc) = &jt.description {
-        let dp = path_field(&root, "description");
-        if desc.0.chars().count() > limits.max_description_len {
-            errors.add(
-                &dp,
-                format!("exceeds {} characters.", limits.max_description_len),
-            );
-        }
-        if has_control_chars(&desc.0) {
-            errors.add(&dp, "contains control characters.");
-        }
-    }
+    // Every `<Description>` (§7.2) is checked as it is decoded, by
+    // `Description::new`.
 
     // Parameter definitions
     if let Some(params) = &jt.parameter_definitions {
@@ -189,18 +178,6 @@ pub fn validate_structure(
                 &path_field(&step_path, "name"),
                 "must not contain format string expressions.",
             );
-        }
-        if let Some(desc) = &step.description {
-            let dp = path_field(&step_path, "description");
-            if desc.0.chars().count() > limits.max_description_len {
-                errors.add(
-                    &dp,
-                    format!("exceeds {} characters.", limits.max_description_len),
-                );
-            }
-            if has_control_chars(&desc.0) {
-                errors.add(&dp, "contains control characters.");
-            }
         }
         // Must have script or SimpleAction
         if step.script.is_none()

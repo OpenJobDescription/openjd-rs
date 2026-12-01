@@ -62,7 +62,8 @@ fn parse_multiple_interpolations() {
 fn parse_complex_expression_not_in_names() {
     let fs = FormatString::new("{{Param.X + 1}}").unwrap();
     assert!(fs.has_complex_expressions());
-    // Complex expressions are not returned by expression_names()
+    // An expression that is not a name lookup is not returned by
+    // expression_names()
     assert!(fs.expression_names().is_empty());
 }
 
@@ -887,4 +888,49 @@ fn format_string_usable_in_hash_set() {
     set.insert(FormatString::new("{{Param.B}}").unwrap());
     assert_eq!(set.len(), 2);
     assert!(set.contains(&FormatString::new("{{Param.A}}").unwrap()));
+}
+
+/// A format string is a string (Template Schemas §7.3), so it deserializes
+/// from a string and from nothing else: a JSON or YAML number, boolean or
+/// null is refused, not converted to its text. This crate has no YAML
+/// deserializer; openjd-model's
+/// `test_format_string_scalars::format_string_refuses_a_yaml_number_from_serde_saphyr`
+/// covers a YAML number, which reaches the impl as a number only through
+/// `deserialize_any`.
+#[test]
+fn format_string_deserializes_only_from_a_string() {
+    let fs: FormatString = serde_json::from_value(serde_json::json!("a {{Param.X}}")).unwrap();
+    assert_eq!(fs.to_string(), "a {{Param.X}}");
+    let fs: FormatString = serde_json::from_value(serde_json::json!("")).unwrap();
+    assert_eq!(fs.to_string(), "");
+    for (value, expected) in [
+        (
+            serde_json::json!(5),
+            "invalid type: integer `5`, expected a string",
+        ),
+        (
+            serde_json::json!(-5),
+            "invalid type: integer `-5`, expected a string",
+        ),
+        (
+            serde_json::json!(1.5),
+            "invalid type: floating point `1.5`, expected a string",
+        ),
+        (
+            serde_json::json!(true),
+            "invalid type: boolean `true`, expected a string",
+        ),
+        (
+            serde_json::json!(null),
+            "invalid type: null, expected a string",
+        ),
+        (
+            serde_json::json!(["a"]),
+            "invalid type: sequence, expected a string",
+        ),
+    ] {
+        let err = serde_json::from_value::<FormatString>(value.clone())
+            .expect_err(&format!("{value} must not deserialize as a format string"));
+        assert_eq!(err.to_string(), expected, "for {value}");
+    }
 }

@@ -165,6 +165,18 @@ loosen a spec limit.
 [`decode_template`] auto-detects the template kind from
 `specificationVersion` and dispatches to the matching decoder.
 
+A format-string field takes only a string. A number or boolean in one, such
+as `name: 123` or `args: [5]`, fails with `ModelError::DecodeValidation`
+(``'jobtemplate-2023-09' failed checks: invalid type: integer `123`,
+expected a string``). The fields whose schema is a number or a numeric
+format string (action and SimpleAction `timeout`, `notifyPeriodInSeconds`,
+and amount `min` and `max`) take a number, a boolean or a string, a number
+or boolean as its text, which template validation then checks (a boolean
+fails it). The job types' `Deserialize` impls apply the same rule, where the numeric fields are
+`timeout` and `notifyPeriodInSeconds` (a `job::AmountRequirement` holds
+resolved `f64` bounds). See
+[parsing.md](parsing.md#pass-3-serde-deserialization).
+
 ### Job Instantiation
 
 ```rust
@@ -314,6 +326,14 @@ crate-private as a path) but re-exported as `template::ExtensionName`
 and `template::Description`. They reach the public surface as field
 types on these structs and are nameable directly through the
 `template::*` path.
+
+`Description::new(&str) -> Result<Self, ModelError>` checks Template
+Schemas §7.2: 1 to 2048 characters, with no Cc control character other than
+newline, carriage return, and horizontal tab. It returns
+`ModelError::DecodeValidation` otherwise. Deserializing a `Description`
+calls it, so decoding a template checks every `<Description>` field. The
+field `.0` is public, so a `Description` built as `Description(s)` is not
+checked.
 
 ### Job Parameter Definitions
 
@@ -490,6 +510,11 @@ pub struct StepParameterSpaceDefinition {
     pub combination: Option<String>,
 }
 ```
+
+The `Expression` form of `StringRange` and `FloatRange` is the whole-field
+`<ListExpressionString>` of Expression Language §1.3.12. A template that
+does not declare EXPR and uses it fails to decode, with `A range expression
+(format string) requires the EXPR extension.` at the `range` path.
 
 `IntOrFormatString` is an integer or a format string. It is the element
 type of `IntRange::List` (Template Schemas §3.4.1.1 `<IntRangeList>`, used

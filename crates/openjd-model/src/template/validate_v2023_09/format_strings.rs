@@ -32,6 +32,16 @@ use super::helpers;
 /// EXPR alone.
 const MAX_LET_IDENTIFIER_LEN: usize = 512;
 
+/// Reported at a format string that uses more than a bare reference in a
+/// template without `EXPR` (Template Schemas §7.3).
+const COMPLEX_EXPRESSION_REQUIRES_EXPR: &str = "complex expressions require the EXPR extension.";
+
+/// Reported at a STRING, PATH or FLOAT task parameter `range` written as
+/// one format string in a template without `EXPR` (Template Schemas
+/// §3.4.1; the form is Expression Language §1.3.12's).
+const RANGE_EXPRESSION_REQUIRES_EXPR: &str =
+    "A range expression (format string) requires the EXPR extension.";
+
 /// Add `Param.<name>` and `RawParam.<name>` for each definition in `defs`,
 /// as unresolved values of the types Template Schemas §7.3.1 gives them:
 /// `Param` has the expression type of the parameter type, and `RawParam`
@@ -243,8 +253,9 @@ fn exact_heap_size(value: &ExprValue) -> Option<usize> {
 struct FsCtx<'a> {
     ctx: &'a ValidationContext,
     params: Option<&'a [JobParameterDefinition]>,
-    /// `EXPR`: `let`, `Job.*`, `Step.Name`, and expressions beyond a
-    /// reference.
+    /// `EXPR`: `let`, `Job.*`, `Step.Name`, the comprehension-variable
+    /// rules, and the whole-field STRING, PATH and FLOAT `range`.
+    /// [`FsEval`] carries the same flag for expressions beyond a reference.
     expr: bool,
     /// Whether the Job Template itself lists `EXPR`, which decides the
     /// target type of a numeric range list element
@@ -1120,6 +1131,10 @@ fn check_cancelation_mode(
 /// symbol table is unresolved too ([`unresolve_template_paths`]; see
 /// specs/model/validation.md § Path Format).
 struct FsEval {
+    /// `EXPR`: an interpolation may be any expression. Without it, each
+    /// interpolation is a `<ValueReference>`, a bare dotted name
+    /// (Template Schemas §7.3).
+    expr: bool,
     profile: openjd_expr::ExprProfile,
     lib: std::sync::Arc<FunctionLibrary>,
     memory_limit: Option<usize>,
@@ -1133,6 +1148,7 @@ impl FsEval {
     fn new(ctx: &ValidationContext, host_context: openjd_expr::HostContext) -> Self {
         let profile = ctx.profile.to_expr_profile(host_context);
         Self {
+            expr: ctx.profile.has_extension(ModelExtension::Expr),
             lib: FunctionLibrary::for_profile(&profile),
             profile,
             memory_limit: ctx.caller_limits.max_eval_memory_bytes,
@@ -1331,6 +1347,12 @@ fn check_values_for_static_name(
 /// `specs/model/validation.md`), applied to the
 /// [`openjd_expr::StaticResolution`] the validation already computes.
 ///
+/// Without `EXPR`, an interpolation that is more than a bare dotted name
+/// is reported first (Template Schemas §7.3). Every format string field
+/// except a whole-field STRING, PATH or FLOAT `range` (which needs `EXPR`
+/// whatever it holds, see `validate_parameter_space`) is checked here, so
+/// this is the one place that rule is applied.
+///
 /// Returns that resolution, so a caller can apply checks that span more
 /// than one field — such as the uniqueness of `hostRequirements` names —
 /// to the values that are fully static. `None` for a literal (its raw text
@@ -1364,6 +1386,9 @@ fn validate_fs_with(
             }
         }
         return None;
+    }
+    if !ev.expr && fs.has_complex_expressions() {
+        errors.add(path, COMPLEX_EXPRESSION_REQUIRES_EXPR);
     }
     let target = constraint.and_then(ResolvedConstraint::target_type);
     match fs.validate_expressions(symtab, &ev.options(target.as_ref())) {
@@ -1433,8 +1458,7 @@ fn add_fs_validation_error(
 
 /// Pass-8 checks for one step script (§3.5), rooted at `script_path`:
 /// script-level `let` bindings (evaluated into `task_symtab`, the Step's
-/// task scope), the EXPR-gated complex-expression rejection, the body
-/// ([`validate_step_script_body`]), and comprehension-variable rules against
+/// task scope), the body ([`validate_step_script_body`]), and comprehension-variable rules against
 /// the Step and script `let` names. `step_lets` are the Step's `let`
 /// bindings and `step_template_symtab` its template scope. Their names are
 /// collected where they are needed and dropped before the body is checked.
@@ -1465,10 +1489,6 @@ fn validate_step_script(
             errors,
         );
     }
-    let action_path = path_field(&path_field(script_path, "actions"), "onRun");
-    if !f.expr {
-        reject_complex_action(&script.actions.on_run, &action_path, errors);
-    }
     validate_step_script_body(
         f,
         script,
@@ -1480,6 +1500,7 @@ fn validate_step_script(
     if !f.expr {
         return;
     }
+    let action_path = path_field(&path_field(script_path, "actions"), "onRun");
     let mut all_let_names = let_names(step_lets);
     all_let_names.extend(let_names(script.let_bindings.as_deref()));
     if all_let_names.is_empty() {
@@ -1535,7 +1556,6 @@ fn validate_step_script_body(
         f,
         script.embedded_files.as_deref(),
         symtab,
-        false,
         script_path,
         errors,
     );
@@ -1734,18 +1754,16 @@ pub(crate) fn check_carried_forward_environment(
     errors: &mut ValidationErrors,
 ) {
     let f = FsCtx::new(ctx, None);
-    validate_env_body(&f, env, symtab, template_symtab, false, path, errors);
+    validate_env_body(&f, env, symtab, template_symtab, path, errors);
 }
 
 /// Each embedded file's `data` in `symtab` against the opt-in
 /// `CallerLimits::max_resolved_data_len` cap (`filename` is a plain string
-/// per the 2023-09 schema: no format-string check), and, with
-/// `reject_complex`, its use of more than a bare reference.
+/// per the 2023-09 schema: no format-string check).
 fn check_embedded_files_data(
     f: &FsCtx<'_>,
     files: Option<&[EmbeddedFile]>,
     symtab: &SymbolTable,
-    reject_complex: bool,
     script_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -1758,12 +1776,6 @@ fn check_embedded_files_data(
     for (j, file) in files.into_iter().flatten().enumerate() {
         let Some(data) = &file.data else { continue };
         let data_path = path_field(&path_index(&files_path, j), "data");
-        if reject_complex && data.has_complex_expressions() {
-            errors.add(
-                &data_path,
-                "complex expressions require the EXPR extension.",
-            );
-        }
         validate_fs_with(
             data,
             symtab,
@@ -1999,7 +2011,7 @@ fn validate_environment(
         &f.host,
         errors,
     );
-    validate_env_body(f, env, &symtab, job_scope, !f.expr, env_path, errors);
+    validate_env_body(f, env, &symtab, job_scope, env_path, errors);
 }
 
 /// Pass-8 checks of a Step after its `hostRequirements`: its
@@ -2109,7 +2121,7 @@ fn validate_step(
                 errors,
             );
         }
-        validate_env_body(f, env, &symtab, step_scope, !f.expr, &env_path, errors);
+        validate_env_body(f, env, &symtab, step_scope, &env_path, errors);
     }
 }
 
@@ -2157,6 +2169,24 @@ fn validate_parameter_space(
                 );
             }
         };
+        // §3.4.1: without EXPR, a STRING, PATH or FLOAT range is a list.
+        // One format string is EXPR's `<ListExpressionString>`
+        // (Expression Language §1.3.12).
+        let whole_field = match tp {
+            TaskParameterDefinition::FLOAT(t) => {
+                matches!(t.range, crate::template::FloatRange::Expression(_))
+            }
+            TaskParameterDefinition::STRING(t) => {
+                matches!(t.range, crate::template::StringRange::Expression(_))
+            }
+            TaskParameterDefinition::PATH(t) => {
+                matches!(t.range, crate::template::StringRange::Expression(_))
+            }
+            TaskParameterDefinition::INT(_) | TaskParameterDefinition::CHUNK_INT(_) => false,
+        };
+        if whole_field && !f.expr {
+            errors.add(&range_path, RANGE_EXPRESSION_REQUIRES_EXPR);
+        }
         match tp {
             TaskParameterDefinition::INT(t) => {
                 validate_int_range_fs(
@@ -2280,25 +2310,19 @@ pub fn validate_format_strings_environment_template(
 /// values and every action's `command` and `args` in `symtab`, its session
 /// scope; every action's `timeout` and `cancelation` in `template_symtab`
 /// (the wrap hooks with their `WrappedAction.*` scope); each embedded
-/// file's `data` in `symtab`. With `reject_complex` (pass 8, without
-/// `EXPR`), anything beyond a bare `{{Name.Path}}` reference is an error.
-/// Pass 8 and job creation's re-check ([`check_carried_forward_environment`])
-/// both run it.
+/// file's `data` in `symtab`. Pass 8 and job creation's re-check
+/// ([`check_carried_forward_environment`]) both run it.
 fn validate_env_body(
     f: &FsCtx<'_>,
     env: &Environment,
     symtab: &SymbolTable,
     template_symtab: &SymbolTable,
-    reject_complex: bool,
     path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
     let vars_path = path_field(path, "variables");
     for (name, value) in env.variables.iter().flatten() {
         let var_path = path_field(&vars_path, name);
-        if reject_complex && value.has_complex_expressions() {
-            errors.add(&var_path, "complex expressions require the EXPR extension.");
-        }
         // §4.4.2: an environment variable value is at most
         // `max_env_var_value_len` (2048) characters. The value is
         // `@fmtstring[host]`, so the limit describes the resolved value; the
@@ -2319,11 +2343,6 @@ fn validate_env_body(
     let Some(script) = &env.script else { return };
     let script_path = path_field(path, "script");
     let actions_path = path_field(&script_path, "actions");
-    if reject_complex {
-        for (name, action) in script.actions.iter_named() {
-            reject_complex_action(action, &path_field(&actions_path, name), errors);
-        }
-    }
     let max_arg_len = f.ctx.caller_limits.max_resolved_arg_len;
     if let Some(action) = &script.actions.on_enter {
         let action_path = path_field(&actions_path, "onEnter");
@@ -2354,34 +2373,9 @@ fn validate_env_body(
         f,
         script.embedded_files.as_deref(),
         symtab,
-        reject_complex,
         &script_path,
         errors,
     );
-}
-
-/// Without `EXPR`, report an action's `command` and `args` that use more
-/// than a bare `{{Name.Path}}` reference.
-fn reject_complex_action(
-    action: &Action,
-    action_path: &[PathElement],
-    errors: &mut ValidationErrors,
-) {
-    if action.command.has_complex_expressions() {
-        errors.add(
-            &path_field(action_path, "command"),
-            "complex expressions require the EXPR extension.",
-        );
-    }
-    let args_path = path_field(action_path, "args");
-    for (j, arg) in action.args.iter().flatten().enumerate() {
-        if arg.has_complex_expressions() {
-            errors.add(
-                &path_index(&args_path, j),
-                "complex expressions require the EXPR extension.",
-            );
-        }
-    }
 }
 
 /// Augment a session-scope symtab with `WrappedAction.*`, available in

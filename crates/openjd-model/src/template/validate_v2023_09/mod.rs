@@ -55,7 +55,6 @@ pub struct EffectiveLimits {
     // `<CommandString>` states that the specification imposes no maximum
     // string length. A host that wants to bound command length has
     // `CallerLimits::max_resolved_arg_len`.
-    pub max_description_len: usize,
     /// §4.4.2: maximum characters in an environment variable value (resolved).
     pub max_env_var_value_len: usize,
 }
@@ -92,11 +91,7 @@ impl EffectiveLimits {
             max_task_param_range_len: 1024,
             max_task_param_string_len: 1024,
             max_job_param_string_len: 1024,
-            max_description_len: 2048,
-            // §4.4.2: environment variable value, 2048 characters. Its own
-            // field even though it matches max_description_len today — the
-            // two limits come from different spec sections (§7.2 vs §4.4.2)
-            // and must be able to move independently.
+            // §4.4.2: environment variable value, 2048 characters.
             max_env_var_value_len: 2048,
         }
     }

@@ -1,0 +1,312 @@
+{
+ "header": {
+  "openjd_model_python": "0.14.0",
+  "seed": 20231109
+ },
+ "skipped": [
+  {
+   "id": "conformance-tests/2023-09/EXPR/jobs/2.10--range-expr-supplied-value-invalid.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/EXPR/jobs/3.4--range-from-list-param-too-long.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/EXPR/jobs/expr1.2.3--union-target-no-match.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/EXPR/jobs/expr1.3.2--path-range-list-element-null-dropped-list-flattened.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/EXPR/jobs/expr2.3.2--path-in-submission-context.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/job_templates/associative-combination.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/job_templates/default-task-count-zero.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/job_templates/invalid-range-constraint.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/job_templates/missing-chunks.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/job_templates/missing-default-task-count.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/job_templates/missing-extension.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/job_templates/missing-range-constraint.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/job_templates/multiple-chunk-params.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/job_templates/negative-target-runtime.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/jobs/3.4.1.5--format-string-range-element-not-an-integer.invalid.test.yaml#0",
+   "skip": "iterator ValueError: invalid literal for int() with base 10: 'abc'"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/jobs/expr1.3.2--range-list-element-null-dropped-list-flattened.test.yaml#0",
+   "skip": "iterator ValueError: invalid literal for int() with base 10: ''"
+  },
+  {
+   "id": "conformance-tests/2023-09/TASK_CHUNKING/jobs/expr1.3.2--range-list-element-wrong-list-type.invalid.test.yaml#0",
+   "skip": "iterator ValueError: invalid literal for int() with base 10: '[\"a\", \"b\"]'"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4--combination-expr-too-long.invalid.yaml#0",
+   "skip": "DecodeValidationError: 2 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4--empty-combination-expr.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4--empty-task-parameter-definitions.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4--too-many-range-items.invalid.yaml#0",
+   "skip": "DecodeValidationError: 2 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4--too-many-task-parameters.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4--validation-invalid-combination-double-reference.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4--validation-invalid-combination-missing-parameter.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4--validation-invalid-combination-unused-parameter.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4--validation-invalid-duplicate-task-parameter-names.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4--validation-invalid-too-many-task-parameters.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--empty-range.invalid.yaml#0",
+   "skip": "DecodeValidationError: 2 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--float-format-string-element-undefined-variable.invalid.yaml#0",
+   "skip": "DecodeValidationError: 2 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--float-in-range.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--float-too-many-range-items.invalid.yaml#0",
+   "skip": "DecodeValidationError: 2 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--int-format-string-element-undefined-variable.invalid.yaml#0",
+   "skip": "DecodeValidationError: 2 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--int-range-expr-overlap-interleaved.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--int-range-expr-overlap-span.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--int-range-expr-overlap-stepped.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--int-range-expr-overlap.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--missing-range.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--path-too-many-range-items.invalid.yaml#0",
+   "skip": "DecodeValidationError: 2 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--string-too-many-range-items.invalid.yaml#0",
+   "skip": "DecodeValidationError: 2 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--task-param-name-format.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.1--task-param-name-starts-with-number.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.2--empty-path-value.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.3--disallowed-char-at-sign.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.3--double-operator.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.3--leading-operator.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.3--missing-operator.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.3--trailing-operator.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.3--unclosed-parenthesis.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.3--unopened-parenthesis.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/job_templates/3.4.3--whitespace-only.invalid.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4--validation-invalid-associative-nested-association-mismatch.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4--validation-invalid-associative-nested-product-mismatch.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--adv-mixed-ascending-descending.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--adv-multiple-ranges-descending.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--double-comma.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--duplicate-values.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--empty-input-list.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 2 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--float.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--non-numeric.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--overlapping-ascending-descending.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--overlapping-ranges.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--simple-range-descending.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--trailing-comma.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--wrong-step-direction.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.1--zero-step.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.2--value-too-long.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 4 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.3--associative-length-mismatch.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.3--duplicate-parameter.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.3--empty-expression.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.3--missing-parameter.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.3--unclosed-parenthesis.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "conformance-tests/2023-09/base/jobs/3.4.3--unused-parameter.invalid.test.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "job_bundles/custom_submitters/fuzzypixel_maya/fuzzypixelMayaRender/template.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "job_bundles/keyshot_standalone/template.yaml#0",
+   "skip": "ValueError: Values missing for required job parameters: Frames"
+  },
+  {
+   "id": "crates/openjd-sessions/tests/scenarios/let_bindings/let_bindings_template.yaml#0",
+   "skip": "DecodeValidationError: 1 validation errors for JobTemplate"
+  },
+  {
+   "id": "crates/openjd-sessions/tests/scenarios/parameter_types/task_path_from_list_path_posix_to_win_template.yaml#0",
+   "skip": "ValueError: Values missing for required job parameters: InputDirs"
+  }
+ ]
+}

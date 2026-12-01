@@ -162,6 +162,10 @@ pub struct StepActions {
 pub struct Action {
     pub command: FormatString,
     pub args: Option<Vec<FormatString>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::template::numeric_format_string::deserialize_option"
+    )]
     pub timeout: Option<FormatString>,
     pub cancelation: Option<CancelationMode>,
 }
@@ -335,7 +339,7 @@ impl<'de> Deserialize<'de> for CancelationMode {
         let notify = || -> Result<Option<FormatString>, D::Error> {
             map.get("notifyPeriodInSeconds")
                 .filter(|v| !v.is_null())
-                .map(|v| FormatString::deserialize(v.clone()))
+                .map(|v| crate::template::numeric_format_string::deserialize(v.clone()))
                 .transpose()
                 .map_err(serde::de::Error::custom)
         };

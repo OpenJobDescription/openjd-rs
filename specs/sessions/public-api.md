@@ -169,10 +169,13 @@ impl Session {
     /// `resolved_symtab` is the filtered symbol table produced by
     /// `openjd_model::convert_environment_with_symtab`; it carries
     /// only the symbols this environment references. Passing it here is
-    /// equivalent to setting `Environment::resolved_symtab` — the
-    /// argument is folded onto the stored environment, so later readers
-    /// (such as the RFC 0008 wrap hooks) see it either way. If both are
-    /// supplied, the argument wins.
+    /// equivalent to setting `Environment::resolved_symtab`: the
+    /// environment resolves against the argument when it is given and
+    /// against `env.resolved_symtab` otherwise, and the table used is
+    /// folded onto the stored environment, so later readers
+    /// (`exit_environment`, the RFC 0008 wrap hooks) see it either way.
+    /// If both are supplied, the argument wins. With neither, the
+    /// session builds the table from its job parameter values.
     ///
     /// `os_env_vars` supplements the session-level env var map for
     /// this action only.
@@ -207,11 +210,12 @@ impl Session {
     /// the exit fails — either before its action starts (building the
     /// symbol table, path mapping, wrap-hook setup) or with an `onExit`
     /// that ends Failed, Canceled or Timeout — like any other action.
-    /// An exit-time input (`resolved_symtab`, or the from-scratch table
-    /// when it is `None`) that can't build the symbol table doesn't fail
-    /// the exit while the table the environment was entered with still
-    /// builds: the `onExit` runs with that one and the session log
-    /// records a warning (session.md § Exit).
+    /// The `onExit` resolves against `resolved_symtab` when it is given
+    /// and against the table the environment was entered with when it is
+    /// `None`. A `resolved_symtab` that can't build the symbol table
+    /// doesn't fail the exit while the table the environment was entered
+    /// with still builds: the `onExit` runs with that one and the session
+    /// log records a warning (session.md § Exit).
     /// It never brings an ending-only session back to Ready, for example
     /// after an earlier action ended Failed, Canceled or Timeout;
     /// only `clear_ending_only` does that.

@@ -28,6 +28,10 @@ pub struct SimpleAction {
     /// Additional arguments to pass to the interpreter.
     pub args: Option<Vec<FormatString>>,
     /// Maximum allowed runtime in seconds.
+    #[serde(
+        default,
+        deserialize_with = "super::numeric_format_string::deserialize_option"
+    )]
     pub timeout: Option<FormatString>,
     /// How to cancel the action.
     pub cancelation: Option<CancelationMode>,
