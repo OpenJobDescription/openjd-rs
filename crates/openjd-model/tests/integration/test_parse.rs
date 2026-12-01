@@ -656,12 +656,16 @@ fn yaml_document_nesting_limit_is_max_document_depth() {
         .join()
         .unwrap();
     assert_eq!(at_limit, Ok(()));
-    let err = past_limit.unwrap_err();
-    assert!(
-        err.starts_with(
+    // The message ends with serde-saphyr's excerpt of the line around the
+    // error, with a caret under it.
+    let excerpt = format!("\u{2026}{}{}\u{2026}", "[".repeat(65), "]".repeat(64));
+    assert_eq!(
+        past_limit,
+        Err(format!(
             "Validation error: The document is not a valid YAML document consisting of \
-             key-value pairs. error: line 1 column 131: budget breached: Depth { depth: 129 }"
-        ),
-        "{err}"
+             key-value pairs. error: line 1 column 131: budget breached: Depth {{ depth: 129 }}\n \
+             --> <input>:1:66\n  |\n1 | {excerpt}\n  |{}^ budget breached: Depth {{ depth: 129 }}",
+            " ".repeat(66)
+        ))
     );
 }

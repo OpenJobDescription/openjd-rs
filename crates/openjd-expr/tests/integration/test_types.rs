@@ -321,6 +321,7 @@ fn parenthesised_type_must_be_one_signature() {
         ("(int) -> int)", "Unknown type string: int)"),
         ("()", "Unknown type string: ()"),
         ("(int] -> int", "Unknown type string: (int] -> int"),
+        ("(int[) -> int]", "Unknown type string: (int[) -> int]"),
         ("(int) ->  int", "Unknown type string:  int"),
         ("(int) ->int", "Unknown type string: (int) ->int"),
     ] {
