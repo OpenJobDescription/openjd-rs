@@ -176,11 +176,12 @@ repository, never `--in-place`. This is the one mutation run outside a
 dedicated worktree (quality-criteria §6 "Mutation testing"): no auditor shares
 the tree yet, and cargo-mutants edits only its copies of the tree. The copies
 include untracked files, so move scratch files out first. Keep the output
-directory, because later audit rounds cite it. Quality-criteria §6 "Mutation
-testing" says when `-j 2` is allowed. Add a test for each `MISSED` mutant, or
-say in the implement commit's body why the mutant is equivalent. If
-`cargo mutants --version` fails, say so there and in the audit inputs, as for
-any check that cannot run locally.
+directory, because later audit rounds cite it. Run it once, before the
+implement commit; the audit rounds' mutation runs cover the fix commits.
+Quality-criteria §6 "Mutation testing" says how, and when `-j 2` is allowed.
+Add a test for each `MISSED` mutant, or say in the implement commit's body why
+the mutant is equivalent. If `cargo mutants --version` fails, say so there and
+in the audit inputs, as for any check that cannot run locally.
 
 If a check cannot run locally (no Docker, no test user, no S3 bucket), say so
 in the audit inputs and the final summary, and rely on CI for it.

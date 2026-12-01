@@ -478,36 +478,50 @@ working tree:
   line, so that a later round can cite them.
 - The implementer's run before the implement commit (`implement-change`
   step 4) and the first audit round use the whole change's diff, as above.
-  From the second round on, a mutation verifier runs `--in-diff` on that
-  round's fix diff only, `git diff --output=../fix-<id>.diff <audited> HEAD`,
-  where `<audited>` is the commit the previous round audited. For code the
-  fix diff does not touch, the earlier outcomes (the implementer's run and
-  every earlier round's) carry forward: cite the run they come from and quote
-  each `MISSED` line. An earlier `MISSED` mutant stays missed until a run
-  shows it caught, so rerun each one a fix claims to cover, with
+  From the second round on, the mutation verifier uses that round's fix diff
+  only, `git diff --output=../fix-<id>.diff <audited> HEAD`, where
+  `<audited>` is the commit the previous round audited. For code the fix
+  diff does not touch, the earlier outcomes (the implementer's run and every
+  earlier round's) carry forward: cite the run they come from and quote each
+  `MISSED` line. An earlier `MISSED` mutant stays missed until a run shows
+  it caught, so rerun each one a fix claims to cover, with
   `-f <path> --re '<regex>'`. Match the regex on the mutation's text, such as
   `replace parse_foo -> bool with true`, not on its line number, which the
-  fix can move, and escape regex characters such as `(`. Adding `--list`
-  shows which mutants a regex selects, without building. Run the whole
-  change's diff again instead when either of these holds:
-  - The branch was rebased, or had its target merged in, after the earlier
-    run, and that changed code in the change's diff. Write the whole change's
-    diff again and compare it with the earlier run's diff file; a changed
-    hunk in a non-test file that the fix diff does not explain means a full
-    run.
+  fix can move. Escape regex characters in the name (`(`, `)`, `|`, `+`,
+  `*`, `?`, `.`, `[`): an unescaped `||` matches every mutant in the file,
+  and an unescaped `(` usually matches none. Run the same command with
+  `--list` first, which does not build, and check that it prints exactly the
+  mutants you mean. A fix diff that touches only tests selects no mutants
+  (`No mutants to filter`), so those reruns are then the whole check. Run the
+  whole change's diff again instead when any of these holds:
+  - The target branch was merged into the branch after `<audited>`.
+  - The branch was rebased after `<audited>`, and
+    `git range-diff <old-base>..<audited> <new-base>..HEAD` marks any of the
+    earlier commits as changed (`!`) or dropped (`<`). `<old-base>` is the
+    base of the commit range the earlier run reported, and `<new-base>` is
+    the merge base of `HEAD` and the target. If every one is identical (`=`), write the fix diff from the commit that range-diff
+    pairs with `<audited>`, not from `<audited>` itself: a diff from a commit
+    on the old base includes every target commit since.
   - The fix diff edits code that the earlier diff's tests depend on but that
     lies outside the earlier diff: a test helper, a fixture, shared test data,
-    or a function that the earlier diff's code calls. `git grep` each function
-    and file the fix diff edits in the files the earlier diff touched; a hit
-    means a full run. So does a fix diff that deletes or weakens a test.
+    or a function that the earlier diff's code calls. For each function the
+    fix diff edits outside the earlier diff's hunks, and each file it edits
+    that the earlier diff does not, `git grep -w` the name in the files the
+    earlier diff touched, ignoring the function's own definition; a hit means
+    a full run.
+  - The fix diff deletes or weakens a test.
 - cargo-mutants runs one job at a time by default. `-j 2` is allowed when the
-  host has the cores and memory for two jobs. `nproc` should report at least
-  4: cargo-mutants' jobserver shares the CPUs among its jobs, so two jobs do
-  not oversubscribe them, but each builds with half. The `available` column
-  of `free -g` should be at least twice what one job uses, which you can see
-  by watching `free -g` during the first build of a one-job run. Count the
-  builds of other verifiers on the same host. Each job also has its own copy
-  of the tree and its own build output, which take disk.
+  host has the cores and memory for two jobs and the tests under mutation do
+  not share host state, such as the cross-user tests' user and containers. For
+  cores, `nproc` should report at least 4. cargo-mutants' jobserver caps
+  compiler tasks at one per CPU across its jobs, so two jobs' builds share the
+  CPUs rather than oversubscribe them, but it does not cap tests or other
+  verifiers' cargo-mutants runs. For memory, before starting, the `available`
+  column of `free -g` should be at least twice one job's peak use, with room
+  left for other verifiers' builds on the same host. Take the peak from an
+  earlier one-job run on this tree, by watching `free -g` during its build;
+  with no such run, use one job. Each job also has its own copy of the tree
+  and its own build output, which take disk.
 - cargo-mutants applies a fixed set of mutations. Among others, it replaces
   function bodies with default values, swaps operators, deletes `!` and
   unary `-`, deletes match arms and struct-literal fields, and forces match
