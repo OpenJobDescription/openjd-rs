@@ -1073,6 +1073,7 @@ pub openjd_model::template::EnvironmentTemplate::parameter_definitions: core::op
 pub openjd_model::template::EnvironmentTemplate::specification_version: alloc::string::String
 impl openjd_model::template::EnvironmentTemplate
 pub fn openjd_model::template::EnvironmentTemplate::environment(&self) -> &openjd_model::template::Environment
+pub fn openjd_model::template::EnvironmentTemplate::profile(&self) -> openjd_model::types::ModelProfile
 impl core::clone::Clone for openjd_model::template::EnvironmentTemplate
 pub fn openjd_model::template::EnvironmentTemplate::clone(&self) -> openjd_model::template::EnvironmentTemplate
 impl core::fmt::Debug for openjd_model::template::EnvironmentTemplate

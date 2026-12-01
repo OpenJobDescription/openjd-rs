@@ -5,6 +5,7 @@
 //! Job parameter definitions per spec §2.
 
 use super::constrained_strings::{Description, Identifier};
+use super::expr_parameters::RangeExprLengthCheck;
 use crate::types::{DataFlow, ObjectType};
 use serde::Deserialize;
 
@@ -605,10 +606,17 @@ impl JobParameterDefinition {
         }
     }
 
-    #[allow(
-        missing_docs,
-        reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
-    )]
+    /// Check a value against this definition's constraints. A RANGE_EXPR
+    /// string is checked against `minLength` and `maxLength` as written,
+    /// and a `range_expr` in canonical form. Template validation and job
+    /// creation check a RANGE_EXPR's lengths only in a document that lists
+    /// `ENV_PARAMS`, and then a string's canonical form too (Template
+    /// Schemas §2.10).
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the parameter when the value breaks a
+    /// constraint or is not of the definition's type.
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), String> {
         // Extract string representation for base type constraint checking
         let s;
@@ -645,10 +653,22 @@ impl JobParameterDefinition {
         }
     }
 
-    #[allow(
-        missing_docs,
-        reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
-    )]
+    /// Check the definition at template validation: that its `default`
+    /// satisfies its constraints, and its `userInterface`. For STRING, PATH,
+    /// INT and FLOAT it also checks that the constraints are consistent
+    /// (`minLength ≤ maxLength`, `minValue ≤ maxValue`, and `allowedValues`
+    /// non-empty; STRING, PATH and FLOAT also check each allowed value
+    /// against those bounds, and INT does not). For BOOL, RANGE_EXPR and the
+    /// LIST types it checks only `default` and `userInterface`, so, for
+    /// example, a RANGE_EXPR with `minLength: 5` and `maxLength: 3` and no
+    /// `default` passes. A RANGE_EXPR `default` is not checked against
+    /// `minLength` and `maxLength`, the rule for a document that does not
+    /// list `ENV_PARAMS`; template validation applies the declaring
+    /// document's rule (§2.10).
+    ///
+    /// # Errors
+    ///
+    /// Returns every message found.
     pub fn validate_definition(
         &self,
         limits: &super::validate_v2023_09::EffectiveLimits,
@@ -666,6 +686,21 @@ impl JobParameterDefinition {
             Self::LIST_FLOAT(p) => p.validate_definition(),
             Self::LIST_BOOL(p) => p.validate_definition(),
             Self::LIST_LIST_INT(p) => p.validate_definition(),
+        }
+    }
+
+    /// [`validate_definition`](Self::validate_definition) with the RANGE_EXPR
+    /// length rule `length_check`, [`RangeExprLengthCheck::for_job_parameter`]
+    /// of the document that declares the definition (§2.10). It changes
+    /// nothing for the other types.
+    pub(crate) fn validate_definition_with(
+        &self,
+        limits: &super::validate_v2023_09::EffectiveLimits,
+        length_check: RangeExprLengthCheck,
+    ) -> Result<(), Vec<String>> {
+        match self {
+            Self::RANGE_EXPR(p) => p.validate_definition_with(length_check),
+            _ => self.validate_definition(limits),
         }
     }
 }

@@ -325,6 +325,9 @@ pub struct EnvironmentTemplate {
 
 impl EnvironmentTemplate {
     pub fn environment(&self) -> &template::Environment;
+    /// The template's revision and the extensions it lists, as
+    /// `JobTemplate::profile` gives a Job Template's.
+    pub fn profile(&self) -> ModelProfile;
 }
 ```
 

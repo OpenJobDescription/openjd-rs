@@ -11,7 +11,9 @@ use indexmap::IndexMap;
 use openjd_expr::symbol_table::SymbolTable;
 
 use crate::error::ModelError;
-use crate::template::{EnvironmentTemplate, JobParameterDefinition, JobTemplate};
+use crate::template::{
+    EnvironmentTemplate, JobParameterDefinition, JobTemplate, RangeExprLengthCheck,
+};
 use crate::types::{
     DataFlow, JobParameterInputValues, JobParameterType, JobParameterValue, JobParameterValues,
     ObjectType,
@@ -21,6 +23,13 @@ use crate::types::{
 ///
 /// Per §1.2.1: environment templates are processed in order, job template last.
 /// Type conflicts are errors. Defaults come from the last template that defines one.
+///
+/// Each template's own extensions apply to the definitions it declares
+/// (Template Schemas §1.2 item 3), and each of a merged RANGE_EXPR's
+/// definitions keeps the `minLength` and `maxLength` rule of the document
+/// that contains it (§1.2.1, §2.10): those from a template that lists
+/// `ENV_PARAMS` constrain the value as written and its canonical form, and
+/// those from any other template constrain neither, as before `ENV_PARAMS`.
 pub fn merge_job_parameter_definitions(
     job_template: &JobTemplate,
     environment_templates: &[EnvironmentTemplate],
@@ -28,7 +37,10 @@ pub fn merge_job_parameter_definitions(
     let mut merged: IndexMap<String, MergedParameterDefinition> = IndexMap::new();
 
     // Helper: process one parameter definition into the merged map.
-    let mut process_param = |p: &JobParameterDefinition, source: &str| -> Result<(), ModelError> {
+    let mut process_param = |p: &JobParameterDefinition,
+                             source: &str,
+                             length_check: RangeExprLengthCheck|
+     -> Result<(), ModelError> {
         let name = p.name().to_string();
         if let Some(existing) = merged.get(&name) {
             if existing.param_type != p.job_param_type() {
@@ -79,7 +91,7 @@ pub fn merge_job_parameter_definitions(
                     m.data_flow = Some(v);
                 }
                 m.source = src.clone();
-                m.merge_constraints(p);
+                m.merge_constraints(p, length_check);
             })
             .or_insert_with(|| {
                 let mut m = MergedParameterDefinition {
@@ -95,6 +107,8 @@ pub fn merge_job_parameter_definitions(
                     max_value_f64: None,
                     min_length: None,
                     max_length: None,
+                    env_params_min_length: None,
+                    env_params_max_length: None,
                     allowed_values_int: None,
                     allowed_values_float: None,
                     allowed_values_str: None,
@@ -111,7 +125,7 @@ pub fn merge_job_parameter_definitions(
                     item_item_max_value_i64: None,
                     item_item_allowed_values_int: None,
                 };
-                m.merge_constraints(p);
+                m.merge_constraints(p, length_check);
                 m
             });
         Ok(())
@@ -120,15 +134,17 @@ pub fn merge_job_parameter_definitions(
     // Process env templates first (in order), job template last
     for et in environment_templates {
         let source = format!("EnvironmentTemplate '{}'", et.environment.name);
+        let length_check = RangeExprLengthCheck::for_job_parameter(&et.profile());
         if let Some(params) = &et.parameter_definitions {
             for p in params {
-                process_param(p, &source)?;
+                process_param(p, &source, length_check)?;
             }
         }
     }
     let source = "JobTemplate".to_string();
+    let length_check = RangeExprLengthCheck::for_job_parameter(&job_template.profile());
     for p in job_template.parameter_definitions_list() {
-        process_param(p, &source)?;
+        process_param(p, &source, length_check)?;
     }
 
     Ok(merged.into_values().collect())
@@ -158,6 +174,13 @@ pub struct MergedParameterDefinition {
     pub(crate) max_value_f64: Option<f64>,
     pub(crate) min_length: Option<usize>,
     pub(crate) max_length: Option<usize>,
+    /// A RANGE_EXPR's `minLength` and `maxLength` merged from the
+    /// definitions whose document lists `ENV_PARAMS`, the only ones that
+    /// constrain its value, as written and in canonical form (§2.10).
+    /// `min_length` and `max_length` merge every definition's, for
+    /// `validate_satisfiable`.
+    pub(crate) env_params_min_length: Option<usize>,
+    pub(crate) env_params_max_length: Option<usize>,
     pub(crate) allowed_values_int: Option<Vec<i64>>,
     pub(crate) allowed_values_float: Option<Vec<f64>>,
     pub(crate) allowed_values_str: Option<Vec<String>>,
@@ -177,8 +200,15 @@ pub struct MergedParameterDefinition {
 }
 
 impl MergedParameterDefinition {
-    /// Merge constraints from a parameter definition into this merged definition.
-    fn merge_constraints(&mut self, def: &JobParameterDefinition) {
+    /// Merge constraints from a parameter definition into this merged
+    /// definition. `length_check` is the rule of the document that declares
+    /// `def`; under `AsWrittenAndCanonical` a RANGE_EXPR's `minLength` and
+    /// `maxLength` also go into the bounds its values are checked against.
+    fn merge_constraints(
+        &mut self,
+        def: &JobParameterDefinition,
+        length_check: RangeExprLengthCheck,
+    ) {
         if let Some(v) = def.min_value_i64() {
             self.min_value_i64 = Some(self.min_value_i64.map_or(v, |cur| cur.max(v)));
         }
@@ -196,6 +226,16 @@ impl MergedParameterDefinition {
         }
         if let Some(v) = def.max_length() {
             self.max_length = Some(self.max_length.map_or(v, |cur| cur.min(v)));
+        }
+        if length_check.checks_lengths() && self.param_type == JobParameterType::RangeExpr {
+            if let Some(v) = def.min_length() {
+                self.env_params_min_length =
+                    Some(self.env_params_min_length.map_or(v, |cur| cur.max(v)));
+            }
+            if let Some(v) = def.max_length() {
+                self.env_params_max_length =
+                    Some(self.env_params_max_length.map_or(v, |cur| cur.min(v)));
+            }
         }
         // allowedValues: intersect
         if let Some(new_vals) = def.allowed_values_strings() {
@@ -343,7 +383,10 @@ impl MergedParameterDefinition {
         Ok(())
     }
 
-    /// Check a coerced value against the merged constraints.
+    /// Check a coerced value against the merged constraints. A RANGE_EXPR
+    /// `range_expr` is checked in canonical form against the lengths of the
+    /// definitions whose document lists `ENV_PARAMS`, and against no lengths
+    /// when none does (§2.10).
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), ModelError> {
         match value {
             openjd_expr::ExprValue::Int(v) => {
@@ -645,7 +688,62 @@ impl MergedParameterDefinition {
                     }
                 }
             }
-            _ => {} // BOOL, RANGE_EXPR — no cross-template mergeable constraints
+            // The canonical form of a range_expr is checked against the
+            // lengths of the definitions whose document lists ENV_PARAMS,
+            // as the value as written is by `check_range_expr_written`
+            // (§2.10).
+            openjd_expr::ExprValue::RangeExpr(r) => {
+                Self::check_range_expr_length(
+                    &self.name,
+                    "canonical form",
+                    &r.to_string(),
+                    self.env_params_min_length,
+                    self.env_params_max_length,
+                )?;
+            }
+            _ => {} // BOOL — no cross-template mergeable constraints
+        }
+        Ok(())
+    }
+
+    /// Check a RANGE_EXPR value as written, a submitted string or number or
+    /// a `default`, against the merged `minLength` and `maxLength` of the
+    /// definitions whose document lists `ENV_PARAMS` (§2.10). Its canonical
+    /// form is checked by [`check_constraints`](Self::check_constraints),
+    /// against the same bounds.
+    pub(crate) fn check_range_expr_written(&self, written: &str) -> Result<(), ModelError> {
+        Self::check_range_expr_length(
+            &self.name,
+            "value",
+            written,
+            self.env_params_min_length,
+            self.env_params_max_length,
+        )
+    }
+
+    /// One spelling `s` of the RANGE_EXPR parameter `name` against `min`
+    /// and `max`, counted in characters. `what` names it in the message.
+    fn check_range_expr_length(
+        name: &str,
+        what: &str,
+        s: &str,
+        min: Option<usize>,
+        max: Option<usize>,
+    ) -> Result<(), ModelError> {
+        let len = s.chars().count();
+        if let Some(min) = min {
+            if len < min {
+                return Err(ModelError::DecodeValidation(format!(
+                    "Parameter '{name}': {what} '{s}' length {len} is less than minimum {min}"
+                )));
+            }
+        }
+        if let Some(max) = max {
+            if len > max {
+                return Err(ModelError::DecodeValidation(format!(
+                    "Parameter '{name}': {what} '{s}' length {len} exceeds maximum {max}"
+                )));
+            }
         }
         Ok(())
     }
@@ -925,6 +1023,15 @@ pub fn preprocess_job_parameters(
                     Some(input_val.clone())
                 };
             let Some(coerced) = coerced_opt else { continue };
+            // With ENV_PARAMS, a RANGE_EXPR submitted as a string is checked
+            // as written too (§2.10), once it has parsed, so an invalid
+            // string is reported as one. A `range_expr` has no spelling but
+            // its canonical form, which is checked with the other
+            // constraints below.
+            let written = match (param_type, &coerced) {
+                (JobParameterType::RangeExpr, openjd_expr::ExprValue::String(s)) => Some(s.clone()),
+                _ => None,
+            };
             let coerced = coerce_to_job_parameter_type(&coerced, param_type)
                 .map_err(|e| format!("Parameter '{}': {e}", param.name))
                 .and_then(|v| {
@@ -932,7 +1039,11 @@ pub fn preprocess_job_parameters(
                 });
             match coerced {
                 Ok(expr_value) => {
-                    if let Err(e) = param.check_constraints(&expr_value) {
+                    let checked = written
+                        .as_ref()
+                        .map_or(Ok(()), |w| param.check_range_expr_written(w))
+                        .and_then(|()| param.check_constraints(&expr_value));
+                    if let Err(e) = checked {
                         errors.push(model_err_message(e));
                     } else {
                         result.insert(
@@ -971,7 +1082,15 @@ pub fn preprocess_job_parameters(
                 // re-checks job-template parameters, but only this pass sees parameters
                 // contributed by environment templates.
                 Ok(expr_value) => {
-                    if let Err(e) = param.check_constraints(&expr_value) {
+                    // With ENV_PARAMS, a RANGE_EXPR default is checked as
+                    // written too (§2.10).
+                    let checked = if param_type == JobParameterType::RangeExpr {
+                        param.check_range_expr_written(&value_str)
+                    } else {
+                        Ok(())
+                    }
+                    .and_then(|()| param.check_constraints(&expr_value));
+                    if let Err(e) = checked {
                         errors.push(model_err_message(e));
                     } else {
                         result.insert(

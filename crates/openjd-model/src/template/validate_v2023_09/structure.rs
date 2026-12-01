@@ -83,7 +83,13 @@ pub fn validate_structure(
                     format!("parameter type '{}' is not allowed.", p.type_name()),
                 );
             }
-            if let Err(param_errors) = p.validate_definition(limits) {
+            // A RANGE_EXPR `default` is checked against its lengths, as
+            // written and in canonical form, only in a document that lists
+            // ENV_PARAMS (§2.10).
+            if let Err(param_errors) = p.validate_definition_with(
+                limits,
+                crate::template::RangeExprLengthCheck::for_job_parameter(&ctx.profile),
+            ) {
                 for e in param_errors {
                     errors.add(&p_path, e);
                 }

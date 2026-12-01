@@ -3871,6 +3871,378 @@ fn test_preprocess_range_expr_invalid_stays_string() {
     assert!(err.to_string().contains("not a valid range"), "got: {err}");
 }
 
+/// The extensions of a document whose RANGE_EXPR Job Parameter's length
+/// is checked as written only (§2.10).
+const EXPR_ONLY: &[&str] = &["EXPR"];
+/// The extensions of a document whose RANGE_EXPR Job Parameter's length
+/// is checked as written and in canonical form (§2.10).
+const WITH_ENV_PARAMS: &[&str] = &["ENV_PARAMS", "EXPR"];
+
+/// A Job Template listing `exts` with the one parameter definition `def`.
+fn range_expr_job_template(exts: &[&str], def: &str) -> openjd_model::template::JobTemplate {
+    let v = yaml_val(&format!(
+        r#"{{
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": {exts:?},
+        "name": "test",
+        "parameterDefinitions": [{def}],
+        "steps": [{{"name": "step", "script": {{"actions": {{"onRun": {{"command": "do thing"}}}}}}}}]
+    }}"#
+    ));
+    decode_job_template(v, Some(WITH_ENV_PARAMS), &CallerLimits::default()).unwrap()
+}
+
+/// An Environment Template listing `exts` with the one parameter
+/// definition `def`.
+fn range_expr_env_template(
+    exts: &[&str],
+    def: &str,
+) -> openjd_model::template::EnvironmentTemplate {
+    let v = yaml_val(&format!(
+        r#"{{
+        "specificationVersion": "environment-2023-09",
+        "extensions": {exts:?},
+        "parameterDefinitions": [{def}],
+        "environment": {{"name": "env", "script": {{"actions": {{"onEnter": {{"command": "bar"}}}}}}}}
+    }}"#
+    ));
+    decode_environment_template(v, Some(WITH_ENV_PARAMS), &CallerLimits::default()).unwrap()
+}
+
+/// The path options the RANGE_EXPR length tests preprocess with.
+fn range_expr_path_options(td: &TestDirs) -> openjd_model::PathParameterOptions<'_> {
+    openjd_model::PathParameterOptions {
+        job_template_dir: td.cwd(),
+        current_working_dir: td.cwd(),
+        allow_template_dir_walk_up: false,
+        path_format: PathFormat::host(),
+        allow_uri_path_values: true,
+    }
+}
+
+/// Preprocess one RANGE_EXPR Job Parameter `Foo` declared by a Job
+/// Template listing `exts` with definition `def`, and by the Environment
+/// Templates `envs`, submitting `submitted` when given, else taking the
+/// `default`. Returns the value `Foo` is given.
+fn preprocess_range_expr_with(
+    exts: &[&str],
+    def: &str,
+    envs: &[openjd_model::template::EnvironmentTemplate],
+    submitted: Option<openjd_expr::ExprValue>,
+) -> Result<openjd_expr::ExprValue, String> {
+    let td = TestDirs::new();
+    let jt = range_expr_job_template(exts, def);
+    let mut input = JobParameterInputValues::new();
+    if let Some(v) = submitted {
+        input.insert("Foo".into(), v);
+    }
+    preprocess_job_parameters(&jt, &input, envs, &range_expr_path_options(&td))
+        .map(|r| r["Foo"].value.clone())
+        .map_err(|e| e.to_string())
+}
+
+/// The value submitted for `Foo` in a RANGE_EXPR length row.
+enum Submit {
+    /// Nothing: `Foo` takes its `default`.
+    Nothing,
+    /// A string.
+    Str(&'static str),
+    /// A range_expr, parsed from this text.
+    Range(&'static str),
+}
+
+/// What preprocessing `Foo` must give in a RANGE_EXPR length row.
+enum Outcome {
+    /// A value.
+    Accepted,
+    /// A range_expr whose text is this.
+    Stored(&'static str),
+    /// An error containing this.
+    ErrorContains(&'static str),
+    /// This whole error.
+    Error(&'static str),
+}
+
+/// §2.10 and §1.2.1: a RANGE_EXPR Job Parameter's value meets the
+/// minLength and maxLength of the definitions whose document lists
+/// ENV_PARAMS, as written and in canonical form, with the tightest such
+/// bound when several documents declare it. A definition in a document
+/// without ENV_PARAMS constrains no length, as before ENV_PARAMS. A
+/// submitted range_expr has only its canonical form. Each row is the Job
+/// Template's extensions and definition, the Environment Template's, if
+/// any, the value submitted, and the outcome.
+#[test]
+fn range_expr_job_parameter_length() {
+    const MAX3: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "maxLength": 3}"#;
+    const MIN3: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "minLength": 3}"#;
+    const MIN4: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "minLength": 4}"#;
+    const MIN4_DEFAULT: &str =
+        r#"{"name": "Foo", "type": "RANGE_EXPR", "minLength": 4, "default": "1-3:2"}"#;
+    const PLAIN: &str = r#"{"name": "Foo", "type": "RANGE_EXPR"}"#;
+    const PLAIN_DEFAULT: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "default": "1-3:2"}"#;
+    const MIN2: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "minLength": 2}"#;
+    const MAX12: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "maxLength": 12}"#;
+    const MAX20: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "maxLength": 20}"#;
+    const TOO_LONG: &str = "Parameter 'Foo': value '1,2,3' length 5 exceeds maximum 3";
+    const CANONICAL_SHORT: &str =
+        "Parameter 'Foo': canonical form '1,3' length 3 is less than minimum 4";
+    type Env = Option<(&'static [&'static str], &'static str)>;
+    use Outcome::*;
+    use Submit::*;
+    type Row = (&'static [&'static str], &'static str, Env, Submit, Outcome);
+    let rows: [(&str, Row); 25] = [
+        // Without ENV_PARAMS, no length is checked, as before ENV_PARAMS.
+        (
+            "no ENV_PARAMS: 1,2,3 is accepted under maxLength 3 and stored as 1-3",
+            (EXPR_ONLY, MAX3, None, Str("1,2,3"), Stored("1-3")),
+        ),
+        (
+            "no ENV_PARAMS: 1-3:2 is accepted under minLength 4 and stored as 1,3",
+            (EXPR_ONLY, MIN4, None, Str("1-3:2"), Stored("1,3")),
+        ),
+        (
+            "no ENV_PARAMS: a submitted range_expr 1-1000 is accepted under maxLength 3",
+            (EXPR_ONLY, MAX3, None, Range("1-1000"), Stored("1-1000")),
+        ),
+        (
+            "no ENV_PARAMS: a default 1-3:2 is accepted under minLength 4",
+            (EXPR_ONLY, MIN4_DEFAULT, None, Nothing, Stored("1,3")),
+        ),
+        (
+            "no ENV_PARAMS: an invalid string is invalid, whatever its length",
+            (
+                EXPR_ONLY,
+                MAX3,
+                None,
+                Str("abcdef"),
+                ErrorContains(
+                    "Parameter 'Foo': Value 'abcdef' is not a valid range expression: Expected \
+                     integer in 'abcdef'",
+                ),
+            ),
+        ),
+        // With ENV_PARAMS, a submitted string must satisfy minLength and
+        // maxLength both as written and in canonical form.
+        (
+            "as written: 1,2,3 is too long, although its canonical form 1-3 fits",
+            (WITH_ENV_PARAMS, MAX3, None, Str("1,2,3"), ErrorContains(TOO_LONG)),
+        ),
+        (
+            "as written: 1-3 fits and is stored as its range_expr",
+            (WITH_ENV_PARAMS, MAX3, None, Str("1-3"), Stored("1-3")),
+        ),
+        (
+            "as written: minLength is inclusive",
+            (WITH_ENV_PARAMS, MIN3, None, Str("1-3"), Accepted),
+        ),
+        (
+            // A submitted range_expr has no spelling but its canonical
+            // form, so that is checked.
+            "canonical: a submitted range_expr 1,2,3 is 1-3, which fits",
+            (WITH_ENV_PARAMS, MAX3, None, Range("1,2,3"), Accepted),
+        ),
+        (
+            "canonical: a submitted range_expr 1-1000 is too long",
+            (
+                WITH_ENV_PARAMS,
+                MAX3,
+                None,
+                Range("1-1000"),
+                ErrorContains("Parameter 'Foo': canonical form '1-1000' length 6 exceeds maximum 3"),
+            ),
+        ),
+        (
+            "canonical: 1-3:2 fits minLength 4 as written, its canonical form 1,3 does not",
+            (WITH_ENV_PARAMS, MIN4, None, Str("1-3:2"), ErrorContains(CANONICAL_SHORT)),
+        ),
+        (
+            "canonical: a submitted range_expr 1-3:2 is 1,3, below minLength 4",
+            (WITH_ENV_PARAMS, MIN4, None, Range("1-3:2"), ErrorContains(CANONICAL_SHORT)),
+        ),
+        // §1.2.1: a RANGE_EXPR `default` that an Environment Template
+        // supplies, constrained by the Job Template's maxLength or
+        // minLength, is checked when the Job is created, when the Job
+        // Template lists ENV_PARAMS.
+        (
+            "merged default: 1,2,3 is too long as written for an ENV_PARAMS maxLength 3",
+            (
+                WITH_ENV_PARAMS,
+                MAX3,
+                Some((EXPR_ONLY, r#"{"name": "Foo", "type": "RANGE_EXPR", "default": "1,2,3"}"#)),
+                Nothing,
+                ErrorContains(TOO_LONG),
+            ),
+        ),
+        (
+            "merged default: 1,2,3 is accepted for an EXPR-only maxLength 3",
+            (
+                EXPR_ONLY,
+                MAX3,
+                Some((EXPR_ONLY, r#"{"name": "Foo", "type": "RANGE_EXPR", "default": "1,2,3"}"#)),
+                Nothing,
+                Stored("1-3"),
+            ),
+        ),
+        (
+            "merged default: 1-3 fits an ENV_PARAMS maxLength 3",
+            (
+                WITH_ENV_PARAMS,
+                MAX3,
+                Some((EXPR_ONLY, r#"{"name": "Foo", "type": "RANGE_EXPR", "default": "1-3"}"#)),
+                Nothing,
+                Accepted,
+            ),
+        ),
+        // Each definition's minLength and maxLength keep the rule of the
+        // document that contains it (conformance ENV_PARAMS JB-155,
+        // JB-156), so a merged value is checked, as written and in
+        // canonical form, against the definitions whose document lists
+        // ENV_PARAMS only. "1-3:2" is 5 characters, and its canonical form
+        // "1,3" is 3.
+        (
+            "each document: the Job Template's ENV_PARAMS minLength, the Environment's default",
+            (
+                WITH_ENV_PARAMS,
+                MIN4,
+                Some((EXPR_ONLY, PLAIN_DEFAULT)),
+                Nothing,
+                ErrorContains(CANONICAL_SHORT),
+            ),
+        ),
+        (
+            "each document: the Environment's ENV_PARAMS minLength, the Job Template's default",
+            (
+                EXPR_ONLY,
+                PLAIN_DEFAULT,
+                Some((WITH_ENV_PARAMS, MIN4)),
+                Nothing,
+                ErrorContains(CANONICAL_SHORT),
+            ),
+        ),
+        (
+            "each document: the Environment's ENV_PARAMS minLength, a submitted value",
+            (
+                EXPR_ONLY,
+                PLAIN,
+                Some((WITH_ENV_PARAMS, MIN4)),
+                Str("1-3:2"),
+                ErrorContains(CANONICAL_SHORT),
+            ),
+        ),
+        (
+            // The constraint is declared only in an EXPR-only document, so
+            // it is not checked, although the other document, which
+            // supplies the `default`, lists ENV_PARAMS.
+            "each document: an EXPR-only Job Template's minLength",
+            (EXPR_ONLY, MIN4, Some((WITH_ENV_PARAMS, PLAIN_DEFAULT)), Nothing, Accepted),
+        ),
+        (
+            "each document: an EXPR-only Environment's minLength",
+            (WITH_ENV_PARAMS, PLAIN, Some((EXPR_ONLY, MIN4_DEFAULT)), Nothing, Accepted),
+        ),
+        (
+            "each document: an EXPR-only Environment's maxLength, a submitted value",
+            (WITH_ENV_PARAMS, PLAIN, Some((EXPR_ONLY, MAX3)), Str("1,2,3"), Stored("1-3")),
+        ),
+        // Merging tightens constraints, so across the definitions whose
+        // document lists ENV_PARAMS the canonical form is bounded by the
+        // largest minLength and the smallest maxLength, whichever document
+        // declares it. "1-3:2" (5 characters) meets minLength 2 and 4 as
+        // written; its canonical form "1,3" (3) meets 2 but not 4.
+        // "14,12,16-18" (11 characters) meets maxLength 12 and 20 as
+        // written; its canonical form "12-16:2,17,18" (13) meets 20 but
+        // not 12.
+        (
+            "tightest: minLength 4 in the Environment",
+            (
+                WITH_ENV_PARAMS,
+                MIN2,
+                Some((WITH_ENV_PARAMS, MIN4)),
+                Str("1-3:2"),
+                Error("Validation error: Parameter 'Foo': canonical form '1,3' length 3 is less than minimum 4"),
+            ),
+        ),
+        (
+            "tightest: minLength 4 in the Job Template",
+            (
+                WITH_ENV_PARAMS,
+                MIN4,
+                Some((WITH_ENV_PARAMS, MIN2)),
+                Str("1-3:2"),
+                Error("Validation error: Parameter 'Foo': canonical form '1,3' length 3 is less than minimum 4"),
+            ),
+        ),
+        (
+            "tightest: maxLength 12 in the Environment",
+            (
+                WITH_ENV_PARAMS,
+                MAX20,
+                Some((WITH_ENV_PARAMS, MAX12)),
+                Str("14,12,16-18"),
+                Error("Validation error: Parameter 'Foo': canonical form '12-16:2,17,18' length 13 exceeds maximum 12"),
+            ),
+        ),
+        (
+            "tightest: maxLength 12 in the Job Template",
+            (
+                WITH_ENV_PARAMS,
+                MAX12,
+                Some((WITH_ENV_PARAMS, MAX20)),
+                Str("14,12,16-18"),
+                Error("Validation error: Parameter 'Foo': canonical form '12-16:2,17,18' length 13 exceeds maximum 12"),
+            ),
+        ),
+    ];
+    crate::env_params_common::table(&rows, |(job_exts, job_def, env, submit, outcome)| {
+        let envs: Vec<_> = env
+            .iter()
+            .map(|(exts, def)| range_expr_env_template(exts, def))
+            .collect();
+        let submitted = match submit {
+            Nothing => None,
+            Str(v) => Some(openjd_expr::ExprValue::String((*v).into())),
+            Range(v) => Some(openjd_expr::ExprValue::RangeExpr(
+                v.parse::<openjd_expr::RangeExpr>().unwrap(),
+            )),
+        };
+        let result = preprocess_range_expr_with(job_exts, job_def, &envs, submitted);
+        match outcome {
+            Accepted => assert!(result.is_ok(), "got: {result:?}"),
+            Stored(text) => {
+                let v = result.unwrap();
+                assert!(
+                    matches!(&v, openjd_expr::ExprValue::RangeExpr(r) if r.to_string() == *text),
+                    "got: {v:?}"
+                );
+            }
+            ErrorContains(text) => {
+                let err = result.unwrap_err();
+                assert!(err.contains(text), "got: {err}");
+            }
+            Error(whole) => assert_eq!(result.unwrap_err(), *whole),
+        }
+    });
+}
+
+#[test]
+fn test_create_job_range_expr_length_without_env_params_ignores_canonical_form() {
+    // `create_job` re-checks the Job Template's own parameters against the
+    // value `preprocess_job_parameters` returns, a range_expr. Without
+    // ENV_PARAMS that re-check must not apply minLength to its canonical
+    // form, as before ENV_PARAMS: "1,3", the canonical form of "1-3:2", is
+    // shorter than minLength 4 (§2.10).
+    let td = TestDirs::new();
+    let jt = range_expr_job_template(
+        EXPR_ONLY,
+        r#"{"name": "Foo", "type": "RANGE_EXPR", "minLength": 4}"#,
+    );
+    let mut input = JobParameterInputValues::new();
+    input.insert("Foo".into(), openjd_expr::ExprValue::String("1-3:2".into()));
+    let processed =
+        preprocess_job_parameters(&jt, &input, &[], &range_expr_path_options(&td)).unwrap();
+    create_job(&jt, &processed, &jt.default_validation_context()).unwrap();
+}
+
 fn expr_env_template(params: &str) -> serde_json::Value {
     yaml_val(&format!(
         r#"{{

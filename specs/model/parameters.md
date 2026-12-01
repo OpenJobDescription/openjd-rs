@@ -67,7 +67,7 @@ Common methods on all variants:
   holding its spelling (`[1.5,"2.50"]`), so a reader of the JSON must accept a number or a string
   for each item
 - `check_constraints(&ExprValue) -> Result<(), String>` — Runtime value validation
-- `validate_definition(&EffectiveLimits) -> Result<(), Vec<String>>` — Template-level consistency (accumulates errors)
+- `validate_definition(&EffectiveLimits) -> Result<(), Vec<String>>` — Template-level checks of the definition (accumulates errors)
 
 A FLOAT default given as a string keeps its spelling in `default_value` (Template Schemas §7.5).
 One given as a YAML or JSON number is written by `openjd_expr::value::format_float`, CPython's
@@ -85,6 +85,20 @@ model reads a FLOAT number default as a `Decimal` and writes it with `Decimal`'s
 > byte length. For example, the string "aéb" has length 3 (three characters), not 4
 > (its UTF-8 byte length). This applies to both `check_constraints` (runtime) and
 > `validate_definition` (template-time) checks for STRING and PATH parameters.
+>
+> **RANGE_EXPR lengths:** `check_constraints` checks a RANGE_EXPR string against `minLength`
+> and `maxLength` as written, and a `range_expr` value, which has no other spelling, in
+> canonical form. Template validation and job creation check a RANGE_EXPR's lengths only
+> under the §2.10 rule for a document that lists `ENV_PARAMS`: the value as written and its
+> canonical form must both satisfy them, for the `default` of a Job Parameter declared in such
+> a document (template validation), and in `preprocess_job_parameters` against the merged
+> lengths of the definitions whose document lists `ENV_PARAMS`, since each merged definition
+> keeps its own document's rule. In a document that does not list `ENV_PARAMS`, they check
+> no RANGE_EXPR length, as before the extension: `validate_definition` does not check the
+> `default`, so an EXPR-only template accepts `default: "1,2,3"` with `maxLength: 3`. The
+> messages name the spelling checked: "Parameter 'R': value '1,2,3' length 5 exceeds maximum
+> 3", or "... canonical form '1,3' length 3 is less than minimum 4", with " (default)" after
+> a `default`'s.
 
 These are two distinct operations:
 
@@ -94,9 +108,13 @@ These are two distinct operations:
   (`MergedParameterDefinition::check_constraints`, called by `preprocess_job_parameters` and
   `create_job`).
 
-- **`validate_definition`** runs during template validation (Pass 3). It checks: min ≤ max,
-  minLength ≤ maxLength, default satisfies own constraints, allowedValues entries satisfy
-  constraints, UI control is compatible with other fields.
+- **`validate_definition`** runs during template validation (pass 6). For every type it checks
+  that the default satisfies the definition's constraints and that the UI control is compatible
+  with the other fields. For STRING, PATH, INT and FLOAT it also checks that the constraints are
+  consistent: min ≤ max, minLength ≤ maxLength, and allowedValues non-empty. STRING, PATH and
+  FLOAT also check each allowed value against those bounds; INT does not.
+  For BOOL, RANGE_EXPR and the LIST types it does not check that consistency, so a RANGE_EXPR
+  with `minLength: 5`, `maxLength: 3` and no `default` passes template validation.
 
 ## Task Parameter Types
 

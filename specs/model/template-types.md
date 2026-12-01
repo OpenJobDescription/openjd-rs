@@ -70,6 +70,11 @@ pub struct EnvironmentTemplate {
 }
 ```
 
+`profile()` gives the template's own revision and the extensions it lists, as
+`JobTemplate::profile()` does for a Job Template. An extension applies to the document that
+lists it (§1.2 item 3); `merge_job_parameter_definitions` uses it to apply each template's
+RANGE_EXPR length rule (see [parameters.md](parameters.md)).
+
 ## StepTemplate (§3)
 
 > **Note:** Step names are plain `String`, not `Identifier` or `FormatString`.

@@ -35,6 +35,7 @@ pub use parameters::{
 };
 pub use parameters::{FlexFloat, FlexInt};
 // expr_parameters (EXPR-extension job parameter types)
+pub(crate) use expr_parameters::RangeExprLengthCheck;
 pub use expr_parameters::{
     BoolUserInterface, HiddenOnlyUserInterface, JobBoolParameterDefinition,
     JobListBoolParameterDefinition, JobListFloatParameterDefinition, JobListIntParameterDefinition,
