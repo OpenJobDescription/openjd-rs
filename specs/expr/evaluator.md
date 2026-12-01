@@ -805,7 +805,8 @@ Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
   list[int] with index of type string`. A union receiver is named by its
   members that take an index; an `any` receiver, or a union whose members
   all take one, is named as written, and so is a union or `any` index
-  (`path | string`), where a run names the one type its value has. The test
+  (`path | string`), where a run's message gives the one type its value
+  has. The test
   assumes the default library's `int` index: a library whose index is
   another type is judged by its signatures for the receiver only.
 - Known gap: an unresolved `any` receiver with a bound that cannot be an
