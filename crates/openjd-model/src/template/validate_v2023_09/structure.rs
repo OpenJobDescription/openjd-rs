@@ -332,12 +332,7 @@ pub(crate) fn validate_job_parameter_definition(
     ctx: &ValidationContext,
     errors: &mut ValidationErrors,
 ) {
-    if p.name().chars().count() > limits.max_identifier_len {
-        errors.add(
-            p_path,
-            format!("name exceeds {} characters.", limits.max_identifier_len),
-        );
-    }
+    validate_parameter_name_length(p.name(), p_path, limits, errors);
     if !rules.allowed_job_param_types.contains(&p.job_param_type()) {
         errors.add(
             p_path,

@@ -67,10 +67,11 @@ checks have nothing to walk):
   Environment Template's `parameterDefinitions` are `<JobParameterDefinition>`s (Template
   Schemas §1.2 item 4, §2): pass 6's per-definition checks (`validate_job_parameter_definition`:
   the name length, the allowed types, `validate_definition`, and the PATH and LIST[PATH] default
-  check), with the same messages and paths. Without `ENV_PARAMS` only the count, the uniqueness
-  and the default's type are checked, so, for example, `minLength` greater than `maxLength`, a
-  `default` that breaks its own constraints, or a RANGE_EXPR parameter in a document without
-  `EXPR` passes there.
+  check), with the same messages and paths. Without `ENV_PARAMS` only the count, the uniqueness,
+  the name length (`validate_parameter_name_length`, as for a Job Template) and the default's
+  type are checked, so, for example, `minLength` greater than `maxLength`, a `default` that
+  breaks its own constraints, or a RANGE_EXPR parameter in a document without `EXPR` passes
+  there.
 - **Pass 7** — `validate_feature_bundle_1_environment_template`: `endOfLine` on the
   environment's embedded files requires FEATURE_BUNDLE_1.
 - **Pass 8** — `validate_format_strings_environment_template`: the environment body
@@ -128,7 +129,7 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
 - No duplicate names (case-sensitive)
 - Per definition, `validate_job_parameter_definition`, which an Environment Template with
   `ENV_PARAMS` shares (see [Environment template pipeline](#environment-template-pipeline)):
-  - Name length vs `max_identifier_len`
+  - Name length vs `max_identifier_len` (`validate_parameter_name_length`)
   - Parameter type in `rules.allowed_job_param_types`
   - Type-specific validation via `validate_definition(limits)`, and in a document that lists
     `ENV_PARAMS` the canonical-form length check of a RANGE_EXPR `default` (§2.10; see
@@ -1029,6 +1030,10 @@ Note: Standard capability names include their `amount.` or `attr.` prefix.
   non-empty, at most `max_env_name_len` characters, no control characters. Used for an
   Environment's `name` (pass 6) and the name an `environment:` entry gives (pass 11), so the
   messages match.
+- `validate_parameter_name_length(name, path, limits, errors)` — a parameter definition's
+  name of at most `max_identifier_len` characters: "name exceeds 64 characters." at the
+  definition. Used for a Job Template's `parameterDefinitions` (pass 6) and an Environment
+  Template's, with or without `ENV_PARAMS`.
 - `validate_identifier(value, what, path, limits, errors)` — §7.1 `<Identifier>` of at most
   `max_identifier_len` characters, for an Environment's `exclusiveGroup` and the keys of an
   `environment:` entry's `parameters` (pass 11): "'1x' is not a valid parameter name: it must

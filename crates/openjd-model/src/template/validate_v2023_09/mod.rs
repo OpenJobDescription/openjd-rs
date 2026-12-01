@@ -260,12 +260,14 @@ pub fn validate_environment_template(
             // Each definition is a <JobParameterDefinition> (§1.2 item 4).
             // In a document that lists ENV_PARAMS it is checked by the Job
             // Template's rules (§2); otherwise only its count, its name's
-            // uniqueness and its default's type are checked.
+            // uniqueness and length, and its default's type are checked.
             |p, p_path, errors| {
                 if env_params {
                     structure::validate_job_parameter_definition(
                         p, p_path, &limits, &rules, ctx, errors,
                     );
+                } else {
+                    helpers::validate_parameter_name_length(p.name(), p_path, &limits, errors);
                 }
             },
             &mut errors,
