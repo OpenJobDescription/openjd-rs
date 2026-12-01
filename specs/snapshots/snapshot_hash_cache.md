@@ -27,7 +27,7 @@ Table `hashesV4`:
 | `range_start` | integer | Start byte offset (0 for whole-file) |
 | `range_end` | integer | End byte offset (-1 for whole-file) |
 | `file_hash` | text | The computed hash value |
-| `last_modified_time` | timestamp | File mtime when hash was computed |
+| `last_modified_time` | timestamp | File mtime when hash was computed, written as the decimal text of the manifest `mtime` (signed microseconds since 1970), which SQLite stores as an integer. `get` treats a row whose value is not an integer, such as the datetime text the Python implementation writes, as absent. |
 
 Primary key: `(file_path, hash_algorithm, range_start, range_end)`.
 

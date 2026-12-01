@@ -563,6 +563,10 @@ names the database file. If SQLite cannot use WAL journaling they still
 succeed and log a warning. See
 [snapshot_hash_cache.md § Journal Mode](snapshot_hash_cache.md#journal-mode).
 
+The `mtime` values are manifest `mtime`s: signed microseconds since 1970.
+`get` and `get_if_fresh` return `None` for a row whose stored time is not
+one, such as a row the Python implementation wrote.
+
 ## S3 Check Cache
 
 ```rust

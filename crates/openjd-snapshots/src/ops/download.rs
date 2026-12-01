@@ -260,6 +260,8 @@ fn collect_work_item(
         debug!(path = %file.path, "file exists, skipping per conflict resolution policy");
         stats.skipped_files += 1;
         stats.skipped_bytes = stats.skipped_bytes.saturating_add(file_size);
+        // An on-disk time that cannot be read leaves the manifest's mtime in
+        // the returned entry; the file was not touched, so that is not an error.
         work_items.push((index, true, get_mtime(path).ok()));
         return;
     }

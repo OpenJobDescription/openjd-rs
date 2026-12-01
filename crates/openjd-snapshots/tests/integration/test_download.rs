@@ -210,11 +210,13 @@ async fn download_with_extreme_mtime_returns_on_disk_mtime() {
         .unwrap();
 
         let on_disk = std::fs::metadata(&dest).unwrap().modified().unwrap();
-        // Microseconds since 1970, rounded down.
+        // Microseconds since 1970, rounded down, computed in i128 so that
+        // an on-disk time of exactly i64::MIN microseconds does not overflow.
         let on_disk_micros = match on_disk.duration_since(std::time::UNIX_EPOCH) {
-            Ok(d) => i64::try_from(d.as_nanos().div_euclid(1000)).unwrap(),
-            Err(e) => -i64::try_from(e.duration().as_nanos().div_ceil(1000)).unwrap(),
+            Ok(d) => i128::try_from(d.as_nanos()).unwrap().div_euclid(1000),
+            Err(e) => (-i128::try_from(e.duration().as_nanos()).unwrap()).div_euclid(1000),
         };
+        let on_disk_micros = i64::try_from(on_disk_micros).unwrap();
         assert_eq!(
             result.manifest.files()[0].mtime,
             Some(on_disk_micros),

@@ -1173,3 +1173,38 @@ fn statistics_saturate_on_huge_declared_sizes() {
     assert_eq!(s.skipped_bytes, u64::MAX);
     assert_eq!(s.progress, 100.0);
 }
+
+/// 1960-01-01T00:00:00 UTC, in microseconds since 1970: a time before 1970.
+const MTIME_1960: i64 = -315_619_200_000_000;
+
+/// A file whose manifest mtime is before 1970 is cached under that negative
+/// mtime, and a cache row with it is a hit.
+#[test]
+fn pre_1970_mtime_keys_the_cache() {
+    let tmp = TempDir::new().unwrap();
+    let (_cache_dir, cache) = new_cache();
+    let (path, size, _) = make_file(tmp.path(), "old.txt", b"hello");
+    let end = openjd_snapshots::hash_cache::WHOLE_FILE_RANGE_END;
+
+    let m = snapshot(vec![FileEntry::file(&path, size, MTIME_1960)]);
+    let opts = || HashOptions {
+        hash_cache: Some(cache.clone()),
+        ..Default::default()
+    };
+    let result = hash_abs_manifest(&m, opts()).unwrap();
+    let hash = result.manifest.files()[0].hash.clone().unwrap();
+    assert_eq!(
+        cache.get(Path::new(&path), "xxh128", 0, end),
+        Some((hash, MTIME_1960))
+    );
+
+    let cached = "a".repeat(32);
+    cache
+        .put(Path::new(&path), "xxh128", 0, end, &cached, MTIME_1960)
+        .unwrap();
+    let result = hash_abs_manifest(&m, opts()).unwrap();
+    assert_eq!(
+        result.manifest.files()[0].hash.as_deref(),
+        Some(cached.as_str())
+    );
+}

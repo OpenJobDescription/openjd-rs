@@ -59,6 +59,11 @@ All four decoders (`decode_manifest`, `decode_v2023`, `decode_v2023_as_diff`,
   `path entry missing 'mtime'`.
 - `-0` is a float, not an integer, so it is of the wrong type for every
   integer member: `{"mtime": -0}` fails as `path entry missing 'mtime'`.
+
+  Both `mtime` rules are an intentional divergence from Python, whose
+  decoder accepts any integer, including `-0` (as `0`) and values outside
+  the `i64` range. Python writes `st_mtime_ns // 1000`, which is always an
+  `i64` other than `-0`, so only crafted manifests differ.
 - When an object has a key more than once, the last value is used.
 - Unknown members are ignored.
 

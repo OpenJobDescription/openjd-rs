@@ -67,7 +67,7 @@ pub struct DownloadStatistics {
 }
 ```
 
-The returned manifest has `mtime` values updated to match actual filesystem timestamps, essential for cross-platform workflows where mtime precision varies. A manifest `mtime` before 1970 is negative and is restored like any other. A time that the platform cannot represent as a `SystemTime` (such as one before 1601 on Windows) is not applied. Neither is one the filesystem cannot store: APFS, for example, clamps times to the years 1677 to 2262. In both cases the returned manifest has the time the file has on disk.
+The returned manifest has `mtime` values updated to match actual filesystem timestamps, essential for cross-platform workflows where mtime precision varies. A manifest `mtime` before 1970 is negative and is restored like any other. A time that the platform cannot represent as a `SystemTime` (such as one before 1601 on Windows) is not applied. A time the filesystem cannot store is stored as the nearest time it can, or not applied: APFS, for example, clamps times to the years 1677 to 2262. In each case the returned manifest has the time the file has on disk. The exception is a skipped file whose on-disk time cannot be read as a manifest `mtime`: its entry keeps the manifest's `mtime`.
 
 ## Entry Type Handling
 

@@ -2058,3 +2058,47 @@ async fn statistics_saturate_on_huge_declared_sizes() {
     assert_eq!(s.skipped_bytes, u64::MAX);
     assert_eq!(s.progress, 100.0);
 }
+
+/// 1960-01-01T00:00:00 UTC, in microseconds since 1970: a time before 1970.
+const MTIME_1960: i64 = -315_619_200_000_000;
+
+/// A file whose manifest mtime is before 1970 is cached under that negative
+/// mtime, and a second run skips hashing it.
+#[tokio::test]
+async fn hash_cache_keys_pre_1970_mtime() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = TempDir::new().unwrap();
+    let hc_dir = TempDir::new().unwrap();
+    let (path, size, _) = make_test_file(tmp.path(), "old.txt", b"Old content");
+    let dc = new_data_cache(&cache_dir);
+    let hc = Arc::new(HashCache::new(hc_dir.path()).unwrap());
+
+    let manifest = AbsManifest::Snapshot(make_snapshot(vec![FileEntry::file(
+        &path, size, MTIME_1960,
+    )]));
+    let run = || {
+        hash_upload_abs_manifest(
+            &manifest,
+            dc.clone(),
+            HashUploadOptions {
+                hash_cache: Some(hc.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    let r1 = run().await.unwrap();
+    let hash = r1.manifest.files()[0].hash.clone().unwrap();
+    assert_eq!(
+        hc.get(
+            Path::new(&path),
+            "xxh128",
+            0,
+            openjd_snapshots::hash_cache::WHOLE_FILE_RANGE_END
+        ),
+        Some((hash, MTIME_1960))
+    );
+
+    let r2 = run().await.unwrap();
+    assert_eq!(r2.statistics.hashed_files, 0);
+    assert_eq!(r2.manifest.files()[0].hash, r1.manifest.files()[0].hash);
+}

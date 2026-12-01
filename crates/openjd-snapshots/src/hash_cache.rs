@@ -92,14 +92,20 @@ impl HashCache {
             rusqlite::params![path_bytes, algorithm, range_start, range_end],
             |row| {
                 let hash: String = row.get(0)?;
-                let mtime: i64 = match row.get_ref(1)?.as_str() {
-                    Ok(s) => s.parse::<i64>().unwrap_or(0),
-                    Err(_) => row.get::<_, i64>(1)?,
+                // The column holds the decimal text of a signed microsecond
+                // count, which SQLite's NUMERIC affinity stores as an integer.
+                // Other text (the Python implementation writes datetime text
+                // to the same table) is not a time this crate can compare, so
+                // the row is a cache miss rather than a match for some mtime.
+                let mtime = match row.get_ref(1)?.as_str() {
+                    Ok(s) => s.parse::<i64>().ok(),
+                    Err(_) => Some(row.get::<_, i64>(1)?),
                 };
-                Ok((hash, mtime))
+                Ok(mtime.map(|mtime| (hash, mtime)))
             },
         )
         .ok()
+        .flatten()
     }
 
     #[allow(
@@ -177,6 +183,31 @@ mod tests {
         let (hash, mtime) = cache.get(path, "xxh128", 0, WHOLE_FILE_RANGE_END).unwrap();
         assert_eq!(hash, "abc123");
         assert_eq!(mtime, 1000);
+    }
+
+    /// A row whose `last_modified_time` is not a microsecond count, such as
+    /// the datetime text the Python implementation writes, is a cache miss.
+    #[test]
+    fn unreadable_mtime_is_a_miss() {
+        let (_tmp, cache) = make_cache();
+        let path = Path::new("/tmp/py.txt");
+        cache
+            .put(path, "xxh128", 0, WHOLE_FILE_RANGE_END, "stale", 0)
+            .unwrap();
+        cache
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE hashesV4 SET last_modified_time = '2020-01-01 00:00:00.123456'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(cache.get(path, "xxh128", 0, WHOLE_FILE_RANGE_END), None);
+        assert_eq!(
+            cache.get_if_fresh(path, "xxh128", 0, WHOLE_FILE_RANGE_END, 0),
+            None
+        );
     }
 
     /// A file dated before 1970 has a negative mtime, which the cache stores
