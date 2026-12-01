@@ -615,6 +615,12 @@ impl FormatString {
 /// E.g. for "Param.Name.upper", if source has Param.Name = "hello" (a Value),
 /// we copy Param.Name into dest. The ".upper" part is a method call, not a
 /// symtab key.
+///
+/// A value whose path conflicts with an entry already in `dest` (a value at
+/// one of its prefixes, or a table at its path) is not copied. That cannot
+/// happen when every entry in `dest` was copied from `source`, as in
+/// `openjd-model`'s symbol table filtering: a path in `source` is either a
+/// value or a table, never both.
 pub fn copy_symbol_value(symbol: &str, source: &SymbolTable, dest: &mut SymbolTable) {
     let parts: Vec<&str> = symbol.split('.').collect();
     // Walk into source, building the dotted key as we go.
@@ -625,6 +631,9 @@ pub fn copy_symbol_value(symbol: &str, source: &SymbolTable, dest: &mut SymbolTa
             Some(SymbolTableEntry::Value(v)) => {
                 // Found the value — copy it at this dotted path
                 let key = parts[..=i].join(".");
+                // Fails only on a conflict with an entry `dest` held before
+                // this call (see the doc comment), which leaves `dest` as it
+                // was: the copy is skipped.
                 let _ = dest.set(&key, v.clone());
                 return;
             }
