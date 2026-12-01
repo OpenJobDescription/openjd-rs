@@ -115,6 +115,21 @@ pub fn enforce_limits(jt: &JobTemplate, limits: &EffectiveLimits, errors: &mut V
     }
 }
 
+/// Pass 5 for an Environment Template: the limits of its Environment, at
+/// `environment`. Its parameter-definition count has its own cap,
+/// `max_env_template_param_count`, which `validate_environment_template`
+/// checks with the other parameter-definition rules.
+pub fn enforce_environment_template_limits(
+    et: &EnvironmentTemplate,
+    limits: &EffectiveLimits,
+    errors: &mut ValidationErrors,
+) {
+    let env_path = vec![PathElement::Field("environment".into())];
+    enforce_environment_limits(&et.environment, &env_path, limits, errors);
+}
+
+/// The limits of one Environment at `path`: its name, and its script's
+/// embedded file names and filenames.
 fn enforce_environment_limits(
     env: &Environment,
     path: &[PathElement],

@@ -48,7 +48,10 @@ short-circuiting), so users see all problems at once.
 omitted (there are no steps, so passes 9's ChunkInt checks and pass 6's step/dependency
 checks have nothing to walk):
 
-- **Limits + structure** — parameter-definition count/uniqueness (its own cap,
+- **Pass 5** — `enforce_environment_template_limits`: the Environment's limits, as for a
+  Job or Step Environment (its name, and its embedded file names and filenames), at
+  `environment`.
+- **Parameters + structure** — parameter-definition count/uniqueness (its own cap,
   `max_env_template_param_count`), then `validate_single_environment` for the env body,
   which reports an environment with neither `script` nor `variables` once, as it does for
   a Job or Step Environment.
@@ -84,6 +87,10 @@ Checks include:
 - Embedded file name/filename lengths
 - Task parameter name lengths
 - Environment name lengths vs `max_env_name_len`
+
+An Environment name's length is checked only here, for Job, Step and Environment
+Template Environments alike; pass 6 checks that the name is non-empty and free of control
+characters. So an over-long name gets one error.
 
 ## Pass 6: Structural Validation
 

@@ -340,14 +340,9 @@ pub fn validate_single_environment(
         errors.add(path, "must have at least one of 'script' or 'variables'.");
     }
     let name_path = path_field(path, "name");
+    // The name's length limit is enforced in pass 5 (`limits.rs`).
     if env.name.is_empty() {
         errors.add(&name_path, "must not be empty.");
-    }
-    if env.name.chars().count() > limits.max_env_name_len {
-        errors.add(
-            &name_path,
-            format!("exceeds {} characters.", limits.max_env_name_len),
-        );
     }
     if env.name.chars().any(|c| c.is_control()) {
         errors.add(&name_path, "contains control characters.");
