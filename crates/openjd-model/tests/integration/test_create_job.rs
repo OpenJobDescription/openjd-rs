@@ -9412,7 +9412,7 @@ fn create_job_orders_parameters_by_template_definition_then_name() {
     // order, then any other parameter in the values (here, those an
     // environment template contributes) in name order. Each run builds a
     // fresh `JobParameterValues` HashMap, whose iteration order is seeded
-    // per map, so an order taken from the map differs between runs.
+    // per map, so an order taken from the map can differ between runs.
     let td = TestDirs::new();
     let jt = decode_job_template(
         minimal_job_template(

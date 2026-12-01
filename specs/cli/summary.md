@@ -73,8 +73,9 @@ wrote them, not sorted alphabetically or in hash map iteration order.
 
 The implementation captures the parameter names from `job_template.parameter_definitions_list()`
 before job creation, then looks each one up in `job.parameters` for display. `job.parameters`
-lists the job template's parameters in the same order, but after them it also holds the
-parameters that `--environment` templates contribute, which the summary does not show.
+lists the job template's parameters in the same order, but after them it also holds, in
+name order, the parameters that only an `--environment` template defines, which the
+summary does not show.
 
 ## Task Count Calculation
 

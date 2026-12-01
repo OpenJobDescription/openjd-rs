@@ -215,8 +215,8 @@ pub fn create_job(
         symtab.set("Job.Name", openjd_expr::ExprValue::String(job_name.clone()))?;
     }
 
-    // `job_parameter_values` is a HashMap, so its iteration order differs
-    // from one map to the next. List the job template's parameters in
+    // `job_parameter_values` is a HashMap, so its iteration order can
+    // differ from one map to the next. List the job template's parameters in
     // definition order (`merged` is in that order), then the rest, such
     // as those environment templates contribute, in name order.
     let defined: std::collections::HashSet<&str> = merged.iter().map(|p| p.name.as_str()).collect();

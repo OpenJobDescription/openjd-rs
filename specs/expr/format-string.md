@@ -335,9 +335,10 @@ Copies only the symbol table entries referenced by the format string's expressio
 the first `Value` entry (since the remainder is property/method access, not a symtab
 key), and copies that value into `dest` at the same path. A value whose path conflicts with
 an entry already in `dest` (a value at one of its prefixes, or a table at its path) is
-skipped, and `dest` is left as it was. The model layer's filtering starts from an empty
-`dest` and copies only from one `source`, where a path is either a value or a table, so no
-copy it makes conflicts.
+skipped, and `dest` is left as it was. A symbol that resolves to a table replaces the entry
+at that key in `dest` with the subtable. `openjd-model`'s `filter_symtab_for_step` and
+`filter_symtab_for_environment` start from an empty `dest` and copy only from one
+`source`, where a path is either a value or a table, so no copy they make conflicts.
 
 Used by the model layer to build minimal symbol tables for session handoff — only the
 parameters actually referenced by a step's format strings are included.
