@@ -370,6 +370,25 @@ fn env_name_too_long_is_reported_once() {
     );
 }
 
+/// An Environment Template lists its parameter-definition errors before its
+/// Environment's limit errors, as the Python reference does.
+#[test]
+fn env_template_parameter_errors_precede_limit_errors() {
+    let long_name = "E".repeat(65);
+    assert_env_message(
+        &format!(
+            r#"{{
+        "specificationVersion": "environment-2023-09",
+        "parameterDefinitions": [{{"name": "P", "type": "INT"}}, {{"name": "P", "type": "INT"}}],
+        "environment": {{"name": "{long_name}", "variables": {{"X": "1"}}}}
+    }}"#
+        ),
+        "Model validation error: 2 validation errors for EnvironmentTemplate\n\
+         EnvironmentTemplate: Duplicate parameter name: 'P'\n\
+         environment -> name:\n\texceeds 64 characters.",
+    );
+}
+
 /// FEATURE_BUNDLE_1 raises the Environment name limit to 512 characters,
 /// and a longer name is still reported once.
 #[test]

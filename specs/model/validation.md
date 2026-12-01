@@ -50,7 +50,8 @@ checks have nothing to walk):
 
 - **Pass 5** — `enforce_environment_template_limits`: the Environment's limits, as for a
   Job or Step Environment (its name, and its embedded file names and filenames), at
-  `environment`.
+  `environment`. It runs after the parameter-definition checks of the next item and
+  before its `validate_single_environment`, so parameter errors are listed first.
 - **Limits + structure** — parameter-definition count/uniqueness (its own cap,
   `max_env_template_param_count`), then `validate_single_environment` for the env body,
   which reports an environment with neither `script` nor `variables` once, as it does for
@@ -88,9 +89,10 @@ Checks include:
 - Task parameter name lengths
 - Environment name lengths vs `max_env_name_len`
 
-An Environment name's length is checked only here, for Job, Step and Environment
-Template Environments alike; pass 6 checks that the name is non-empty and free of control
-characters. So an over-long name gets one error.
+An Environment name's length is checked only by `enforce_environment_limits`, for Job,
+Step and Environment Template Environments alike; pass 6's `validate_single_environment`
+checks that the name is non-empty and free of control characters. So an over-long name gets
+one error, which `env_name_too_long_is_reported_once` in `test_error_messages.rs` pins.
 
 ## Pass 6: Structural Validation
 
