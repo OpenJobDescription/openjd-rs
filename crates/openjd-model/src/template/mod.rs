@@ -34,6 +34,20 @@ pub use parameters::{
     JobStringParameterDefinition, PathUserInterface, StringUserInterface,
 };
 pub use parameters::{FlexFloat, FlexInt};
+/// `deserialize_with` for an optional key whose value may not be `null`:
+/// a present key decodes as `Some`, and a present `null` is a decode error
+/// at the key ("invalid type: null, expected ..."), where a plain `Option`
+/// would read it as absent. Pair it with `#[serde(default)]`, which gives
+/// `None` when the key is absent. The `ENV_PARAMS` keys use it, so that a
+/// `null` value cannot hide a key that template validation rejects.
+pub(crate) fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 // expr_parameters (EXPR-extension job parameter types)
 pub(crate) use expr_parameters::RangeExprLengthCheck;
 pub use expr_parameters::{

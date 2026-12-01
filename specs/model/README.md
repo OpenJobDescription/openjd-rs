@@ -72,11 +72,11 @@ Currently implements `2023-09` with extensions:
   Re-materialization of the wrap environment's embedded files on each task
   run (needed to resolve `Env.File.*` inside `onWrapTaskRun` scripts) is a
   follow-up.
-- `ENV_PARAMS` (RFC 0010), in part, behind the `unstable-env-params` Cargo feature, which is
-  off by default and not stable: decode of its template fields and their structural checks
-  ([validation.md](validation.md#pass-11-env_params-gating)). Without the feature
-  `ENV_PARAMS` is an unknown extension name, and it is not in `ModelExtension::ALL` either
-  way, so the default allowlists of the CLI and openjd-for-js reject it. The crate's own tests
-  enable the feature through a dev-dependency on the crate itself. Job creation does not read
-  the ENV_PARAMS fields. The Python reference does not implement the extension, so there is no
-  Python behavior to match.
+- `ENV_PARAMS` (RFC 0010), in part: decode of its template fields and their structural checks
+  ([validation.md](validation.md#pass-11-env_params-gating)). Decoding accepts a template that
+  lists it only when the caller sets `CallerLimits::accept_unreleased_env_params`, a
+  `#[doc(hidden)]` opt-in that only this crate's tests set; for every other caller the name is
+  unsupported, as on a build without the extension. It is not in `ModelExtension::ALL`, and
+  `ModelExtension`'s `FromStr` does not parse it. Job creation does not read the ENV_PARAMS
+  fields. The Python reference does not implement the extension, so there is no Python behavior
+  to match.

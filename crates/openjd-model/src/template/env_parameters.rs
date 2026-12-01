@@ -19,20 +19,20 @@ use serde::Deserialize;
 /// `environment:` entry's `parameters` (§3.2, §4.5).
 ///
 /// Both positions are `@fmtstring`, and the spec splits them the same way:
-/// a string containing `{{` is a format string, resolved at job creation,
+/// a string containing `{{` is a format string, which the spec resolves at
+/// job creation,
 /// and anything else is a literal written as the `default` of a
 /// `<JobParameterDefinition>` of the parameter's type is written. Which
 /// literals are valid depends on the parameter's type, which is not known
-/// when the value is decoded, so a literal is kept as written and checked
-/// by template validation (or, for an external Environment, at job
-/// creation).
+/// when the value is decoded, so a literal is kept as written. Template
+/// validation does not check either form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvironmentParameterValue {
     /// A string containing `{{`, parsed as a format string.
     FormatString(FormatString),
     /// Any other value, exactly as written: a string without `{{`, a
-    /// number, a bool, a list, or (always invalid, reported by template
-    /// validation) an object or `null`.
+    /// number, a bool, a list, or an object or `null`, which no parameter
+    /// type accepts.
     Literal(serde_json::Value),
 }
 
@@ -60,8 +60,8 @@ impl<'de> Deserialize<'de> for EnvironmentParameterValue {
 /// The `parameters` map of a `<StepDependency>` `environment:` entry
 /// (§3.2 `<EnvironmentParameterValues>`), keyed by parameter name.
 ///
-/// Keys are kept as plain strings so template validation can report a key
-/// that is not an `<Identifier>` at its own path. The map is ordered by
+/// Keys are kept as plain strings, so a key that is not an `<Identifier>`
+/// decodes and can be reported at its own path. The map is ordered by
 /// key: the workspace's `serde_json` has no `preserve_order` feature, so a
 /// template's map reaches the decoder sorted by key and written order is
 /// not available to keep.
@@ -72,7 +72,8 @@ pub struct EnvironmentParameterValueMap(pub BTreeMap<String, EnvironmentParamete
 /// §4.5 `<EnvironmentParameterDefinition>` (`ENV_PARAMS` extension).
 ///
 /// It has the shape of a `<JobParameterDefinition>` of the same `type`,
-/// except that `default` is a format string resolved at job creation, so
+/// except that `default` is a format string, which the spec resolves at
+/// job creation, so
 /// it cannot be held by the Job Parameter type's typed `default` field
 /// (an INT `default` of `"{{Param.Seats}}"` is not an integer). The
 /// definition is decoded by removing `default`, decoding the rest as a
@@ -88,9 +89,9 @@ pub struct EnvironmentParameterValueMap(pub BTreeMap<String, EnvironmentParamete
 #[derive(Debug, Clone)]
 pub struct EnvironmentParameterDefinition {
     /// The definition without its `default`. Decode leaves its typed
-    /// `default` field `None`; validation and job creation read only
-    /// [`default`](Self::default), so a value built in code with a typed
-    /// `default` here has that value ignored.
+    /// `default` field `None`; template validation checks this definition
+    /// and not its typed `default`, which belongs in
+    /// [`default`](Self::default).
     pub definition: JobParameterDefinition,
     /// The `default`, as written.
     pub default: Option<EnvironmentParameterValue>,
@@ -156,8 +157,7 @@ mod tests {
         for literal in [
             serde_json::json!("plain"),
             serde_json::json!(7),
-            // A list is a literal even when an element contains `{{`;
-            // template validation rejects such elements.
+            // A list is a literal even when an element contains `{{`.
             serde_json::json!(["{{X}}"]),
         ] {
             assert_eq!(

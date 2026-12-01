@@ -153,9 +153,9 @@ defaults to an empty set — no extensions are supported.
 
 The resulting extension set is stored in a `ValidationContext`.
 
-`ENV_PARAMS` (RFC 0010) is a recognized extension name only when the crate is built with the
-`unstable-env-params` feature, and it is not in `ModelExtension::ALL`. Without the feature a
-template that lists it fails here with "Unsupported extension names: ENV_PARAMS", as for any
+`ENV_PARAMS` (RFC 0010) is accepted here only when the caller sets
+`CallerLimits::accept_unreleased_env_params` and `supported_extensions` lists it. Otherwise a
+template that lists it fails here with "Unsupported extension names: ENV_PARAMS", as for an
 unknown name (see [README.md](README.md#specification-version-coverage)).
 
 An empty `extensions: []` list is rejected for both job and environment templates during

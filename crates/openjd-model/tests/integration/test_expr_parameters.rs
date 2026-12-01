@@ -385,7 +385,7 @@ fn decode_with_env_params(param_json: &str) -> Result<(), String> {
     decode_job_template(
         yaml_val(&s),
         Some(&["ENV_PARAMS", "EXPR"]),
-        &CallerLimits::default(),
+        &crate::env_params_common::limits(),
     )
     .map(|_| ())
     .map_err(|e| e.to_string())

@@ -20,10 +20,11 @@ use serde::{Deserialize, Deserializer};
 /// integer, or one below `i64::MIN`, arrives from JSON number parsing as a
 /// float and decodes as [`Float`](Self::Float).
 ///
-/// A scalar of any type decodes, and so does a present `null`, so that
-/// template validation, which knows the field's target type, can report
-/// a scalar that does not fit it, or the `null`, at the field's path. A
-/// string is never read as a scalar: `"true"` is the expression `true`.
+/// A scalar of any type decodes, and so does a present `null`, so that a
+/// check that knows the field's target type can report a scalar that does
+/// not fit it, or the `null`, at the field's path; template validation
+/// does not check an expression field's value. A string is never read as a
+/// scalar: `"true"` is the expression `true`.
 ///
 /// serde decodes a present `null` as `None` for a plain `Option` field, so
 /// an optional expression field needs a `deserialize_with` that keeps it as
@@ -38,9 +39,8 @@ pub enum ExprField {
     Float(f64),
     /// A string: the source of one expression, without `{{ }}`.
     Expression(String),
-    /// A present `null`, which template validation rejects (§7.6). An
-    /// absent field is `None` in the `Option` that holds an `ExprField`,
-    /// never this.
+    /// A present `null`, which §7.6 does not permit. An absent field is
+    /// `None` in the `Option` that holds an `ExprField`, never this.
     Null,
 }
 
@@ -123,7 +123,8 @@ impl<'de> Deserialize<'de> for ExprField {
 
 /// `deserialize_with` for an optional `enableIf` (§3.2 item 3.2, §4 item 6):
 /// a present `null` becomes `Some(ExprField::Null)` rather than `None`, so
-/// that template validation reports it at the field's path (§7.6). Pair it
+/// that the key is seen as present and its `null` can be reported at the
+/// field's path (§7.6). Pair it
 /// with `#[serde(default)]`, which gives `None` when the key is absent. A
 /// value of another kind is a decode error that names `enableIf`.
 pub(crate) fn deserialize_enable_if<'de, D: Deserializer<'de>>(

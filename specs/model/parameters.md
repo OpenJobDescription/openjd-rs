@@ -98,7 +98,9 @@ model reads a FLOAT number default as a `Decimal` and writes it with `Decimal`'s
 > `default`, so an EXPR-only template accepts `default: "1,2,3"` with `maxLength: 3`. The
 > messages name the spelling checked: "Parameter 'R': value '1,2,3' length 5 exceeds maximum
 > 3", or "... canonical form '1,3' length 3 is less than minimum 4", with " (default)" after
-> a `default`'s.
+> a `default`'s. openjd-model-for-python's RANGE_EXPR definition does not read `minLength`
+> or `maxLength`, so it accepts a `default` or a value of any length; openjd-rs follows
+> Template Schemas §2.10 with `ENV_PARAMS`.
 
 These are two distinct operations:
 

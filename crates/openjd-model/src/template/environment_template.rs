@@ -39,19 +39,9 @@ impl EnvironmentTemplate {
     /// Parameter definitions applies each template's own RANGE_EXPR length
     /// rule (§2.10).
     pub fn profile(&self) -> crate::ModelProfile {
-        use std::str::FromStr;
-        let revision =
-            crate::types::TemplateSpecificationVersion::from_str(&self.specification_version)
-                .map(|v| v.revision())
-                // A decoded template has a known version; fall back to the
-                // first revision as `JobTemplate::profile` does.
-                .unwrap_or(crate::types::SpecificationRevision::V2023_09);
-        let mut exts = crate::types::Extensions::new();
-        for e in self.extensions.iter().flatten() {
-            if let Ok(known) = crate::types::ModelExtension::from_str(e.as_str()) {
-                exts.insert(known);
-            }
-        }
-        crate::ModelProfile::new(revision).with_extensions(exts)
+        crate::ModelProfile::of_document(
+            &self.specification_version,
+            self.extensions.iter().flatten().map(|e| e.as_str()),
+        )
     }
 }

@@ -14,15 +14,15 @@
 //! constraint 1 (§3.2); and that `environment:` entries never reach the
 //! job's Step dependency graph (§3.2 item 3).
 //!
-//! These tests run with the `unstable-env-params` feature, which the
-//! crate's own tests enable. Without it `ENV_PARAMS` is an unknown
-//! extension name.
+//! These tests decode with `CallerLimits::accept_unreleased_env_params`
+//! set ([`limits`]); without it `ENV_PARAMS` is an unsupported extension
+//! name.
 
 use super::env_params_common::*;
 use openjd_model::template::{EnvironmentActivation, EnvironmentParameterValue, StepDependency};
 use openjd_model::{
-    create_job, decode_job_template, CallerLimits, JobParameterValues, ModelExtension,
-    StepDependencyGraph, ValidationContext,
+    create_job, decode_environment_template, decode_job_template, CallerLimits, JobParameterValues,
+    ModelExtension, StepDependencyGraph, ValidationContext,
 };
 use std::str::FromStr;
 
@@ -77,26 +77,37 @@ fn two_steps(exts: &str, deps: &str) -> String {
 
 // ── §1.1 and §1.2: the extension name, its gate, and its EXPR prerequisite ───
 
+/// The gate: `ENV_PARAMS` is not in `ModelExtension::ALL`, `FromStr` does
+/// not parse it, and decoding reports it as unsupported, with main's
+/// message, unless the caller sets `accept_unreleased_env_params`, even when
+/// `supported_extensions` lists it.
 #[test]
-fn extension_name_round_trips_and_is_not_in_all() {
-    let ext = ModelExtension::from_str("ENV_PARAMS").unwrap();
-    assert_eq!(ext, ModelExtension::EnvParams);
-    assert_eq!(ext.as_str(), "ENV_PARAMS");
-    // ALL lists what the library fully supports, so the default allowlists
-    // (the CLI's, openjd-for-js's) do not accept ENV_PARAMS.
+fn env_params_is_rejected_unless_the_caller_opts_in() {
+    assert_eq!(ModelExtension::EnvParams.as_str(), "ENV_PARAMS");
     assert!(!ModelExtension::ALL.contains(&ModelExtension::EnvParams));
-}
-
-#[test]
-fn the_default_allowlist_rejects_env_params() {
-    let all: Vec<&str> = ModelExtension::ALL.iter().map(|e| e.as_str()).collect();
-    let err = decode_job_template(yaml(&jt_step("")), Some(&all), &CallerLimits::default())
-        .expect_err("ENV_PARAMS is not in ModelExtension::ALL");
-    assert_errors(
-        &err.to_string(),
-        "JobTemplate",
-        &["extensions:\n\tUnsupported extension names: ENV_PARAMS"],
+    assert_eq!(
+        ModelExtension::from_str("ENV_PARAMS"),
+        Err("Unknown extension: ENV_PARAMS".to_string())
     );
+    let all: Vec<&str> = ModelExtension::ALL.iter().map(|e| e.as_str()).collect();
+    let jt = yaml(&jt_step(""));
+    let et = yaml(&env("name: E"));
+    let unsupported = "extensions:\n\tUnsupported extension names: ENV_PARAMS";
+    for (allow, limits) in [
+        (ALLOW, CallerLimits::default()),
+        (all.as_slice(), CallerLimits::default()),
+        (all.as_slice(), limits()),
+    ] {
+        let err = decode_job_template(jt.clone(), Some(allow), &limits)
+            .expect_err("ENV_PARAMS is rejected");
+        assert_errors(&err.to_string(), "JobTemplate", &[unsupported]);
+        let err = decode_environment_template(et.clone(), Some(allow), &limits)
+            .expect_err("ENV_PARAMS is rejected");
+        assert_errors(&err.to_string(), "EnvironmentTemplate", &[unsupported]);
+    }
+    // With the opt-in and an allowlist that names it, both decode.
+    decode_job_template(jt, Some(ALLOW), &limits()).expect("accepted with the opt-in");
+    decode_environment_template(et, Some(ALLOW), &limits()).expect("accepted with the opt-in");
 }
 
 /// §1.1 item 3: each `ENV_PARAMS` field and dependency form needs the
@@ -371,7 +382,7 @@ fn an_unknown_activation_is_a_decode_error() {
             "jobEnvironments:\n- {name: E, activation: always, variables: {V: v}}\n",
         )),
         Some(ALLOW),
-        &CallerLimits::default(),
+        &limits(),
     )
     .expect_err("activation values are case-sensitive");
     assert!(
@@ -1062,4 +1073,115 @@ fn step_form_rejects() {
             ),
         ),
     ]);
+}
+
+// ── A present null ───────────────────────────────────────────────────
+
+/// A key present with `null` is a decode error at the key, with or without
+/// ENV_PARAMS, so a `null` cannot hide a key that pass 11 rejects or a form
+/// that §3.2 constraint 1 counts. `enableIf` keeps its `null` instead
+/// (`ExprField::Null`). Each row is the text after the head, the path of
+/// the key and the type the error expects.
+#[test]
+fn a_present_null_is_a_decode_error() {
+    let steps = |dep: &str| {
+        format!("steps:\n- name: A\n  {RUN}\n- name: B\n  dependencies: [{dep}]\n  {RUN}\n")
+    };
+    let job_env =
+        |field: &str| format!("jobEnvironments:\n- {{name: E, {field}: null, {VARS}}}\n{STEP}");
+    let step_env = |field: &str| {
+        format!("steps:\n- name: S\n  stepEnvironments: [{{name: SE, {field}: null, {VARS}}}]\n  {RUN}\n")
+    };
+    let rows: Vec<(String, &str, &str)> = vec![
+        (
+            steps("{dependsOn: null}"),
+            "steps[1] -> dependencies[0] -> dependsOn",
+            "a string",
+        ),
+        (
+            steps("{dependsOn: A, step: null}"),
+            "steps[1] -> dependencies[0] -> step",
+            "a string",
+        ),
+        (
+            steps("{dependsOn: A, environment: null}"),
+            "steps[1] -> dependencies[0] -> environment",
+            "a string",
+        ),
+        (
+            steps("{dependsOn: A, required: null}"),
+            "steps[1] -> dependencies[0] -> required",
+            "a boolean",
+        ),
+        (
+            steps("{dependsOn: A, parameters: null}"),
+            "steps[1] -> dependencies[0] -> parameters",
+            "a map",
+        ),
+        (
+            job_env("activation"),
+            "jobEnvironments[0] -> activation",
+            "string or map",
+        ),
+        (
+            job_env("envParameterDefinitions"),
+            "jobEnvironments[0] -> envParameterDefinitions",
+            "a sequence",
+        ),
+        (
+            job_env("hostRequirements"),
+            "jobEnvironments[0] -> hostRequirements",
+            "struct HostRequirements",
+        ),
+        (
+            job_env("exclusiveGroup"),
+            "jobEnvironments[0] -> exclusiveGroup",
+            "a string",
+        ),
+        (
+            step_env("activation"),
+            "steps[0] -> stepEnvironments[0] -> activation",
+            "string or map",
+        ),
+    ];
+    let mut cases = Vec::new();
+    for (body, path, expected) in &rows {
+        for head in [PLAIN_HEAD, HEAD] {
+            cases.push((format!("{head}{body}"), *path, *expected));
+        }
+    }
+    let rows: Vec<(&str, (String, &str, &str))> =
+        cases.into_iter().map(|c| ("a present null", c)).collect();
+    table(&rows, |(doc, path, expected)| {
+        let err = decode_job_template(yaml(doc), Some(ALLOW), &limits())
+            .expect_err("a present null is rejected");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Validation error: 'jobtemplate-2023-09' failed checks: {path}: invalid type: \
+                 null, expected {expected}"
+            ),
+            "{doc}"
+        );
+    });
+    // In an Environment Template too.
+    let err = decode_environment_template(
+        yaml("specificationVersion: environment-2023-09\nenvironment: {name: E, activation: null, variables: {V: v}}\n"),
+        Some(ALLOW),
+        &limits(),
+    )
+    .expect_err("a present null is rejected");
+    assert_eq!(
+        err.to_string(),
+        "Validation error: 'environment-2023-09' failed checks: environment -> activation: \
+         invalid type: null, expected string or map"
+    );
+    // `enableIf: null` decodes, as ExprField::Null.
+    let jt = job_ok(&jt_step(
+        "jobEnvironments:\n- {name: E, enableIf: null, variables: {V: v}}\n",
+    ));
+    assert_eq!(
+        jt.job_environments.unwrap()[0].enable_if,
+        Some(openjd_model::template::ExprField::Null)
+    );
 }

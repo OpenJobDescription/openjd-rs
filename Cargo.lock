@@ -2308,7 +2308,6 @@ version = "0.17.0"
 dependencies = [
  "indexmap",
  "openjd-expr",
- "openjd-model",
  "proptest",
  "regex",
  "serde",

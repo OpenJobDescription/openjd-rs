@@ -3889,7 +3889,12 @@ fn range_expr_job_template(exts: &[&str], def: &str) -> openjd_model::template::
         "steps": [{{"name": "step", "script": {{"actions": {{"onRun": {{"command": "do thing"}}}}}}}}]
     }}"#
     ));
-    decode_job_template(v, Some(WITH_ENV_PARAMS), &CallerLimits::default()).unwrap()
+    decode_job_template(
+        v,
+        Some(WITH_ENV_PARAMS),
+        &crate::env_params_common::limits(),
+    )
+    .unwrap()
 }
 
 /// An Environment Template listing `exts` with the one parameter
@@ -3906,7 +3911,12 @@ fn range_expr_env_template(
         "environment": {{"name": "env", "script": {{"actions": {{"onEnter": {{"command": "bar"}}}}}}}}
     }}"#
     ));
-    decode_environment_template(v, Some(WITH_ENV_PARAMS), &CallerLimits::default()).unwrap()
+    decode_environment_template(
+        v,
+        Some(WITH_ENV_PARAMS),
+        &crate::env_params_common::limits(),
+    )
+    .unwrap()
 }
 
 /// The path options the RANGE_EXPR length tests preprocess with.
@@ -3957,8 +3967,8 @@ enum Outcome {
     Accepted,
     /// A range_expr whose text is this.
     Stored(&'static str),
-    /// An error containing this.
-    ErrorContains(&'static str),
+    /// The error `Validation error: <this>`.
+    ErrorMessage(&'static str),
     /// This whole error.
     Error(&'static str),
 }
@@ -4015,7 +4025,7 @@ fn range_expr_job_parameter_length() {
                 MAX3,
                 None,
                 Str("abcdef"),
-                ErrorContains(
+                ErrorMessage(
                     "Parameter 'Foo': Value 'abcdef' is not a valid range expression: Expected \
                      integer in 'abcdef'",
                 ),
@@ -4025,7 +4035,7 @@ fn range_expr_job_parameter_length() {
         // maxLength both as written and in canonical form.
         (
             "as written: 1,2,3 is too long, although its canonical form 1-3 fits",
-            (WITH_ENV_PARAMS, MAX3, None, Str("1,2,3"), ErrorContains(TOO_LONG)),
+            (WITH_ENV_PARAMS, MAX3, None, Str("1,2,3"), ErrorMessage(TOO_LONG)),
         ),
         (
             "as written: 1-3 fits and is stored as its range_expr",
@@ -4048,16 +4058,16 @@ fn range_expr_job_parameter_length() {
                 MAX3,
                 None,
                 Range("1-1000"),
-                ErrorContains("Parameter 'Foo': canonical form '1-1000' length 6 exceeds maximum 3"),
+                ErrorMessage("Parameter 'Foo': canonical form '1-1000' length 6 exceeds maximum 3"),
             ),
         ),
         (
             "canonical: 1-3:2 fits minLength 4 as written, its canonical form 1,3 does not",
-            (WITH_ENV_PARAMS, MIN4, None, Str("1-3:2"), ErrorContains(CANONICAL_SHORT)),
+            (WITH_ENV_PARAMS, MIN4, None, Str("1-3:2"), ErrorMessage(CANONICAL_SHORT)),
         ),
         (
             "canonical: a submitted range_expr 1-3:2 is 1,3, below minLength 4",
-            (WITH_ENV_PARAMS, MIN4, None, Range("1-3:2"), ErrorContains(CANONICAL_SHORT)),
+            (WITH_ENV_PARAMS, MIN4, None, Range("1-3:2"), ErrorMessage(CANONICAL_SHORT)),
         ),
         // §1.2.1: a RANGE_EXPR `default` that an Environment Template
         // supplies, constrained by the Job Template's maxLength or
@@ -4070,7 +4080,7 @@ fn range_expr_job_parameter_length() {
                 MAX3,
                 Some((EXPR_ONLY, r#"{"name": "Foo", "type": "RANGE_EXPR", "default": "1,2,3"}"#)),
                 Nothing,
-                ErrorContains(TOO_LONG),
+                ErrorMessage(TOO_LONG),
             ),
         ),
         (
@@ -4106,7 +4116,7 @@ fn range_expr_job_parameter_length() {
                 MIN4,
                 Some((EXPR_ONLY, PLAIN_DEFAULT)),
                 Nothing,
-                ErrorContains(CANONICAL_SHORT),
+                ErrorMessage(CANONICAL_SHORT),
             ),
         ),
         (
@@ -4116,7 +4126,7 @@ fn range_expr_job_parameter_length() {
                 PLAIN_DEFAULT,
                 Some((WITH_ENV_PARAMS, MIN4)),
                 Nothing,
-                ErrorContains(CANONICAL_SHORT),
+                ErrorMessage(CANONICAL_SHORT),
             ),
         ),
         (
@@ -4126,7 +4136,7 @@ fn range_expr_job_parameter_length() {
                 PLAIN,
                 Some((WITH_ENV_PARAMS, MIN4)),
                 Str("1-3:2"),
-                ErrorContains(CANONICAL_SHORT),
+                ErrorMessage(CANONICAL_SHORT),
             ),
         ),
         (
@@ -4215,9 +4225,9 @@ fn range_expr_job_parameter_length() {
                     "got: {v:?}"
                 );
             }
-            ErrorContains(text) => {
+            ErrorMessage(text) => {
                 let err = result.unwrap_err();
-                assert!(err.contains(text), "got: {err}");
+                assert_eq!(err, format!("Validation error: {text}"));
             }
             Error(whole) => assert_eq!(result.unwrap_err(), *whole),
         }

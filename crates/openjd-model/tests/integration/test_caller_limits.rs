@@ -8,7 +8,7 @@ use openjd_model::{
     create_job, decode_job_template, preprocess_job_parameters, CallerLimits, PathParameterOptions,
 };
 
-use crate::env_params_common::table;
+use crate::env_params_common::{self, table};
 
 fn yaml_val(s: &str) -> serde_json::Value {
     serde_saphyr::from_str(s).unwrap()
@@ -822,7 +822,7 @@ fn with_optional_entries(n: usize) -> serde_json::Value {
 fn step_env_entries_limits(max: Option<usize>) -> CallerLimits {
     CallerLimits {
         max_step_environment_entries: max,
-        ..Default::default()
+        ..env_params_common::limits()
     }
 }
 
@@ -1013,21 +1013,19 @@ fn max_step_environment_entries() {
             ),
         ),
         (
-            // An entry whose `environment` is null, and one with no form
-            // at all, name no Environment and do not count; §3.2
-            // constraint 1 rejects both.
-            "a null or formless entry does not count",
+            // An entry with no form names no Environment and does not
+            // count; §3.2 constraint 1 rejects it. (A present `null` is a
+            // decode error, so it never reaches the count.)
+            "a formless entry does not count",
             (
                 template_with_dependencies(&[
                     r#"{"environment": "E0", "required": false}"#,
-                    r#"{"environment": null}"#,
                     r#"{"required": false}"#,
                 ]),
                 Some(ENV_PARAMS),
                 Some(1),
                 Contains(&[
                     "steps[1] -> dependencies[1]:\n\tmust have exactly one of 'dependsOn', 'step', or 'environment'.",
-                    "steps[1] -> dependencies[2]:\n\tmust have exactly one of 'dependsOn', 'step', or 'environment'.",
                 ], &["exceeds caller limit"]),
             ),
         ),
@@ -1057,7 +1055,7 @@ fn max_step_environment_entries_is_not_checked_after_decoding() {
     let jt = decode_job_template(
         with_optional_entries(2),
         Some(ENV_PARAMS),
-        &CallerLimits::default(),
+        &env_params_common::limits(),
     )
     .unwrap();
     let ctx = jt

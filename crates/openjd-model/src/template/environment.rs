@@ -30,12 +30,14 @@ pub struct Environment {
     /// `ENV_PARAMS` and on a `stepEnvironments` entry, and checks the
     /// number of definitions, their names and each definition's own
     /// constraints (§4.5). Job creation does not read it.
+    #[serde(default, deserialize_with = "super::deserialize_present")]
     pub env_parameter_definitions: Option<Vec<EnvironmentParameterDefinition>>,
     /// §4 item 4 `activation` (`ENV_PARAMS` extension): which Sessions enter
     /// this Environment. Absent means [`EnvironmentActivation::ByDefault`] in
     /// a document that lists `ENV_PARAMS`; see [`activation`](Self::activation).
     /// Template validation rejects the field without `ENV_PARAMS` and on a
     /// `stepEnvironments` entry. Job creation does not read it.
+    #[serde(default, deserialize_with = "super::deserialize_present")]
     pub activation: Option<EnvironmentActivation>,
     /// §4 item 5 `hostRequirements` (`ENV_PARAMS` extension): requirements
     /// on the Worker Host that every Session entering this Environment must
@@ -43,6 +45,7 @@ pub struct Environment {
     /// checked on its own. Template validation rejects the field without
     /// `ENV_PARAMS` and on a `stepEnvironments` entry. Job creation does not
     /// read it.
+    #[serde(default, deserialize_with = "super::deserialize_present")]
     pub host_requirements: Option<HostRequirements>,
     /// §4 item 6 `enableIf` (`ENV_PARAMS` extension): an expression field of
     /// type `bool` (§7.6) deciding whether a Step's Sessions enter this
@@ -59,6 +62,7 @@ pub struct Environment {
     /// (§7.1), and rejects the field without `ENV_PARAMS`, on a
     /// `stepEnvironments` entry, and on an Environment with `activation:
     /// ALWAYS` (constraint 1). Job creation does not read it.
+    #[serde(default, deserialize_with = "super::deserialize_present")]
     pub exclusive_group: Option<String>,
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,

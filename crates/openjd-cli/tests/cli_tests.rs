@@ -4667,3 +4667,55 @@ steps:
         }
     }
 }
+
+// ============================================================
+// The ENV_PARAMS gate
+// ============================================================
+
+/// ENV_PARAMS (RFC 0010) is not supported yet. openjd-model accepts it only
+/// for a caller that sets `CallerLimits::accept_unreleased_env_params`,
+/// which the CLI never does, and its default allowlist,
+/// `ModelExtension::ALL`, does not name it. So `openjd check` rejects a
+/// Job Template or an Environment Template that lists it, with exactly the
+/// output of a CLI that does not know the name.
+mod env_params_gate {
+    use super::*;
+
+    #[test]
+    fn check_rejects_a_template_that_lists_env_params() {
+        for (file, model) in [
+            ("job.yaml", "JobTemplate"),
+            ("environment.yaml", "EnvironmentTemplate"),
+        ] {
+            let template = templates_dir().join("env_params_gate").join(file);
+            let (code, stdout, stderr) = run_cli(&["check", template.to_str().unwrap()]);
+            assert_eq!(code, 1, "{file}: stdout: {stdout}\nstderr: {stderr}");
+            assert_eq!(stdout, "", "{file}");
+            assert_eq!(
+                stderr,
+                format!(
+                    "ERROR: Model validation error: 1 validation error for {model}\n\
+                     extensions:\n\tUnsupported extension names: ENV_PARAMS\n"
+                ),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_rejects_env_params_in_extensions() {
+        let template = templates_dir().join("env_params_gate").join("job.yaml");
+        let (code, stdout, stderr) = run_cli(&[
+            "check",
+            template.to_str().unwrap(),
+            "--extensions",
+            "ENV_PARAMS,EXPR",
+        ]);
+        assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "ERROR: Unsupported Open Job Description extension(s): ENV_PARAMS\n"
+        );
+    }
+}

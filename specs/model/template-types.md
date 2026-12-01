@@ -71,7 +71,8 @@ pub struct EnvironmentTemplate {
 ```
 
 `profile()` gives the template's own revision and the extensions it lists, as
-`JobTemplate::profile()` does for a Job Template. An extension applies to the document that
+`JobTemplate::profile()` does for a Job Template; both are built by one crate-private
+`ModelProfile::of_document`. An extension applies to the document that
 lists it (§1.2 item 3); `merge_job_parameter_definitions` uses it to apply each template's
 RANGE_EXPR length rule (see [parameters.md](parameters.md)).
 
@@ -165,6 +166,11 @@ pub struct StepDependency {
     pub parameters: Option<EnvironmentParameterValueMap>,    // ENV_PARAMS
 }
 ```
+
+A key present with `null` is a decode error at the key ("invalid type: null, expected a
+string"), so a `null` cannot hide a key that pass 11 rejects or a form that constraint 1
+counts; `enableIf` is the exception, kept as `ExprField::Null`. The same holds for the
+ENV_PARAMS keys of an `Environment`.
 
 An entry has one of the forms of §3.2: `dependsOn`, or with ENV_PARAMS its synonym `step`
 (§3.2 item 2), or `environment` with optional `required`, `enableIf` and `parameters`. Every

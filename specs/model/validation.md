@@ -127,7 +127,7 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   duplicates, and only those entries are edges for cycle detection. An `environment:`
   entry is not a Step dependency (§3.2 item 3).
 - Caller limit `CallerLimits::max_step_environment_entries` (opt-in, §3 item 4): the number of
-  entries with a non-null `environment` in one Step's `dependencies`, counted as written, so a
+  entries with an `environment` key in one Step's `dependencies`, counted as written, so a
   disabled entry and a `required: false` entry that names no Environment count. The error is
   at `steps[i] -> dependencies`: "exceeds caller limit of N 'environment' entries (M
   entries).". Only this pass checks it, so a caller sets it in the limits passed to decoding;
@@ -650,14 +650,16 @@ separately-validated env templates are composed into a session at assembly time
 ## Pass 11: ENV_PARAMS Gating
 
 Validates or rejects features gated behind `ENV_PARAMS` (RFC 0010), which a template can
-list only when the crate is built with the `unstable-env-params` feature (see
-[README.md](README.md)):
+list only when its caller sets `CallerLimits::accept_unreleased_env_params` (see
+[README.md](README.md#specification-version-coverage)):
 
 - **Gate.** Without the extension, each of `envParameterDefinitions`, `activation`,
   `hostRequirements`, `enableIf` and `exclusiveGroup` on an Environment is an error at the
   field ("activation on an Environment requires the ENV_PARAMS extension."), and so are the
   `step` and `environment` forms of a dependency, at the entry ("the 'environment' form of a
-  dependency requires the ENV_PARAMS extension.").
+  dependency requires the ENV_PARAMS extension."). A key present with `null` never reaches
+  this pass: decode reports it at the key ("invalid type: null, expected ..."), except
+  `enableIf`, whose `null` is kept as `ExprField::Null`.
 - **Placement** (the paragraph after §4 item 10). `envParameterDefinitions`, `activation`,
   `hostRequirements` and `exclusiveGroup` are errors on a `stepEnvironments` entry;
   `enableIf` is permitted there.
