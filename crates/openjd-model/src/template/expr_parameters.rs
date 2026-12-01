@@ -215,8 +215,8 @@ impl JobBoolParameterDefinition {
 /// document that declares the definition (Template Schemas §1.2 item 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RangeExprLengthCheck {
-    /// Check no length: the rule for a document that does not list the
-    /// `ENV_PARAMS` extension, unchanged from before it.
+    /// Check no length. This is the rule for a RANGE_EXPR Job Parameter in a
+    /// document that does not list the `ENV_PARAMS` extension.
     Unchecked,
     /// Check the value as written and its canonical form. This is the rule
     /// for a RANGE_EXPR Job Parameter in a document that lists

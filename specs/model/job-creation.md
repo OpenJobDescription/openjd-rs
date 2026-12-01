@@ -36,7 +36,7 @@ and its source template.
 - RANGE_EXPR `minLength`/`maxLength`: each definition's lengths keep the rule of the document that
   contains it (Template Schemas §1.2.1 and §2.10). Only the definitions whose document lists
   `ENV_PARAMS` constrain the value, both as written and in canonical form; a definition in any other
-  document constrains no length, as before the extension. The merge keeps a second pair of bounds,
+  document constrains no length. The merge keeps a second pair of bounds,
   merged from the `ENV_PARAMS` definitions only, for these checks, and the pair merged from every
   definition for the satisfiability check. With an EXPR-only Job Template declaring `minLength: 4`
   and an `ENV_PARAMS` Environment Template supplying the `default` `1-3:2`, the default is accepted;
@@ -123,7 +123,7 @@ holds for every caller. A RANGE_EXPR value reaches it as a `range_expr`, whose s
 submitted is gone, so the re-check tests only its canonical form, and only against the lengths of a
 template that lists `ENV_PARAMS`; `preprocess_job_parameters` has already checked the value as
 written and in canonical form against the same lengths. For a RANGE_EXPR Job Parameter in a template
-that does not list `ENV_PARAMS`, neither pass enforces length bounds, as before the extension.
+that does not list `ENV_PARAMS`, neither pass enforces length bounds.
 
 For `PATH` this holds because both passes check constraints against the same resolved value: the
 first pass joins a relative default and checks the joined path, and the second pass receives that

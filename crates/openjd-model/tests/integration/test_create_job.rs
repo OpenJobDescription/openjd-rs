@@ -3872,7 +3872,7 @@ fn test_preprocess_range_expr_invalid_stays_string() {
 }
 
 /// The extensions of a document whose RANGE_EXPR Job Parameter's length
-/// is checked as written only (§2.10).
+/// is not checked (§2.10).
 const EXPR_ONLY: &[&str] = &["EXPR"];
 /// The extensions of a document whose RANGE_EXPR Job Parameter's length
 /// is checked as written and in canonical form (§2.10).
@@ -3981,7 +3981,7 @@ enum Outcome {
 /// minLength and maxLength of the definitions whose document lists
 /// ENV_PARAMS, as written and in canonical form, with the tightest such
 /// bound when several documents declare it. A definition in a document
-/// without ENV_PARAMS constrains no length, as before ENV_PARAMS. A
+/// without ENV_PARAMS constrains no length. A
 /// submitted range_expr has only its canonical form. Each row is the Job
 /// Template's extensions and definition, the Environment Template's, if
 /// any, the value submitted, and the outcome.
@@ -3990,6 +3990,7 @@ fn range_expr_job_parameter_length() {
     const MAX3: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "maxLength": 3}"#;
     const MIN3: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "minLength": 3}"#;
     const MIN4: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "minLength": 4}"#;
+    const MIN5: &str = r#"{"name": "Foo", "type": "RANGE_EXPR", "minLength": 5}"#;
     const MIN4_DEFAULT: &str =
         r#"{"name": "Foo", "type": "RANGE_EXPR", "minLength": 4, "default": "1-3:2"}"#;
     const PLAIN: &str = r#"{"name": "Foo", "type": "RANGE_EXPR"}"#;
@@ -4004,8 +4005,8 @@ fn range_expr_job_parameter_length() {
     use Outcome::*;
     use Submit::*;
     type Row = (&'static [&'static str], &'static str, Env, Submit, Outcome);
-    let rows: [(&str, Row); 31] = [
-        // Without ENV_PARAMS, no length is checked, as before ENV_PARAMS.
+    let rows: [(&str, Row); 32] = [
+        // Without ENV_PARAMS, no length is checked.
         (
             "no ENV_PARAMS: 1,2,3 is accepted under maxLength 3 and stored as 1-3",
             (EXPR_ONLY, MAX3, None, Str("1,2,3"), Stored("1-3")),
@@ -4145,6 +4146,22 @@ fn range_expr_job_parameter_length() {
                 Some((EXPR_ONLY, r#"{"name": "Foo", "type": "RANGE_EXPR", "default": "1,2,3"}"#)),
                 Nothing,
                 Stored("1-3"),
+            ),
+        ),
+        (
+            // Satisfiability uses every definition's lengths, whatever its
+            // document lists, so an EXPR-only maxLength 3 and an EXPR-only
+            // minLength 5 still conflict.
+            "merged: EXPR-only minLength 5 and maxLength 3 have no valid length",
+            (
+                EXPR_ONLY,
+                MAX3,
+                Some((EXPR_ONLY, MIN5)),
+                Str("1-3"),
+                Error(
+                    "Validation error: Parameter 'Foo': merged RANGE_EXPR constraints have no \
+                     valid length (minLength 5 > maxLength 3)",
+                ),
             ),
         ),
         (
@@ -4297,8 +4314,8 @@ fn test_create_job_range_expr_length_without_env_params_ignores_canonical_form()
     // `create_job` re-checks the Job Template's own parameters against the
     // value `preprocess_job_parameters` returns, a range_expr. Without
     // ENV_PARAMS that re-check must not apply minLength to its canonical
-    // form, as before ENV_PARAMS: "1,3", the canonical form of "1-3:2", is
-    // shorter than minLength 4 (§2.10).
+    // form: "1,3", the canonical form of "1-3:2", is shorter than minLength
+    // 4 (§2.10).
     let td = TestDirs::new();
     let jt = range_expr_job_template(
         EXPR_ONLY,

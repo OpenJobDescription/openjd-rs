@@ -94,7 +94,7 @@ model reads a FLOAT number default as a `Decimal` and writes it with `Decimal`'s
 > a document (template validation), and in `preprocess_job_parameters` against the merged
 > lengths of the definitions whose document lists `ENV_PARAMS`, since each merged definition
 > keeps its own document's rule. In a document that does not list `ENV_PARAMS`, they check
-> no RANGE_EXPR length, as before the extension: `validate_definition` does not check the
+> no RANGE_EXPR length: `validate_definition` does not check the
 > `default`, so an EXPR-only template accepts `default: "1,2,3"` with `maxLength: 3`.
 > `preprocess_job_parameters` reads a value submitted as a number as written in the string it
 > is parsed from, so `5` is checked as `'5'`. One crate-private function applies the rule for

@@ -29,7 +29,7 @@ use crate::types::{
 /// definitions keeps the `minLength` and `maxLength` rule of the document
 /// that contains it (§1.2.1, §2.10): those from a template that lists
 /// `ENV_PARAMS` constrain the value as written and its canonical form, and
-/// those from any other template constrain neither, as before `ENV_PARAMS`.
+/// those from any other template constrain neither.
 pub fn merge_job_parameter_definitions(
     job_template: &JobTemplate,
     environment_templates: &[EnvironmentTemplate],

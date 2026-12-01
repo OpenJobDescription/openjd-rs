@@ -742,7 +742,7 @@ fn test_range_expr_string_max_length_check() {
 // §2.10: in a document that lists ENV_PARAMS (`AsWrittenAndCanonical`), a
 // value as written must satisfy the length constraints, and so must its
 // canonical form. Without ENV_PARAMS (`Unchecked`), template validation and
-// job creation check no length, as before ENV_PARAMS. An Environment
+// job creation check no length. An Environment
 // parameter is checked with `AsWrittenAndCanonical` (§4.5 item 4).
 fn range_expr_def(
     min_length: Option<usize>,
@@ -824,8 +824,7 @@ fn test_range_expr_canonical_form_too_short_although_written_fits_with_env_param
 
 #[test]
 fn test_range_expr_public_check_reads_a_string_as_written() {
-    // `check_value_constraints` checks a string as written, as before
-    // ENV_PARAMS: "1-3:2" (5) meets minLength 4 although its canonical form
+    // `check_value_constraints` checks a string as written: "1-3:2" (5) meets minLength 4 although its canonical form
     // "1,3" (3) does not, and "1,2,3" (5) meets minLength 5 and maxLength 5
     // although its canonical form "1-3" (3) does not.
     assert!(range_expr_def(Some(4), None)
@@ -857,8 +856,8 @@ fn test_range_expr_range_expr_value_checks_only_canonical_form() {
 
 #[test]
 fn test_range_expr_default_length_checked_only_with_env_params() {
-    // Without ENV_PARAMS a `default` is not checked against its lengths, as
-    // before ENV_PARAMS: "1,2,3" with maxLength 3 is accepted.
+    // Without ENV_PARAMS a `default` is not checked against its lengths:
+    // "1,2,3" with maxLength 3 is accepted.
     let def = JobRangeExprParameterDefinition {
         default: Some("1,2,3".into()),
         ..range_expr_def(None, Some(3))
@@ -909,9 +908,8 @@ fn test_range_expr_default_length_checked_only_with_env_params() {
 
 #[test]
 fn test_public_parameter_checks_use_the_rule_without_env_params() {
-    // The public `validate_definition` checks no RANGE_EXPR length, as
-    // before ENV_PARAMS, and `check_constraints` checks a string as
-    // written. The crate-private form for the declaring document's rule
+    // The public `validate_definition` checks no RANGE_EXPR length, and
+    // `check_constraints` checks a string as written. The crate-private form for the declaring document's rule
     // adds both lengths with ENV_PARAMS, and reports its message about the
     // default before any other.
     let limits = crate::template::validate_v2023_09::EffectiveLimits::from_context(
