@@ -55,10 +55,12 @@ All four decoders (`decode_manifest`, `decode_v2023`, `decode_v2023_as_diff`,
   elements of a v2025 `chunkhashes` array are dropped.
 - `mtime` is a signed 64-bit integer, negative for a time before
   1970-01-01T00:00:00 UTC. A value outside the `i64` range is of the wrong
-  type, so `{"mtime": 9223372036854775808}` fails as
-  `path entry missing 'mtime'`.
+  type, so a v2023 entry with `{"mtime": 9223372036854775808}` fails as
+  `path entry missing 'mtime'`, and a v2025 regular file with it fails as
+  `regular file must have size and mtime: <path>`.
 - `-0` is a float, not an integer, so it is of the wrong type for every
-  integer member: `{"mtime": -0}` fails as `path entry missing 'mtime'`.
+  integer member: a v2023 entry with `{"mtime": -0}` fails as
+  `path entry missing 'mtime'`.
 
   Both `mtime` rules are an intentional divergence from Python, whose
   decoder accepts any integer, including `-0` (as `0`) and values outside

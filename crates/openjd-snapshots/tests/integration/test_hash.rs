@@ -1208,3 +1208,32 @@ fn pre_1970_mtime_keys_the_cache() {
         Some(cached.as_str())
     );
 }
+
+/// The chunked sibling of `pre_1970_mtime_keys_the_cache`: each chunk's row
+/// holds the negative mtime, and a second run hashes nothing.
+#[test]
+fn pre_1970_mtime_keys_chunk_rows() {
+    let tmp = TempDir::new().unwrap();
+    let (_cache_dir, cache) = new_cache();
+    let (path, size, _) = make_file(tmp.path(), "old.bin", &[7u8; 1024]);
+
+    let m = AbsManifest::Snapshot(
+        Manifest::new(HashAlgorithm::Xxh128, 256)
+            .with_files(vec![FileEntry::file(&path, size, MTIME_1960)]),
+    );
+    let opts = || HashOptions {
+        hash_cache: Some(cache.clone()),
+        ..Default::default()
+    };
+    let r1 = hash_abs_manifest(&m, opts()).unwrap();
+    let chunks = r1.manifest.files()[0].chunk_hashes.clone().unwrap();
+    assert_eq!(chunks.len(), 4);
+    assert_eq!(
+        cache.get(Path::new(&path), "xxh128", 0, 256),
+        Some((chunks[0].clone(), MTIME_1960))
+    );
+
+    let r2 = hash_abs_manifest(&m, opts()).unwrap();
+    assert_eq!(r2.statistics.skipped_files, 1);
+    assert_eq!(r2.manifest.files()[0].chunk_hashes, Some(chunks));
+}

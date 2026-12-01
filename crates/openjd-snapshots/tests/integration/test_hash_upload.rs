@@ -2102,3 +2102,41 @@ async fn hash_cache_keys_pre_1970_mtime() {
     assert_eq!(r2.statistics.hashed_files, 0);
     assert_eq!(r2.manifest.files()[0].hash, r1.manifest.files()[0].hash);
 }
+
+/// The chunked sibling of `hash_cache_keys_pre_1970_mtime`: each chunk's
+/// row holds the negative mtime, and a second run hashes nothing.
+#[tokio::test]
+async fn hash_cache_keys_pre_1970_mtime_chunked() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = TempDir::new().unwrap();
+    let hc_dir = TempDir::new().unwrap();
+    let (path, size, _) = make_test_file(tmp.path(), "old.bin", &[7u8; 1024]);
+    let dc = new_data_cache(&cache_dir);
+    let hc = Arc::new(HashCache::new(hc_dir.path()).unwrap());
+
+    let manifest = AbsManifest::Snapshot(
+        Manifest::new(HashAlgorithm::Xxh128, 256)
+            .with_files(vec![FileEntry::file(&path, size, MTIME_1960)]),
+    );
+    let run = || {
+        hash_upload_abs_manifest(
+            &manifest,
+            dc.clone(),
+            HashUploadOptions {
+                hash_cache: Some(hc.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    let r1 = run().await.unwrap();
+    let chunks = r1.manifest.files()[0].chunk_hashes.clone().unwrap();
+    assert_eq!(chunks.len(), 4);
+    assert_eq!(
+        hc.get(Path::new(&path), "xxh128", 0, 256),
+        Some((chunks[0].clone(), MTIME_1960))
+    );
+
+    let r2 = run().await.unwrap();
+    assert_eq!(r2.statistics.hashed_files, 0);
+    assert_eq!(r2.manifest.files()[0].chunk_hashes, Some(chunks));
+}
