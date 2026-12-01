@@ -1443,13 +1443,6 @@ pub fn types(data: &[u8]) {
     candidates.push(any_type(&mut u, 3));
     for t in candidates {
         let shown = t.to_string();
-        // A signature only exists at the top level of a type string; one
-        // nested inside a list or union is a generator artifact.
-        if shown.contains("->")
-            && (t.code() != TypeCode::Signature || shown.matches("->").count() > 1)
-        {
-            continue;
-        }
         match ExprType::parse(&shown) {
             Ok(back) => oracle!(
                 back == t,

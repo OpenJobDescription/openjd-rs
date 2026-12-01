@@ -62,6 +62,21 @@ ExprType::new(code, params)?                     // any code, normalized
 ExprType::parse("(list[T1], int) -> T1")?        // From spec notation (Err is a String)
 ```
 
+### Text form
+
+`Display` writes the spec notation and `parse` reads it back, so
+`ExprType::parse(&t.to_string())` returns `t` for any type `parse` can build.
+A signature's return type runs to the end of the text: `(int) -> int | string`
+returns `int | string`, and `(int) -> int?` returns `int?`. So a signature
+that is a member of a union, or the inner type of a nullable, is written in
+parentheses: `((int) -> int) | string`, `((int) -> int)?`. Anywhere else a
+signature is written bare, including as another signature's parameter, where
+the commas and the parameter list's closing parenthesis end it:
+`((int) -> int, int) -> string`, `list[(int) -> int]`. `parse` accepts
+parentheses only around one signature, and they count no level toward its
+nesting limit (§ Depth limit). Any other parenthesised text, such as `(int)`,
+is an unknown type string.
+
 ### Depth limit
 
 A type is at most [`MAX_TYPE_DEPTH`](../../crates/openjd-expr/src/types.rs)

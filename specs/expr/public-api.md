@@ -637,7 +637,9 @@ impl ExprType {
     // ── Parsing ──
 
     /// Parse a spec-form type string: `"int"`, `"list[string]"`,
-    /// `"int?"`, `"int | string"`, `"(int, int) -> int"`, etc. Stops at 10
+    /// `"int?"`, `"int | string"`, `"(int, int) -> int"`, etc. A signature
+    /// in a union or a nullable is in parentheses:
+    /// `"((int) -> int) | string"`, `"((int) -> int)?"`. Stops at 10
     /// levels of nesting, so a parsed type is at most 11 deep.
     pub fn parse(s: &str) -> Result<ExprType, String>;
 }
@@ -645,7 +647,8 @@ impl ExprType {
 
 `ExprType` implements `PartialEq` / `Eq` / `Hash` / `Display` / `Serialize`.
 Display produces the canonical spec form (e.g., `"list[int]"`, `"int?"`,
-`"int | string"`, `"(int) -> string"`).
+`"int | string"`, `"(int) -> string"`, `"((int) -> int) | string"`), which
+`parse` reads back to the same type (type-system.md § Text form).
 
 **Normalization invariants** (enforced by constructors and preserved by
 `new`):

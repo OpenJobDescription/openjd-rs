@@ -59,6 +59,18 @@ live in the `parse` module; passes 5–9 live in the `validate_v2023_09` module 
 `serde_json::Value` with a nesting-depth budget of `MAX_DOCUMENT_DEPTH` (128). This pass catches syntax errors
 (malformed YAML, invalid JSON).
 
+The two formats stop at different depths, counting the top-level object as one level:
+
+- YAML parses a document nested up to 128 containers deep. A deeper one fails with
+  `... budget breached: Depth { depth: 129 } ...`. Parsing one at the limit takes between
+  2 and 3 MiB of stack in a debug build, and between 256 and 512 KiB in a release build
+  (measured on Linux aarch64).
+- JSON parses a document nested up to 127 containers deep, the limit of `serde_json`'s own
+  recursion check, which `MAX_DOCUMENT_DEPTH` does not set. A deeper one fails with
+  `... recursion limit exceeded at line 1 column N`.
+
+`test_parse.rs` pins both limits.
+
 Booleans, nulls and non-finite floats in YAML resolve by the YAML 1.2 Core schema, with
 strict booleans:
 
