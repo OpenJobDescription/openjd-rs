@@ -635,3 +635,175 @@ async fn test_step_with_let_bindings_and_embedded_files() {
     assert!(data_path.exists());
     assert_eq!(std::fs::read_to_string(&data_path).unwrap(), "hello");
 }
+
+// === An environment's own resolved symbol table ===
+
+/// A job whose name and Job Environment use `Param.P` and `Job.Name`. The
+/// environment's `variables`, `onEnter` and `onExit` all reference both, and
+/// its actions also print a script `let` binding that uses `Job.Name`.
+fn job_with_job_environment() -> (
+    openjd_model::job::Job,
+    openjd_model::types::JobParameterValues,
+) {
+    let template = serde_json::json!({
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["EXPR"],
+        "name": "TJ-{{Param.P}}",
+        "parameterDefinitions": [{"name": "P", "type": "STRING", "default": "pv"}],
+        "jobEnvironments": [{
+            "name": "JE",
+            "variables": {"V": "{{Job.Name}}/{{Param.P}}"},
+            "script": {
+                "let": ["jn = Job.Name + '!'"],
+                "actions": {
+                    "onEnter": {"command": "sh", "args": ["-c", "echo ENTER:{{Job.Name}}:{{Param.P}}:$V:{{jn}}"]},
+                    "onExit": {"command": "sh", "args": ["-c", "echo EXIT:{{Job.Name}}:{{Param.P}}:$V:{{jn}}"]}
+                }
+            }
+        }],
+        "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "echo"}}}}]
+    });
+    let template = openjd_model::template::parse::decode_job_template(
+        template,
+        Some(&["EXPR"]),
+        &openjd_model::CallerLimits::default(),
+    )
+    .unwrap();
+    let params = openjd_model::create_job::preprocess_job_parameters(
+        &template,
+        &HashMap::new(),
+        &[],
+        &openjd_model::PathParameterOptions {
+            job_template_dir: "",
+            current_working_dir: "",
+            path_format: openjd_expr::path_mapping::PathFormat::Posix,
+            allow_template_dir_walk_up: true,
+            allow_uri_path_values: true,
+        },
+    )
+    .unwrap();
+    let ctx = template.default_validation_context();
+    let job = openjd_model::create_job::create_job(&template, &params, &ctx).unwrap();
+    (job, params)
+}
+
+fn session_with_job_parameters(
+    root: &TempDir,
+    job_parameter_values: openjd_model::types::JobParameterValues,
+) -> Session {
+    Session::with_config(openjd_sessions::session::SessionConfig {
+        limits: Default::default(),
+        session_id: "env-own-symtab".into(),
+        job_parameter_values,
+        path_mapping_rules: None,
+        retain_working_dir: false,
+        callback: None,
+        os_env_vars: None,
+        session_root_directory: Some(root.path().to_path_buf()),
+        user: None,
+        profile: None,
+        cancel_token: None,
+        debug_collect_stdout: true,
+        echo_openjd_directives: true,
+        sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+    })
+    .unwrap()
+}
+
+/// A resolved symbol table binding `Job.Name` and `Param.P`.
+fn job_name_symtab(job_name: &str, p: &str) -> openjd_expr::SerializedSymbolTable {
+    let mut st = openjd_expr::SymbolTable::new();
+    st.set("Job.Name", openjd_expr::ExprValue::String(job_name.into()))
+        .unwrap();
+    st.set("Param.P", openjd_expr::ExprValue::String(p.into()))
+        .unwrap();
+    openjd_expr::SerializedSymbolTable::from_symtab(&st)
+}
+
+/// A Job Environment from `create_job` carries its own `resolved_symtab`.
+/// Entered and exited with no `resolved_symtab` argument, its `variables`,
+/// `onEnter` and `onExit` resolve against that table, which has `Job.Name`.
+#[tokio::test]
+async fn test_job_env_without_argument_uses_its_own_resolved_symtab() {
+    let (job, params) = job_with_job_environment();
+    let env = &job.job_environments.as_ref().unwrap()[0];
+    assert!(env.resolved_symtab.is_some());
+    let tmp = TempDir::new().unwrap();
+    let mut session = session_with_job_parameters(&tmp, params);
+
+    let (id, out) = session
+        .enter_environment_with_output(env, None, None, None)
+        .await
+        .unwrap();
+    assert!(out.contains("ENTER:TJ-pv:pv:TJ-pv/pv:TJ-pv!"), "{out:?}");
+    assert_eq!(
+        session
+            .evaluate_env_vars(None)
+            .get("V")
+            .cloned()
+            .flatten()
+            .as_deref(),
+        Some("TJ-pv/pv")
+    );
+
+    let out = session
+        .exit_environment(&id, None, true, None)
+        .await
+        .unwrap();
+    assert!(out.contains("EXIT:TJ-pv:pv:TJ-pv/pv:TJ-pv!"), "{out:?}");
+    assert_eq!(session.state(), SessionState::Ready);
+}
+
+/// When the environment has its own `resolved_symtab` and the caller also
+/// passes one to `enter_environment`, the argument wins, for the enter and
+/// for an exit that passes no table.
+#[tokio::test]
+async fn test_env_resolved_symtab_argument_wins_over_the_field() {
+    let (job, params) = job_with_job_environment();
+    let env = &job.job_environments.as_ref().unwrap()[0];
+    assert!(env.resolved_symtab.is_some());
+    let tmp = TempDir::new().unwrap();
+    let mut session = session_with_job_parameters(&tmp, params);
+    let arg = job_name_symtab("ArgJob", "argp");
+
+    let (id, out) = session
+        .enter_environment_with_output(env, Some(&arg), None, None)
+        .await
+        .unwrap();
+    assert!(
+        out.contains("ENTER:ArgJob:argp:ArgJob/argp:ArgJob!"),
+        "{out:?}"
+    );
+
+    let out = session
+        .exit_environment(&id, None, true, None)
+        .await
+        .unwrap();
+    assert!(
+        out.contains("EXIT:ArgJob:argp:ArgJob/argp:ArgJob!"),
+        "{out:?}"
+    );
+}
+
+/// An `exit_environment` argument wins over the table the environment was
+/// entered with.
+#[tokio::test]
+async fn test_exit_resolved_symtab_argument_wins_over_the_stored_table() {
+    let (job, params) = job_with_job_environment();
+    let env = &job.job_environments.as_ref().unwrap()[0];
+    let tmp = TempDir::new().unwrap();
+    let mut session = session_with_job_parameters(&tmp, params);
+
+    let id = session
+        .enter_environment(env, None, None, None)
+        .await
+        .unwrap();
+    let out = session
+        .exit_environment(&id, Some(&job_name_symtab("ExitJob", "exitp")), true, None)
+        .await
+        .unwrap();
+    assert!(
+        out.contains("EXIT:ExitJob:exitp:TJ-pv/pv:ExitJob!"),
+        "{out:?}"
+    );
+}
