@@ -280,6 +280,19 @@ pub struct Evaluator<'a> {
 static EMPTY_KEYWORD_RENAMES: std::sync::LazyLock<std::collections::HashMap<String, String>> =
     std::sync::LazyLock::new(std::collections::HashMap::new);
 
+/// Whether an index or slice bound of type `t` may be an `int` in a run: an
+/// `int`, a type a run's value may make one (`any`, a type variable), or a
+/// union with such a member.
+fn index_can_be_int(t: &ExprType) -> bool {
+    let one = |t: &ExprType| {
+        *t == ExprType::INT
+            || t.code() == crate::types::TypeCode::Unresolved
+            || t.code() == crate::types::TypeCode::Any
+            || is_type_variable(t)
+    };
+    one(t) || (t.code() == crate::types::TypeCode::Union && t.params().iter().any(one))
+}
+
 impl<'a> Evaluator<'a> {
     /// Create a new evaluator with default settings.
     ///
@@ -1727,16 +1740,8 @@ impl<'a> Evaluator<'a> {
         } else {
             vec![receiver.clone()]
         };
-        let signatures = self.library.get_signatures("__getitem__");
-        let subscriptable = |form: &ExprType| {
-            signatures.iter().any(|entry| {
-                let mut probe = Vec::with_capacity(args.len());
-                probe.push(form.clone());
-                probe.resize(args.len(), ExprType::INT);
-                entry.signature.sig_params().len() == args.len()
-                    && entry.signature.match_call(&probe).is_some()
-            })
-        };
+        let subscriptable =
+            |form: &ExprType| self.library.subscript_takes_receiver(form, args.len());
         let passing: Vec<ExprType> = members
             .iter()
             .filter(|m| subscriptable(m))
@@ -1809,7 +1814,14 @@ impl<'a> Evaluator<'a> {
             // `range_expr | list[int]`, as a run gives.
             let bound_unresolved =
                 start.is_unresolved() || stop.is_unresolved() || step.is_unresolved();
-            let unresolved_result = if value.is_unresolved() || !bound_unresolved {
+            // Only bounds a run may pass take the shortcut: `[1, 2][0:Y]`
+            // with `Y` a `string` goes to the dispatch, which refuses it as a
+            // run with `Y = 'a'` does.
+            let bounds_fit = [&start, &stop, &step].iter().all(|b| {
+                let t = unwrap_unresolved(&b.expr_type());
+                t == ExprType::NULLTYPE || index_can_be_int(&t)
+            });
+            let unresolved_result = if value.is_unresolved() || !bound_unresolved || !bounds_fit {
                 None
             } else if value.is_list() {
                 let elem_type = value.list_elem_type().unwrap();
@@ -1839,17 +1851,13 @@ impl<'a> Evaluator<'a> {
             let inner = unwrap_unresolved(&slice.expr_type());
             // An integer, or a type a run's value may make one: `any`, a
             // type variable, or a union with such a member.
-            let can_be_int = |t: &ExprType| {
-                *t == ExprType::INT
-                    || t.code() == crate::types::TypeCode::Unresolved
-                    || t.code() == crate::types::TypeCode::Any
-                    || is_type_variable(t)
-            };
-            let index_ok = can_be_int(&inner)
-                || (inner.code() == crate::types::TypeCode::Union
-                    && inner.params().iter().any(can_be_int));
-            if !index_ok {
-                let mut err = ExpressionError::new("Index must be an integer");
+            if !index_can_be_int(&inner) {
+                // The message a run gives for a value of this type.
+                let receiver = unwrap_unresolved(&value.expr_type());
+                let mut err = ExpressionError::new(
+                    self.library
+                        .subscript_error_message(&[receiver, inner.clone()]),
+                );
                 if let Some(src) = self.expr_source {
                     use ruff_text_size::Ranged;
                     let start = s.value.range().start().to_usize();

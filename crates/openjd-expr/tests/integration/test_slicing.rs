@@ -708,8 +708,9 @@ fn a_noreturn_receiver_is_refused_by_its_type() {
 }
 
 /// The index and bounds are checked before the receiver, so an undefined
-/// name, a zero step and an index that cannot be an integer keep their own
-/// messages, for a receiver that takes no subscript too.
+/// name and a zero step keep their own messages, for a receiver that takes
+/// no subscript too, and an index that cannot be an integer is refused
+/// there, with the message a run gives.
 #[test]
 fn index_and_bound_errors_are_reported_before_the_receiver() {
     let path = || ExprValue::new_path("/a/b", PathFormat::Posix);
@@ -745,5 +746,99 @@ fn index_and_bound_errors_are_reported_before_the_receiver() {
         .and_then(|p| p.evaluate(&st))
         .unwrap_err()
         .to_string();
-    assert_eq!(err, "Index must be an integer\n  X[S]\n  ~^~~");
+    // Refused before the receiver is checked, with the message a run gives.
+    assert_eq!(err, "Cannot subscript type int\n  X[S]\n  ~^~~");
+}
+
+/// The first line of the error `expr` gives, with `I` and `Y` bound to
+/// unresolved values of the given types.
+fn first_error_line(expr: &str, i: &str, y: &str) -> String {
+    let mut st = SymbolTable::new();
+    st.set("I", ExprValue::unresolved(ExprType::parse(i).unwrap()))
+        .unwrap();
+    st.set("Y", ExprValue::unresolved(ExprType::parse(y).unwrap()))
+        .unwrap();
+    let err = ParsedExpression::new(expr)
+        .and_then(|p| p.evaluate(&st))
+        .expect_err(expr)
+        .to_string();
+    err.lines().next().unwrap().to_string()
+}
+
+/// A receiver that takes a subscript, given an index or bounds it cannot
+/// take, is refused naming both types, and a check (unresolved index or
+/// bound) gives the message a run (concrete one) gives.
+#[test]
+fn a_bad_index_or_bound_names_the_receiver_and_its_types() {
+    for (run, check, expected) in [
+        (
+            "[1, 2]['a']",
+            "[1, 2][Y]",
+            "Cannot subscript type list[int] with index of type string",
+        ),
+        (
+            "'ab'['a']",
+            "'ab'[Y]",
+            "Cannot subscript type string with index of type string",
+        ),
+        (
+            "range_expr('1-3')['a']",
+            "range_expr('1-3')[Y]",
+            "Cannot subscript type range_expr with index of type string",
+        ),
+        (
+            "[1, 2][0:'a']",
+            "[1, 2][0:Y]",
+            "Cannot subscript type list[int] with slice bounds of type int, string, nulltype",
+        ),
+        (
+            "'ab'[0:'a']",
+            "'ab'[0:Y]",
+            "Cannot subscript type string with slice bounds of type int, string, nulltype",
+        ),
+    ] {
+        assert_eq!(first_error_line(run, "int", "string"), expected, "{run}");
+        assert_eq!(
+            first_error_line(check, "int", "string"),
+            expected,
+            "{check}"
+        );
+    }
+}
+
+/// A concrete list or string with an unresolved bound a run may pass is
+/// typed by the receiver; one a run never passes is refused.
+#[test]
+fn a_concrete_receivers_slice_takes_only_bounds_a_run_may_pass() {
+    let mut st = SymbolTable::new();
+    for (name, t) in [("N", "int | nulltype"), ("A", "any"), ("Z", "nulltype")] {
+        st.set(name, ExprValue::unresolved(ExprType::parse(t).unwrap()))
+            .unwrap();
+    }
+    for expr in ["[1, 2][0:N]", "[1, 2][A:]", "'ab'[Z:N:A]"] {
+        ParsedExpression::new(expr)
+            .and_then(|p| p.evaluate(&st))
+            .unwrap_or_else(|e| panic!("{expr}: {e}"));
+    }
+    assert_eq!(
+        first_error_line("[1, 2][0:Y]", "int", "float"),
+        "Cannot subscript type list[int] with slice bounds of type int, float, nulltype"
+    );
+}
+
+/// A library with no `__getitem__` at all refuses every subscript by the
+/// receiver's type, never by the function's name.
+#[test]
+fn a_library_without_getitem_refuses_by_type() {
+    let lib = openjd_expr::FunctionLibrary::new();
+    for (expr, expected) in [
+        ("'abc'[0]", "Cannot subscript type string"),
+        ("[1][0:1]", "Cannot subscript type list[int]"),
+    ] {
+        let err = ParsedExpression::new(expr)
+            .and_then(|p| p.with_library(&lib).evaluate(&[&SymbolTable::new()]))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err.lines().next().unwrap(), expected, "{expr}");
+    }
 }

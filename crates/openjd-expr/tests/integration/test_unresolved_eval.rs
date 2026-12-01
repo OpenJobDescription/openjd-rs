@@ -1477,7 +1477,11 @@ fn boolop_type_error_in_boolop_not_suppressed() {
 fn subscript_unknown_string_as_index_error() {
     // Python: test_unknown_string_index_error — [1, 2][I] where I=unresolved[string] → error
     let st = st_unresolved(vec![("I", "string")]);
-    assert_err_w("[1, 2][I]", &st, &["Index must be an integer"]);
+    assert_err_w(
+        "[1, 2][I]",
+        &st,
+        &["Cannot subscript type list[int] with index of type string"],
+    );
 }
 
 // --- TestUnknownFail: exact type assertions ---

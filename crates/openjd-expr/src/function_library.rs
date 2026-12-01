@@ -138,26 +138,21 @@ impl FunctionLibrary {
     ///
     /// - `Cannot subscript type int` for a receiver no signature of the
     ///   call's arity takes (with a library that has no slice signatures
-    ///   for it, a slice of a `string` is refused the same way);
+    ///   for it, a slice of a `string` is refused the same way, and with a
+    ///   library that has no `__getitem__`, every subscript);
     /// - `Cannot subscript type list[int] with index of type string`;
     /// - `Cannot subscript type list[int] with slice bounds of type string,
     ///   nulltype, nulltype`.
     ///
-    /// The receiver is matched without coercion and with `int` indices, as
-    /// the evaluator's receiver check matches it, so the evaluator and the
-    /// dispatch agree on which of the two cases a call is.
+    /// Whether the receiver takes a subscript of this form is
+    /// [`subscript_takes_receiver`](Self::subscript_takes_receiver), the test
+    /// the evaluator's receiver check uses, so the evaluator and the dispatch
+    /// agree on which case a call is.
     pub(crate) fn subscript_error_message(&self, arg_types: &[ExprType]) -> String {
         let Some((receiver, rest)) = arg_types.split_first() else {
             return "Cannot subscript".to_string();
         };
-        let receiver_fits = self.get_signatures("__getitem__").iter().any(|entry| {
-            let mut probe = Vec::with_capacity(arg_types.len());
-            probe.push(receiver.clone());
-            probe.resize(arg_types.len(), ExprType::INT);
-            entry.signature.sig_params().len() == arg_types.len()
-                && entry.signature.match_call(&probe).is_some()
-        });
-        if !receiver_fits || rest.is_empty() {
+        if !self.subscript_takes_receiver(receiver, arg_types.len()) || rest.is_empty() {
             return format!("Cannot subscript type {receiver}");
         }
         let rest: Vec<String> = rest.iter().map(|t| t.to_string()).collect();
@@ -172,6 +167,24 @@ impl FunctionLibrary {
                 rest.join(", ")
             )
         }
+    }
+
+    /// Whether some `__getitem__` signature of `arity` parameters (the
+    /// receiver, then one index or three slice bounds) takes `receiver`
+    /// without coercion, whatever its index or bounds. The receiver is
+    /// matched with the signature's own index and bound types, so a library
+    /// whose index is not an `int` is judged by its own signatures.
+    pub(crate) fn subscript_takes_receiver(&self, receiver: &ExprType, arity: usize) -> bool {
+        self.get_signatures("__getitem__").iter().any(|entry| {
+            let params = entry.signature.sig_params();
+            if params.len() != arity {
+                return false;
+            }
+            let mut probe = Vec::with_capacity(arity);
+            probe.push(receiver.clone());
+            probe.extend(params[1..].iter().cloned());
+            entry.signature.match_call(&probe).is_some()
+        })
     }
 
     /// Get all entries for a function name.
@@ -260,6 +273,12 @@ impl FunctionLibrary {
         skip_receiver_coercion: bool,
     ) -> Result<ExprValue, ExpressionError> {
         let entries = self.get_signatures(name);
+        if entries.is_empty() && name == "__getitem__" && matches!(args.len(), 2 | 4) {
+            let arg_types: Vec<ExprType> = args.iter().map(|a| a.expr_type()).collect();
+            return Err(ExpressionError::new(
+                self.subscript_error_message(&arg_types),
+            ));
+        }
         if entries.is_empty() {
             return Err(ExpressionError::from_kind(
                 ExpressionErrorKind::UnknownFunction {
@@ -385,7 +404,7 @@ impl FunctionLibrary {
 
         // A subscript is written `x[i]` or `x[a:b:c]`, so its refusal names
         // types, not `__getitem__` or its arity.
-        if name == "__getitem__" {
+        if name == "__getitem__" && matches!(n_args, 2 | 4) {
             return Err(ExpressionError::new(
                 self.subscript_error_message(&arg_types),
             ));

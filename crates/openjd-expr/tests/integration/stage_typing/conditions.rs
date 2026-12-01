@@ -80,7 +80,7 @@ fn union_index_with_a_member_that_can_be_an_int() {
         &p8,
         "pass 8",
         &[
-            "Index must be an integer\n",
+            "Cannot subscript type list[int] with index of type string\n",
             &format!("  {expr}\n"),
             "  ~~~~~~^~~~~~~~~~~~~",
         ],
@@ -99,7 +99,7 @@ fn union_index_with_no_member_that_can_be_an_int_is_an_error() {
             st,
             stage,
             &[
-                "Index must be an integer\n",
+                "Cannot subscript type list[int] with index of type path | string\n",
                 &format!("  {expr}\n"),
                 "  ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
             ],

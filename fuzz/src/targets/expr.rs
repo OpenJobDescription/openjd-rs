@@ -251,7 +251,8 @@ fn rejection_known_issue(ctx: &GateContext, e: &ExpressionError) -> Option<&'sta
         && (ctx.empty_list
             || message.contains("element type")
             || message.contains("is not available for list[")
-            || (message.starts_with("No matching signature for ") && message.contains("(list[")))
+            || (message.starts_with("No matching signature for ") && message.contains("(list["))
+            || message.starts_with("Cannot subscript type list["))
     {
         // An untyped empty list from `flatten` is accepted where the typed
         // one is refused (the emptiness can come from an operation).

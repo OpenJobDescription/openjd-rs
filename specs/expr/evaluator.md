@@ -211,7 +211,8 @@ better diagnostics, and all backed by explicit type checks that enforce
 the same constraint: `IfExp.test` uses `None` rather than `{BOOL}`
 (the explicit check produces "Condition must be a boolean, got X"
 instead of a generic coercion failure), subscript indices use `None`
-rather than `{INT}` ("Index must be an integer"), and list
+rather than `{INT}` (`Cannot subscript type list[int] with index of type
+string`, the message a run gives), and list
 comprehension conditions use `None` rather than `{BOOL}` ("List
 comprehension filter must be a boolean, got X"). An unresolved test or index of
 unknown type (`any`, a type variable) is accepted: a run's value may be one. So
