@@ -617,10 +617,12 @@ impl FormatString {
 /// symtab key.
 ///
 /// A value whose path conflicts with an entry already in `dest` (a value at
-/// one of its prefixes, or a table at its path) is not copied. That cannot
-/// happen when every entry in `dest` was copied from `source`, as in
-/// `openjd-model`'s symbol table filtering: a path in `source` is either a
-/// value or a table, never both.
+/// one of its prefixes, or a table at its path) is not copied, and `dest` is
+/// left as it was. That cannot happen when every entry in `dest` was copied
+/// from `source`, because a path in `source` is either a value or a table,
+/// never both. `openjd-model`'s `filter_symtab_for_step` and
+/// `filter_symtab_for_environment` fill `dest` that way: each starts from an
+/// empty table and copies only from the one full symbol table.
 pub fn copy_symbol_value(symbol: &str, source: &SymbolTable, dest: &mut SymbolTable) {
     let parts: Vec<&str> = symbol.split('.').collect();
     // Walk into source, building the dotted key as we go.
@@ -1635,6 +1637,26 @@ mod tests {
 
         assert_eq!(dest.get_value("Param.Frame"), Some(&ExprValue::Int(1)));
         assert!(dest.get("Param.Missing").is_none());
+    }
+
+    #[test]
+    fn copy_symbol_value_skips_a_path_that_conflicts_with_dest() {
+        let mut src = SymbolTable::new();
+        src.set("A.B.C", ExprValue::Int(1)).unwrap();
+        src.set("X", ExprValue::Int(2)).unwrap();
+
+        // A value at a prefix of the copied path.
+        let mut dest = SymbolTable::new();
+        dest.set("A.B", ExprValue::Int(9)).unwrap();
+        copy_symbol_value("A.B.C", &src, &mut dest);
+        assert_eq!(dest.all_paths(""), vec!["A.B".to_string()]);
+        assert_eq!(dest.get_value("A.B"), Some(&ExprValue::Int(9)));
+
+        // A table at the copied path.
+        let mut dest = SymbolTable::new();
+        dest.set("X.Y", ExprValue::Int(9)).unwrap();
+        copy_symbol_value("X", &src, &mut dest);
+        assert_eq!(dest.all_paths(""), vec!["X.Y".to_string()]);
     }
 
     #[test]

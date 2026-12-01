@@ -1163,7 +1163,10 @@ impl FormatString {
 
     /// Copy only the symbols this format string uses from `source` into
     /// `dest`. Used by the model crate to build the filtered
-    /// `resolved_symtab` on resolved environments.
+    /// `resolved_symtab` on resolved environments. A symbol whose path
+    /// conflicts with an entry already in `dest` (a value at one of its
+    /// prefixes, or a table at its path) is skipped, leaving `dest`
+    /// unchanged; it never errors.
     pub fn copy_used_symtab_values(
         &self, source: &SymbolTable, dest: &mut SymbolTable,
     );

@@ -2929,6 +2929,10 @@ impl Session {
         use openjd_model::types::TaskParameterType;
 
         let host_path_format = openjd_expr::path_mapping::PathFormat::host();
+        // Parameters are seeded in name order, so that when several values
+        // are invalid the error names the same one every time.
+        let mut job_params: Vec<_> = self.job_parameter_values.iter().collect();
+        job_params.sort_unstable_by(|a, b| a.0.cmp(b.0));
         let mut symtab = if let Some(base) = base {
             // Deserialize with host path format — this is the template→session boundary.
             // Path values stored as Posix in template scope get normalized to host format.
@@ -2940,7 +2944,7 @@ impl Session {
             // Re-apply path mapping to Param.* PATH values from the base symtab.
             // The base (resolved_symtab from create_job) has unmapped paths; the session
             // knows the worker's path mapping rules.
-            for (name, param) in &self.job_parameter_values {
+            for &(name, param) in &job_params {
                 use openjd_model::types::JobParameterType;
                 match param.param_type {
                     JobParameterType::Path => {
@@ -2957,15 +2961,6 @@ impl Session {
                         .map_err(|e| SessionError::Runtime(format!("Failed to set {key}: {e}")))?;
                     }
                     JobParameterType::ListPath => {
-                        use openjd_expr::ExprValue;
-                        if !matches!(
-                            param.value,
-                            ExprValue::ListString(..)
-                                | ExprValue::ListPath(..)
-                                | ExprValue::Path { .. }
-                        ) {
-                            continue;
-                        }
                         let key = format!("Param.{name}");
                         let mapped = self.map_list_path_param(&key, &param.value)?;
                         s.set(&key, mapped).map_err(|e| {
@@ -2978,7 +2973,7 @@ impl Session {
             s
         } else {
             let mut s = SymbolTable::new();
-            for (name, param) in &self.job_parameter_values {
+            for &(name, param) in &job_params {
                 use openjd_model::types::JobParameterType;
                 // RawParam.* — coerced to declared type so expressions like
                 // {{ RawParam.N + 1 }} work correctly with typed arithmetic.
@@ -3029,6 +3024,8 @@ impl Session {
             .map_err(|e| SessionError::Runtime(format!("Failed to set WorkingDirectory: {e}")))?;
 
         if let Some(task_params) = task_parameter_values {
+            let mut task_params: Vec<_> = task_params.iter().collect();
+            task_params.sort_unstable_by(|a, b| a.0.cmp(b.0));
             for (name, tv) in task_params {
                 // Task.RawParam.* — coerced to declared type so expressions
                 // like {{ Task.RawParam.Frame + 1 }} work correctly.
@@ -3077,8 +3074,9 @@ impl Session {
 
     /// The text of a PATH parameter's value, before path mapping.
     ///
-    /// A PATH value arrives as a string or a path. Any other value fails,
-    /// naming the parameter, in the form `coerce_param_value` uses.
+    /// A PATH value arrives as a string or a path, and its text is mapped
+    /// as given. Any other value fails, naming the parameter (see
+    /// [`Session::non_path_value_error`]).
     fn path_param_text<'v>(
         value: &'v openjd_expr::ExprValue,
         param_key: &str,
@@ -3086,11 +3084,31 @@ impl Session {
         match value {
             openjd_expr::ExprValue::String(s) => Ok(s.as_str()),
             openjd_expr::ExprValue::Path { value, .. } => Ok(value.as_str()),
-            other => Err(SessionError::Runtime(format!(
-                "Failed to coerce parameter '{param_key}': Cannot coerce {} to {}",
-                other.expr_type(),
-                openjd_expr::ExprType::PATH
-            ))),
+            other => Err(Self::non_path_value_error(
+                other,
+                &openjd_expr::ExprType::PATH,
+                param_key,
+            )),
+        }
+    }
+
+    /// The error for a PATH or LIST[PATH] parameter value that path mapping
+    /// cannot take. When `ExprValue::coerce` refuses the value for `target`,
+    /// its error is the one returned. A value it accepts, such as an
+    /// unresolved value, still has no text for path mapping, and gets a
+    /// message of the same form here.
+    fn non_path_value_error(
+        value: &openjd_expr::ExprValue,
+        target: &openjd_expr::ExprType,
+        param_key: &str,
+    ) -> SessionError {
+        let host = openjd_expr::path_mapping::PathFormat::host();
+        match Self::coerce_param_value(value, target, host, param_key) {
+            Err(e) => e,
+            Ok(_) => SessionError::Runtime(format!(
+                "Failed to coerce parameter '{param_key}': Cannot coerce {} to {target}",
+                value.expr_type()
+            )),
         }
     }
 
@@ -3129,16 +3147,27 @@ impl Session {
 
     /// Map the value of the LIST[PATH] job parameter `key`. A list of
     /// strings becomes a list of host-format paths; a Path or ListPath
-    /// value is mapped in place. Both branches of
-    /// [`build_symbol_table`](Session::build_symbol_table) use this, so a
-    /// value maps the same way with or without a base symbol table.
+    /// value is mapped in place. Any other value fails, naming the
+    /// parameter, as for PATH (see [`Session::path_param_text`]). Both
+    /// branches of [`build_symbol_table`](Session::build_symbol_table) use
+    /// this, so a value maps the same way with or without a base symbol
+    /// table.
     fn map_list_path_param(
         &self,
         key: &str,
         value: &openjd_expr::ExprValue,
     ) -> Result<openjd_expr::ExprValue, SessionError> {
-        let openjd_expr::ExprValue::ListString(elements, _) = value else {
-            return self.apply_path_mapping_to_value(key, value);
+        use openjd_expr::ExprValue;
+        let elements = match value {
+            ExprValue::ListString(elements, _) => elements,
+            ExprValue::ListPath(..) | ExprValue::Path { .. } => {
+                return self.apply_path_mapping_to_value(key, value);
+            }
+            other => {
+                let target = openjd_expr::ExprType::list(openjd_expr::ExprType::PATH)
+                    .map_err(|e| SessionError::Runtime(e.message()))?;
+                return Err(Self::non_path_value_error(other, &target, key));
+            }
         };
         let mapped = elements
             .iter()
@@ -4584,6 +4613,113 @@ mod typed_param_seeding_tests {
             msg,
             "Failed to coerce parameter 'Task.Param.F': Cannot coerce float to path"
         );
+    }
+
+    #[test]
+    fn path_job_param_with_an_unresolved_value_errors() {
+        let msg = build_symtab_from_scratch(vec![(
+            "P",
+            JobParameterType::Path,
+            ExprValue::Unresolved(ExprType::PATH),
+        )])
+        .expect_err("expected an error")
+        .to_string();
+        assert_eq!(
+            msg,
+            "Failed to coerce parameter 'Param.P': Cannot coerce unresolved[path] to path"
+        );
+    }
+
+    /// Build with a base symbol table: the re-apply over `Param.*`.
+    fn build_symtab_with_base(
+        params: Vec<(&str, JobParameterType, ExprValue)>,
+    ) -> Result<openjd_model::symbol_table::SymbolTable, SessionError> {
+        let mut session = Session::new_for_test(PathBuf::from("/tmp/test"));
+        let mut base = openjd_model::symbol_table::SymbolTable::new();
+        let mut job_params = HashMap::new();
+        for (name, ptype, value) in params {
+            base.set(&format!("RawParam.{name}"), value.clone())
+                .unwrap();
+            job_params.insert(
+                name.to_string(),
+                JobParameterValue {
+                    param_type: ptype,
+                    value,
+                },
+            );
+        }
+        session.set_job_parameter_values_for_test(job_params);
+        let base = openjd_expr::SerializedSymbolTable::from_symtab(&base);
+        session.build_symbol_table(None, Some(&base))
+    }
+
+    #[test]
+    fn list_path_job_param_with_a_non_list_value_errors() {
+        let value = ExprValue::Int(5);
+        let expected = "Failed to coerce parameter 'Param.L': Cannot coerce int to list[path]";
+        let params = || vec![("L", JobParameterType::ListPath, value.clone())];
+        let msg = build_symtab_from_scratch(params())
+            .expect_err("from scratch")
+            .to_string();
+        assert_eq!(msg, expected);
+        let msg = build_symtab_with_base(params())
+            .expect_err("with a base")
+            .to_string();
+        assert_eq!(msg, expected);
+    }
+
+    #[test]
+    fn list_path_job_param_with_an_empty_list_maps_to_an_empty_list() {
+        let params = || {
+            vec![(
+                "L",
+                JobParameterType::ListPath,
+                ExprValue::ListString(vec![], 0),
+            )]
+        };
+        for symtab in [
+            build_symtab_from_scratch(params()).unwrap(),
+            build_symtab_with_base(params()).unwrap(),
+        ] {
+            assert_eq!(
+                eval_expr(&symtab, "{{ len(Param.L) }}").unwrap(),
+                ExprValue::Int(0)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_parameters_are_reported_in_name_order() {
+        // Each run builds a fresh HashMap, whose iteration order is seeded
+        // per map; the error must name the first parameter by name.
+        for run in 0..32 {
+            let params = ["P5", "P3", "P1", "P4", "P2"]
+                .into_iter()
+                .map(|n| (n, JobParameterType::Path, ExprValue::Int(1)))
+                .collect();
+            let msg = build_symtab_from_scratch(params)
+                .expect_err("expected an error")
+                .to_string();
+            assert_eq!(
+                msg, "Failed to coerce parameter 'Param.P1': Cannot coerce int to path",
+                "run {run}"
+            );
+            let msg = build_symtab_with_task_params(
+                vec![],
+                ["T5", "T3", "T1", "T4", "T2"]
+                    .into_iter()
+                    .map(|n| (n, TaskParameterType::Int, ExprValue::String("x".into())))
+                    .collect(),
+            )
+            .expect_err("expected an error")
+            .to_string();
+            assert_eq!(
+                msg,
+                "Failed to coerce parameter 'Task.RawParam.T1': \
+                 Cannot convert 'x' to int: invalid digit found in string",
+                "run {run}"
+            );
+        }
     }
 }
 

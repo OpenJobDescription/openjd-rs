@@ -353,7 +353,10 @@ impl Session {
     /// Build the action-time symbol table: Param.*, RawParam.*,
     /// Task.Param.*, Task.RawParam.*, Session.WorkingDirectory, and
     /// (if base is provided) everything already in the resolved
-    /// step-scope symbol table.
+    /// step-scope symbol table. Fails with `SessionError::Runtime`,
+    /// naming the parameter, when a value cannot be coerced to its
+    /// declared type (a PATH or LIST[PATH] value included) or a path is
+    /// longer than `openjd_expr::path_mapping::MAX_PATH_LEN`.
     pub fn build_symbol_table(
         &self,
         task_parameter_values: Option<&TaskParameterSet>,

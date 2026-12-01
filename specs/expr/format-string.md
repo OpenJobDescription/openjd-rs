@@ -333,7 +333,11 @@ fs.copy_used_symtab_values(&source_symtab, &mut dest_symtab);
 Copies only the symbol table entries referenced by the format string's expressions from
 `source` into `dest`. Walks each referenced dotted path into the source table, stops at
 the first `Value` entry (since the remainder is property/method access, not a symtab
-key), and copies that value into `dest` at the same path.
+key), and copies that value into `dest` at the same path. A value whose path conflicts with
+an entry already in `dest` (a value at one of its prefixes, or a table at its path) is
+skipped, and `dest` is left as it was. The model layer's filtering starts from an empty
+`dest` and copies only from one `source`, where a path is either a value or a table, so no
+copy it makes conflicts.
 
 Used by the model layer to build minimal symbol tables for session handoff — only the
 parameters actually referenced by a step's format strings are included.

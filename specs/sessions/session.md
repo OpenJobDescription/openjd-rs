@@ -537,7 +537,9 @@ fails symbol table construction with `SessionError::Runtime`: `Failed to coerce 
 '<key>': Cannot coerce <type> to path`. LIST_PATH parameters have rules
 applied to each element, whether the value is a list of strings, a list of paths, or a
 single path, and the same way whether or not a base symbol table (`resolved_symtab`)
-is given. A PATH or LIST_PATH value longer than 32 KiB
+is given. Any other LIST_PATH value fails the same way, with the target `list[path]`.
+Parameters are seeded in name order, so when several values are invalid the error names
+the first by name. A PATH or LIST_PATH value longer than 32 KiB
 (`openjd_expr::path_mapping::MAX_PATH_LEN`) fails symbol table construction with
 `SessionError::Runtime`: `Failed to apply path mapping to <key>: the path is <n>
 bytes long, more than the limit of 32768 bytes`, as `apply_path_mapping` does. The
