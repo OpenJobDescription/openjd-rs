@@ -55,7 +55,9 @@ omitted (there are no steps, so passes 9's ChunkInt checks and pass 6's step/dep
 checks have nothing to walk):
 
 - **Pass 5** — `enforce_environment_template_limits`: the Environment's embedded file names
-  and filenames, at `environment`, as for a Job or Step Environment.
+  and filenames, at `environment`, as for a Job or Step Environment. It runs after the
+  parameter-definition checks of the next item and before its `validate_single_environment`,
+  so parameter errors are listed first.
 - **Limits + structure** — `parameterDefinitions` through `validate_parameter_definitions`
   (see [Shared Helpers](#utility-functions)) with its own cap,
   `max_env_template_param_count`, then `validate_single_environment` for the env body, which
@@ -110,7 +112,7 @@ Checks include:
 An Environment name's length is checked only by `validate_environment_name`, which pass 6's
 `validate_single_environment` calls for Job, Step and Environment Template Environments
 alike, with the name's other rules (non-empty, no control characters). So an over-long name
-gets one error.
+gets one error, which `env_name_too_long_is_reported_once` in `test_error_messages.rs` pins.
 
 ## Pass 6: Structural Validation
 

@@ -247,9 +247,6 @@ pub fn validate_environment_template(
         return errors.into_result("EnvironmentTemplate");
     }
 
-    // Pass 5: Enforce limits on the environment
-    limits::enforce_environment_template_limits(et, &limits, &mut errors);
-
     // Parameter definitions. An Environment Template has its own cap,
     // held in `limits.max_env_template_param_count` so the rule is
     // revision-aware (and does NOT scale with FEATURE_BUNDLE_1 in 2023-09).
@@ -274,6 +271,10 @@ pub fn validate_environment_template(
             &mut errors,
         );
     }
+
+    // Pass 5: Enforce limits on the environment. It runs after the
+    // parameter-definition checks, so their errors are listed first.
+    limits::enforce_environment_template_limits(et, &limits, &mut errors);
 
     // Validate the environment
     structure::validate_single_environment(
