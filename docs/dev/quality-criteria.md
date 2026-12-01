@@ -481,39 +481,43 @@ working tree:
   diff, as above. From the second round on, the mutation verifier uses that
   round's fix diff only, `git diff --output=../fix-<id>.diff <audited> HEAD`,
   where `<audited>` is the commit the previous round audited. The earlier diff
-  is the whole change up to `<audited>`, `git diff <old-base> <audited>`,
-  where `<old-base>` is the merge base of the latest run on the whole change's
-  diff (the implementer's, unless a later round reran it). For code the fix
-  diff does not touch, the earlier outcomes (the implementer's run and every
-  earlier round's) carry forward: cite the run they come from and quote each
-  `MISSED` line. An earlier `MISSED` mutant stays missed until a run shows it
-  caught, so rerun each one a fix claims to cover, with
-  `-f <path> --re '<regex>'`. Match the regex on the mutation's text, such as
-  `replace parse_foo -> bool with true`, not on its line number, which the fix
-  can move. Escape regex characters in the name (`(`, `)`, `{`, `}`, `[`, `|`,
-  `+`, `*`, `?`, `.`): an unescaped `||` matches every mutant in the file,
-  unescaped balanced parentheses match none, and an unbalanced one is an
-  error. Run the same command with `--list` first, which does not build, and
-  check that it prints exactly the mutants you mean. A fix diff that touches
-  only tests selects no mutants (`No mutants to filter`), so those reruns are
-  then the whole check. Run the whole change's diff again instead when any of
-  these holds:
-  - The target branch was merged into the branch after `<audited>`.
-  - The branch was rebased after `<audited>`, and
-    `git range-diff <old-base>..<audited> <new-base>..HEAD` marks any of the
-    earlier commits as changed (`!`) or dropped (`<`), where `<new-base>` is
-    the merge base of `HEAD` and the target. If every one is identical (`=`),
-    write the fix diff from the commit that range-diff pairs with `<audited>`,
-    not from `<audited>` itself: a diff from a commit on the old base includes
-    every target commit since.
-  - The fix diff edits code that the earlier diff's tests depend on but that
-    lies outside the earlier diff: a test helper, a fixture, shared test data,
-    or a function that the earlier diff's code calls. For each function the
-    fix diff edits outside the earlier diff's hunks, and each file it edits
-    that the earlier diff does not, `git grep -w` the name in the files the
-    earlier diff touched, ignoring the function's own definition; a hit means
-    a full run.
-  - The fix diff deletes or weakens a test.
+  is the whole change up to `<audited>`,
+  `git diff $(git merge-base <audited> <target>) <audited>`, where `<target>`
+  is the PR's target branch. For code the fix diff does not touch, the earlier
+  outcomes (the implementer's run and every earlier round's) carry forward:
+  cite the run they come from and quote each `MISSED` line. An earlier
+  `MISSED` mutant stays missed until a run shows it caught, so rerun each one
+  a fix claims to cover, with `-f <path> --re '<regex>'`. Match the regex on
+  the mutation's text, such as `replace parse_foo -> bool with true`, not on
+  its line number, which the fix can move. Escape regex characters in the name
+  (`(`, `)`, `{`, `}`, `[`, `|`, `+`, `*`, `?`, `.`, `^`, `$`, `\`): an
+  unescaped `||` matches every mutant in the file, unescaped balanced
+  parentheses match none, and an unbalanced one is an error. A name that
+  contains `'` cannot go inside the single quotes, so match a part of the name
+  that has none. Run the same command with `--list` first, which does not
+  build, and check that it prints exactly the mutants you mean. A fix diff
+  that only adds tests selects no mutants (`No mutants to filter`), so those
+  reruns are then the whole check. Run the whole change's diff again instead
+  when any of these holds:
+  - Target commits entered the branch after `<audited>`, by a merge or a
+    rebase: `git merge-base HEAD <target>` differs from
+    `git merge-base <audited> <target>`. The target's commits can change tests
+    or code that the earlier outcomes depend on, and `git range-diff` does not
+    show that.
+  - The fix diff changes test code other than by adding new tests: it deletes
+    or weakens an existing test, or edits a test helper, a fixture or shared
+    test data. The tests that catch the earlier diff's mutants are often ones
+    the earlier diff did not touch, so a search of its files cannot rule this
+    out.
+  - The fix diff edits a non-test function outside the earlier diff's hunks,
+    and `git grep -w <name>` in the files the earlier diff touched finds it,
+    ignoring its own definition: the earlier diff's code calls it.
+
+  cargo-mutants' `--iterate` is not used for this. It skips every mutant that
+  an earlier run in the same output directory caught, matched by file, line,
+  column and text, without checking that the tests that caught it still
+  exist, and each run renames the earlier `mutants.out` to `mutants.out.old`,
+  which overwrites the runs a later round cites.
 - cargo-mutants runs one job at a time by default. `-j 2` is allowed when the
   host has the cores and memory for two jobs and the tests under mutation do
   not share host state, such as the cross-user tests' user and containers. For
