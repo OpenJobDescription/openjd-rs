@@ -33,16 +33,7 @@ pub fn enforce_limits(jt: &JobTemplate, limits: &EffectiveLimits, errors: &mut V
                 ),
             );
         }
-        let pd_path = path_field(&root, "parameterDefinitions");
-        for (i, p) in params.iter().enumerate() {
-            let p_path = path_index(&pd_path, i);
-            if p.name().chars().count() > limits.max_identifier_len {
-                errors.add(
-                    &p_path,
-                    format!("name exceeds {} characters.", limits.max_identifier_len),
-                );
-            }
-        }
+        enforce_parameter_name_limits(params, limits, errors);
     }
 
     // Steps
@@ -115,17 +106,40 @@ pub fn enforce_limits(jt: &JobTemplate, limits: &EffectiveLimits, errors: &mut V
     }
 }
 
-/// Pass 5 for an Environment Template: the limits of its Environment, at
-/// `environment`. Its parameter-definition count has its own cap,
-/// `max_env_template_param_count`, which `validate_environment_template`
-/// checks with the other parameter-definition rules.
+/// Pass 5 for an Environment Template: its parameter names, at
+/// `parameterDefinitions[i]`, and the limits of its Environment, at
+/// `environment`, as for a Job Template's. Its parameter-definition count
+/// has its own cap, `max_env_template_param_count`, which
+/// `validate_environment_template` checks with the other
+/// parameter-definition rules.
 pub fn enforce_environment_template_limits(
     et: &EnvironmentTemplate,
     limits: &EffectiveLimits,
     errors: &mut ValidationErrors,
 ) {
+    if let Some(params) = &et.parameter_definitions {
+        enforce_parameter_name_limits(params, limits, errors);
+    }
     let env_path = vec![PathElement::Field("environment".into())];
     enforce_environment_limits(&et.environment, &env_path, limits, errors);
+}
+
+/// The `<Identifier>` length limit on each parameter name, at
+/// `parameterDefinitions[i]`, for a Job or Environment Template.
+fn enforce_parameter_name_limits(
+    params: &[JobParameterDefinition],
+    limits: &EffectiveLimits,
+    errors: &mut ValidationErrors,
+) {
+    let pd_path = vec![PathElement::Field("parameterDefinitions".into())];
+    for (i, p) in params.iter().enumerate() {
+        if p.name().chars().count() > limits.max_identifier_len {
+            errors.add(
+                &path_index(&pd_path, i),
+                format!("name exceeds {} characters.", limits.max_identifier_len),
+            );
+        }
+    }
 }
 
 /// The limits of one Environment at `path`: its name, and its script's

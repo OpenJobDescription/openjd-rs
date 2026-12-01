@@ -389,6 +389,37 @@ fn env_template_parameter_errors_precede_limit_errors() {
     );
 }
 
+/// An Environment Template's parameter names get the `<Identifier>` length
+/// limit (Template Schemas §7.1, 64 characters, 512 with FEATURE_BUNDLE_1)
+/// that a Job Template's get.
+#[test]
+fn env_template_parameter_name_length() {
+    let env_template = |extensions: &str, name: &str| {
+        format!(
+            r#"{{
+        "specificationVersion": "environment-2023-09",
+        {extensions}
+        "parameterDefinitions": [{{"name": "{name}", "type": "INT"}}],
+        "environment": {{"name": "E", "variables": {{"X": "1"}}}}
+    }}"#
+        )
+    };
+    let fb1 = r#""extensions": ["FEATURE_BUNDLE_1"],"#;
+    assert_env_message(
+        &env_template("", &"P".repeat(65)),
+        "Model validation error: 1 validation error for EnvironmentTemplate\n\
+         parameterDefinitions[0]:\n\tname exceeds 64 characters.",
+    );
+    for (extensions, len) in [("", 64), (fb1, 512)] {
+        decode_environment_template(
+            yaml_val(&env_template(extensions, &"P".repeat(len))),
+            Some(&["FEATURE_BUNDLE_1"]),
+            &CallerLimits::default(),
+        )
+        .unwrap_or_else(|e| panic!("{len} must be accepted: {e}"));
+    }
+}
+
 /// FEATURE_BUNDLE_1 raises the Environment name limit to 512 characters,
 /// and a longer name is still reported once.
 #[test]
