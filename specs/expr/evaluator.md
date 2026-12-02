@@ -955,7 +955,9 @@ estimate below, they bound the cache and its compiles in four ways:
    (`check_memory`), so neither `current_memory` nor `peak_memory` includes it. A
    regex that is not retained adds no persistent memory, so the footprint stays
    bounded, and evaluations with a `memory_limit` below one entry (at least 1 MiB)
-   still run regex functions, paying the compile on every call.
+   still run regex functions, paying the compile on every call, as long as the limit
+   leaves room for the parse's projection (see [Translation Cost](#translation-cost)):
+   `re_search('a', r'\W')` needs 32,904 bytes.
 
 4. **Operation charging** — every cache miss, including the uncached compiles of (1)
    and (3), charges the compile's estimated `ops` before compiling, so the operation
@@ -1075,7 +1077,9 @@ the AST, before translating it, and counts:
   a bracketed class twice (its table, 8 for an ASCII class such as `[:alpha:]`, or 1
   for a literal or range), for the union and the negation or fold after it;
 - **fold codepoints**: the codepoints the bracketed classes' items cover, counted only
-  when a flag turns on case-insensitive matching anywhere in the pattern;
+  when a flag turns on case-insensitive matching anywhere in the pattern (an `i` before
+  any `-` in a flag group: `(?-i:...)` turns it off and doesn't count), and then for
+  every bracketed class in the pattern;
 - **classes**: the bracketed classes.
 
 The translation is charged `2 × (ceil(ranges / 16) + ceil(fold codepoints / 8))`
@@ -1083,8 +1087,9 @@ operations at each charged parse, for the two translations of an evaluator miss
 (validation, and `RegexBuilder`); the `EvalContext` default parses three times and
 charges twice. Each charged parse also projects `len × (256 + 256)` bytes for the AST
 and HIR, plus 40 per range, plus 16 per fold codepoint, at most 4,096 times the number
-of bracketed classes. Every charged parse projects at least 512 bytes per pattern byte, so under
-the default 100 MB limit no pattern over about 195 KB is parsed, whatever it contains.
+of bracketed classes. A charged parse projects 256 bytes per pattern byte before parsing and at least 512
+before translating, so under the default 100 MB limit no pattern over about 390 KB is
+parsed, and none over about 195 KB is translated, whatever it contains.
 The constants'
 measurements are on `REGEX_CLASS_RANGES_PER_OP` and the constants beside it. So
 200,000 copies of `[\w\W]` are refused before parsing (an AST projection of 307 MB), and
