@@ -10,8 +10,8 @@
 #
 # Security. workflow_run runs from the default branch with a token that can
 # write PR comments, so this job treats the PR as data:
-# - The PR is found from the event's head SHA and head repository, checked
-#   against the GitHub API. Nothing from stage 1 is trusted or downloaded.
+# - The PRs are found from the event's head SHA and head repository,
+#   checked against the GitHub API. Nothing from stage 1 is trusted or downloaded.
 # - It checks out the default branch, so the script is the reviewed copy,
 #   and reads the PR's listings with `git show`. It never checks out,
 #   builds, or runs PR code.
@@ -49,7 +49,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Find the pull request
+      - name: Find the pull requests
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,51 +58,53 @@ jobs:
           HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
           # workflow_run lists no pull requests for a fork's PR, so match the
-          # head commit against the open PRs instead.
+          # head commit against the open PRs instead. One branch can back
+          # more than one PR, and each gets the comment.
           numbers="$(gh api --paginate "repos/${REPO}/pulls?state=open&per_page=100" \
-            --jq '.[] | select(.head.sha == env.HEAD_SHA and .head.repo.full_name == env.HEAD_REPO) | .number')"
-          if [ "$(printf '%s\n' "$numbers" | grep -c .)" != 1 ]; then
-            echo "No single open PR has head ${HEAD_SHA} (found: ${numbers:-none}); it was updated or closed."
-            exit 0
+            --jq '.[] | select(.head.sha == env.HEAD_SHA and .head.repo.full_name == env.HEAD_REPO) | .number' \
+            | tr '\n' ' ' | sed 's/ *$//')"
+          if [ -z "$numbers" ]; then
+            echo "No open PR has head ${HEAD_SHA}; it was updated or closed."
           fi
-          base_sha="$(gh api "repos/${REPO}/pulls/${numbers}" --jq .base.sha)"
-          echo "number=${numbers}" >> "$GITHUB_OUTPUT"
-          echo "base_sha=${base_sha}" >> "$GITHUB_OUTPUT"
+          echo "numbers=${numbers}" >> "$GITHUB_OUTPUT"
 
-      - name: Summarize public API changes
-        if: steps.pr.outputs.number != ''
-        env:
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
-          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
-          if [ "$(git rev-parse FETCH_HEAD)" != "$HEAD_SHA" ]; then
-            echo "PR #${PR_NUMBER} moved past ${HEAD_SHA}; its newer run will comment."
-            exit 0
-          fi
-          git fetch --no-tags origin "$BASE_SHA"
-          merge_base="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
-          python3 scripts/public_api_diff.py "$merge_base" "$HEAD_SHA" > "$RUNNER_TEMP/summary.md"
-          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Post or update the comment
-        if: steps.pr.outputs.number != ''
+      - name: Summarize and comment
+        if: steps.pr.outputs.numbers != ''
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          PR_NUMBERS: ${{ steps.pr.outputs.numbers }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          [ -f "$RUNNER_TEMP/summary.md" ] || exit 0
-          # The one comment this workflow owns: the bot's, starting with the
-          # marker. It is edited on every push rather than added to.
-          existing="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- public-api-diff -->"))) | .id' | head -n 1)"
-          if [ -z "$existing" ] && grep -q '^No public API changes' "$RUNNER_TEMP/summary.md"; then
-            exit 0  # nothing to say, and no earlier comment to correct
-          fi
-          if [ -n "$existing" ]; then
-            gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" -F "body=@${RUNNER_TEMP}/summary.md" > /dev/null
-          else
-            gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" -F "body=@${RUNNER_TEMP}/summary.md" > /dev/null
-          fi
+          summary="$RUNNER_TEMP/summary.md"
+          for pr in $PR_NUMBERS; do
+            # The API gave a number; reject anything else before using it.
+            [[ "$pr" =~ ^[0-9]+$ ]] || { echo "Skipping an unexpected PR number"; continue; }
+            git fetch --no-tags origin "refs/pull/${pr}/head"
+            if [ "$(git rev-parse FETCH_HEAD)" != "$HEAD_SHA" ]; then
+              echo "PR #${pr} moved past ${HEAD_SHA}; its newer run will comment."
+              continue
+            fi
+            base_sha="$(gh api "repos/${REPO}/pulls/${pr}" --jq .base.sha)"
+            # If the summary cannot be built, say so rather than leave an
+            # earlier comment standing as if it were current.
+            if ! { git fetch --no-tags origin "$base_sha" \
+                   && merge_base="$(git merge-base "$base_sha" "$HEAD_SHA")" \
+                   && python3 scripts/public_api_diff.py "$merge_base" "$HEAD_SHA" > "$summary"; }; then
+              printf '%s\n' '<!-- public-api-diff -->' '### Public API changes' '' \
+                "The summary could not be built for ${HEAD_SHA}; see the workflow run's log." > "$summary"
+            fi
+            cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+            # The one comment this workflow owns: the bot's, starting with
+            # the marker. It is edited on every push rather than added to.
+            existing="$(gh api --paginate "repos/${REPO}/issues/${pr}/comments?per_page=100" \
+              --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- public-api-diff -->"))) | .id' | head -n 1)"
+            if [ -z "$existing" ] && grep -q '^No public API changes' "$summary"; then
+              continue  # nothing to say, and no earlier comment to correct
+            fi
+            if [ -n "$existing" ]; then
+              gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" -F "body=@${summary}" > /dev/null
+            else
+              gh api "repos/${REPO}/issues/${pr}/comments" -F "body=@${summary}" > /dev/null
+            fi
+          done

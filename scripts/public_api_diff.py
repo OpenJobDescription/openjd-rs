@@ -76,8 +76,10 @@ class Item:
 
 
 def git(*args: str) -> str:
+    # Bad bytes become U+FFFD, which `SAFE_LINE` rejects, so a listing that
+    # is not UTF-8 shows up as skipped lines rather than a crash.
     return subprocess.run(["git", *args], check=True, capture_output=True,
-                          text=True).stdout
+                          encoding="utf-8", errors="replace").stdout
 
 
 def listing_files(rev: str) -> list[str]:
@@ -144,7 +146,9 @@ def parse(lines: list[str]) -> tuple[list[Item], dict[str, str]]:
         attrs, line = m.group(1).strip(), m.group(2)
         if line.startswith("impl"):
             im = re.match(r"impl(?:<.*?>)?\s+(.+?)\s+for\s+(.+)$", line)
-            target = strip_generics(im.group(2) if im else line.split(None, 1)[1])
+            # A bare `impl` has no target; it is not a real listing line.
+            rest = line.split(None, 1)
+            target = strip_generics(im.group(2) if im else rest[1] if len(rest) > 1 else "")
             trait_impl_of = target if im else None
             if current_type:
                 defined_at.setdefault(current_type, target)
@@ -437,7 +441,7 @@ def render_crate(name: str, crate: str, base: Api, head: Api,
         breaking.insert(0, "removals")
     if changed:
         breaking.insert(1 if rm_bullets else 0, "changed signatures")
-    lines = [f"#### {name}", ""]
+    lines = [f"#### `{name}`", ""]
     if breaking:
         lines += ["**May break callers:** " + "; ".join(breaking) + ".", ""]
     if n > FOLD_AFTER:
@@ -454,10 +458,12 @@ def summarize(base_rev: str, head_rev: str) -> str:
     for path in files:
         crate_dir = path.split("/")[1]
         crate, name = "openjd_" + crate_dir, "openjd-" + crate_dir
-        (base_lines, base_bad), (head_lines, head_bad) = read(base_rev, path), read(head_rev, path)
+        # Only the head's skipped lines are this PR's to explain; the base
+        # listing is already on the target branch.
+        (base_lines, _), (head_lines, head_bad) = read(base_rev, path), read(head_rev, path)
         base, head = Api.of(base_lines), Api.of(head_lines)
-        if base_bad or head_bad:
-            notes.append(f"`{path}` has {head_bad or base_bad} line(s) that do not look like "
+        if head_bad:
+            notes.append(f"`{path}` has {head_bad} line(s) that do not look like "
                          f"API items; they are not shown.")
         os_name = re.search(r"public-api\.(\w+)\.txt$", path)
         if os_name:
@@ -499,7 +505,10 @@ def cap(text: str) -> str:
         kept.append(line)
         size += len(line)
     body = "".join(kept)
-    if body.count("<details>") > body.count("</details>"):
+    # Count only the fold lines this script writes, not text in an item.
+    opened = sum(1 for line in kept if line.startswith("<details><summary>"))
+    closed = sum(1 for line in kept if line.rstrip("\n") == "</details>")
+    if opened > closed:
         body += "\n</details>\n"
     return body + note
 

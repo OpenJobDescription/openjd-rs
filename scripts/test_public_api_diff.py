@@ -141,6 +141,31 @@ class PublicApiDiffTest(unittest.TestCase):
                                      "Run `python3 scripts/public_api_diff.py <base> <head>` "
                                      "for all of it._\n"))
 
+    def test_crate_heading_is_a_code_span(self) -> None:
+        out = self.summary({"specs/expr/public-api.txt": BASE},
+                           {"specs/expr/public-api.txt": BASE + "pub const openjd_expr::N: u8\n"})
+        self.assertIn("\n#### `openjd-expr`\n", out)
+
+    def test_malformed_listing_does_not_stop_the_summary(self) -> None:
+        # A bare `impl` and bytes that are not UTF-8.
+        b = self.repo.commit({"specs/expr/public-api.txt": BASE})
+        self.repo.commit({"specs/expr/public-api.txt": BASE + "impl\npub const openjd_expr::N: u8\n"})
+        with open(os.path.join(self.tmp.name, "specs/expr/public-api.txt"), "ab") as f:
+            f.write(b"pub fn openjd_expr::bad\xff()\n")
+        h = self.repo.commit({})
+        out = pad.summarize(b, h)
+        self.assertIn("> `specs/expr/public-api.txt` has 1 line(s) that do not look like "
+                      "API items; they are not shown.", out)
+        self.assertIn("- `const N: u8`", out)
+
+    def test_cut_closes_only_folds_the_script_opened(self) -> None:
+        # Item text can contain `<details>`; it must not count as a fold.
+        text = "- `fn f() -> Vec<details>`\n" + "- `fn g()`\n" * pad.MAX_COMMENT_CHARS
+        out = pad.cap(text)
+        self.assertNotIn("</details>", out)
+        out = pad.cap("<details><summary>9 entries</summary>\n" + text)
+        self.assertEqual(out.count("\n</details>\n"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
