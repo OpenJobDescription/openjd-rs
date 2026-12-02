@@ -108,6 +108,8 @@ two streams and deciding which gets priority — merging avoids this complexity.
 let stdout = child.stdout.take().unwrap();
 let mut reader = BufReader::new(stdout);
 let mut line_buf = Vec::new();
+let mut command_exit_status = None;   // the command's status once it has exited
+let mut stdout_done = false;          // EOF or read error on stdout
 
 loop {
     tokio::select! {
@@ -119,19 +121,30 @@ loop {
         // Timeout has second priority (continues draining, does not break)
         _ = &mut timeout_sleep => { /* send SIGKILL, continue reading until EOF */ }
 
-        // Command exit has third priority. Descendants can keep stdout open.
-        status = &mut command_wait => {
+        // Command exit: ends the loop if stdout is already done, otherwise
+        // starts the bounded drain of descendants that inherited stdout.
+        status = &mut command_wait, if command_exit_status.is_none() => {
             command_exit_status = Some(status);
+            if stdout_done { break; }
             command_exit_drain_deadline.reset(now + STDOUT_GRACE_TIME);
         }
 
-        // Once the command has exited, stdout gets a bounded drain period.
-        _ = &mut command_exit_drain_deadline => { break; }
+        // Drain deadline after command exit: flush a partial line, end the action.
+        _ = &mut command_exit_drain_deadline, if command_exit_status.is_some() => { break; }
+
+        // EOF grace after stdout closed: a command still running is terminated.
+        _ = &mut eof_grace_deadline, if stdout_done && command_exit_status.is_none() => {
+            send_terminate(pid);
+        }
 
         // Stdout processing: reads raw bytes, escapes undecodable ones
-        n = reader.read_until(b'\n', &mut line_buf) => {
+        n = reader.read_until(b'\n', &mut line_buf), if !stdout_done => {
             match n {
-                Ok(0) => break, // EOF
+                Ok(0) => {
+                    // EOF. Flush a newline-less final line; end the loop if the
+                    // command has exited, else arm the EOF grace deadline.
+                    stdout_done = true;
+                }
                 Ok(_) => {
                     if line_buf.last() == Some(&b'\n') { line_buf.pop(); }
                     let line = decode_backslashreplace(&line_buf);
@@ -146,12 +159,19 @@ loop {
                         session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", modified);
                     }
                 }
-                Err(_) => break,
+                Err(_) => stdout_done = true,
             }
         }
     }
 }
 ```
+
+The loop runs until the command has exited and its stdout is settled, so cancel and
+timeout stay selectable for the whole life of the action, including the bounded waits
+described under "5-Second Command/Output Grace Time". `Child::wait` is cancel-safe, so
+the pinned `command_wait` future survives other branches winning the select, and
+`read_until` keeps the bytes it buffered before another branch won, so a final
+newline-less line is emitted at EOF or at the drain deadline.
 
 ### Why `biased` in select!
 
@@ -196,29 +216,30 @@ truncation above is applied.
 ### 5-Second Command/Output Grace Time
 
 The command process and its output stream can finish in either order. The runtime allows
-up to 5 seconds for the second one after observing the first:
+up to 5 seconds (`STDOUT_GRACE_TIME`) for the second one after observing the first:
 
 - If stdout reaches EOF first, it waits up to 5 seconds for the command to exit, then
-  terminates a command that is still running.
+  terminates a command that is still running (`send_terminate` on its process group).
+  The action ends with the command's exit status, or without one when it was killed.
 - If the command exits first, it drains stdout for up to 5 seconds and then ends the
   Action with the command's exit status. A background descendant that inherited stdout
   is left running; its open stream cannot hold the Action open indefinitely.
 
-```rust
-match first_completion {
-    StdoutEof => timeout(STDOUT_GRACE_TIME, child.wait()).await,
-    CommandExit(status) => {
-        timeout(STDOUT_GRACE_TIME, drain_stdout()).await;
-        status
-    }
-}
-```
+Both waits happen inside the select loop, so a cancel or a timeout that lands during
+either of them is acted on at once.
 
-This matches the Python library and the Template Schemas §5 rule that an Action
-completes when its command exits. It supports environment actions that start background
-daemons for later actions while still forwarding output that was already in flight. A
-background process that should continue producing logs must redirect them independently;
-its output after the bounded drain is not part of the completed Action.
+This implements the Template Schemas §5 rule that an Action completes when its command
+exits, and supports environment actions that start background daemons for later actions
+while still forwarding output that was already in flight. A background process that
+should continue producing logs must redirect them independently; its output after the
+bounded drain is not part of the completed Action.
+
+Python reference: the completion rule is the same, with one timing difference. Python
+waits one second after the command exits for buffered output to clear before starting
+its 5-second grace, so an action whose descendant holds stdout ends about 6 seconds
+after the command exits there and about 5 seconds here. Python has no bound on waiting
+for a command that closed its stdout; its cancel and timeout run on separate threads.
+Both differences are intentional.
 
 ## Signal Delivery
 

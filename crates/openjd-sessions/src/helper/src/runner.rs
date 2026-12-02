@@ -54,6 +54,11 @@ pub fn run_command(
     let mut escalation_deadline: Option<std::time::Instant> = None;
     let mut command_exit_status: Option<ExitStatus> = None;
     let mut command_exit_deadline: Option<std::time::Instant> = None;
+    // Set once child stdout reached EOF or hung up. The loop then polls only stdin, so a
+    // cancel still reaches a command that closed its output and kept running, and
+    // `eof_deadline` bounds how long such a command may run before it is terminated.
+    let mut stdout_done = false;
+    let mut eof_deadline: Option<std::time::Instant> = None;
 
     // A bounded framer rather than read_line: non-UTF-8 does not abort the run,
     // per-line memory is bounded, and cancel is not starved by a blocking read.
@@ -68,11 +73,23 @@ pub fn run_command(
     };
 
     loop {
-        if command_exit_status.is_some()
-            && command_exit_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        if let Some(status) = command_exit_status {
+            if stdout_done
+                || command_exit_deadline
+                    .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            {
+                framer.finish(&mut emit_out);
+                return Ok(status.code().unwrap_or(-1));
+            }
+        }
+        if !child_killed
+            && eof_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
         {
-            framer.finish(&mut emit_out);
-            return Ok(command_exit_status.take().unwrap().code().unwrap_or(-1));
+            // The command closed its output but is still running past the grace
+            // period. Terminate it rather than wait for it indefinitely.
+            let _ = killpg(child_pid, Signal::SIGKILL);
+            child_killed = true;
+            eof_deadline = None;
         }
 
         let timeout = if child_killed {
@@ -90,9 +107,9 @@ pub fn run_command(
                 let ms = remaining.as_millis().min(u16::MAX as u128) as u16;
                 PollTimeout::from(ms.max(1))
             }
-        } else if let Some(deadline) = command_exit_deadline {
+        } else if let Some(deadline) = command_exit_deadline.or(eof_deadline) {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            let ms = remaining.as_millis().min(u16::MAX as u128) as u16;
+            let ms = remaining.as_millis().min(u16::MAX as u128).min(50) as u16;
             PollTimeout::from(ms.max(1))
         } else {
             // The stdout descriptor can stay open without becoming readable after the direct
@@ -109,11 +126,19 @@ pub fn run_command(
             // Don't poll — we already know stdin has data
             None
         } else {
+            // Once child output is finished, only stdin is polled, so cancel commands
+            // still reach a command that closed its output and kept running.
             Some(unsafe {
-                let mut fds = [
-                    PollFd::new(BorrowedFd::borrow_raw(stdin_raw), PollFlags::POLLIN),
-                    PollFd::new(BorrowedFd::borrow_raw(child_raw), PollFlags::POLLIN),
-                ];
+                let mut fds = vec![PollFd::new(
+                    BorrowedFd::borrow_raw(stdin_raw),
+                    PollFlags::POLLIN,
+                )];
+                if !stdout_done {
+                    fds.push(PollFd::new(
+                        BorrowedFd::borrow_raw(child_raw),
+                        PollFlags::POLLIN,
+                    ));
+                }
                 let _ = poll(&mut fds, timeout);
                 fds
             })
@@ -161,11 +186,13 @@ pub fn run_command(
         }
 
         // Check for child output (only if we actually polled)
-        if pollfds.as_ref().is_some_and(|fds| {
-            fds[1]
-                .revents()
-                .is_some_and(|r| r.contains(PollFlags::POLLIN))
-        }) {
+        if !stdout_done
+            && pollfds.as_ref().is_some_and(|fds| {
+                fds[1]
+                    .revents()
+                    .is_some_and(|r| r.contains(PollFlags::POLLIN))
+            })
+        {
             // Non-blocking: one fill_buf per POLLIN, framed, then back to
             // poll() so cancel is never starved by a partial line.
             let data = match child_buf.fill_buf() {
@@ -175,14 +202,15 @@ pub fn run_command(
                 Err(e) => return Err(e.to_string()),
             };
             if data.is_empty() {
-                // EOF: flush the partial line and return the direct command's status. A
-                // descendant is allowed to keep running after the command exits.
+                // EOF: flush the partial line. The direct command's exit, not EOF,
+                // ends the action; the loop head returns once that is observed.
                 framer.finish(&mut emit_out);
-                let status = match command_exit_status.take() {
-                    Some(status) => status,
-                    None => child.wait().map_err(|e| e.to_string())?,
-                };
-                return Ok(status.code().unwrap_or(-1));
+                stdout_done = true;
+                if command_exit_status.is_none() {
+                    eof_deadline =
+                        Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
+                }
+                continue;
             }
             let n = data.len();
             framer.push(data, &mut emit_out);
@@ -190,11 +218,13 @@ pub fn run_command(
         }
 
         // Check for child stdout closed (only if we actually polled)
-        if pollfds.as_ref().is_some_and(|fds| {
-            fds[1]
-                .revents()
-                .is_some_and(|r| r.intersects(PollFlags::POLLHUP | PollFlags::POLLERR))
-        }) {
+        if !stdout_done
+            && pollfds.as_ref().is_some_and(|fds| {
+                fds[1]
+                    .revents()
+                    .is_some_and(|r| r.intersects(PollFlags::POLLHUP | PollFlags::POLLERR))
+            })
+        {
             // Drain buffered output through the framer, then flush the partial
             // line. POLLHUP fires only after all writers closed, so EOF is
             // guaranteed and this loop terminates.
@@ -202,11 +232,11 @@ pub fn run_command(
             // closed; the drain stops on EOF or a read error either way.
             drain_child_output(&mut child_buf, &mut framer, &mut emit_out);
             framer.finish(&mut emit_out);
-            let status = match command_exit_status.take() {
-                Some(status) => status,
-                None => child.wait().map_err(|e| e.to_string())?,
-            };
-            return Ok(status.code().unwrap_or(-1));
+            stdout_done = true;
+            if command_exit_status.is_none() {
+                eof_deadline = Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
+            }
+            continue;
         }
 
         // After kill or soft signal, poll for child exit even without fd events
@@ -221,7 +251,9 @@ pub fn run_command(
                 let _ = killpg(child_pid, Signal::SIGKILL);
                 // Drain buffered output through the framer, then flush the
                 // trailing partial line.
-                drain_child_output(&mut child_buf, &mut framer, &mut emit_out);
+                if !stdout_done {
+                    drain_child_output(&mut child_buf, &mut framer, &mut emit_out);
+                }
                 framer.finish(&mut emit_out);
                 return Ok(status.code().unwrap_or(-1));
             }

@@ -471,9 +471,11 @@ pub(crate) fn format_command_for_log(args: &[String]) -> String {
 /// Run a subprocess asynchronously with real-time stdout streaming through an ActionFilter.
 ///
 /// Spawns the process with merged environment variables, streams stdout line-by-line
-/// through the ActionFilter, supports cancellation and timeout, uses process groups
-/// (setsid) for proper signal delivery, and handles stdout grace time for detached
-/// grandchild processes.
+/// through the ActionFilter, supports cancellation and timeout, and uses process groups
+/// (setsid) for proper signal delivery. The action ends when the command has exited and
+/// its stdout is settled: the command and the stream may finish in either order, each
+/// followed by a bounded wait for the other (see `STDOUT_GRACE_TIME`), so a descendant
+/// that inherited stdout neither holds the action open nor is killed for outliving it.
 ///
 /// Parsed `ActionMessage` values are sent through `message_tx` in real-time as
 /// stdout lines are processed.
@@ -648,9 +650,16 @@ pub async fn run_subprocess(
         let drain_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(drain_deadline);
 
-        // Wait for the command independently of its stdout. A descendant can inherit the
-        // stream and keep it open after the command exits. The wait future is cancel-safe,
-        // so select! can continue polling stdout until either EOF or the drain deadline.
+        // The loop runs until the command has exited and its output is settled. The
+        // command and its stdout can finish in either order, each followed by a bounded
+        // wait for the other, so cancel and timeout stay selectable the whole time:
+        // - stdout EOF first: `eof_grace_deadline` bounds the wait for the command to
+        //   exit, then terminates a command that is still running;
+        // - command exit first: `command_exit_drain_deadline` bounds how long output is
+        //   drained from descendants that inherited the stream.
+        // `Child::wait` is cancel-safe, so the pinned future survives other branches
+        // winning the select.
+        let have_child = child.is_some();
         let command_wait = async {
             match child.as_mut() {
                 Some(command) => command.wait().await,
@@ -660,6 +669,9 @@ pub async fn run_subprocess(
         tokio::pin!(command_wait);
         let command_exit_drain_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(command_exit_drain_deadline);
+        let eof_grace_deadline = tokio::time::sleep(Duration::MAX);
+        tokio::pin!(eof_grace_deadline);
+        let mut stdout_done = false;
 
         let mut process_buffered_line = |line_buf: &mut Vec<u8>| {
             // Strip trailing newline (and \r on Windows).
@@ -745,6 +757,9 @@ pub async fn run_subprocess(
                     match status {
                         Ok(status) => {
                             command_exit_status = Some(status);
+                            if stdout_done {
+                                break;
+                            }
                             command_exit_drain_deadline.as_mut().reset(
                                 tokio::time::Instant::now() + STDOUT_GRACE_TIME,
                             );
@@ -763,7 +778,15 @@ pub async fn run_subprocess(
                     break;
                 }
 
-                n = reader.read_until(b'\n', &mut line_buf) => {
+                _ = &mut eof_grace_deadline, if stdout_done && command_exit_status.is_none() => {
+                    session_log!(warn, session_id, LogContent::PROCESS_CONTROL,
+                        "Stdout closed but the command is still running after {:?}; terminating it",
+                        STDOUT_GRACE_TIME);
+                    send_terminate(pid);
+                    terminate_sent = true;
+                }
+
+                n = reader.read_until(b'\n', &mut line_buf), if !stdout_done => {
                     match n {
                         Ok(0) => {
                             // read_until is cancel-safe and preserves bytes it read before
@@ -772,17 +795,26 @@ pub async fn run_subprocess(
                             if !line_buf.is_empty() {
                                 process_buffered_line(&mut line_buf);
                             }
-                            break;
+                            stdout_done = true;
                         }
                         Ok(_) => process_buffered_line(&mut line_buf),
-                        Err(_) => break,
+                        Err(_) => stdout_done = true,
+                    }
+                    if stdout_done {
+                        if command_exit_status.is_some() || !have_child {
+                            break;
+                        }
+                        eof_grace_deadline
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + STDOUT_GRACE_TIME);
                     }
                 }
             }
         }
     }
 
-    // Wait for process to exit
+    // The loop above returns the command's status unless it ended early on a wait error
+    // or a cancelation drain deadline. Reap the command here in those cases.
     let exit_status = if command_exit_status.is_some() {
         command_exit_status
     } else if let Some(ref mut c) = child {
@@ -790,7 +822,7 @@ pub async fn run_subprocess(
         // (timeout, urgent cancel, or Terminate cancel), the child should
         // be dead and `c.wait()` just needs to reap it — a short bound
         // is plenty. Otherwise give the full 5s to accommodate graceful
-        // shutdown (natural EOF or `NotifyThenTerminate`).
+        // shutdown (`NotifyThenTerminate`).
         let grace = if terminate_sent {
             STDOUT_GRACE_TIME_POST_TERMINATE
         } else {
@@ -1422,20 +1454,14 @@ mod tests {
         })
     }
 
+    /// Runs `sh -c <script>` with the given timeout and a cancel hook, returning the
+    /// result, the elapsed time, and the pid the script wrote to `$OPENJD_TEST_BG_PID_FILE`.
     #[cfg(unix)]
-    #[test]
-    fn test_run_subprocess_preserves_trailing_output_when_command_exit_wins_select() {
-        // A fast command can exit while read_until has appended bytes but before it returns.
-        // Repeat enough times to exercise that select ordering and pin the EOF flush.
-        for _ in 0..50 {
-            let (result, _) = run_simple(vec!["printf".into(), "trailing-output".into()]);
-            assert_eq!(result.stdout, "trailing-output\n");
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn test_run_subprocess_ends_when_command_exits_with_stdout_still_open() {
+    async fn run_background_script(
+        script: &str,
+        timeout: Option<Duration>,
+        cancel_after: Option<Duration>,
+    ) -> (SubprocessResult, Duration, Option<i32>) {
         let (msg_tx, _) = mpsc::unbounded_channel();
         let mut filter = ActionFilter::new("test", true, false);
         let token = CancellationToken::new();
@@ -1447,45 +1473,208 @@ mod tests {
             Some(pid_file.to_string_lossy().into_owned()),
         );
         let config = SubprocessConfig {
-            args: vec![
-                "sh".into(),
-                "-c".into(),
-                r#"sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#.into(),
-            ],
+            args: vec!["sh".into(), "-c".into(), script.into()],
             env_vars,
             working_dir: None,
-            timeout: Some(Duration::from_secs(12)),
+            timeout,
             user: None,
             cancel_method: CancelMethod::Terminate,
             cancel_request_rx: None,
             debug_collect_stdout: true,
         };
+        if let Some(delay) = cancel_after {
+            let t = token.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                t.cancel();
+            });
+        }
 
         let start = std::time::Instant::now();
         let result = tokio::time::timeout(
-            Duration::from_secs(15),
+            Duration::from_secs(20),
             run_subprocess(config, &mut filter, "test", msg_tx, token),
         )
         .await
-        .expect("the action should finish after the command exits")
+        .expect("the action should finish within the test bound")
         .unwrap();
+        let elapsed = start.elapsed();
+        let pid = std::fs::read_to_string(pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok());
+        (result, elapsed, pid)
+    }
+
+    /// Whether `pid` is alive. A killed descendant is reaped by init within
+    /// milliseconds, so poll briefly before concluding it survived.
+    #[cfg(unix)]
+    fn process_is_alive(pid: i32) -> bool {
+        let pid = nix::unistd::Pid::from_raw(pid);
+        for _ in 0..40 {
+            if nix::sys::signal::kill(pid, None).is_err() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    fn terminate(pid: i32) {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGTERM,
+        );
+    }
+
+    /// The command exits while a descendant holds stdout open: the action ends after
+    /// the grace period with the command's own exit status and the descendant alive.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_ends_when_command_exits_with_stdout_still_open() {
+        let (result, elapsed, pid) = run_background_script(
+            r#"(sleep 1; printf descendant_tail; sleep 30) & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done; exit 7"#,
+            Some(Duration::from_secs(12)),
+            None,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Failed);
+        assert_eq!(
+            result.exit_code,
+            Some(7),
+            "the command's own status is reported"
+        );
+        assert_eq!(result.stdout, "command_done\ndescendant_tail\n");
+        assert!(
+            elapsed >= STDOUT_GRACE_TIME && elapsed < STDOUT_GRACE_TIME + Duration::from_secs(3),
+            "took {elapsed:?}"
+        );
+        assert!(
+            process_is_alive(pid),
+            "a descendant that outlives the command is left running"
+        );
+        terminate(pid);
+    }
+
+    /// The command writes a newline-less line and exits while a descendant holds stdout;
+    /// the line is flushed when the drain deadline ends the action.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_flushes_trailing_output_at_drain_deadline() {
+        let (result, elapsed, pid) = run_background_script(
+            r#"sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; printf command_done"#,
+            None,
+            None,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
 
         assert_eq!(result.state, ActionState::Success);
-        assert_eq!(result.exit_code, Some(0));
-        assert!(result.stdout.contains("command_done"));
-        assert!(
-            start.elapsed() >= STDOUT_GRACE_TIME,
-            "the runtime should allow stdout to drain for the grace period"
-        );
+        assert_eq!(result.stdout, "command_done\n");
+        assert!(elapsed >= STDOUT_GRACE_TIME, "took {elapsed:?}");
+        terminate(pid);
+    }
 
-        let background_pid = std::fs::read_to_string(pid_file)
-            .unwrap()
-            .trim()
-            .parse::<i32>()
-            .unwrap();
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(background_pid),
-            nix::sys::signal::Signal::SIGTERM,
+    /// The descendant closes stdout within the grace period: the newline-less line that
+    /// `read_until` had buffered when the command-exit branch won is flushed at EOF, and
+    /// the action ends at EOF rather than at the drain deadline.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_flushes_trailing_output_at_eof_after_command_exit() {
+        let (result, elapsed, _) =
+            run_background_script("sleep 1 & printf command_done", None, None).await;
+
+        assert_eq!(result.state, ActionState::Success);
+        assert_eq!(result.stdout, "command_done\n");
+        assert!(
+            elapsed >= Duration::from_millis(900) && elapsed < STDOUT_GRACE_TIME,
+            "took {elapsed:?}"
+        );
+    }
+
+    /// A timeout that fires during the post-exit drain still terminates the descendant
+    /// and reports Timeout.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_timeout_during_drain_kills_descendant() {
+        let (result, elapsed, pid) = run_background_script(
+            r#"sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#,
+            Some(Duration::from_secs(1)),
+            None,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Timeout);
+        assert!(result.stdout.contains("command_done"));
+        assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
+        assert!(!process_is_alive(pid), "timeout kills the process group");
+    }
+
+    /// A cancel that arrives during the post-exit drain still terminates the descendant
+    /// and reports Canceled.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_cancel_during_drain_kills_descendant() {
+        let (result, elapsed, pid) = run_background_script(
+            r#"sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#,
+            None,
+            Some(Duration::from_millis(500)),
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
+        assert!(!process_is_alive(pid), "cancel kills the process group");
+    }
+
+    /// The command closes stdout and keeps running: the timeout still applies while the
+    /// runtime waits for it to exit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_timeout_still_applies_after_stdout_eof() {
+        let (result, elapsed, _) = run_background_script(
+            "exec >/dev/null 2>&1; sleep 30",
+            Some(Duration::from_secs(1)),
+            None,
+        )
+        .await;
+
+        assert_eq!(result.state, ActionState::Timeout);
+        assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
+    }
+
+    /// The command closes stdout and keeps running: a cancel is still acted on at once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_cancel_still_applies_after_stdout_eof() {
+        let (result, elapsed, _) = run_background_script(
+            "exec >/dev/null 2>&1; sleep 30",
+            None,
+            Some(Duration::from_millis(500)),
+        )
+        .await;
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
+    }
+
+    /// The command closes stdout and keeps running with no timeout or cancel: it is
+    /// terminated once the grace period after EOF ends.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_terminates_command_still_running_after_stdout_eof() {
+        let (result, elapsed, _) =
+            run_background_script("exec >/dev/null 2>&1; sleep 30", None, None).await;
+
+        assert_eq!(result.state, ActionState::Failed);
+        assert_eq!(result.exit_code, None, "a killed command has no exit code");
+        assert!(
+            elapsed >= STDOUT_GRACE_TIME && elapsed < STDOUT_GRACE_TIME + Duration::from_secs(3),
+            "took {elapsed:?}"
         );
     }
 

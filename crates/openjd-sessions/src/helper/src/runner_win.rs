@@ -26,10 +26,10 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
 /// Queue slots shared by the stdout and stderr reader threads. Bounds the
-/// worst-case aggregate queue at 256 lines of at most `MAX_LINE_BYTES`
-/// (64 KiB) each, ~16 MiB, while staying far above what the 50 ms consumer
-/// poll drains per tick in normal operation.
-const OUT_QUEUE_LINES: usize = 256;
+/// worst-case aggregate queue at 256 chunks of at most 8 KiB each, 2 MiB,
+/// while staying far above what the 50 ms consumer poll drains per tick in
+/// normal operation.
+const OUT_QUEUE_CHUNKS: usize = 256;
 
 /// Run a command, receiving cancel signals from the provided channel.
 ///
@@ -86,25 +86,56 @@ pub fn run_command(
     let child_stdout = child.stdout.take().unwrap();
     let child_stderr = child.stderr.take().unwrap();
 
-    // Background threads frame child output into bounded lines, sent via a
-    // bounded channel. The bound restores the backpressure the Unix runner
-    // gets for free (frame + emit in one loop): when the parent drains our
-    // stdout slowly, the queue fills, the reader threads park in `send`, and
-    // the child blocks on its full pipe instead of growing host memory.
-    let (out_tx, out_rx) = mpsc::sync_channel::<String>(OUT_QUEUE_LINES);
+    // Background threads read raw chunks of child output and send them over a
+    // bounded channel; this thread frames them into lines. Framing here, rather
+    // than in the reader threads, lets a trailing newline-less line be flushed
+    // when the action ends while a descendant still holds the pipe open. The
+    // bound restores the backpressure the Unix runner gets for free (frame +
+    // emit in one loop): when the parent drains our stdout slowly, the queue
+    // fills, the reader threads park in `send`, and the child blocks on its
+    // full pipe instead of growing host memory.
+    let (out_tx, out_rx) = mpsc::sync_channel::<(Stream, Vec<u8>)>(OUT_QUEUE_CHUNKS);
 
     let tx1 = out_tx.clone();
-    let stdout_thread = std::thread::spawn(move || frame_child_output(child_stdout, tx1));
+    let stdout_thread =
+        std::thread::spawn(move || forward_child_output(child_stdout, Stream::Stdout, tx1));
 
     let tx2 = out_tx.clone();
-    let stderr_thread = std::thread::spawn(move || frame_child_output(child_stderr, tx2));
+    let stderr_thread =
+        std::thread::spawn(move || forward_child_output(child_stderr, Stream::Stderr, tx2));
 
     drop(out_tx);
 
-    // Drain output lines, checking for cancel and command exit between receives.
+    let mut framers = [LineFramer::new(), LineFramer::new()];
+    let emit_chunk = |framers: &mut [LineFramer; 2], stream: Stream, chunk: &[u8]| {
+        framers[stream as usize].push(chunk, &mut |line| {
+            send(&Response::Out {
+                out: to_payload(&line),
+            })
+        });
+    };
+    let finish_framers = |framers: &mut [LineFramer; 2]| {
+        for framer in framers.iter_mut() {
+            framer.finish(&mut |line| {
+                send(&Response::Out {
+                    out: to_payload(&line),
+                })
+            });
+        }
+    };
+
+    // The command and its output can finish in either order, each followed by a
+    // bounded wait for the other. Cancel requests are serviced throughout:
+    // - output EOF first: `eof_deadline` bounds the wait for the command to exit,
+    //   then its tree is terminated;
+    // - command exit first: `command_exit_deadline` bounds how long output is
+    //   drained from descendants that inherited a pipe.
     let mut escalation_deadline: Option<std::time::Instant> = None;
     let mut command_exit_status = None;
+    let mut command_exit_deadline: Option<std::time::Instant> = None;
     let mut readers_finished = false;
+    let mut eof_deadline: Option<std::time::Instant> = None;
+    let mut eof_kill_sent = false;
     loop {
         // Check for cancel (non-blocking)
         if let Ok(method) = cancel_rx.try_recv() {
@@ -121,50 +152,58 @@ pub fn run_command(
 
         // Command exit, not pipe closure, ends the action. A background descendant can
         // inherit either pipe and keep the reader threads blocked after this process exits.
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                command_exit_status = Some(status);
-                break;
+        if command_exit_status.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    command_exit_status = Some(status);
+                    if readers_finished {
+                        break;
+                    }
+                    command_exit_deadline =
+                        Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
+                }
+                Ok(None) => {}
+                Err(e) => return Err(e.to_string()),
             }
-            Ok(None) => {}
-            Err(e) => return Err(e.to_string()),
+        }
+
+        if command_exit_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            // A descendant keeps a pipe open past the grace period. Flush any partial
+            // line, drop the receiver, and detach the blocked reader threads; they exit
+            // when that descendant closes the pipe or next tries to send.
+            break;
+        }
+
+        if !eof_kill_sent
+            && eof_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            // The command closed its output but is still running past the grace
+            // period. Terminate its tree rather than wait for it indefinitely.
+            kill_process_tree(child_pid, None);
+            eof_kill_sent = true;
+        }
+
+        if readers_finished {
+            // Nothing left to read; wait for the command exit with cancel polling.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
         }
 
         // Read output with a short timeout so cancel and command exit remain responsive.
         match out_rx.recv_timeout(std::time::Duration::from_millis(50)) {
-            Ok(line) => send(&Response::Out { out: line }),
+            Ok((stream, chunk)) => emit_chunk(&mut framers, stream, &chunk),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 readers_finished = true;
-                break;
+                if command_exit_status.is_some() {
+                    break;
+                }
+                eof_deadline = Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
             }
         }
     }
 
-    if command_exit_status.is_some() {
-        // Forward output already in flight for a bounded grace period. If a descendant keeps
-        // a pipe open beyond it, drop the receiver and detach the blocked reader threads; they
-        // exit when that descendant closes the pipe or next tries to send.
-        let deadline = std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
-        while !readers_finished {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match out_rx.recv_timeout(remaining.min(std::time::Duration::from_millis(50))) {
-                Ok(line) => send(&Response::Out { out: line }),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => readers_finished = true,
-            }
-        }
-    } else {
-        // The pipes closed before the command exited. Deliver their buffered output, then wait
-        // for the command below. Blocking recv is bounded because both readers saw EOF.
-        while let Ok(line) = out_rx.recv() {
-            send(&Response::Out { out: line });
-        }
-        readers_finished = true;
-    }
+    finish_framers(&mut framers);
 
     let status = match command_exit_status {
         Some(status) => status,
@@ -180,37 +219,35 @@ pub fn run_command(
     Ok(exit_code)
 }
 
-/// Frame `reader` into bounded lines, one Out payload per line sent via `tx`.
+/// Which child pipe a chunk came from; indexes the runner's per-stream framers.
+#[derive(Clone, Copy)]
+enum Stream {
+    Stdout = 0,
+    Stderr = 1,
+}
+
+/// Forward raw chunks of `reader` to `tx` until EOF or a read error.
 ///
-/// Caps per-line memory at 64 KiB, escapes invalid UTF-8 instead of erroring
-/// the thread, and flushes the trailing partial line at EOF. Aggregate memory
-/// is bounded by the sync channel: `send` parks this thread when the queue is
-/// full, so a slow consumer backpressures into the child's pipe instead of
-/// growing the queue. Blocking 8 KiB reads on this dedicated thread are fine.
-fn frame_child_output<R: Read>(mut reader: R, tx: mpsc::SyncSender<String>) {
-    let mut framer = LineFramer::new();
+/// Blocking 8 KiB reads on this dedicated thread are fine. Aggregate memory is
+/// bounded by the sync channel: `send` parks this thread when the queue is full,
+/// so a slow consumer backpressures into the child's pipe instead of growing
+/// the queue. A dropped receiver ends the thread.
+fn forward_child_output<R: Read>(
+    mut reader: R,
+    stream: Stream,
+    tx: mpsc::SyncSender<(Stream, Vec<u8>)>,
+) {
     let mut buf = [0u8; 8 * 1024];
     loop {
         let n = match reader.read(&mut buf) {
-            Ok(0) => break, // EOF
+            Ok(0) => return, // EOF
             Ok(n) => n,
             // A signal can interrupt the read mid-call; retry rather than end the stream.
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break, // read error ends the thread, as lines() did
+            Err(_) => return, // read error ends the thread, as lines() did
         };
-        let mut lines = Vec::new();
-        framer.push(&buf[..n], &mut |line| lines.push(to_payload(&line)));
-        for line in lines {
-            if tx.send(line).is_err() {
-                return; // receiver dropped; stop without flushing
-            }
-        }
-    }
-    let mut lines = Vec::new();
-    framer.finish(&mut |line| lines.push(to_payload(&line)));
-    for line in lines {
-        if tx.send(line).is_err() {
-            return;
+        if tx.send((stream, buf[..n].to_vec())).is_err() {
+            return; // receiver dropped
         }
     }
 }
@@ -322,15 +359,22 @@ mod tests {
         out
     }
 
-    /// Drive the real `frame_child_output` over `input` (a `&[u8]` is a
-    /// `Read`), returning the payloads its thread would send. Both the stdout
-    /// and stderr threads call this one function, so exercising it once covers
-    /// the framing both channels receive. Runs single-threaded, so the
-    /// capacity must exceed the lines any one test emits (all emit < 10).
+    /// Drive the real `forward_child_output` over `input` (a `&[u8]` is a
+    /// `Read`) and frame its chunks the way the runner does, returning the
+    /// payloads the runner would send. Both the stdout and stderr threads call
+    /// this one function, so exercising it once covers the framing both
+    /// channels receive. Runs single-threaded, so the capacity must exceed the
+    /// chunks any one test emits (all emit < 256).
     fn frame_reader(input: &[u8]) -> Vec<String> {
-        let (tx, rx) = mpsc::sync_channel::<String>(OUT_QUEUE_LINES);
-        frame_child_output(input, tx);
-        rx.into_iter().collect()
+        let (tx, rx) = mpsc::sync_channel::<(Stream, Vec<u8>)>(OUT_QUEUE_CHUNKS);
+        forward_child_output(input, Stream::Stdout, tx);
+        let mut framer = LineFramer::new();
+        let mut out = Vec::new();
+        for (_, chunk) in rx.into_iter() {
+            framer.push(&chunk, &mut |line| out.push(to_payload(&line)));
+        }
+        framer.finish(&mut |line| out.push(to_payload(&line)));
+        out
     }
 
     /// Guards CRLF stripping: the framer keeps the `\r` (only `\n` ends a

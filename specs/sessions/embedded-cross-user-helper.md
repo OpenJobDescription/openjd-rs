@@ -316,13 +316,23 @@ fn run_command(
 
     let mut child_buf = BufReader::new(child.stdout.take().unwrap());
     let mut child_killed = false;
+    let mut command_exit = None;   // the direct command's status once it has exited
+    let mut stdout_done = false;   // child output reached EOF or hung up
 
     loop {
+        // The direct command and its output can finish in either order; each is
+        // followed by a bounded 5-second wait for the other.
+        if command_exit is Some && (stdout_done || drain deadline passed) {
+            framer.finish(); return command_exit.code();
+        }
+        if stdout_done && command_exit is None && eof deadline passed { killpg(child_pgid, SIGKILL) }
+
         // Check BufReader buffer before poll — data may be buffered from main loop
         let stdin_has_buffered = !stdin_buf.buffer().is_empty();
-        let timeout = if child_killed { 100ms } else if stdin_has_buffered { skip poll } else { NONE };
-
-        if !stdin_has_buffered { poll([stdin_fd, child_fd], timeout); }
+        // Poll timeouts: 100ms after a kill, the remaining escalation/drain/EOF deadline,
+        // otherwise 50ms so the direct command's exit is noticed without an fd event.
+        // After EOF only stdin is polled, so cancels still reach a running command.
+        if !stdin_has_buffered { poll(if stdout_done { [stdin_fd] } else { [stdin_fd, child_fd] }, timeout); }
 
         // Cancel on stdin → parse, verify token, then killpg(child_pgid, signal).
         // A cancel with a bad token is dropped (send {"error":"invalid token"})
@@ -330,15 +340,13 @@ fn run_command(
         // cancel a running action.
         if stdin ready { read line, parse Command::Cancel(sig), verify token, killpg, child_killed = true }
 
-        // Direct command output → send {"out": line}
+        // Direct command output → send {"out": line}; EOF/HUP → flush the partial
+        // line, stdout_done = true, arm the 5-second EOF deadline if still running.
         if child ready { read line, send }
 
-        // Direct command exit ends the Action even if a descendant inherited stdout.
-        // Drain output for at most 5 seconds, then return the direct command's status.
-        if child exited { drain_for_at_most(5 seconds); return child.exit_code() }
-
-        // EOF before command exit → wait for the direct command and return its status.
-        if child output reached EOF { return child.wait().code() }
+        // After a kill: reap, killpg the group, drain, return.
+        // Otherwise record the direct command's exit and arm the 5-second drain deadline.
+        if child exited { command_exit = Some(status); arm drain deadline }
     }
 }
 ```
@@ -350,6 +358,8 @@ Key details:
   descendant that inherited stdout cannot hold the Action open
 - After direct command exit, forwards output for at most 5 seconds, then returns the
   direct command's exit code and leaves descendants running for later Actions
+- After output EOF, keeps polling stdin so a cancel still reaches a command that closed
+  its output; a command still running 5 seconds after EOF is killed with its group
 - Checks `POLLHUP | POLLERR` for direct command stdout close
 - Drains remaining buffered output before returning when the stream closes within the
   grace period
@@ -358,6 +368,20 @@ Key details:
   (`runner_win.rs`) receives already-validated `CancelMethod` values
   over its `mpsc::Receiver`, so token validation for it stays in
   `main.rs` where stdin is actually read.
+- `runner_common.rs` holds the 5-second `OUTPUT_DRAIN_AFTER_COMMAND_EXIT` both runners
+  use; a test in `subprocess.rs` pins it to the same-user `STDOUT_GRACE_TIME`.
+
+### Windows runner: command exit and output in either order
+
+`runner_win::run_command` reads the workload's stdout and stderr on two threads that
+forward raw 8 KiB chunks over a bounded channel (`OUT_QUEUE_CHUNKS`); the runner
+thread frames them into lines, so a trailing newline-less line can be flushed when the
+action ends while a descendant still holds a pipe open. Its loop services `cancel_rx`
+on every iteration and applies the same two bounded waits as the Unix runner: after the
+direct command exits it drains output for at most `OUTPUT_DRAIN_AFTER_COMMAND_EXIT`
+and then returns the command's exit code, detaching reader threads still blocked on a
+descendant's pipe; after both pipes reach EOF it waits the same bound for the command
+to exit and then kills its process tree.
 
 ### Windows runner: Job Object kill-on-close
 
