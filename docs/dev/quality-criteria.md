@@ -470,12 +470,40 @@ working tree:
   slice of a crate, use `cargo mutants -p <crate> -f <path>`. Pass `--output`
   with a directory outside the repository. Never pass `--in-place`.
   cargo-mutants builds and tests in copies of the tree, one per `-j` job, so
-  parallel jobs cannot compile against each other. A `MISSED` mutant is the
-  evidence for "this is untested". Quote its line from the output. If
-  `cargo mutants --version` fails, say so in the output and fall back to hand
-  mutations. A verifier reports, for each run, the command, the commit range
-  of its diff, the output directory, the summary line, and every `MISSED`
-  line, so that a later round can cite them.
+  parallel jobs cannot compile against each other. It makes the copies in the
+  system temporary directory (`TMPDIR`, or `/tmp` when that is unset), and
+  each copy holds the tree and its job's build output. Where `/tmp` is a
+  RAM-backed tmpfs, set `TMPDIR` to a new directory on disk outside the
+  repository, as an absolute path, such as
+  `TMPDIR=$(mktemp -d "$(realpath ..)/mutants-tmp-<id>.XXXXXX")`, and remove
+  it when the run ends. A relative `TMPDIR` fails the baseline, because
+  doctests and other tests resolve it from inside the copy. The repository's
+  `.cargo/mutants.toml` sets `gitignore = true`, so the copies leave out what
+  the `.gitignore` files ignore, such as `fuzz/target`. That holds in a
+  `git worktree` and with `-d <worktree>`; with `--no-config`, cargo-mutants
+  27.1.0 copies every ignored file except the top-level `target/`, so don't
+  pass it. A `MISSED` mutant is the evidence for "this is untested". Quote its
+  line from the output. If `cargo mutants --version` fails, say so in the
+  output and fall back to hand mutations. A verifier reports, for each run,
+  the command, the commit range of its diff, the output directory, the
+  summary line, and every `MISSED` line, so that a later round can cite them.
+- A run that stops early, from `timeout` or Ctrl-C, keeps the outcomes of the
+  mutants it finished, and those outcomes are evidence like any other run's.
+  `<output>/mutants.out/caught.txt`, `missed.txt`, `timeout.txt` and
+  `unviable.txt` list them one per line, in the form `--list` prints. The run
+  prints no summary line, so report the four files' line counts in its place.
+  The mutants it did not finish, including the one it was testing when it
+  stopped, are untested. List them by comparing `--list`, run with the same
+  selection options, against the four files:
+
+  ```bash
+  cargo mutants --list <selection options> | sort > ../all-<id>.txt
+  cat <output>/mutants.out/{caught,missed,timeout,unviable}.txt | sort \
+    | comm -23 ../all-<id>.txt - > ../untested-<id>.txt
+  ```
+
+  An untested mutant is neither caught nor `MISSED`. Report the untested list
+  with the run.
 - The implementer's run before the implement commit
   (`implement-change` step 4) and the first audit round use the whole change's
   diff, as above. From the second round on, the mutation verifier uses that
@@ -496,7 +524,11 @@ working tree:
   mutants or the wrong ones, and an unbalanced one is an error. A name that
   contains `'` cannot go inside the single quotes, so match a part of the name
   that has none. Run the same command with `--list` first, which does not
-  build, and check that it prints exactly the mutants you mean. A fix diff
+  build, and check that it prints exactly the mutants you mean. Two mutants
+  can have the same text, such as two `==` in one function. `--list` then
+  prints both and the rerun tests both. That still settles the one the
+  earlier run missed, because `caught.txt` and `missed.txt` give each
+  mutant's position. A fix diff
   that only adds tests selects no mutants (`No mutants to filter`), so those
   reruns are then the whole check. Run the whole change's diff again instead
   when any of these holds:
@@ -516,6 +548,28 @@ working tree:
     function inside the earlier hunks does not trigger a full run, and its
     callers' outcomes carry forward as they are; otherwise almost every fix
     would rerun the whole change.
+- From the second round on, a round's mutation and stress checks together
+  have 30 minutes of wall-clock time: its cargo-mutants runs, its hand
+  mutations, and its probes that generate many inputs or large ones. Stress
+  probes, like the mutation run, cover the fix diff and the earlier findings
+  the fix claims to fix. Spend the time in this order:
+  1. rerun by name the earlier `MISSED` mutants the fix claims to cover, and
+     the mutants an earlier round left untested, with one `--re` per mutant
+     (cargo-mutants tests every mutant that any of them matches), each the
+     mutation's text with its regex characters escaped and `$` at the end,
+     checked with `--list` as above;
+  2. run the diff this round needs, the fix diff or the whole change's diff,
+     under `timeout` for the time that is left, such as
+     `timeout 1500 cargo mutants --in-diff ../fix-<id>.diff ...`;
+  3. run the stress probes, each under `timeout` too.
+
+  When the time runs out, stop. The stopped run is a partial result, read as
+  the bullet on early stops says, and it is not discarded or rerun with a
+  longer limit. Report its outcomes, its untested list, and the stress probes
+  that did not run. The next round starts with that untested list. If no
+  round follows, the final report and the PR description list the untested
+  mutants and probes. The implementer's run and the first round are not
+  time-boxed, since they set the outcomes that later rounds carry forward.
 - cargo-mutants' `--iterate` is not used for the fix-diff runs. It skips every
   mutant that an earlier run in the same output directory caught, matched by
   file, line, column and text, without checking that the tests that caught it

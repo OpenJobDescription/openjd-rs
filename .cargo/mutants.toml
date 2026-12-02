@@ -1,0 +1,7 @@
+# cargo-mutants configuration. docs/dev/quality-criteria.md §6 "Mutation
+# testing" says how to run it.
+#
+# Leave files that a .gitignore ignores out of cargo-mutants' copies of the
+# tree. Without this setting every copy also holds ignored build output such
+# as fuzz/target, which can be tens of GB per copy.
+gitignore = true

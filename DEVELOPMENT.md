@@ -178,7 +178,9 @@ python3 scripts/check_fuzz_api_coverage.py --generate                  # public-
 `cargo-public-api`. The script's header gives the install commands.
 `cargo mutants` needs `cargo install cargo-mutants --locked --version 27.1.0`
 (the version `eval_crate.yml` pins). Run it scoped (`-f`, `--in-diff`): a
-whole crate has thousands of mutants and takes hours.
+whole crate has thousands of mutants and takes hours. It builds in copies of
+the tree under `TMPDIR`; quality-criteria §6 "Mutation testing" says where to
+put them and how to read a run that stops early.
 
 See AGENTS.md for CI jobs, the conformance suite, and S3 integration tests.
 
