@@ -53,7 +53,7 @@ cargo mutants -p openjd-expr -f <file>   # Mutation testing, scoped (see quality
 scripts/coverage.sh                      # Code coverage (see COVERAGE_REPORT.md)
 ```
 
-MSRV: **1.97.0** (enforced in CI).
+MSRV: **1.98.0** (enforced in CI).
 
 ## Crate Map
 
@@ -306,7 +306,7 @@ PRs run these checks (all must pass):
 | **Build** | Release build on all three platforms |
 | **Test** | `cargo test --workspace` + helper tests on all three platforms |
 | **Conformance** | Full OpenJD conformance suite (1,038 tests) on all three platforms |
-| **MSRV** | `cargo check --workspace` with Rust 1.97.0 |
+| **MSRV** | `cargo check --workspace` with Rust 1.98.0 |
 | **Documentation** | `cargo doc --no-deps --workspace` with `-D warnings` |
 | **Compliance** | Copyright header check |
 | **Public API** | `scripts/check_public_api.sh` on Linux and Windows: the committed `specs/<crate>/public-api*.txt` listings match the code |

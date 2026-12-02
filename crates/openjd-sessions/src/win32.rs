@@ -28,7 +28,8 @@ pub fn get_process_user() -> Result<String, windows::core::Error> {
     }
     let mut buf = vec![0u16; size as usize];
     unsafe {
-        if !GetUserNameExW(NameSamCompatible, Some(PWSTR(buf.as_mut_ptr())), &mut size) {
+        // GetUserNameExW returns a Win32 BOOLEAN (u8): 0 on failure.
+        if GetUserNameExW(NameSamCompatible, Some(PWSTR(buf.as_mut_ptr())), &mut size) == 0 {
             return Err(windows::core::Error::from_thread());
         }
     }
