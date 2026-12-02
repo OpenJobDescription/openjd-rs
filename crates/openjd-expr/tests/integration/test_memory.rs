@@ -2078,12 +2078,12 @@ fn regex_cache_charge_follows_program_size() {
     );
 }
 
-/// `.{1000}` is 28,001 units, whose 28,001 × 128 = 3,584,128 bytes stay
-/// under the 4 MiB cap on the size part, so it is charged in full.
+/// `.{500}` is 14,001 units, whose 14,001 × 128 = 1,792,128 bytes stay
+/// under the 2 MiB cap on the program part, so it is charged in full.
 #[test]
 fn regex_cache_charge_for_large_class_program() {
-    let peak = eval_peak("re_search('a', '.{1000}')");
-    let expected = 16_384 + 28_001 * 128 + 7;
+    let peak = eval_peak("re_search('a', '.{500}')");
+    let expected = 16_384 + 14_001 * 128 + 6;
     assert!(
         (expected..expected + ONE_REGEX_ENTRY).contains(&peak),
         "peak {peak}, expected about {expected}"
@@ -2091,12 +2091,27 @@ fn regex_cache_charge_for_large_class_program() {
 }
 
 /// `\w{20}` compiles (to about 1.1 MB) but is 67,761 units, past the
-/// 4 MiB cap on the size part of an entry's charge, so its entry charges
-/// 16,384 + 4,194,304 + 6 bytes.
+/// 2 MiB cap on the program part of an entry's charge, so its entry charges
+/// 16,384 + 2,097,152 + 6 bytes.
 #[test]
-fn regex_cache_charge_size_part_is_capped() {
+fn regex_cache_charge_program_part_is_capped() {
     let peak = eval_peak(r"re_search('a', r'\w{20}')");
-    let expected = 16_384 + 4_194_304 + 6;
+    let expected = 16_384 + 2_097_152 + 6;
+    assert!(
+        (expected..expected + ONE_REGEX_ENTRY).contains(&peak),
+        "peak {peak}, expected about {expected}"
+    );
+}
+
+/// A capture group makes the regex crate build a one-pass DFA, which the
+/// entry is charged for: an anchored capture of the 127 bytes 0x01 to 0x7f
+/// (whose compiled regex holds 278,208 bytes) is 132 units in 129 byte
+/// classes, so it charges 16,384 + 132 × 128 + 132 × 129 × 24 + 511.
+#[test]
+fn regex_cache_charge_includes_one_pass_dfa() {
+    let body: String = (1u8..=127).map(|b| format!("\\x{b:02x}")).collect();
+    let peak = eval_peak(&format!("re_search('a', r'^({body})')"));
+    let expected = 16_384 + 132 * 128 + 132 * 129 * 24 + 511;
     assert!(
         (expected..expected + ONE_REGEX_ENTRY).contains(&peak),
         "peak {peak}, expected about {expected}"

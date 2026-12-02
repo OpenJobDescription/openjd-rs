@@ -861,6 +861,8 @@ fn host_context_libraries_do_not_change_the_template_library() {
 struct CountingCtx {
     ops: usize,
     limit: usize,
+    /// The `n` of each `count_ops` call, in order.
+    calls: Vec<usize>,
 }
 impl EvalContext for CountingCtx {
     fn path_format(&self) -> PathFormat {
@@ -870,6 +872,7 @@ impl EvalContext for CountingCtx {
         self.count_ops(1)
     }
     fn count_ops(&mut self, n: usize) -> Result<(), ExpressionError> {
+        self.calls.push(n);
         self.ops += n;
         if self.ops > self.limit {
             Err(ExpressionError::new("over the test limit"))
@@ -893,10 +896,14 @@ fn default_get_or_compile_regex_charges_compile_cost() {
     let mut ctx = CountingCtx {
         ops: 0,
         limit: usize::MAX,
+        calls: Vec::new(),
     };
     let re = ctx.get_or_compile_regex("(?:a{100}){100}").unwrap();
     assert!(!re.is_match("b"));
     assert_eq!(ctx.ops, 10_165);
+    // 64 + the 15-byte length before the estimate parses the pattern, then
+    // the rest of the 10,101 units.
+    assert_eq!(ctx.calls, [79, 10_086]);
     ctx.get_or_compile_regex("(?:a{100}){100}").unwrap();
     assert_eq!(ctx.ops, 2 * 10_165);
 }
@@ -909,12 +916,14 @@ fn default_get_or_compile_regex_charges_before_compiling() {
     let mut ctx = CountingCtx {
         ops: 0,
         limit: 10_000,
+        calls: Vec::new(),
     };
     let e = ctx.get_or_compile_regex("(?:a{100}){100}").unwrap_err();
     assert_eq!(e.to_string(), "over the test limit");
     let mut ctx = CountingCtx {
         ops: 0,
         limit: usize::MAX,
+        calls: Vec::new(),
     };
     let e = ctx.get_or_compile_regex("(").unwrap_err();
     assert_eq!(
