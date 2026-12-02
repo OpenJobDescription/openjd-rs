@@ -53,13 +53,28 @@ All four decoders (`decode_manifest`, `decode_v2023`, `decode_v2023_as_diff`,
   and an optional one takes its default (a v2025 `runnable` of `"yes"` is
   `false`). An array entry that is not an object has no members. Non-string
   elements of a v2025 `chunkhashes` array are dropped.
+- `mtime` is a signed 64-bit integer, negative for a time before
+  1970-01-01T00:00:00 UTC. A value outside the `i64` range is of the wrong
+  type, so a v2023 entry with `{"mtime": 9223372036854775808}` fails as
+  `path entry missing 'mtime'`, and a v2025 regular file with it fails as
+  `regular file must have size and mtime: <path>`.
+  This is an intentional divergence from Python, whose decoder accepts
+  integers outside the `i64` range. Python writes `st_mtime_ns // 1000`,
+  which always fits in `i64`, so only crafted manifests differ.
+- `-0` is `0` in every integer member (`size`, `mtime`, `totalSize`,
+  `fileChunkSizeBytes`), as in Python's `json` module. serde_json parses
+  `-0` as the float `-0.0`, and the decoder sees only that float, so every
+  literal that parses as negative zero is `0`: `-0.0`, `-0e0`, and a
+  negative that underflows, such as `-1e-400`. This is an intentional
+  divergence from Python's v2023 decoder, which rejects all of those
+  except `-0` (Python has no v2025 decoder); Python never writes them. Every other float, including `0.0` and
+  `1e-400`, is of the wrong type.
 - When an object has a key more than once, the last value is used.
 - Unknown members are ignored.
 
 These rules assume serde_json's default number handling. A build that turns
 on serde_json's `arbitrary_precision` feature (Cargo unifies features, so a
-dependent crate can) accepts out-of-range numbers, and reads `-0` in
-`fileChunkSizeBytes`, the only signed member, as absent instead of `0`.
+dependent crate can) accepts out-of-range numbers.
 
 ### Error Order
 

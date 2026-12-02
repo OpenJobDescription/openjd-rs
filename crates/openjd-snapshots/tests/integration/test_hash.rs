@@ -17,7 +17,7 @@ use openjd_snapshots::{
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn make_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, u64) {
+fn make_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, i64) {
     let p = dir.join(name);
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -29,7 +29,7 @@ fn make_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, u64) {
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_micros() as u64;
+        .as_micros() as i64;
     (
         p.to_string_lossy().into_owned(),
         content.len() as u64,
@@ -1172,4 +1172,68 @@ fn statistics_saturate_on_huge_declared_sizes() {
     assert_eq!(s.hashed_bytes, u64::MAX);
     assert_eq!(s.skipped_bytes, u64::MAX);
     assert_eq!(s.progress, 100.0);
+}
+
+/// 1960-01-01T00:00:00 UTC, in microseconds since 1970: a time before 1970.
+const MTIME_1960: i64 = -315_619_200_000_000;
+
+/// A file whose manifest mtime is before 1970 is cached under that negative
+/// mtime, and a cache row with it is a hit.
+#[test]
+fn pre_1970_mtime_keys_the_cache() {
+    let tmp = TempDir::new().unwrap();
+    let (_cache_dir, cache) = new_cache();
+    let (path, size, _) = make_file(tmp.path(), "old.txt", b"hello");
+    let end = openjd_snapshots::hash_cache::WHOLE_FILE_RANGE_END;
+
+    let m = snapshot(vec![FileEntry::file(&path, size, MTIME_1960)]);
+    let opts = || HashOptions {
+        hash_cache: Some(cache.clone()),
+        ..Default::default()
+    };
+    let result = hash_abs_manifest(&m, opts()).unwrap();
+    let hash = result.manifest.files()[0].hash.clone().unwrap();
+    assert_eq!(
+        cache.get(Path::new(&path), "xxh128", 0, end),
+        Some((hash, MTIME_1960))
+    );
+
+    let cached = "a".repeat(32);
+    cache
+        .put(Path::new(&path), "xxh128", 0, end, &cached, MTIME_1960)
+        .unwrap();
+    let result = hash_abs_manifest(&m, opts()).unwrap();
+    assert_eq!(
+        result.manifest.files()[0].hash.as_deref(),
+        Some(cached.as_str())
+    );
+}
+
+/// The chunked sibling of `pre_1970_mtime_keys_the_cache`: each chunk's row
+/// holds the negative mtime, and a second run hashes nothing.
+#[test]
+fn pre_1970_mtime_keys_chunk_rows() {
+    let tmp = TempDir::new().unwrap();
+    let (_cache_dir, cache) = new_cache();
+    let (path, size, _) = make_file(tmp.path(), "old.bin", &[7u8; 1024]);
+
+    let m = AbsManifest::Snapshot(
+        Manifest::new(HashAlgorithm::Xxh128, 256)
+            .with_files(vec![FileEntry::file(&path, size, MTIME_1960)]),
+    );
+    let opts = || HashOptions {
+        hash_cache: Some(cache.clone()),
+        ..Default::default()
+    };
+    let r1 = hash_abs_manifest(&m, opts()).unwrap();
+    let chunks = r1.manifest.files()[0].chunk_hashes.clone().unwrap();
+    assert_eq!(chunks.len(), 4);
+    assert_eq!(
+        cache.get(Path::new(&path), "xxh128", 0, 256),
+        Some((chunks[0].clone(), MTIME_1960))
+    );
+
+    let r2 = hash_abs_manifest(&m, opts()).unwrap();
+    assert_eq!(r2.statistics.skipped_files, 1);
+    assert_eq!(r2.manifest.files()[0].chunk_hashes, Some(chunks));
 }

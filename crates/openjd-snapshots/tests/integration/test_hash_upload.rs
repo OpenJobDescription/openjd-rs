@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 use tempfile::TempDir;
 
-fn make_test_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, u64) {
+fn make_test_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, i64) {
     let p = dir.join(name);
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -29,7 +29,7 @@ fn make_test_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64, u64) 
         .unwrap()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_micros() as u64;
+        .as_micros() as i64;
     (
         p.to_string_lossy().into_owned(),
         content.len() as u64,
@@ -531,7 +531,7 @@ async fn hash_cache_miss_on_mtime_change() {
         .unwrap()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_micros() as u64;
+        .as_micros() as i64;
     let new_size = 16u64;
 
     let manifest2 = make_snapshot(vec![FileEntry::file(&path, new_size, new_mtime)]);
@@ -2057,4 +2057,86 @@ async fn statistics_saturate_on_huge_declared_sizes() {
     let s = run(Some(hc)).await;
     assert_eq!(s.skipped_bytes, u64::MAX);
     assert_eq!(s.progress, 100.0);
+}
+
+/// 1960-01-01T00:00:00 UTC, in microseconds since 1970: a time before 1970.
+const MTIME_1960: i64 = -315_619_200_000_000;
+
+/// A file whose manifest mtime is before 1970 is cached under that negative
+/// mtime, and a second run skips hashing it.
+#[tokio::test]
+async fn hash_cache_keys_pre_1970_mtime() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = TempDir::new().unwrap();
+    let hc_dir = TempDir::new().unwrap();
+    let (path, size, _) = make_test_file(tmp.path(), "old.txt", b"Old content");
+    let dc = new_data_cache(&cache_dir);
+    let hc = Arc::new(HashCache::new(hc_dir.path()).unwrap());
+
+    let manifest = AbsManifest::Snapshot(make_snapshot(vec![FileEntry::file(
+        &path, size, MTIME_1960,
+    )]));
+    let run = || {
+        hash_upload_abs_manifest(
+            &manifest,
+            dc.clone(),
+            HashUploadOptions {
+                hash_cache: Some(hc.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    let r1 = run().await.unwrap();
+    let hash = r1.manifest.files()[0].hash.clone().unwrap();
+    assert_eq!(
+        hc.get(
+            Path::new(&path),
+            "xxh128",
+            0,
+            openjd_snapshots::hash_cache::WHOLE_FILE_RANGE_END
+        ),
+        Some((hash, MTIME_1960))
+    );
+
+    let r2 = run().await.unwrap();
+    assert_eq!(r2.statistics.hashed_files, 0);
+    assert_eq!(r2.manifest.files()[0].hash, r1.manifest.files()[0].hash);
+}
+
+/// The chunked sibling of `hash_cache_keys_pre_1970_mtime`: each chunk's
+/// row holds the negative mtime, and a second run hashes nothing.
+#[tokio::test]
+async fn hash_cache_keys_pre_1970_mtime_chunked() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = TempDir::new().unwrap();
+    let hc_dir = TempDir::new().unwrap();
+    let (path, size, _) = make_test_file(tmp.path(), "old.bin", &[7u8; 1024]);
+    let dc = new_data_cache(&cache_dir);
+    let hc = Arc::new(HashCache::new(hc_dir.path()).unwrap());
+
+    let manifest = AbsManifest::Snapshot(
+        Manifest::new(HashAlgorithm::Xxh128, 256)
+            .with_files(vec![FileEntry::file(&path, size, MTIME_1960)]),
+    );
+    let run = || {
+        hash_upload_abs_manifest(
+            &manifest,
+            dc.clone(),
+            HashUploadOptions {
+                hash_cache: Some(hc.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    let r1 = run().await.unwrap();
+    let chunks = r1.manifest.files()[0].chunk_hashes.clone().unwrap();
+    assert_eq!(chunks.len(), 4);
+    assert_eq!(
+        hc.get(Path::new(&path), "xxh128", 0, 256),
+        Some((chunks[0].clone(), MTIME_1960))
+    );
+
+    let r2 = run().await.unwrap();
+    assert_eq!(r2.statistics.hashed_files, 0);
+    assert_eq!(r2.manifest.files()[0].chunk_hashes, Some(chunks));
 }

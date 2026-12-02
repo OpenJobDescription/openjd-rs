@@ -222,11 +222,11 @@ pub fn openjd_snapshots::hash::human_readable_file_size(u64) -> alloc::string::S
 pub mod openjd_snapshots::hash_cache
 pub struct openjd_snapshots::hash_cache::HashCache
 impl openjd_snapshots::hash_cache::HashCache
-pub fn openjd_snapshots::hash_cache::HashCache::get(&self, &std::path::Path, &str, i64, i64) -> core::option::Option<(alloc::string::String, u64)>
-pub fn openjd_snapshots::hash_cache::HashCache::get_if_fresh(&self, &std::path::Path, &str, i64, i64, u64) -> core::option::Option<alloc::string::String>
+pub fn openjd_snapshots::hash_cache::HashCache::get(&self, &std::path::Path, &str, i64, i64) -> core::option::Option<(alloc::string::String, i64)>
+pub fn openjd_snapshots::hash_cache::HashCache::get_if_fresh(&self, &std::path::Path, &str, i64, i64, i64) -> core::option::Option<alloc::string::String>
 pub fn openjd_snapshots::hash_cache::HashCache::new(impl core::convert::AsRef<std::path::Path>) -> openjd_snapshots::error::Result<Self>
 pub fn openjd_snapshots::hash_cache::HashCache::open_default() -> openjd_snapshots::error::Result<Self>
-pub fn openjd_snapshots::hash_cache::HashCache::put(&self, &std::path::Path, &str, i64, i64, &str, u64) -> openjd_snapshots::error::Result<()>
+pub fn openjd_snapshots::hash_cache::HashCache::put(&self, &std::path::Path, &str, i64, i64, &str, i64) -> openjd_snapshots::error::Result<()>
 pub const openjd_snapshots::hash_cache::WHOLE_FILE_RANGE_END: i64
 pub mod openjd_snapshots::manifest
 pub enum openjd_snapshots::manifest::AbsManifest
@@ -321,14 +321,14 @@ pub struct openjd_snapshots::manifest::FileEntry
 pub openjd_snapshots::manifest::FileEntry::chunk_hashes: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub openjd_snapshots::manifest::FileEntry::deleted: bool
 pub openjd_snapshots::manifest::FileEntry::hash: core::option::Option<alloc::string::String>
-pub openjd_snapshots::manifest::FileEntry::mtime: core::option::Option<u64>
+pub openjd_snapshots::manifest::FileEntry::mtime: core::option::Option<i64>
 pub openjd_snapshots::manifest::FileEntry::path: alloc::string::String
 pub openjd_snapshots::manifest::FileEntry::runnable: bool
 pub openjd_snapshots::manifest::FileEntry::size: core::option::Option<u64>
 pub openjd_snapshots::manifest::FileEntry::symlink_target: core::option::Option<alloc::string::String>
 impl openjd_snapshots::manifest::FileEntry
 pub fn openjd_snapshots::manifest::FileEntry::deleted(impl core::convert::Into<alloc::string::String>) -> Self
-pub fn openjd_snapshots::manifest::FileEntry::file(impl core::convert::Into<alloc::string::String>, u64, u64) -> Self
+pub fn openjd_snapshots::manifest::FileEntry::file(impl core::convert::Into<alloc::string::String>, u64, i64) -> Self
 pub fn openjd_snapshots::manifest::FileEntry::new(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn openjd_snapshots::manifest::FileEntry::symlink(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::clone::Clone for openjd_snapshots::manifest::FileEntry
@@ -1043,14 +1043,14 @@ pub struct openjd_snapshots::FileEntry
 pub openjd_snapshots::FileEntry::chunk_hashes: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub openjd_snapshots::FileEntry::deleted: bool
 pub openjd_snapshots::FileEntry::hash: core::option::Option<alloc::string::String>
-pub openjd_snapshots::FileEntry::mtime: core::option::Option<u64>
+pub openjd_snapshots::FileEntry::mtime: core::option::Option<i64>
 pub openjd_snapshots::FileEntry::path: alloc::string::String
 pub openjd_snapshots::FileEntry::runnable: bool
 pub openjd_snapshots::FileEntry::size: core::option::Option<u64>
 pub openjd_snapshots::FileEntry::symlink_target: core::option::Option<alloc::string::String>
 impl openjd_snapshots::manifest::FileEntry
 pub fn openjd_snapshots::manifest::FileEntry::deleted(impl core::convert::Into<alloc::string::String>) -> Self
-pub fn openjd_snapshots::manifest::FileEntry::file(impl core::convert::Into<alloc::string::String>, u64, u64) -> Self
+pub fn openjd_snapshots::manifest::FileEntry::file(impl core::convert::Into<alloc::string::String>, u64, i64) -> Self
 pub fn openjd_snapshots::manifest::FileEntry::new(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn openjd_snapshots::manifest::FileEntry::symlink(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::clone::Clone for openjd_snapshots::manifest::FileEntry
@@ -1084,11 +1084,11 @@ pub fn openjd_snapshots::data_cache::FileSystemDataCache::put_object<'life0, 'li
 pub fn openjd_snapshots::data_cache::FileSystemDataCache::write_object_to_file_at_offset<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 std::path::Path, u64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::io::error::Result<u64>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
 pub struct openjd_snapshots::HashCache
 impl openjd_snapshots::hash_cache::HashCache
-pub fn openjd_snapshots::hash_cache::HashCache::get(&self, &std::path::Path, &str, i64, i64) -> core::option::Option<(alloc::string::String, u64)>
-pub fn openjd_snapshots::hash_cache::HashCache::get_if_fresh(&self, &std::path::Path, &str, i64, i64, u64) -> core::option::Option<alloc::string::String>
+pub fn openjd_snapshots::hash_cache::HashCache::get(&self, &std::path::Path, &str, i64, i64) -> core::option::Option<(alloc::string::String, i64)>
+pub fn openjd_snapshots::hash_cache::HashCache::get_if_fresh(&self, &std::path::Path, &str, i64, i64, i64) -> core::option::Option<alloc::string::String>
 pub fn openjd_snapshots::hash_cache::HashCache::new(impl core::convert::AsRef<std::path::Path>) -> openjd_snapshots::error::Result<Self>
 pub fn openjd_snapshots::hash_cache::HashCache::open_default() -> openjd_snapshots::error::Result<Self>
-pub fn openjd_snapshots::hash_cache::HashCache::put(&self, &std::path::Path, &str, i64, i64, &str, u64) -> openjd_snapshots::error::Result<()>
+pub fn openjd_snapshots::hash_cache::HashCache::put(&self, &std::path::Path, &str, i64, i64, &str, i64) -> openjd_snapshots::error::Result<()>
 pub struct openjd_snapshots::HashOptions
 pub openjd_snapshots::HashOptions::file_chunk_size_bytes: core::option::Option<i64>
 pub openjd_snapshots::HashOptions::force_rehash: bool
