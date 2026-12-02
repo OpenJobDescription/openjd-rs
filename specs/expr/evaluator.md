@@ -971,7 +971,7 @@ The estimate is in *program units*, roughly one compiled automaton state each:
 
 | HIR node | Units |
 |----------|-------|
-| Empty, look-around assertion | 1 |
+| Empty, look assertion (anchor, word boundary) | 1 |
 | Literal | its length in UTF-8 bytes |
 | Unicode class | the UTF-8 bytes of every byte sequence its ranges expand to |
 | Byte class | its number of ranges, at least 1 (an empty class such as `[^\s\S]` is a byte class) |
@@ -1039,7 +1039,9 @@ The estimate does not cover these costs:
   For alternations of 65 to 240 literals, a compiled regex held up to about 1,000
   bytes per unit, depending on the literals, and took about 1 µs per unit to compile,
   so past the 1 MiB floor these can be charged less than they cost: 240 literals of
-  8 bytes held 1.8 MB, and 240 literals of 80 bytes 19.5 MB.
+  8 bytes held 1.8 MB, and 240 literals of 80 bytes 19.5 MB. A case-insensitive literal
+  builds such a prefilter from its case variants and also compiles slower than it is
+  charged: `(?i)aiqvznyonzupemdb` took 315 µs and is charged 112 operations.
 
 The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
 together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,

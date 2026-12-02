@@ -2149,9 +2149,11 @@ fn regex_size_limit_error_wins_over_huge_estimate() {
         .and_then(|p| p.evaluate(&SymbolTable::new()))
         .unwrap_err()
         .to_string();
-    assert!(
-        e.contains("Invalid regex:") && e.contains("size limit"),
-        "expected regex size-limit error, got:\n{e}"
+    assert_eq!(
+        e,
+        "Invalid regex: Compiled regex exceeds size limit of 1048576 bytes.\n\
+         \x20 re_findall('a', '(?:a{65535}){65535}')\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
 }
 

@@ -50,9 +50,10 @@ fn get_two_strings(a: &[ExprValue], name: &str) -> Result<(String, String), Expr
 pub(crate) const MAX_REGEX_COMPILE_OPS: usize = 1 << 16;
 
 /// Operations every compile charges whatever the pattern's size: building
-/// a regex for a pattern of at most 12 bytes took 2 to 33 µs (`b`,
-/// `abcdefghijkl`, `^(?:x)`, `[a-z]+`, and `(?i)abc` at the high end),
-/// about 8 to 130 operations' worth. This bounds the number of compiles an
+/// a regex for `b`, `abcdefghijkl`, `^(?:x)`, `[a-z]+` and `(?i)abc` took
+/// 2 to 33 µs, about 8 to 130 operations' worth. Some short patterns take
+/// longer, for the prefilter or class work the units don't count:
+/// `[^a]` took 79 µs and `(?i)aiqvznyo` 156 µs. This bounds the number of compiles an
 /// evaluation can run, cached or not, by the operation budget: with at
 /// least 65 operations each, at most 153,846 under the default limit of
 /// 10,000,000.
@@ -117,12 +118,12 @@ pub(crate) struct RegexCompileCost {
 ///   boundary, [`REGEX_ONEPASS_BYTES_PER_UNIT_CLASS`] per unit per estimated
 ///   byte class up to [`MAX_REGEX_ONEPASS_BYTES`].
 ///
-/// The 1 MiB floor stays because the HIR doesn't show everything a compiled
-/// regex keeps: a multi-literal prefilter, which the regex crate builds for
-/// an alternation of literals or a case-insensitive literal, can hold more
-/// than the program (`(?i)hello|world` held 26,736 bytes for 32 units, and
-/// an alternation of 65 eight-byte literals 532,484 bytes for 585 units),
-/// and the floor covers those up to 1 MiB.
+/// The charge has a 1 MiB floor because the HIR doesn't show everything a
+/// compiled regex keeps: a multi-literal prefilter, which the regex crate
+/// builds for an alternation of literals or a case-insensitive literal, can
+/// hold more than the program (`(?i)hello|world` held 26,736 bytes for 32
+/// units, and an alternation of 65 eight-byte literals 532,484 bytes for
+/// 585 units), and the floor covers those up to 1 MiB.
 ///
 /// A pattern that does not parse is charged one unit: compiling it fails
 /// at once, and the compile reports the error.
@@ -1219,6 +1220,10 @@ mod tests {
         // A concatenation with at least `limit` children is at the limit
         // before it visits any of them.
         assert_eq!(walk(&r"\w".repeat(200), 100), (100, 1, 1));
+        // One that reaches exactly the limit visits no more children:
+        // 30,000 `\w{0,1}` reach 65,536 units well before their last one.
+        let steps = walk(&r"\w{0,1}".repeat(30_000), MAX_REGEX_COMPILE_OPS).1;
+        assert!(steps <= 20_000, "steps {steps}");
     }
 
     #[test]
