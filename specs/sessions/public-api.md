@@ -866,6 +866,18 @@ safe to share across threads, even though `windows-rs` marks `HANDLE`
 as `!Send` by convention. See the source for the full safety
 argument.
 
+The Windows items name types from the `windows` crate:
+`windows::Win32::Foundation::HANDLE` here and on the `win32` module's
+`LogonToken`, `SpawnedProcess`, `spawn_as_user*` and
+`environment_for_user`, and `windows::core::Error` (the
+`windows-result` crate's `Error`) as the error of `get_process_user`,
+`logon_user` and `environment_for_user`. These are the types of
+`windows` 0.101 (see `crates/openjd-sessions/Cargo.toml`). A caller that
+passes or receives one must also use `windows` 0.101 (with
+`windows-result` 0.101), because each `0.x` release of these crates
+defines distinct types. A bump of the `windows` requirement is a breaking
+change for those callers.
+
 ## Embedded Files
 
 ```rust
