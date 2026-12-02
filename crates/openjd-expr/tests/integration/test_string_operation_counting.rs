@@ -1135,3 +1135,23 @@ fn regex_case_fold_turned_off_is_not_charged_as_one() {
     assert_eq!(r.value, ExprValue::Bool(true));
     assert_eq!(r.operation_count, 6_729);
 }
+#[test]
+fn regex_case_fold_charges_only_cased_ranges() {
+    // `(?i)[^\W_]+` folds `\W` with `_`, whose cased ranges are a small part
+    // of its codepoints, so 41 distinct such patterns fit the default
+    // budget.
+    let r = eval_bounded(
+        r"re_search('foo_BAR', r'(?i)[^\W_]+')",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    assert_eq!(r.operation_count, 7_075);
+    let r = eval_bounded(
+        r"[re_search('Shot' + string(i), r'(?i)[^\W_]+' + string(i)) == null for i in range(41)]",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    assert_eq!(r.operation_count, 290_640);
+}

@@ -902,8 +902,9 @@ fn default_get_or_compile_regex_charges_compile_cost() {
     assert!(!re.is_match("b"));
     assert_eq!(ctx.ops, 10_165);
     // 64 + the 15-byte length before the pattern is parsed, then its
-    // translation (no classes, so 0), then the rest of the 10,101 units.
-    assert_eq!(ctx.calls, [79, 0, 10_086]);
+    // translation's ranges and fold walk (no classes, so 0 and 0), then the
+    // rest of the 10,101 units.
+    assert_eq!(ctx.calls, [79, 0, 0, 10_086]);
     ctx.get_or_compile_regex("(?:a{100}){100}").unwrap();
     assert_eq!(ctx.ops, 2 * 10_165);
 }
@@ -947,9 +948,9 @@ fn default_get_or_compile_regex_reports_translation_errors() {
         e.to_string(),
         "Invalid regex: regex parse error:\n    \\p{Foo}\n    ^^^^^^^\nerror: Unicode property not found"
     );
-    // 64 + 7, then the assumed 8,192 ranges of a property class, then
-    // nothing more for the one unit of a pattern with no HIR.
-    assert_eq!(ctx.calls, [71, 2 * 512, 0]);
+    // 64 + 7, then the assumed 8,192 ranges of a property class, no fold
+    // walk, then nothing more for the one unit of a pattern with no HIR.
+    assert_eq!(ctx.calls, [71, 2 * 512, 0, 0]);
 }
 
 /// A pattern a host function compiled through `get_or_compile_regex`,
@@ -1002,7 +1003,7 @@ fn default_get_or_compile_portable_regex_validates_then_compiles() {
         .get_or_compile_portable_regex("(?:a{100}){100}", true)
         .unwrap();
     assert_eq!(re.as_str(), "^(?:(?:a{100}){100})");
-    assert_eq!(ctx.calls, [79, 0, 84, 0, 10_104 - 20]);
+    assert_eq!(ctx.calls, [79, 0, 0, 84, 0, 0, 10_104 - 20]);
     let e = ctx
         .get_or_compile_portable_regex(r"a\z", false)
         .unwrap_err();

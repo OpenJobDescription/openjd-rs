@@ -308,9 +308,10 @@ pub(crate) const REGEX_HIR_BYTES_PER_CLASS_RANGE: usize = 40;
 pub(crate) const REGEX_CLASS_RANGES_PER_OP: usize = 16;
 
 /// Codepoints a case-insensitive translation folds per operation it is
-/// charged. Folding a class walks every codepoint of each of its ranges:
-/// `(?i:[\x00-\uFFFF])` took 1.14 ms (17 ns per codepoint) and
-/// `(?i:[\s\S])` 4.4 ms (4 ns per codepoint).
+/// charged. Folding a class walks every codepoint of each of its merged
+/// ranges that has any codepoint in the case folding table, and skips the
+/// others (see [`fold_walk`]): `(?i:[\x00-\uFFFF])` took 1.14 ms (17 ns per
+/// codepoint) and `(?i:[\s\S])` 4.4 ms (4 ns per codepoint).
 pub(crate) const REGEX_FOLD_CODEPOINTS_PER_OP: usize = 8;
 
 /// Heap bytes charged, as a projection, per folded codepoint, up to
@@ -338,10 +339,11 @@ struct TranslationCost {
     /// item of a bracketed class counted twice (for the union and the
     /// negation or fold that follow it), and 2 per `.`.
     ranges: usize,
-    /// Codepoints the bracketed classes' ranges cover, which a
-    /// case-insensitive translation folds one by one.
+    /// Codepoints a case-insensitive translation walks to fold the
+    /// pattern's classes: set by [`Self::with_fold_walk`], 0 until then.
     fold_codepoints: usize,
-    /// Bracketed classes.
+    /// Classes a case-insensitive translation may fold: bracketed classes,
+    /// nested ones included, and Unicode property classes.
     classes: usize,
     /// Whether any flag group turns on case-insensitive matching (an `i`
     /// before any `-`).
@@ -363,18 +365,40 @@ impl TranslationCost {
         }
     }
 
-    /// Operations to charge at each charged parse: the translation runs
-    /// twice per charged parse on an evaluator cache miss, once here and
-    /// once in `RegexBuilder`.
-    fn ops(&self) -> usize {
-        let one = self
-            .ranges
+    /// With `case_insensitive`, set the fold walk: for each class the
+    /// pattern folds, the codepoints of its ranges that overlap the case
+    /// folding table. Builds each bracketed class's ranges, so its work is
+    /// bounded by [`Self::ranges`], which [`Self::range_ops`] charges.
+    fn with_fold_walk(mut self, ast: &regex_syntax::ast::Ast) -> TranslationCost {
+        if self.case_insensitive {
+            #[cfg(test)]
+            tests::FOLD_WALKS.with(|n| n.set(n.get() + 1));
+            self.fold_codepoints =
+                regex_syntax::ast::visit(ast, FoldWalk(0)).unwrap_or_else(|never| match never {});
+        }
+        self
+    }
+
+    /// Operations to charge for the ranges, at each charged parse: the
+    /// translation runs twice per charged parse on an evaluator cache miss,
+    /// once here and once in `RegexBuilder`.
+    fn range_ops(&self) -> usize {
+        self.ranges
             .div_ceil(REGEX_CLASS_RANGES_PER_OP)
-            .saturating_add(
-                self.fold_codepoints()
-                    .div_ceil(REGEX_FOLD_CODEPOINTS_PER_OP),
-            );
-        one.saturating_mul(2)
+            .saturating_mul(2)
+    }
+
+    /// Operations to charge for the fold walk, likewise twice.
+    fn fold_ops(&self) -> usize {
+        self.fold_codepoints()
+            .div_ceil(REGEX_FOLD_CODEPOINTS_PER_OP)
+            .saturating_mul(2)
+    }
+
+    /// All the operations to charge at each charged parse.
+    #[cfg(test)]
+    fn ops(&self) -> usize {
+        self.range_ops().saturating_add(self.fold_ops())
     }
 
     /// Heap the HIR of a `pattern_len`-byte pattern may take while the AST
@@ -391,28 +415,26 @@ impl TranslationCost {
     }
 }
 
-/// The ranges and codepoints of each Perl class table, in the order of
-/// `ClassPerlKind` (`\d`, `\s`, `\w`), plain and negated.
-fn perl_class_table(kind: &regex_syntax::ast::ClassPerlKind, negated: bool) -> (usize, usize) {
+/// The table of a Perl class (`\d`, `\s`, `\w`, plain or negated), read
+/// once from `regex_syntax`.
+fn perl_class(
+    kind: &regex_syntax::ast::ClassPerlKind,
+    negated: bool,
+) -> &'static regex_syntax::hir::ClassUnicode {
     use regex_syntax::ast::ClassPerlKind;
-    static TABLES: std::sync::LazyLock<[(usize, usize); 6]> = std::sync::LazyLock::new(|| {
-        let size = |p: &str| match regex_syntax::Parser::new().parse(p).map(|h| h.into_kind()) {
-            Ok(regex_syntax::hir::HirKind::Class(regex_syntax::hir::Class::Unicode(c))) => (
-                c.ranges().len(),
-                c.ranges()
-                    .iter()
-                    .map(|r| (u32::from(r.end()) - u32::from(r.start()) + 1) as usize)
-                    .sum(),
-            ),
-            _ => (UNICODE_CLASS_RANGES, UNICODE_CODEPOINTS),
+    use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, HirKind};
+    static TABLES: std::sync::LazyLock<[ClassUnicode; 6]> = std::sync::LazyLock::new(|| {
+        let table = |p: &str| match regex_syntax::Parser::new().parse(p).map(|h| h.into_kind()) {
+            Ok(HirKind::Class(Class::Unicode(c))) => c,
+            _ => ClassUnicode::new([ClassUnicodeRange::new('\0', char::MAX)]),
         };
         [
-            size(r"\d"),
-            size(r"\D"),
-            size(r"\s"),
-            size(r"\S"),
-            size(r"\w"),
-            size(r"\W"),
+            table(r"\d"),
+            table(r"\D"),
+            table(r"\s"),
+            table(r"\S"),
+            table(r"\w"),
+            table(r"\W"),
         ]
     });
     let i = match kind {
@@ -420,7 +442,115 @@ fn perl_class_table(kind: &regex_syntax::ast::ClassPerlKind, negated: bool) -> (
         ClassPerlKind::Space => 2,
         ClassPerlKind::Word => 4,
     };
-    TABLES[i + usize::from(negated)]
+    &TABLES[i + usize::from(negated)]
+}
+
+/// The ranges and codepoints of a Perl class table.
+fn perl_class_table(kind: &regex_syntax::ast::ClassPerlKind, negated: bool) -> (usize, usize) {
+    let class = perl_class(kind, negated);
+    (class.ranges().len(), class_codepoints(class))
+}
+
+fn class_codepoints(class: &regex_syntax::hir::ClassUnicode) -> usize {
+    class
+        .ranges()
+        .iter()
+        .map(|r| (u32::from(r.end()) - u32::from(r.start())) as usize + 1)
+        .sum()
+}
+
+/// The codepoints with a simple case mapping, sorted: those whose
+/// lowercase or uppercase differs from them, by the standard library's
+/// Unicode tables (a superset of `regex_syntax`'s simple case folding
+/// table, which `fold_table_covers_regex_syntax` checks).
+fn foldable_codepoints() -> &'static [u32] {
+    static FOLDABLE: std::sync::LazyLock<Vec<u32>> = std::sync::LazyLock::new(|| {
+        (0..=u32::from(char::MAX))
+            .filter_map(char::from_u32)
+            .filter(|&c| !c.to_lowercase().eq([c]) || !c.to_uppercase().eq([c]))
+            .map(u32::from)
+            .collect()
+    });
+    &FOLDABLE
+}
+
+/// Codepoints `regex_syntax` walks to fold `class`: it skips a range with no
+/// codepoint in the case folding table and walks every codepoint of one
+/// with any.
+fn fold_walk(class: &regex_syntax::hir::ClassUnicode) -> usize {
+    let foldable = foldable_codepoints();
+    class
+        .ranges()
+        .iter()
+        .filter(|r| {
+            let i = foldable.partition_point(|&c| c < u32::from(r.start()));
+            foldable.get(i).is_some_and(|&c| c <= u32::from(r.end()))
+        })
+        .map(|r| (u32::from(r.end()) - u32::from(r.start())) as usize + 1)
+        .sum()
+}
+
+/// The union of the ranges a bracketed class's set names. Folding comes
+/// before negation in the translation, so negation is ignored, and an
+/// intersection or difference is taken as the union of its sides, a
+/// superset.
+fn class_set_ranges(set: &regex_syntax::ast::ClassSet) -> regex_syntax::hir::ClassUnicode {
+    use regex_syntax::ast::{ClassSet, ClassSetItem};
+    use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
+    let all = || ClassUnicode::new([ClassUnicodeRange::new('\0', char::MAX)]);
+    fn item_ranges(item: &ClassSetItem, all: &dyn Fn() -> ClassUnicode) -> ClassUnicode {
+        match item {
+            ClassSetItem::Empty(_) => ClassUnicode::empty(),
+            ClassSetItem::Literal(lit) => ClassUnicode::new([ClassUnicodeRange::new(lit.c, lit.c)]),
+            ClassSetItem::Range(range) => {
+                ClassUnicode::new([ClassUnicodeRange::new(range.start.c, range.end.c)])
+            }
+            ClassSetItem::Ascii(_) => ClassUnicode::new([ClassUnicodeRange::new('\0', '\x7f')]),
+            ClassSetItem::Unicode(_) => all(),
+            ClassSetItem::Perl(perl) => perl_class(&perl.kind, perl.negated).clone(),
+            ClassSetItem::Bracketed(inner) => class_set_ranges(&inner.kind),
+            ClassSetItem::Union(union) => {
+                let mut class = ClassUnicode::empty();
+                for item in &union.items {
+                    class.union(&item_ranges(item, all));
+                }
+                class
+            }
+        }
+    }
+    match set {
+        ClassSet::Item(item) => item_ranges(item, &all),
+        ClassSet::BinaryOp(op) => {
+            let mut class = class_set_ranges(&op.lhs);
+            class.union(&class_set_ranges(&op.rhs));
+            class
+        }
+    }
+}
+
+/// The fold walk of a case-insensitive pattern's classes (see
+/// [`fold_walk`]): each top-level bracketed class, and each Unicode
+/// property class, taken as every codepoint.
+struct FoldWalk(usize);
+
+impl regex_syntax::ast::Visitor for FoldWalk {
+    type Output = usize;
+    type Err = std::convert::Infallible;
+
+    fn finish(self) -> Result<usize, Self::Err> {
+        Ok(self.0)
+    }
+
+    fn visit_pre(&mut self, ast: &regex_syntax::ast::Ast) -> Result<(), Self::Err> {
+        use regex_syntax::ast::Ast;
+        let walk = match ast {
+            Ast::ClassBracketed(class) => fold_walk(&class_set_ranges(&class.kind)),
+            Ast::ClassUnicode(_) => UNICODE_CODEPOINTS,
+            _ => 0,
+        };
+        self.0 = self.0.saturating_add(walk);
+        Ok(())
+    }
 }
 
 impl regex_syntax::ast::Visitor for TranslationCost {
@@ -454,6 +584,7 @@ impl regex_syntax::ast::Visitor for TranslationCost {
             }
             Ast::ClassUnicode(_) => {
                 self.ranges = self.ranges.saturating_add(UNICODE_CLASS_RANGES);
+                self.classes = self.classes.saturating_add(1);
             }
             Ast::Dot(_) => self.ranges = self.ranges.saturating_add(2),
             Ast::ClassBracketed(_) => self.classes = self.classes.saturating_add(1),
@@ -467,7 +598,7 @@ impl regex_syntax::ast::Visitor for TranslationCost {
         item: &regex_syntax::ast::ClassSetItem,
     ) -> Result<(), Self::Err> {
         use regex_syntax::ast::ClassSetItem;
-        let (ranges, codepoints) = match item {
+        let (ranges, _codepoints) = match item {
             ClassSetItem::Literal(_) => (1, 1),
             ClassSetItem::Range(range) => (
                 1,
@@ -476,11 +607,16 @@ impl regex_syntax::ast::Visitor for TranslationCost {
             ),
             ClassSetItem::Ascii(_) => (8, 128),
             ClassSetItem::Perl(perl) => perl_class_table(&perl.kind, perl.negated),
+            // A nested class is counted as a class of its own for fold
+            // memory.
+            ClassSetItem::Bracketed(_) => {
+                self.classes = self.classes.saturating_add(1);
+                (0, 0)
+            }
             ClassSetItem::Unicode(_) => (UNICODE_CLASS_RANGES, UNICODE_CODEPOINTS),
-            ClassSetItem::Empty(_) | ClassSetItem::Bracketed(_) | ClassSetItem::Union(_) => (0, 0),
+            ClassSetItem::Empty(_) | ClassSetItem::Union(_) => (0, 0),
         };
         self.ranges = self.ranges.saturating_add(ranges.saturating_mul(2));
-        self.fold_codepoints = self.fold_codepoints.saturating_add(codepoints);
         Ok(())
     }
 }
@@ -529,7 +665,9 @@ fn parse_charged<C: EvalContext + ?Sized>(
         check_ast_portability(pattern, &ast)?;
     }
     let cost = TranslationCost::of(&ast);
-    ctx.count_ops(cost.ops())?;
+    ctx.count_ops(cost.range_ops())?;
+    let cost = cost.with_fold_walk(&ast);
+    ctx.count_ops(cost.fold_ops())?;
     ctx.check_memory(cost.parse_bytes(pattern.len()))?;
     // Translate the already-parsed AST to HIR (equivalent to
     // `regex_syntax::Parser::new().parse(pattern)` but without re-parsing).
@@ -1364,6 +1502,8 @@ mod tests {
         pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// ASTs `parse_charged` built on this thread.
         pub(super) static ASTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Fold walks `with_fold_walk` ran on this thread.
+        pub(super) static FOLD_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Translations `parse_charged` started on this thread.
         pub(super) static TRANSLATIONS: std::cell::Cell<usize> =
             const { std::cell::Cell::new(0) };
@@ -1422,6 +1562,16 @@ mod tests {
     }
 
     #[test]
+    fn range_charge_comes_before_the_fold_walk() {
+        FOLD_WALKS.with(|n| n.set(0));
+        let (e, asts, translations) =
+            refusal(r"re_search('a', '(?i)' + r'[\w\W]' * 26000) == null");
+        assert!(e.starts_with("Expression operation count"), "{e}");
+        assert_eq!((asts, translations), (1, 0));
+        assert_eq!(FOLD_WALKS.with(|n| n.get()), 0);
+    }
+
+    #[test]
     fn charges_come_before_the_work_they_guard() {
         // The AST's projection refuses this before the parse.
         let (e, asts, translations) = refusal(r"re_search('a', r'[\w\W]' * 200000) == null");
@@ -1439,11 +1589,10 @@ mod tests {
     }
 
     fn translation(pattern: &str) -> TranslationCost {
-        TranslationCost::of(
-            &regex_syntax::ast::parse::Parser::new()
-                .parse(pattern)
-                .unwrap(),
-        )
+        let ast = regex_syntax::ast::parse::Parser::new()
+            .parse(pattern)
+            .unwrap();
+        TranslationCost::of(&ast).with_fold_walk(&ast)
     }
 
     #[test]
@@ -1451,6 +1600,8 @@ mod tests {
         use regex_syntax::ast::ClassPerlKind::{Digit, Space, Word};
         assert_eq!(perl_class_table(&Word, false).0, 796);
         assert_eq!(perl_class_table(&Word, true).0, 797);
+        assert_eq!(perl_class_table(&Digit, false), (71, 760));
+        assert_eq!(perl_class_table(&Space, false).0, 10);
         // A class and its negation cover every codepoint between them (a
         // range of the negation spans the surrogates).
         for kind in [Digit, Space, Word] {
@@ -1461,14 +1612,65 @@ mod tests {
     }
 
     #[test]
+    fn fold_walk_follows_the_merged_ranges() {
+        let walk = |p: &str| translation(p).fold_codepoints;
+        // Ranges with no case mapping are skipped: `[^\W_]` is `\w` minus
+        // `_`, folded as `\W` with `_`, most of whose codepoints are in
+        // ranges without one.
+        let w = walk(r"(?i)[^\W_]");
+        assert!(w < 200_000, "{w}");
+        // `[\s\S]` merges into one range, which is walked whole.
+        assert_eq!(walk(r"(?i)[\s\S]"), 0x11_0000);
+        // A range with no case mapping merged with one that has one is
+        // walked whole: Adlam's cased letters (U+1E900 to U+1E943) and the
+        // rest of the codepoints after them.
+        assert_eq!(
+            walk(r"(?i)[\x{1E900}-\x{1E943}\x{1E944}-\x{10FFFF}]"),
+            0x11_0000 - 0x1E900
+        );
+        assert_eq!(walk(r"(?i)[\x{1F000}-\x{10FFFF}]"), 0);
+        // Literals and ranges with a mapping.
+        assert_eq!(walk("(?i)[abc]"), 3);
+        // A one-codepoint range whose codepoint has a mapping.
+        assert_eq!(walk("(?i)[a]"), 1);
+        assert_eq!(walk("(?i)[aK]"), 2);
+        assert_eq!(walk("(?i)[a-c]"), 3);
+        assert_eq!(walk("(?i)[0-9]"), 0);
+        // A nested class and both sides of a set operation are walked.
+        assert_eq!(walk(r"(?i)[0[\x{1E900}-\x{10FFFF}]]"), 0x11_0000 - 0x1E900);
+        assert_eq!(
+            walk(r"(?i)[0-9&&[\x{1E900}-\x{10FFFF}]]"),
+            0x11_0000 - 0x1E900
+        );
+    }
+
+    #[test]
+    fn fold_table_covers_regex_syntax() {
+        // regex_syntax's simple case folding adds nothing to the codepoints
+        // outside `foldable_codepoints`, so each of those has no mapping
+        // there either.
+        use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
+        let mut others = ClassUnicode::new(foldable_codepoints().iter().map(|&c| {
+            ClassUnicodeRange::new(char::from_u32(c).unwrap(), char::from_u32(c).unwrap())
+        }));
+        others.negate();
+        let mut folded = others.clone();
+        folded.case_fold_simple();
+        assert_eq!(folded, others);
+    }
+
+    #[test]
     fn translation_cost_from_ast() {
         let t = translation(r"\W");
         assert_eq!((t.ranges, t.classes, t.ops()), (797, 0, 2 * 50));
         // Bracketed items count twice; the class covers every codepoint.
         let t = translation(r"[\w\W]");
         assert_eq!((t.ranges, t.classes), (2 * (796 + 797), 1));
-        assert_eq!(t.fold_codepoints, 0x11_0000);
         assert!(!t.case_insensitive);
+        assert_eq!(t.fold_codepoints, 0);
+        // Under `(?i)`, the class's one merged range (every codepoint)
+        // overlaps the fold table and is walked whole.
+        assert_eq!(translation(r"(?i:[\w\W])").fold_codepoints, 0x11_0000);
         assert_eq!(t.ops(), 2 * 3186_usize.div_ceil(16));
         // Case-insensitive folding is charged by codepoint.
         let t = translation(r"(?i:[a-c])");
@@ -1486,8 +1688,9 @@ mod tests {
         assert_eq!(translation(".").ranges, 2);
         assert_eq!(translation(r"\pL").ranges, 8192);
         assert_eq!(translation("[[:alpha:]]").ranges, 16);
-        assert_eq!(translation("[[:alpha:]]").fold_codepoints, 128);
-        assert_eq!(translation(r"[\pL]").fold_codepoints, 0x11_0000);
+        assert_eq!(translation("(?i)[[:alpha:]]").fold_codepoints, 128);
+        assert_eq!(translation(r"(?i)[\pL]").fold_codepoints, 0x11_0000);
+        assert_eq!(translation(r"(?i)\pL").fold_codepoints, 0x11_0000);
         // The memory projection.
         let t = translation(r"(?i:[\s\S])");
         assert_eq!(
