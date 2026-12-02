@@ -60,7 +60,7 @@ methods on `ParsedExpression`):
 |--------|---------|---------|-------|
 | `with_library(&FunctionLibrary)` | `FunctionLibrary::for_profile(&ExprProfile::current())` | Custom function library | Add host-context functions or restrict operations |
 | `with_memory_limit(usize)` | 100,000,000 (100 MB) | Memory bound | Tracks all intermediate values; returns `MemoryLimitExceeded` |
-| `with_operation_limit(usize)` | 10,000,000 (10M) | Operation bound | Each call=1, list iteration=N, string ops=ceil(len/256) |
+| `with_operation_limit(usize)` | 10,000,000 (10M) | Operation bound | Each call=1, list iteration=N, string ops=ceil(len/256), regex compile=64+estimated program size (see [Operation Counting](#operation-counting)) |
 | `with_path_format(PathFormat)` | Host native | Path normalization format | Also validates that `Path` values in symbol table match |
 | `with_target_type(&ExprType)` | None | Final-result coercion + per-node hint | Operators evaluate operands unconstrained per RFC 0005 (see [Target Type Propagation](#target-type-propagation)) |
 
@@ -89,8 +89,8 @@ implementation, and tracks the output value. This keeps function implementations
 
 Compiled regex patterns cached by the evaluator are also charged to the memory
 budget.  Each cached entry charges an estimate of the compiled regex's heap,
-from the size of the program its pattern compiles to, plus the pattern string
-length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
+at least `REGEX_SIZE_LIMIT` (1 MiB) and more for a pattern that compiles to a
+larger program, plus the pattern string length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
 patterns compiled after the cap is reached, or whose charge would not fit the
 memory budget, are used once and discarded without a persistent memory charge.
 See the [Regex Cache](#regex-cache) section below.
@@ -948,7 +948,7 @@ estimate below, they bound the cache and its compiles in four ways:
    dropped, exactly as past the entry cap. The charge is only projected
    (`check_memory`), so neither `current_memory` nor `peak_memory` includes it. A
    regex that is not retained adds no persistent memory, so the footprint stays
-   bounded, and evaluations with a `memory_limit` below one entry (at least 16 KiB)
+   bounded, and evaluations with a `memory_limit` below one entry (at least 1 MiB)
    still run regex functions, paying the compile on every call.
 
 4. **Operation charging** — every cache miss, including the uncached compiles of (1)
@@ -991,20 +991,22 @@ From the units, with crate-internal constants in `functions/regex.rs`:
 - **`ops`** = `REGEX_COMPILE_BASE_OPS` (64) + max(units, `len(pattern)`), where the walk
   stops counting units at `MAX_REGEX_COMPILE_OPS` (65,536). The base pays for building
   even a one-byte regex. For patterns of 1,000 units or more, other than the literal
-  alternations below, a unit took 0.02 to 0.5 µs to compile, against 0.2 to 0.3 µs
-  per evaluator operation. The cap applies
-  because the regex crate stops compiling at `REGEX_SIZE_LIMIT`, so a pattern far past
-  the limit, such as `(?:a{65535}){65535}`, still fails with the size-limit error
-  rather than the operation limit. The pattern length is never capped: it pays for
-  parsing the pattern.
-- **`entry_bytes`** = `REGEX_ENTRY_BASE_BYTES` (16 KiB) + min(units ×
-  `REGEX_BYTES_PER_COST_UNIT` (160), `MAX_REGEX_PROGRAM_BYTES` (3 MiB)) + a one-pass
-  part + `len(pattern)`. The base covers what a compiled regex holds for a short
-  pattern, and the per-unit figure the most program heap per unit measured (up to
-  about 145 bytes, for a pattern with an inner literal, for which the regex crate
-  also keeps a reverse program of the part before the literal). The program cap is
-  those three programs at `REGEX_SIZE_LIMIT` each. The pattern length pays for the
-  cache key.
+  alternations below, a unit took 0.05 to 0.7 µs to compile, against 0.2 to 0.3 µs
+  per evaluator operation. The cap applies because the regex crate stops compiling at
+  `REGEX_SIZE_LIMIT`, so a pattern far past the limit, such as `(?:a{65535}){65535}`,
+  still fails with the size-limit error rather than the operation limit. The pattern
+  length is never capped: it pays for parsing the pattern.
+- **`entry_bytes`** = max(`REGEX_SIZE_LIMIT` (1 MiB), the estimated size) +
+  `len(pattern)`. The estimated size is min(units × `REGEX_BYTES_PER_COST_UNIT` (160),
+  `MAX_REGEX_PROGRAM_BYTES` (3 MiB)) plus a one-pass part. The per-unit figure covers
+  the most program heap per unit measured (up to about 145 bytes, for a pattern with
+  an inner literal, for which the regex crate also keeps a reverse program of the part
+  before the literal). The program cap is those three programs at `REGEX_SIZE_LIMIT`
+  each. The pattern length pays for the cache key. The 1 MiB floor is there because
+  the HIR does not show everything a compiled regex keeps: a multi-literal prefilter,
+  which the regex crate builds for an alternation of literals or a case-insensitive
+  literal, can hold several times what the program does (`(?i)hello|world` held 26,736
+  bytes for 32 units), and the floor covers those up to 1 MiB.
 - **The one-pass part** is charged when the HIR has an explicit capture group or a
   Unicode word boundary, the patterns for which the regex crate tries to build a
   one-pass DFA (it keeps none when the program isn't one-pass):
@@ -1036,7 +1038,8 @@ The estimate does not cover these costs:
   builds no program at all, so the operation cap does not bound the compile either.
   For alternations of 65 to 240 literals, a compiled regex held up to about 1,000
   bytes per unit, depending on the literals, and took about 1 µs per unit to compile,
-  so these can be charged less than they cost; 240 literals of 80 bytes held 19.5 MB.
+  so past the 1 MiB floor these can be charged less than they cost: 240 literals of
+  8 bytes held 1.8 MB, and 240 literals of 80 bytes 19.5 MB.
 
 The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
 together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,

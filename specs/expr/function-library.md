@@ -87,10 +87,11 @@ call via `RegexBuilder` with a **1 MiB compiled-program size limit** (to defend 
 adversarial NFA patterns). Before compiling, it charges `count_ops` an estimate of the
 compile's cost from the pattern's HIR: 64 plus the size of the program the pattern
 compiles to (capped at 65,536, and never less than the pattern's length), so counted
-repetition such as `(?:a{100}){100}` costs far more than its length. The evaluator overrides it with a caching version that charges the same
-operations on every cache miss, charges each cached entry's estimated size to the
-memory budget, and caps the cache at 32 entries — see the evaluator spec's Regex Cache
-section for the full bounding design and the cost estimate.
+repetition such as `(?:a{100}){100}` costs far more than its length. The evaluator
+overrides it with a caching version that charges the same operations on every cache
+miss, charges each cached entry's estimated size (at least 1 MiB) to the memory budget,
+and caps the cache at 32 entries — see the evaluator spec's Regex Cache section for the
+full bounding design and the cost estimate.
 
 The evaluator implements `EvalContext` directly. This trait boundary prevents function
 implementations from calling evaluation methods (like `evaluate` or `dispatch`),
