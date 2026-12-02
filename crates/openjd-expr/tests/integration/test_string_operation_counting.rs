@@ -1169,3 +1169,21 @@ fn regex_length_charge_uses_the_compiled_pattern() {
          \x20 ^~~~~~~~~~~~~~~~~~"
     );
 }
+#[test]
+fn regex_dialect_errors_come_before_the_range_charge() {
+    // 400 `\pL` classes charge 410,873 operations for their ranges, over a
+    // 300,000 limit, but the AST dialect check runs first.
+    let e = eval_bounded(
+        r"re_search('a', r'\pL' * 400) == null",
+        100_000_000,
+        300_000,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        e,
+        "Unsupported regex feature: Unicode property class \\p{...}\n\
+         \x20 re_search('a', r'\\pL' * 400) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}

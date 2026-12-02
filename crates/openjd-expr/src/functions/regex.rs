@@ -519,38 +519,52 @@ fn fold_walk(class: &regex_syntax::hir::ClassUnicode) -> usize {
 /// is. Each level gathers and sorts what it holds, which
 /// [`TranslationCost::ranges`] charges per level.
 fn class_set_fold_walk(set: &regex_syntax::ast::ClassSet) -> usize {
-    let (class, folded, walk) = fold_class_set(set);
+    let (class, folded, bridged, walk) = fold_class_set(set);
+    walk.saturating_add(own_fold_walk(&class, folded, bridged))
+}
+
+/// The walk of a class's own fold: none if it is folded already; every
+/// codepoint of every range if it holds a folded class with cased
+/// codepoints, whose case variants (which the estimate doesn't compute)
+/// can join any of its ranges to a cased one; otherwise [`fold_walk`].
+fn own_fold_walk(class: &regex_syntax::hir::ClassUnicode, folded: bool, bridged: bool) -> usize {
     if folded {
-        walk
+        0
+    } else if bridged {
+        class_codepoints(class)
     } else {
-        walk.saturating_add(fold_walk(&class))
+        fold_walk(class)
     }
 }
 
-/// The ranges `set` names, whether they are all from folded classes, and
-/// the walks of the classes folded on their own inside it.
+/// The ranges `set` names, whether they are all from folded classes,
+/// whether any of them comes from a folded class with cased codepoints
+/// (see [`own_fold_walk`]), and the walks of the classes folded on their
+/// own inside it.
 fn fold_class_set(
     set: &regex_syntax::ast::ClassSet,
-) -> (regex_syntax::hir::ClassUnicode, bool, usize) {
+) -> (regex_syntax::hir::ClassUnicode, bool, bool, usize) {
     use regex_syntax::ast::ClassSet;
     use regex_syntax::hir::ClassUnicode;
     let mut walk = 0usize;
+    let mut bridged = false;
     let mut ranges = Vec::new();
     let folded = match set {
-        ClassSet::Item(item) => collect_class_set_item(item, &mut ranges, &mut walk),
+        ClassSet::Item(item) => collect_class_set_item(item, &mut ranges, &mut bridged, &mut walk),
         ClassSet::BinaryOp(op) => {
             for side in [&op.lhs, &op.rhs] {
-                let (class, folded, side_walk) = fold_class_set(side);
-                walk = walk.saturating_add(side_walk);
-                if !folded {
-                    walk = walk.saturating_add(fold_walk(&class));
-                }
+                let (class, folded, side_bridged, side_walk) = fold_class_set(side);
+                walk = walk.saturating_add(side_walk).saturating_add(own_fold_walk(
+                    &class,
+                    folded,
+                    side_bridged,
+                ));
                 ranges.extend(class.ranges().iter().copied());
             }
             true
         }
     };
-    (ClassUnicode::new(ranges), folded, walk)
+    (ClassUnicode::new(ranges), folded, bridged, walk)
 }
 
 /// Add the ranges `item` names to `out` and the walks of the classes folded
@@ -559,6 +573,7 @@ fn fold_class_set(
 fn collect_class_set_item(
     item: &regex_syntax::ast::ClassSetItem,
     out: &mut Vec<regex_syntax::hir::ClassUnicodeRange>,
+    bridged: &mut bool,
     walk: &mut usize,
 ) -> bool {
     use regex_syntax::ast::ClassSetItem;
@@ -591,11 +606,11 @@ fn collect_class_set_item(
             false
         }
         ClassSetItem::Bracketed(inner) => {
-            let (mut class, folded, inner_walk) = fold_class_set(&inner.kind);
-            *walk = walk.saturating_add(inner_walk);
-            if !folded {
-                *walk = walk.saturating_add(fold_walk(&class));
-            }
+            let (mut class, folded, inner_bridged, inner_walk) = fold_class_set(&inner.kind);
+            *walk = walk
+                .saturating_add(inner_walk)
+                .saturating_add(own_fold_walk(&class, folded, inner_bridged));
+            *bridged |= fold_walk(&class) > 0;
             if inner.negated {
                 class.negate();
             }
@@ -605,7 +620,7 @@ fn collect_class_set_item(
         ClassSetItem::Union(union) => {
             let mut folded = true;
             for item in &union.items {
-                folded &= collect_class_set_item(item, out, walk);
+                folded &= collect_class_set_item(item, out, bridged, walk);
             }
             folded
         }
@@ -1736,8 +1751,7 @@ mod tests {
         assert_eq!((asts, translations), (1, 0));
         assert_eq!(FOLD_WALKS.with(|n| n.get()), 0);
         // So is one the ranges' memory projection refuses: 2,000 `[\W]`
-        // classes pass the range charge, but their 3,188,000 ranges project
-        // 128 MB.
+        // classes pass the range charge, but project 131,618,048 bytes.
         let (e, asts, translations) = refusal(r"re_search('a', '(?i)' + r'[\W]' * 2000) == null");
         assert!(e.starts_with("Expression memory usage"), "{e}");
         assert_eq!((asts, translations), (1, 0));
@@ -1836,10 +1850,21 @@ mod tests {
         // A nested class is folded on its own and then again in an outer
         // class that holds anything else.
         let adlam_on = 0x11_0000 - 0x1E900;
-        assert_eq!(walk(r"(?i)[0[\x{1E900}-\x{10FFFF}]]"), 2 * adlam_on);
+        assert_eq!(walk(r"(?i)[0[\x{1E900}-\x{10FFFF}]]"), 2 * adlam_on + 1);
         // A class or side made only of folded classes is folded already.
         assert_eq!(walk(r"(?i)[0-9&&[\x{1E900}-\x{10FFFF}]]"), adlam_on);
         assert_eq!(walk(r"(?i)[[^b]]"), 1);
+        // A nested class's case variants can join the outer class's ranges
+        // to a cased one, so an outer class that holds a cased nested class
+        // and anything else walks every codepoint it holds: U+1E921 folds to
+        // U+1E943, next to U+1E944.
+        let outer = 0x11_0000 - 0x1E944;
+        assert_eq!(
+            walk(r"(?i)[\x{1E944}-\x{10FFFF}[\x{1E921}]]"),
+            1 + outer + 1
+        );
+        // An uncased nested class doesn't.
+        assert_eq!(walk(r"(?i)[\x{1F000}-\x{10FFFF}[0]]"), 0);
         assert_eq!(walk(r"(?i)[[[[[\s\S]]]]]"), 0x11_0000);
         // A nested class's negation applies before the outer fold: `[^b]`
         // walks `b` alone, then the outer class walks nearly every
