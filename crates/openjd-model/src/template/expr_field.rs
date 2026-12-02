@@ -14,7 +14,7 @@
 
 use openjd_expr::{
     ExprProfile, ExprType, ExprValue, ExpressionError, FunctionLibrary, ParsedExpression,
-    PathFormat, SymbolTable, TypeFitError, ValueFitError,
+    PathFormat, SymbolTable, TypeFitError,
 };
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
@@ -325,20 +325,6 @@ pub(crate) fn validate(
         })
 }
 
-/// An evaluated expression field's value checked against `target`, or the
-/// message for a `null` or a value that does not fit.
-fn fit_result(value: ExprValue, target: &ExprType) -> Result<ExprValue, String> {
-    value.fit_with_int_widening(target).map_err(|e| match e {
-        ValueFitError::Null => {
-            format!("resolved to null, which does not fit type {target} (Template Schemas §7.6).")
-        }
-        ValueFitError::Mismatch(t) => format!(
-            "resolved to a value of type {t}, which does not fit type {target} (Template \
-             Schemas §7.6)."
-        ),
-    })
-}
-
 /// The symbols an expression field reads, or `None` for a scalar, a
 /// `null`, or an expression that does not parse.
 pub(crate) fn accessed_symbols(
@@ -376,7 +362,7 @@ pub(crate) fn known_value(
     if value.is_unresolved() {
         return None;
     }
-    fit_result(value, target).ok()
+    value.fit_with_int_widening(target).ok()
 }
 
 /// The value of an optional `bool` expression field (an `enableIf`) when

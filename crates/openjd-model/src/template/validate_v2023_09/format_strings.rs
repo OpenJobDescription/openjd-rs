@@ -673,10 +673,16 @@ fn validate_env_param_value_fs(
         return;
     }
     if let Err(e) = fs.validate_expressions(symtab, &ev.options(target)) {
+        // An expression nested deeper than the parser allows is a parse
+        // error, which every value reports (§7.4.2 item 1).
         let reported = full
-            || e.expression_error
-                .as_deref()
-                .is_none_or(openjd_expr::ExpressionError::is_reported_in_skippable_part);
+            || e.expression_error.as_deref().is_none_or(|ee| {
+                ee.is_reported_in_skippable_part()
+                    || matches!(
+                        ee.kind(),
+                        openjd_expr::ExpressionErrorKind::ExpressionTooDeep { .. }
+                    )
+            });
         if reported {
             add_fs_validation_error(&e, path, errors);
         }
@@ -715,7 +721,7 @@ fn validate_env_entry_values(
         };
         let job_env = job_envs.get(env_name);
         let entry = KnownEntry::from_known(known.entry(step_index, j));
-        let resolved = job_env.map(|e| e.resolved_values(entry, Some(&params.0)));
+        let resolved = job_env.map(|e| e.resolved_values(entry));
         let params_path = path_field(&path_index(&deps_path, j), "parameters");
         for (key, value) in params.iter() {
             let EnvironmentParameterValue::FormatString(fs) = value else {

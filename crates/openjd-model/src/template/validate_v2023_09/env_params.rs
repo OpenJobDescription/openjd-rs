@@ -4,12 +4,13 @@
 
 //! Pass 11: validate or reject `ENV_PARAMS` features (RFC 0010).
 //!
-//! Six schema additions are gated by the `ENV_PARAMS` extension:
+//! Seven schema additions are gated by the `ENV_PARAMS` extension:
 //! - `envParameterDefinitions` on an `<Environment>` (§4 item 3, §4.5);
 //! - `activation` on an `<Environment>` (§4 item 4);
 //! - `hostRequirements` on an `<Environment>` (§4 item 5);
 //! - `enableIf` on an `<Environment>` (§4 item 6), on every position,
 //!   whose value pass 8 checks;
+//! - `exclusiveGroup` on an `<Environment>` (§4 item 7);
 //! - the `step:` form of a `<StepDependency>`, a synonym of `dependsOn:`
 //!   whose Step rules are pass 6's (§3.2 item 2);
 //! - the `environment:` form of a `<StepDependency>` (§3.2).
@@ -22,78 +23,55 @@
 //! Without the extension each use is an error. With it, this pass checks
 //! the structural rules that do not involve format strings:
 //!
-//! - §4 item 3 constraints 1–3: 1–50 definitions with unique names; §4,
-//!   after item 10: no `envParameterDefinitions`, `activation`, or
-//!   `hostRequirements` on a `stepEnvironments` entry; §4 item 4: no
-//!   literal `enableIf: false` on an Environment with `activation: ALWAYS`,
-//!   which cannot be disabled (§3.2.2 item 6);
-//! - §4.5 and its item 2: each type's definition checks (every Job
-//!   Parameter type is available, since `EXPR` is listed), which include
-//!   those of a
-//!   `userInterface`, `objectType`, or `dataFlow` (permitted, and
-//!   informational);
-//! - §4.5 item 2: a literal `default` against
-//!   the parameter's type and constraints; item 1: a non-literal list
-//!   `default` is a single `{{ }}` expression;
-//! - §3.2 constraints 2–4 and 8 for every `environment:`
-//!   entry, and the forms of a literal value that no parameter type accepts
-//!   (an object, `null`, a list nested too deeply);
-//! - §3.2 item 3.2: an entry whose `enableIf` is known to be `false` (§7.6
-//!   rule 5) and that names a `jobEnvironments` entry with `activation:
-//!   ALWAYS` is an error, naming the Step and the Environment;
-//! - §3.2 constraints 5 and 6 (against literal values) for entries that
-//!   name a `jobEnvironments` entry of the same Job Template and whose
-//!   `enableIf` is known to be `true`, constraint 6 only where
-//!   [`JobEnvIndex::values_checked`] holds;
-//! - §3.2 constraint 7 over the `jobEnvironments` entries that apply to
-//!   each Step, by their `activation` and the Step's entries alone, for
-//!   entries whose `enableIf` is known (the checked-at paragraph; §7.6 rule
-//!   5), where a disabled one declines a `BY_DEFAULT` Environment (§3.2
-//!   item 3.2). An Environment's own `enableIf` and `exclusiveGroup` do not
-//!   matter: a Step must supply its parameters without a `default`
-//!   whatever they are.
-//!
-//! Each `enableIf` is known as [`KnownEnableIfs`] gives it, the same value
-//! that passes 8 and 10 read.
+//! - §4, after item 10: no `envParameterDefinitions`, `activation`,
+//!   `hostRequirements` or `exclusiveGroup` on a `stepEnvironments` entry;
+//! - §4 item 3 constraints 1–3: 1–50 definitions with unique names, and
+//!   §4.5 item 2: each definition's own checks, those of the Job Parameter
+//!   of the same type (every type is available, since `EXPR` is listed),
+//!   which include those of a `userInterface`, `objectType`, or `dataFlow`
+//!   (permitted, and informational);
+//! - §4 item 7: an `exclusiveGroup` is an `<Identifier>` (§7.1), and not on
+//!   an Environment with `activation: ALWAYS` (constraint 1);
+//! - §4 item 4: an Environment with `activation: ALWAYS`, which cannot be
+//!   disabled (§3.2.2 item 6), whose own `enableIf` is known to be `false`
+//!   ([`KnownEnableIfs`], the value passes 8 and 10 read) is an error;
+//! - §4.1: the name an `environment:` entry gives is an `<EnvironmentName>`.
 //!
 //! §3.2 constraint 1 (exactly one of `dependsOn`, `step`, and
-//! `environment`) is checked with the other dependency rules in pass 6. Format-string
-//! values, `default`s, and `enableIf` expressions are checked against their
-//! scopes in pass 8.
+//! `environment`) is checked with the other dependency rules in pass 6.
+//! Format-string values, `default`s, and `enableIf` expressions are checked
+//! against their scopes in pass 8, which reads the [`JobEnvs`] index this
+//! module builds. §3.2 constraints 2 to 9 and literal values are not
+//! checked.
 
 use super::helpers::{validate_environment_name, validate_parameter_definitions, EnvPlacement};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::EffectiveLimits;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
-use crate::template::expr_parameters::BoolValue;
 use crate::template::{
     Environment, EnvironmentParameterDefinition, EnvironmentParameterValue, EnvironmentTemplate,
-    FlexFloat, FlexInt, JobTemplate, Known, KnownEntry,
+    JobTemplate, Known, KnownEntry,
 };
-use crate::types::{JobParameterType, ModelExtension, ValidationContext};
+use crate::types::{ModelExtension, ValidationContext};
 
 use super::format_strings::KnownEnableIfs;
 use crate::template::is_identifier;
 
-/// §4 item 3 constraint 2 and §3.2 constraint 4: at most 50 definitions
-/// on an Environment and at most 50 entries in a `parameters` map. Fixed
-/// by the spec; not raised by `FEATURE_BUNDLE_1`.
+/// §4 item 3 constraint 2: at most 50 definitions on an Environment.
+/// Fixed by the spec; not raised by `FEATURE_BUNDLE_1`.
 const MAX_ENV_PARAMS: usize = 50;
 
-/// One `jobEnvironments` entry, indexed for the checks of the entries that
-/// name it in passes 8 and 11. Built once per template, so each lookup is
-/// O(1), the Environment's `enableIf` is parsed once, and the constraint 5
-/// list of declared names is built at most once, and only if a message
-/// needs it.
+/// One `jobEnvironments` entry, indexed for pass 8's checks of the
+/// entries that name it. Built once per template, so each lookup is O(1)
+/// and the Environment's `enableIf` is parsed once.
 pub(crate) struct JobEnvIndex<'a> {
     /// The Environment.
     pub(crate) env: &'a Environment,
     /// What its own `enableIf` is known to be (§7.6 rule 5).
     enabled: Option<bool>,
-    /// The definitions its `enableIf` reads ([`enable_if_reads`]).
-    reads: Vec<&'a EnvironmentParameterDefinition>,
-    /// Their names.
+    /// The names of the definitions its `enableIf` reads
+    /// ([`enable_if_reads`]).
     read_names: HashSet<&'a str>,
     /// The definitions by name; for a duplicated name, the first.
     pub(crate) defs: HashMap<&'a str, &'a EnvironmentParameterDefinition>,
@@ -147,7 +125,6 @@ pub(crate) fn job_env_index<'a>(
             env,
             enabled: known.job_environment(k),
             read_names: reads.iter().map(|d| d.name()).collect(),
-            reads,
             defs,
             names,
         }
@@ -163,65 +140,33 @@ pub(crate) fn job_env_index<'a>(
 }
 
 impl JobEnvIndex<'_> {
-    /// Whether template validation checks a Step's values for the
-    /// Environment against their types and constraints (constraint 6, for
-    /// literal values in pass 11), where `entry` is what is known of the
-    /// Step's `environment:` entry for it and `supplied` that entry's
-    /// `parameters`. Pass 8 checks a format-string value in full under
-    /// [`resolved_values`](Self::resolved_values), which includes this.
+    /// Which of a Step's values for the Environment job creation certainly
+    /// resolves, where `entry` is what is known of the Step's
+    /// `environment:` entry for it. Pass 8 checks those values in full and
+    /// the others only for names that resolve nowhere and exceeded budgets
+    /// (§7.4.2), since a check before job creation reports only a violation
+    /// that holds whatever the values unknown then turn out to be (the
+    /// checked-at paragraph of §3.2; §7.6 rule 5).
     ///
-    /// Constraint 6 does not apply to a Step for which the Environment is
-    /// disabled (§3.2.2), and a check before job creation reports only a
-    /// violation that holds whatever the values unknown then turn out to be
-    /// (the checked-at paragraph of §3.2; §7.6 rule 5). So the values are
-    /// checked only when the Step is certainly not left out:
-    /// - the entry is absent or known to be enabled: a disabled one
-    ///   supplies nothing (§3.2 item 3.2), and one not known may be
-    ///   disabled;
-    /// - the Environment applies to the Step (constraint 7);
-    /// - the Environment has no `exclusiveGroup` (§4 item 7): an attached
-    ///   Environment of its group may come first and supersede it;
-    /// - and it is [certainly entered](Environment::certainly_entered) with
-    ///   its own `enableIf` (its `activation` is `ALWAYS`, which cannot be
-    ///   disabled, or the `enableIf` is known to be `true`), or that
-    ///   `enableIf` reads a literal of the Step's that does not convert, so
-    ///   it is not evaluated (§3.2.2 item 2).
-    ///
-    /// For any other Step the values are checked when the Job is created.
-    /// Constraints 5 and 7 do not depend on this.
-    pub(crate) fn values_checked(
-        &self,
-        entry: KnownEntry,
-        supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
-    ) -> bool {
-        matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
-            && self.env.group().is_none()
-            && (self.env.certainly_entered(self.enabled, entry)
-                || (self.env.applies(true, entry) == Known::Entered
-                    && reads_unconvertible(&self.reads, supplied)))
-    }
-
-    /// Which of the Step's values for the Environment job creation
-    /// certainly resolves, reporting a failure to resolve or convert one,
-    /// where `entry` and `supplied` are as for
-    /// [`values_checked`](Self::values_checked): every one where those
-    /// values are checked, and otherwise each one the Environment's own
-    /// `enableIf` reads, since evaluating it for the Step needs the value
-    /// (§3.2.2 item 2). The `enableIf` is evaluated for the Step whatever it
-    /// turns out to be where the entry is absent or known to be enabled,
-    /// the Environment applies to the Step, and no Environment of an
-    /// `exclusiveGroup` can supersede it. Decided once for the entry; the
-    /// result tells a parameter's name in O(1).
-    pub(crate) fn resolved_values(
-        &self,
-        entry: KnownEntry,
-        supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
-    ) -> impl Fn(&str) -> bool + '_ {
-        let all = self.values_checked(entry, supplied);
-        let read = matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
+    /// A value is certainly resolved only when the Step is certainly not
+    /// left out of the Environment and the Environment applies to it: the
+    /// entry is absent or known to be enabled (a disabled one supplies
+    /// nothing, §3.2 item 3.2, and one not known may be disabled), the
+    /// Environment applies to the Step (constraint 7), and it has no
+    /// `exclusiveGroup` (§4 item 7: an attached Environment of its group
+    /// may come first and supersede it). Then every value is resolved when
+    /// the Environment is [certainly entered](Environment::certainly_entered)
+    /// with its own `enableIf` (its `activation` is `ALWAYS`, which cannot be
+    /// disabled, or the `enableIf` is known to be `true`), and otherwise the
+    /// values that `enableIf` reads, since evaluating it for the Step needs
+    /// them (§3.2.2 item 2). Decided once for the entry; the result tells a
+    /// parameter's name in O(1).
+    pub(crate) fn resolved_values(&self, entry: KnownEntry) -> impl Fn(&str) -> bool + '_ {
+        let applies = matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
             && self.env.group().is_none()
             && self.env.applies(true, entry) == Known::Entered;
-        move |name| all || (read && self.read_names.contains(name))
+        let all = applies && self.env.certainly_entered(self.enabled, entry);
+        move |name| all || (applies && self.read_names.contains(name))
     }
 }
 
@@ -247,7 +192,7 @@ pub(crate) fn defaults_taken<'a>(
          entry: KnownEntry,
          supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>| {
             let index = &job_envs.envs[k];
-            let resolved = index.resolved_values(entry, supplied);
+            let resolved = index.resolved_values(entry);
             for &name in &index.names {
                 if !supplied.is_some_and(|p| p.contains_key(name)) && resolved(name) {
                     taken[k].insert(name);
@@ -304,8 +249,7 @@ pub(super) fn check_expr_prerequisite(
     ok
 }
 
-/// Validate `ENV_PARAMS` rules for a Job Template; `job_envs` is
-/// [`job_env_index`]'s.
+/// Validate `ENV_PARAMS` rules for a Job Template.
 pub fn validate_env_params_job_template(
     jt: &JobTemplate,
     ctx: &ValidationContext,
@@ -571,106 +515,4 @@ pub(crate) fn enable_if_reads<'a>(
         out.extend(defs.iter().find(|d| d.name() == name));
     }
     out
-}
-
-/// Whether an `enableIf` that reads `reads` ([`enable_if_reads`]) is not
-/// evaluated for a Step that supplies `supplied` (its enabled
-/// `environment:` entry's `parameters`, if any), so that the Environment is
-/// certainly not disabled for it (§3.2.2 item 2): one of them has a value
-/// for the Step, supplied or the `default`, that is a literal that does not
-/// convert to its type. Job creation does not evaluate such an `enableIf`,
-/// whatever the Job Parameters are.
-///
-/// A missing value is not counted: it is a constraint 7 error already. A
-/// format-string value or `default` is not known here, so it is not
-/// counted either.
-pub(crate) fn reads_unconvertible(
-    reads: &[&EnvironmentParameterDefinition],
-    supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
-) -> bool {
-    reads.iter().any(|def| {
-        match supplied
-            .and_then(|p| p.get(def.name()))
-            .or(def.default.as_ref())
-        {
-            Some(EnvironmentParameterValue::Literal(lit)) => !literal_converts(def, lit),
-            _ => false,
-        }
-    })
-}
-
-/// Whether a literal value `lit` converts to `def`'s type: it decodes with
-/// the decoder of the `default` of the Job Parameter of the same type
-/// ([`decode_literal_form`]), so an `<intstring>` such as `" 3 "` converts,
-/// and its canonical form coerces to the type. A list element holding
-/// `{{` does not convert, since list elements are literals. Whether the
-/// value then meets the definition's constraints is not asked.
-fn literal_converts(def: &EnvironmentParameterDefinition, lit: &serde_json::Value) -> bool {
-    let pt = def.job_param_type();
-    if let serde_json::Value::Array(items) = lit {
-        if items
-            .iter()
-            .any(|item| item.as_str().is_some_and(|s| s.contains("{{")))
-        {
-            return false;
-        }
-    }
-    decode_literal_form(pt, lit).is_ok_and(|canonical| {
-        crate::job::create_job::parameters::coerce_json_to_job_parameter_type(&canonical, pt)
-            .is_ok()
-    })
-}
-
-/// Decode `lit` with the decoder of the Job Parameter `default` field of
-/// type `pt`, and return the decoded value in canonical JSON form: an
-/// integer for INT, a number or the trimmed `<floatstring>` for FLOAT, a
-/// bool for BOOL, and lists of those.
-pub(crate) fn decode_literal_form(
-    pt: JobParameterType,
-    lit: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    use serde_json::Value;
-    fn decode<T: serde::de::DeserializeOwned>(lit: &Value) -> Result<T, String> {
-        serde_json::from_value::<T>(lit.clone()).map_err(|e| e.to_string())
-    }
-    fn int(v: &FlexInt) -> Value {
-        Value::from(v.0)
-    }
-    fn float(v: &FlexFloat) -> Value {
-        match &v.1 {
-            Some(text) => Value::String(text.clone()),
-            None => serde_json::Number::from_f64(v.0).map_or(Value::Null, Value::Number),
-        }
-    }
-    let list = |items: Vec<Value>| Value::Array(items);
-    Ok(match pt {
-        JobParameterType::String | JobParameterType::Path | JobParameterType::RangeExpr => {
-            Value::String(decode::<String>(lit)?)
-        }
-        JobParameterType::Int => int(&decode::<FlexInt>(lit)?),
-        JobParameterType::Float => float(&decode::<FlexFloat>(lit)?),
-        JobParameterType::Bool => Value::Bool(decode::<BoolValue>(lit)?.0),
-        JobParameterType::ListString | JobParameterType::ListPath => list(
-            decode::<Vec<String>>(lit)?
-                .into_iter()
-                .map(Value::String)
-                .collect(),
-        ),
-        JobParameterType::ListInt => list(decode::<Vec<FlexInt>>(lit)?.iter().map(int).collect()),
-        JobParameterType::ListFloat => {
-            list(decode::<Vec<FlexFloat>>(lit)?.iter().map(float).collect())
-        }
-        JobParameterType::ListBool => list(
-            decode::<Vec<BoolValue>>(lit)?
-                .into_iter()
-                .map(|b| Value::Bool(b.0))
-                .collect(),
-        ),
-        JobParameterType::ListListInt => list(
-            decode::<Vec<Vec<FlexInt>>>(lit)?
-                .iter()
-                .map(|inner| list(inner.iter().map(int).collect()))
-                .collect(),
-        ),
-    })
 }

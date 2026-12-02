@@ -138,7 +138,8 @@ or the equivalent `UnknownFunction` / `UnknownMember { message }` form.
 
 `is_reported_in_skippable_part()` says whether static type checking reports the error when
 it comes from a part of an expression that a run may skip: true for `UndefinedVariable`,
-`UnknownFunction`, `UnknownMember`, `MemoryLimitExceeded` and `OperationLimitExceeded`,
+`UnknownFunction`, `UnknownMember`, `MemoryLimitExceeded`, `OperationLimitExceeded` and
+`TypeTooDeep`,
 directly or in a sub-error at any depth (2026-02 Expression Language, Static Type Checking
 via Unresolved Values, "Names that Resolve Nowhere"). The evaluator's speculative
 evaluation uses it (see [evaluator.md](evaluator.md#speculative-evaluation)), and so does a

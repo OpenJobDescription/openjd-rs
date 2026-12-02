@@ -222,6 +222,17 @@ fn ifelse_unknown_condition_equal_branches_is_that_value() {
     );
 }
 
+/// A condition of type `any` may be no boolean, which a run rejects, so
+/// equal branches give only their type.
+#[test]
+fn ifelse_any_condition_equal_branches_stay_unresolved() {
+    let st = st_unresolved(vec![("cond", "any")]);
+    assert_eq!(
+        eval_u("1 if cond else 1", &st).expr_type(),
+        tp("unresolved[int]")
+    );
+}
+
 #[test]
 fn ifelse_unknown_condition_different_branches_stay_unresolved() {
     let st = st_unresolved(vec![("cond", "bool")]);

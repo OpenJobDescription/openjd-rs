@@ -509,44 +509,36 @@ fn an_environment_that_does_not_apply_takes_no_default() {
     doc_expect(&doc, &[]);
 }
 
-/// An Environment's own `enableIf` that reads a literal value of the
-/// Step's that does not convert to its type is not evaluated for the Step,
-/// so the Environment is entered and the Step's other values are checked in
-/// full (§3.2.2 item 2): `N`'s division by zero is reported exactly when
-/// `A`'s value does not convert. A value with an object or `null` in it,
-/// or a list element holding `{{`, does not convert.
+/// An Environment whose own `enableIf` is not known may be disabled for
+/// the Step, so only the values that `enableIf` reads are certainly
+/// resolved, when the Step's Sessions would enter it (§3.2.2 item 2): `A`'s
+/// value is checked in full and `N`'s only for names and budgets (§7.4.2),
+/// whatever `A` turns out to be.
 #[test]
-fn an_enable_if_that_reads_an_unconvertible_literal_makes_the_values_checked() {
-    let doc = |ty: &str, value: &str| {
+fn only_the_values_an_unknown_enable_if_reads_are_checked_in_full() {
+    let doc = |a: &str| {
         format!(
             "{HEAD}parameterDefinitions: [{{name: F, type: BOOL, default: true}}]\n\
              jobEnvironments:\n- name: E\n  \
-             envParameterDefinitions: [{{name: A, type: \"{ty}\"}}, {{name: N, type: INT}}]\n  \
-             enableIf: \"Param.F or Env.RawParam.A == Env.RawParam.A\"\n  variables: {{V: x}}\n\
-             steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{A: {value}, \
+             envParameterDefinitions: [{{name: A, type: INT}}, {{name: N, type: INT}}]\n  \
+             enableIf: \"Param.F or Env.RawParam.A == 0\"\n  variables: {{V: x}}\n\
+             steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{A: {a}, \
              N: \"{{{{ 1 // 0 }}}}\"}}}}]\n  {RUN}\n"
         )
     };
-    let n = vec![fs_err(
-        "steps[0] -> dependencies[0] -> parameters -> N",
-        12,
-        "Division by zero",
-    )];
     let rows: Vec<(&str, (String, Vec<String>))> = vec![
-        ("an INT that converts", (doc("INT", "3"), vec![])),
-        ("an INT string that converts", (doc("INT", "\"3\""), vec![])),
-        ("a FLOAT that converts", (doc("FLOAT", "1.5"), vec![])),
-        ("an INT that does not convert", (doc("INT", "x"), n.clone())),
-        ("a null", (doc("STRING", "null"), n.clone())),
-        ("an object", (doc("STRING", "{a: 1}"), n.clone())),
+        ("A converts", (doc("3"), vec![])),
+        ("A is a literal that does not convert", (doc("x"), vec![])),
         (
-            "an object in a list",
-            (doc("LIST[STRING]", "[{a: 1}]"), n.clone()),
-        ),
-        ("a list that converts", (doc("LIST[STRING]", "[a]"), vec![])),
-        (
-            "a list element holding {{",
-            (doc("LIST[STRING]", "[\"{{x}}\"]"), n.clone()),
+            "A is an expression that does not convert",
+            (
+                doc("\"{{ 'abc' }}\""),
+                vec![fs_err(
+                    "steps[0] -> dependencies[0] -> parameters -> A",
+                    11,
+                    "Cannot convert 'abc' to int: invalid digit found in string",
+                )],
+            ),
         ),
     ];
     table(&rows, |(doc, expected)| doc_expect(doc, expected));
@@ -571,5 +563,21 @@ fn a_step_environment_known_disabled_is_not_a_layer() {
              variables: {{V: x}}}}\n"
         ),
         &[],
+    );
+}
+
+/// An expression nested deeper than the parser allows is a parse error,
+/// which a value that may not be evaluated reports too (§7.4.2 item 1).
+#[test]
+fn too_deep_nesting_is_reported_in_a_value_that_may_not_be_evaluated() {
+    let deep = format!("{{{{ {}1{} }}}}", "[".repeat(64), "]".repeat(64));
+    let doc = entry_jt("activation: BY_DEFAULT", "Lic", "enableIf: false", &deep);
+    doc_expect(
+        &doc,
+        &[fs_err(
+            ENTRY_N,
+            135,
+            "Expression nesting depth (65) exceeded limit (64)",
+        )],
     );
 }

@@ -51,13 +51,10 @@ src/
 └── job/                      # Instantiated job types (phase 2)
     ├── mod.rs                # Job, Step, StepScript, Environment, etc.
     ├── create_job/           # Job creation pipeline
-    │   ├── mod.rs            # create_job(), create_job_with_environment_templates() entry points
+    │   ├── mod.rs            # create_job() entry point
     │   ├── parameters.rs     # Parameter merging, preprocessing, symbol table
     │   ├── instantiate.rs    # Template → job type conversion
-    │   ├── env_params.rs     # ENV_PARAMS: the §7.4.1 step functions, effective values
-    │   ├── external.rs       # ENV_PARAMS attachments, the combined Job, check_environment_templates
-    │   ├── host_requirements.rs # Host requirement resolution; ENV_PARAMS combined host requirements
-    │   ├── staged.rs         # Job-creation errors filed by §7.4.1 step, Step and position
+    │   ├── host_requirements.rs # Host requirement resolution
     │   └── ranges.rs         # Range expression evaluation
     ├── step_param_space.rs   # Lazy parameter space iteration
     └── step_dependency_graph.rs # Step dependency graph
@@ -70,11 +67,6 @@ The crate re-exports a curated public API from `lib.rs`:
 **Functions:**
 - `decode_job_template`, `decode_environment_template`, `decode_template` — Template parsing
 - `create_job` — Full job instantiation pipeline
-- `create_job_with_environment_templates` — `create_job` with the Environment Templates
-  attached to the submission (ENV_PARAMS)
-- `check_environment_templates` — the job-creation checks that need no Job Parameter
-  values (`openjd check --environment`), and `known_environment_statuses`, each Step's
-  Environments as those checks know them
 - `preprocess_job_parameters` — Parameter validation and coercion
 - `merge_job_parameter_definitions` — Cross-template parameter merging
 - `build_symbol_table` — Symbol table construction from parameter values
@@ -88,11 +80,6 @@ The crate re-exports a curated public API from `lib.rs`:
 - `TaskParameterDefinition` — Task parameter definition (from template module)
 - `MergedParameterDefinition` — Merged parameter from multiple templates
 - `PathParameterOptions` — Options for PATH parameter resolution
-- `AttachedEnvironmentTemplate`, `CreatedJob`,
-  `StepEnvironmentStatuses`, `StepEnvironmentStatus`, `SupersedingEnvironment`, `EnvironmentScope`,
-  `EnvironmentStatus`, `OptionalEntryNotFound`, `DiscardedHostRequirement`,
-  `HostRequirementKind`, `SubmissionWarning` — inputs and outputs of
-  `create_job_with_environment_templates`
 - `FormatString`, `SymbolTable` — Re-exported from `openjd-expr`
 - `format_string`, `symbol_table` — Modules re-exported wholesale from `openjd-expr`
 - From `types` module: `DataFlow`, `EndOfLine`, `Extensions`, `FileType`,

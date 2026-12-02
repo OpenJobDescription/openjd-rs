@@ -653,3 +653,52 @@ fn spec_samples_and_rfc_examples() {
         }
     });
 }
+
+/// A Step Environment's `enableIf` is an expression field of type `bool`,
+/// checked in the Step template scope (§7.3.2, §7.6).
+#[test]
+fn a_step_environment_enable_if_is_checked() {
+    let doc = |enable_if: &str| {
+        format!(
+            "{HEAD}steps:\n- name: S\n  stepEnvironments: [{{name: SE, enableIf: {enable_if}, \
+             variables: {{V: v}}}}]\n  {RUN}\n"
+        )
+    };
+    let path = "steps[0] -> stepEnvironments[0] -> enableIf";
+    let rows: Vec<(&str, (String, Vec<String>))> = vec![
+        (
+            "Step.Name is in its scope",
+            (doc("\"Step.Name == 'S'\""), vec![]),
+        ),
+        (
+            "an undefined name",
+            (
+                doc("\"Param.Typo\""),
+                vec![format!(
+                    "{path}:\n\tInvalid expression: Undefined variable: 'Param.Typo'."
+                )],
+            ),
+        ),
+        (
+            "a string",
+            (
+                doc("\"'abc'\""),
+                vec![format!(
+                    "{path}:\n\thas type string, which does not fit type bool; an expression \
+                     field converts no type except int to float (Template Schemas §7.6)."
+                )],
+            ),
+        ),
+        (
+            "null",
+            (
+                doc("null"),
+                vec![format!(
+                    "{path}:\n\tmust not be null: an expression field of type bool takes a \
+                     boolean scalar or a string holding one expression (Template Schemas §7.6)."
+                )],
+            ),
+        ),
+    ];
+    table(&rows, |(doc, expected)| doc_expect(doc, expected));
+}

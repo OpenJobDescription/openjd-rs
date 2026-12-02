@@ -366,15 +366,14 @@ report its failures, and a check before then reports an error only when it holds
 the unknown values are (§7.6 rule 5). Such a value is checked as the Expression Language
 checks a part of an expression that a run may skip: only a name that resolves nowhere and an
 exceeded budget are reported (`ExpressionError::is_reported_in_skippable_part`), along with
-the parse errors that decode reports for every format string. That is:
+the parse errors that decode reports for every format string and an expression nested deeper
+than the parser allows. That is:
 
 - an entry value, unless job creation certainly resolves it: the entry names a Job
   Environment that the Step certainly enters with the entry's values (the entry is absent or
   known to be enabled, the Environment applies to the Step and has no `exclusiveGroup`, and it
-  is `ALWAYS`, its `enableIf` is known to be `true`, or its `enableIf` reads a parameter whose
-  value for the Step is a literal that does not convert, so job creation does not evaluate it,
-  §3.2.2 item 2), or the Environment's own `enableIf` reads the
-  parameter, the entry is known to be enabled, the Environment applies to the Step, and it has
+  is `ALWAYS` or its `enableIf` is known to be `true`), or the Environment's own `enableIf`
+  reads the parameter, the entry is known to be enabled, the Environment applies to the Step, and it has
   no `exclusiveGroup`, since that `enableIf` is then evaluated for the Step with the value
   (§3.2.2 item 2). So an
   entry that is disabled or whose `enableIf` is not known, an entry for an external

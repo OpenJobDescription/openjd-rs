@@ -566,9 +566,9 @@ Ternary: `x if condition else y`. Evaluates the condition unconstrained
 (see [Target Type Propagation](#target-type-propagation)) and asserts it
 is bool-compatible, then evaluates only the selected branch with the
 parent target type. When the condition is unresolved, both branches are
-evaluated speculatively (see above). When both give the same known value
-(the same type, equal, and for a float the same text, element by element in
-a list), that value is the result, since a run gives it whichever branch it
+evaluated speculatively (see above). When the condition has type `bool` and
+both give the same known value (the same type, equal, and for a float the
+same text, element by element in a list), that value is the result, since a run gives it whichever branch it
 takes (2026-02 Expression Language, Static Type Checking via Unresolved
 Values: `c if U else c` is `c`), and the other branch's value is released.
 Otherwise the result is an `Unresolved` carrying only a type: the union of

@@ -1741,3 +1741,17 @@ fn a_name_budget_or_type_depth_error_is_reported_from_a_skippable_part_at_any_de
         );
     }
 }
+
+/// An attribute path whose root is undefined is reported as the whole
+/// dotted path, not as its root.
+#[test]
+fn an_undefined_dotted_path_is_reported_whole() {
+    let err = openjd_expr::ParsedExpression::new("Nope.attr")
+        .unwrap()
+        .evaluate(&openjd_expr::SymbolTable::new())
+        .unwrap_err();
+    assert!(
+        matches!(err.kind(), openjd_expr::ExpressionErrorKind::UndefinedVariable { name, .. } if name == "Nope.attr"),
+        "{err}"
+    );
+}
