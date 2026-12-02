@@ -382,18 +382,22 @@ pub trait EvalContext {
     /// memory-bounded evaluator fails cleanly rather than temporarily
     /// exceeding the limit.
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
-    /// Default implementation compiles each regex from scratch, after
-    /// charging `count_ops` an estimate of the compile's cost from the
-    /// pattern's HIR (64 plus its compiled program size, capped at 65,536
-    /// and at least the pattern's length). Custom
+    /// Compile `pattern` for a host function, unvalidated. The default
+    /// compiles each regex from scratch, after charging `count_ops` and
+    /// `check_memory` for its parse and `count_ops` an estimate of the
+    /// compile's cost from the pattern's HIR (64 plus its compiled program
+    /// size, capped at 65,536 and at least the pattern's length). Custom
     /// `EvalContext` impls (including the built-in evaluator) cache
     /// compiled regexes to amortize cost across reused patterns.
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError>;
     /// Validate `pattern` against the expression language's regex dialect
     /// and compile it (as `^(?:pattern)` with `anchored`), charging the
     /// validation's parse before its expensive steps. The built-in regex
-    /// functions call this; the evaluator caches the result and does not
-    /// validate a cache hit again.
+    /// functions call this. The default validates, then calls
+    /// `get_or_compile_regex`; the evaluator caches the result and does not
+    /// validate a cache hit again. Errors: an empty pattern, the dialect's
+    /// "Unsupported regex feature" and "Invalid regex pattern" errors, an
+    /// "Invalid regex" compile error, or a budget error.
     fn get_or_compile_portable_regex(
         &mut self,
         pattern: &str,

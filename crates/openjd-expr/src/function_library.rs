@@ -67,27 +67,43 @@ pub trait EvalContext {
     /// Pre-check that an allocation of `bytes` would not exceed the memory limit.
     /// Call before large allocations to avoid temporarily exceeding the limit.
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
-    /// Compile `pattern` for a regex function. The default compiles on
-    /// every call, with a 1 MiB compiled-program size limit, and first
-    /// charges [`Self::count_ops`] an estimate of the compile's cost; the
-    /// evaluator also caches the result.
+    /// Compile `pattern` for a host function, unvalidated. The default
+    /// compiles on every call, with a 1 MiB compiled-program size limit, and
+    /// first charges [`Self::count_ops`] an estimate of the parse's and the
+    /// compile's cost, and [`Self::check_memory`] the parse's memory; the
+    /// evaluator also caches the result. The built-in regex functions call
+    /// [`Self::get_or_compile_portable_regex`], whose default validates the
+    /// pattern and then calls this.
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
         crate::functions::regex::compile_regex(self, pattern).map(|(re, _)| re)
     }
     /// Validate and compile `pattern` for a built-in regex function: check
     /// that it stays within the expression language's regex dialect, then
-    /// compile it (as `^(?:pattern)` with `anchored`, for `re_match`). The
-    /// validation's parse is charged before its expensive steps, to
-    /// [`Self::check_memory`] and [`Self::count_ops`], along with the
-    /// compile's estimated cost. The default validates and compiles on every
-    /// call; the evaluator also caches the result, and a cache hit is neither
-    /// validated nor charged again.
+    /// compile it (as `^(?:pattern)` with `anchored`, for `re_match`).
+    ///
+    /// Validation's parse is charged before its expensive steps: the AST's
+    /// memory to [`Self::check_memory`] before parsing, and the translation's
+    /// estimated operations and memory to [`Self::count_ops`] and
+    /// [`Self::check_memory`] before translating. The default validates and
+    /// then calls [`Self::get_or_compile_regex`] with the pattern to compile.
+    /// The evaluator overrides it to cache the result under the pattern and
+    /// `anchored`, so a cache hit is neither validated nor charged again.
+    ///
+    /// # Errors
+    ///
+    /// "Empty regex pattern is not allowed", an "Unsupported regex feature"
+    /// or "Invalid regex pattern" error for what the dialect excludes, an
+    /// "Invalid regex" error from the compile (such as the size limit), or
+    /// the error [`Self::count_ops`] or [`Self::check_memory`] returns.
     fn get_or_compile_portable_regex(
         &mut self,
         pattern: &str,
         anchored: bool,
     ) -> Result<regex::Regex, ExpressionError> {
-        crate::functions::regex::compile_portable_regex(self, pattern, anchored).map(|(re, _)| re)
+        crate::functions::regex::validate_regex_pattern(self, pattern)?;
+        self.get_or_compile_regex(&crate::functions::regex::compiled_pattern(
+            pattern, anchored,
+        ))
     }
 }
 

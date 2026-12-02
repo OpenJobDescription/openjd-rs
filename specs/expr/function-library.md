@@ -84,8 +84,10 @@ pub trait EvalContext {
         pattern: &str,
         anchored: bool,
     ) -> Result<regex::Regex, ExpressionError> {
-        // Default: validate, charging as it goes, then compile without caching
-        crate::functions::regex::compile_portable_regex(self, pattern, anchored).map(|(re, _)| re)
+        // Default: validate, charging as it goes, then compile through
+        // get_or_compile_regex (so an implementer's cache there is used)
+        crate::functions::regex::validate_regex_pattern(self, pattern)?;
+        self.get_or_compile_regex(&crate::functions::regex::compiled_pattern(pattern, anchored))
     }
 }
 ```
@@ -106,7 +108,12 @@ the pattern against the expression language's regex dialect, then compiles it
 (`^(?:pattern)` when `anchored`, for `re_match`). Validation's parse is charged before
 its expensive steps: the AST's memory before parsing, and the translation's estimated
 operations and memory before translating. The evaluator caches the result and skips
-validation on a cache hit; the default validates and compiles on every call.
+validation on a cache hit. The default validates on every call and then calls
+`get_or_compile_regex` with the pattern to compile, so an `EvalContext` that caches
+there keeps its cache; `get_or_compile_regex` itself is for host functions and does not
+validate. The errors are "Empty regex pattern is not allowed", the dialect's
+"Unsupported regex feature" and "Invalid regex pattern" errors, an "Invalid regex"
+error from the compile, or a budget error.
 
 The evaluator implements `EvalContext` directly. This trait boundary prevents function
 implementations from calling evaluation methods (like `evaluate` or `dispatch`),
