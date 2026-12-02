@@ -556,15 +556,17 @@ working tree:
     function inside the earlier hunks does not trigger a full run, and its
     callers' outcomes carry forward as they are; otherwise almost every fix
     would rerun the whole change.
-- From the second round on, a round's mutation and stress checks together
-  have 30 minutes of wall-clock time: its cargo-mutants runs, its hand
-  mutations, and its probes that generate many inputs or large ones. The
-  first round probes every input boundary the scope statement names
-  (`implement-change` step 1). A later round's stress probes cover what its
-  mutation run covers: the fix diff, the earlier findings the fix claims to
-  fix, and the hostile inputs of each named boundary that the fix diff
-  touches; or every named boundary, when one of the conditions above
-  requires the whole change's diff. Spend the time in this order:
+- From the second round on, each auditor's mutation and stress checks
+  together have 30 minutes of wall-clock time: its cargo-mutants runs, its
+  hand mutations, and its probes that generate many inputs or large ones. When
+  a round has several auditors, they run in parallel (see the first bullet),
+  so the round's checks still take about 30 minutes. The first round probes
+  every input boundary the scope statement names (`implement-change` step 1).
+  A later round's stress probes cover what its mutation run covers: the fix
+  diff, the earlier findings the fix claims to fix, and the hostile inputs of
+  each named boundary that the fix diff touches; or every named boundary, when
+  one of the conditions above requires the whole change's diff. Spend the time
+  in this order:
   1. rerun by name the earlier `MISSED` mutants the fix claims to cover, and
      the mutants an earlier round left untested, with one `--re` per mutant
      (cargo-mutants tests every mutant that any of them matches), each the
@@ -575,20 +577,21 @@ working tree:
      under `timeout` for the time that is left less about 10 minutes for
      step 3: after a 5-minute step 1, for example,
      `timeout 900 cargo mutants --in-diff ../fix-<id>.diff ...`;
-  3. make the hand mutations that the diff's string literals, constants and
-     single statements need (see below), then run the stress probes, each
-     under `timeout` too.
+  3. make the hand mutations and run the stress probes that an earlier round
+     left undone, then the hand mutations that this diff's string literals,
+     constants and single statements need (see below), then this round's
+     stress probes, each under `timeout` too.
 
   When the time runs out, stop. The stopped run is a partial result, read as
   the bullet on early stops says, and it is not discarded or rerun with a
   longer limit. Report its outcomes, its untested list, and the hand mutations
-  and stress probes that were not made or did not run. The next round starts
-  with what was untested. If no round follows, the final report and the PR
-  description list what is still untested. When the run that stopped was a
-  whole-change rerun that a condition above required, its untested mutants are
-  untested: the earlier outcomes that the condition made unreliable do not
-  stand in for them. The implementer's run and the first round are not
-  time-boxed.
+  and stress probes that were not made or did not run, which together are the
+  round's untested items. The next round starts with them (steps 1 and 3). If
+  no round follows, the final report and the PR description list what is still
+  untested. When the run that stopped was a whole-change rerun that a
+  condition above required, its untested mutants are untested: the earlier
+  outcomes that the condition made unreliable do not stand in for them. The
+  implementer's run and the first round are not time-boxed.
 - cargo-mutants' `--iterate` is not used for the fix-diff runs. It skips every
   mutant that an earlier run in the same output directory caught, matched by
   file, line, column and text, without checking that the tests that caught it
