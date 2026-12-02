@@ -1,0 +1,22 @@
+specificationVersion: jobtemplate-2023-09
+name: J
+jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: A, type: STRING, default: a}
+  - {name: N, type: INT, default: "{{Param.X}}"}
+  activation: ON_REQUEST
+  enableIf: "Param.X > 1"
+  exclusiveGroup: G
+  hostRequirements: {amounts: [{name: amount.worker.vcpu, min: 1}]}
+  variables: {V: x}
+parameterDefinitions:
+- {name: X, type: INT, default: 2}
+steps:
+- name: S0
+  script: {actions: {onRun: {command: x}}}
+- name: S1
+  dependencies:
+  - {step: S0}
+  - {environment: E, required: false, enableIf: true, parameters: {A: b, N: "{{Param.X}}"}}
+  script: {actions: {onRun: {command: x}}}

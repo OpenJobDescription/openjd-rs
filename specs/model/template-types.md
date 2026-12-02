@@ -70,6 +70,12 @@ pub struct EnvironmentTemplate {
 }
 ```
 
+`profile()` gives the template's own revision and the extensions it lists, as
+`JobTemplate::profile()` does for a Job Template; both are built by one crate-private
+`ModelProfile::of_document`. An extension applies to the document that
+lists it (§1.2 item 3); `merge_job_parameter_definitions` uses it to apply each template's
+RANGE_EXPR length rule (see [parameters.md](parameters.md)).
+
 ## StepTemplate (§3)
 
 > **Note:** Step names are plain `String`, not `Identifier` or `FormatString`.
@@ -152,9 +158,95 @@ desugared form and report through this remap.
 
 ```rust
 pub struct StepDependency {
-    pub depends_on: String,
+    pub depends_on: Option<String>,                          // dependsOn
+    pub step: Option<String>,                                // ENV_PARAMS; synonym of dependsOn
+    pub environment: Option<String>,                         // ENV_PARAMS
+    pub required: Option<bool>,                              // ENV_PARAMS; absent = true
+    pub enable_if: Option<ExprField>,                        // ENV_PARAMS; @expr bool; absent = enabled
+    pub parameters: Option<EnvironmentParameterValueMap>,    // ENV_PARAMS
 }
 ```
+
+A key present with `null` is a decode error at the key ("invalid type: null, expected a
+string"), so a `null` cannot hide a key that pass 11 rejects or a form that constraint 1
+counts; `enableIf` is the exception, kept as `ExprField::Null`. The same holds for the
+ENV_PARAMS keys of an `Environment`.
+
+An entry has one of the forms of §3.2: `dependsOn`, or with ENV_PARAMS its synonym `step`
+(§3.2 item 2), or `environment` with optional `required`, `enableIf` and `parameters`. Every
+key is optional in the struct, so an entry with more than one form or none decodes, and pass 6
+reports it at the entry's path (§3.2 constraint 1). `step()` returns the Step name of a
+well-formed `dependsOn` or `step` entry, so every check on Step dependencies treats the two
+keys alike, and `environment()` returns the Environment name of a well-formed `environment`
+entry; both are `None` for a malformed entry. `is_required()` applies the default, and
+`on_step(name)` builds a `dependsOn` entry. `enable_if` is an
+[expression field](#expression-fields-76). Job creation keeps only the Step entries (see
+[step-dependencies.md](step-dependencies.md#construction)).
+
+The struct derives `PartialEq` and `Eq` but not `Hash`: `ExprField` holds an `f64`, and
+`EnvironmentParameterValueMap` does not derive it.
+
+### Expression fields (§7.6)
+
+```rust
+pub enum ExprField {
+    Bool(bool),          // a boolean scalar, used as written
+    Int(i64),            // an integer scalar
+    Float(f64),          // a number with a fraction or exponent
+    Expression(String),  // a string: one expression, without {{ }}
+    Null,                // a present null
+}
+```
+
+`ExprField` is an expression field's value as written. It does not know the field's target
+type. The fields that use it are the `enableIf` of an `environment:` entry and of an
+Environment, both of type `bool`; template validation does not check their values.
+
+Decoding accepts every scalar and a present `null`, so that a later check, which knows the
+target type, can report a scalar that does not fit (`enableIf: 1`) or a `null` at the
+field's path. A string is always `Expression`: `"true"` is the expression `true`. A list or a
+map is a decode error, and so is an integer above `i64::MAX` that fits `u64`; a larger
+integer, or one below `i64::MIN`, arrives from JSON number parsing as a float and decodes as
+`Float`. The error names the field as well as its path ("steps[0] -> dependencies[0] ->
+enableIf: enableIf must be a boolean, integer, float, or string (an expression field,
+Template Schemas §7.6)"; see [parsing.md](parsing.md#pass-3-serde-deserialization)).
+serde reads a present `null` as `None` for a plain `Option`, so each optional expression
+field decodes through its own deserializer, which keeps it as `Some(ExprField::Null)` and
+names the field in errors. `PartialEq` and `Eq` compare a float by its bits (a decoded value
+is never NaN; `-0.0` and `0.0` are unequal). `as_bool()` returns the boolean scalar, and
+`None` for anything else, a constant expression included.
+
+### Environment parameters (§4.5, ENV_PARAMS)
+
+```rust
+pub struct EnvironmentParameterDefinition {
+    pub definition: JobParameterDefinition,      // its `default` is always None
+    pub default: Option<EnvironmentParameterValue>,
+}
+
+pub enum EnvironmentParameterValue {
+    FormatString(FormatString),                  // a string containing `{{`
+    Literal(serde_json::Value),                  // anything else, as written
+}
+
+pub struct EnvironmentParameterValueMap(pub BTreeMap<String, EnvironmentParameterValue>);
+```
+
+An Environment parameter's `default` may be a format string (`"{{Param.Seats}}"` on an INT),
+which the Job Parameter types' typed `default` fields cannot hold. So the deserializer removes
+`default`, decodes the rest as a `JobParameterDefinition`, and keeps `default` as an
+`EnvironmentParameterValue`; an explicit `default: null` is no default. Reusing the Job
+Parameter definition gives an Environment parameter every type, field, decoder and
+constraint check of the Job Parameter of the same type, `userInterface`, `objectType` and
+`dataFlow` included (§4.5).
+
+`EnvironmentParameterValue` holds a `default` and an `environment:` entry value, which §3.2
+and §4.5 split the same way. A string containing `{{` is parsed as a `FormatString`, so a
+brace mismatch fails decode. Anything else is kept as written, since which literals are valid
+depends on the parameter's type; template validation does not check either. The
+`parameters` map is a `BTreeMap` keyed by plain strings, so a key that is not an
+`<Identifier>` can be reported at its own path; the workspace's `serde_json` has no
+`preserve_order` feature, so written order is not available to keep.
 
 ## Environment (§4)
 
@@ -162,10 +254,35 @@ pub struct StepDependency {
 pub struct Environment {
     pub name: String,
     pub description: Option<Description>,
+    pub env_parameter_definitions: Option<Vec<EnvironmentParameterDefinition>>,  // ENV_PARAMS; envParameterDefinitions
+    pub activation: Option<EnvironmentActivation>,                              // ENV_PARAMS
+    pub host_requirements: Option<HostRequirements>,                            // ENV_PARAMS
+    pub enable_if: Option<ExprField>,                                           // ENV_PARAMS; @expr bool; absent = enabled
+    pub exclusive_group: Option<String>,                                        // ENV_PARAMS; an <Identifier>
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
 }
+
+pub enum EnvironmentActivation {  // serde: SCREAMING_SNAKE_CASE
+    Always,     // ALWAYS: cannot be disabled
+    ByDefault,  // BY_DEFAULT, the default
+    OnRequest,  // ON_REQUEST
+}
 ```
+
+The ENV_PARAMS fields have the meaning §4 items 3–7 give them. Pass 11 rejects each without
+ENV_PARAMS, and every one but `enableIf` on a `stepEnvironments` entry, and checks their
+structure (see [validation.md](validation.md#pass-11-env_params-gating)). Job creation does
+not read them.
+
+`activation()` applies the default `BY_DEFAULT` (§4 item 4). An unrecognized value, another
+case (`always`) included, is a decode error naming the three values.
+`EnvironmentActivation::as_str` gives the value as written.
+
+`host_requirements` is the Step's [`HostRequirements`](#host-requirements-33) type, with pass
+6's checks. `enable_if` is an [expression field](#expression-fields-76) of type `bool`.
+`exclusive_group` is a plain `String`, so pass 11 reports a value that is not an
+`<Identifier>` at its own path.
 
 ### EnvironmentScript (§4.1)
 

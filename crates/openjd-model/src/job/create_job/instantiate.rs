@@ -178,13 +178,24 @@ pub(super) fn instantiate_step(
         .as_ref()
         .map(|envs| envs.iter().map(convert_environment).collect());
 
-    let dependencies = st.dependencies.as_ref().map(|deps| {
-        deps.iter()
-            .map(|d| job::StepDependency {
-                depends_on: d.depends_on.clone(),
-            })
-            .collect()
-    });
+    // Only Step entries (`dependsOn` and its ENV_PARAMS synonym `step`,
+    // §3.2 item 2) become job dependencies, each written `dependsOn`. An
+    // `environment:` entry (ENV_PARAMS) does not delay scheduling (§3.2
+    // item 3), so it has no place in the Step dependency graph; a list left
+    // empty by the filter becomes `None`, as for a Step with no
+    // dependencies.
+    let dependencies = st
+        .dependencies
+        .as_ref()
+        .map(|deps| {
+            deps.iter()
+                .filter_map(|d| d.step())
+                .map(|name| job::StepDependency {
+                    depends_on: name.to_string(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|deps| !deps.is_empty());
 
     let script = script.ok_or_else(|| {
         ModelError::DecodeValidation("Step must have a script or SimpleAction".to_string())

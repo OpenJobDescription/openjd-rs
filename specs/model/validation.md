@@ -27,11 +27,16 @@ applicable passes, and return accumulated errors as `ModelError::ModelValidation
 
 ## Pass Architecture
 
-The validation pipeline is passes 5–10 of the overall decode pipeline (passes 1–4 are in
+The validation pipeline is passes 5–11 of the overall decode pipeline (passes 1–4 are in
 the `parse` module — see [parsing.md](parsing.md)). Passes run sequentially. Each pass
 receives the template and the computed limits/rules, and appends errors to a shared
 `ValidationErrors` collector. All passes run regardless of earlier errors (no
-short-circuiting), so users see all problems at once.
+short-circuiting), so users see all problems at once. The one exception comes first: once
+it has decoded (passes 1–4), a document that lists `ENV_PARAMS` without `EXPR` gets only
+that error (Template Schemas §1.1 item 3, §1.2 item 3), with `WRAP_ACTIONS`' own
+prerequisite error when it lists that too, and no pass runs, since every `ENV_PARAMS` rule
+assumes `EXPR`. A decode error, such as an unknown `activation` value, is reported instead,
+as for any other document.
 
 | Pass | File | Purpose |
 |------|------|---------|
@@ -41,6 +46,7 @@ short-circuiting), so users see all problems at once.
 | 8 | `format_strings.rs` | Validate format string variable references; adapts scopes and expression complexity based on EXPR |
 | 9 | `task_chunking.rs` | Gate TASK_CHUNKING features (ChunkInt parameters) |
 | 10 | `wrap_actions.rs` | Gate WRAP_ACTIONS features (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit) and enforce the single-wrap-layer-per-session rule (RFC 0008) |
+| 11 | `env_params.rs` | Gate ENV_PARAMS features (RFC 0010) and check their structure: see [Pass 11](#pass-11-env_params-gating) |
 
 ### Environment template pipeline
 
@@ -70,6 +76,8 @@ checks have nothing to walk):
   `filename` is a plain string (not `@fmtstring`) — brace syntax in it is
   literal text and no format-string validation applies.
 - **Pass 10** — WRAP_ACTIONS gating (see below).
+- **Pass 11** — ENV_PARAMS gating and the structure of the environment's ENV_PARAMS fields
+  (see below). With ENV_PARAMS, its `hostRequirements` gets pass 6's host-requirement checks.
 
 ## Pass 5: Limits Enforcement
 
@@ -110,7 +118,24 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
 - No duplicate step names
 - Step name non-empty, no control characters
 - Must have `script` or exactly one simple action field (mutually exclusive)
-- Dependencies: no self-dependency, target must exist, no duplicates
+- Dependencies: each entry has exactly one of `dependsOn`, `step` and `environment`, and
+  `required`, `enableIf` and `parameters` only with `environment` (Template Schemas §3.2
+  constraint 1). Without ENV_PARAMS an entry with none of the keys is reported as "must
+  have 'dependsOn'.", an entry with two names only those two, and a `required`, `enableIf`
+  or `parameters` key adds "which requires the ENV_PARAMS extension."; pass 11 rejects the
+  `step` and `environment` forms themselves. The Step rules (no self-dependency, target
+  must exist, no duplicates) apply to `dependsOn` and `step` entries alike (§3.2 item 2),
+  through `StepDependency::step()`, so a `step` and a `dependsOn` entry naming one Step are
+  duplicates, and only those entries are edges for cycle detection. An `environment:`
+  entry is not a Step dependency (§3.2 item 3).
+- Caller limit `CallerLimits::max_step_environment_entries` (opt-in, §3 item 4): the number of
+  entries with an `environment` key in one Step's `dependencies`, counted as written, so a
+  disabled entry and a `required: false` entry that names no Environment count. The error is
+  at `steps[i] -> dependencies`: "exceeds caller limit of N 'environment' entries (M
+  entries).". Only this pass checks it, so a caller sets it in the limits passed to decoding;
+  job creation does not, even when its context sets it. Entries are counted with or without
+  ENV_PARAMS. The limit accepts any value, including one below the 50 entries that §3 item 4
+  requires an implementation to accept.
 - Host requirements: amounts/attributes validation, capability name patterns,
   reserved scope checks (reserved scopes: `worker`, `job`, `step`, `task`),
   standard capability value validation. Expression-free amount `min`/`max` values must
@@ -626,6 +651,42 @@ The single-layer rule runs only in the job-template path. An environment templat
 one environment, so the rule is trivially satisfied for an isolated env template; if
 separately-validated env templates are composed into a session at assembly time
 (worker-side), the cross-layer constraint must be enforced there.
+
+## Pass 11: ENV_PARAMS Gating
+
+Validates or rejects features gated behind `ENV_PARAMS` (RFC 0010), which a template can
+list only when its caller sets `CallerLimits::accept_unreleased_env_params` (see
+[README.md](README.md#specification-version-coverage)):
+
+- **Gate.** Without the extension, each of `envParameterDefinitions`, `activation`,
+  `hostRequirements`, `enableIf` and `exclusiveGroup` on an Environment is an error at the
+  field ("activation on an Environment requires the ENV_PARAMS extension."), and so are the
+  `step` and `environment` forms of a dependency, at the entry ("the 'environment' form of a
+  dependency requires the ENV_PARAMS extension."). A key present with `null` never reaches
+  this pass: decode reports it at the key ("invalid type: null, expected ..."), except
+  `enableIf`, whose `null` is kept as `ExprField::Null`.
+- **Placement** (the paragraph after §4 item 10). `envParameterDefinitions`, `activation`,
+  `hostRequirements` and `exclusiveGroup` are errors on a `stepEnvironments` entry;
+  `enableIf` is permitted there.
+- **`exclusiveGroup`** (§4 item 7). An `<Identifier>` of at most `max_identifier_len`
+  characters, and not on an Environment with `activation: ALWAYS` (constraint 1).
+- **`envParameterDefinitions`** (§4 item 3, §4.5). 1 to 50 definitions (the cap is fixed;
+  FEATURE_BUNDLE_1 does not raise it), names unique within the Environment and at most
+  `max_identifier_len` characters, and each definition's own constraints through
+  `validate_definition`, as for the Job Parameter of the same type. Every Job Parameter type
+  is available, since ENV_PARAMS requires EXPR. The `default` is not checked here.
+- **`environment:` entries.** The name is an `<EnvironmentName>` (§4.1): not empty, at most
+  `max_env_name_len` characters, no control characters. It is checked on a malformed entry
+  too.
+
+With ENV_PARAMS, an Environment's `hostRequirements` is checked by pass 6 against §3.3 on
+its own (§3.3.3), as a Step's is. The §3.3 and §3.3.2 rules that `ENV_PARAMS` relaxes (an
+empty `hostRequirements` meaning no requirements, `anyOf` written as one expression,
+discarded requirements) are not relaxed yet, for a Step's or an Environment's, so a document
+that lists `ENV_PARAMS` gets the rules of one that does not. This pass does not check a value that is a format string
+or an expression: an Environment parameter's `default`, an entry's `parameters`, an
+`enableIf`, or the format strings of an Environment's `hostRequirements`. Job creation does
+not read the ENV_PARAMS fields.
 
 ## Error Infrastructure
 

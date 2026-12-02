@@ -126,6 +126,21 @@
 "openjd_expr::functions::conversion::int_from_bool" = "not registered in the default library (dead public helper)"
 "openjd_expr::functions::misc::path_join_fn" = "not registered in the default library (dead public helper)"
 "openjd_expr::functions::path_parse::extension_no_dot" = "not registered in the default library (dead public helper)"
+# --- ENV_PARAMS (RFC 0010), not accepted yet --------------------------------
+# Decoding accepts a template that lists ENV_PARAMS only with
+# CallerLimits::accept_unreleased_env_params, which the fuzz targets never set;
+# the opt-in goes away once the extension is fully supported.
+"openjd_model::template::Environment::activation" = "read only for a document that lists ENV_PARAMS, which the fuzz targets cannot decode (accept_unreleased_env_params is unset)"
+"openjd_model::template::EnvironmentActivation::as_str" = "accessor for callers; nothing in the library calls it, and only a document that lists ENV_PARAMS gives an activation a meaning"
+"openjd_model::template::EnvironmentParameterDefinition::name" = "read only for a document that lists ENV_PARAMS, which the fuzz targets cannot decode (accept_unreleased_env_params is unset)"
+"openjd_model::template::EnvironmentParameterDefinition::job_param_type" = "accessor for callers; nothing in the library calls it yet"
+"openjd_model::template::EnvironmentParameterDefinition::type_name" = "accessor for callers; nothing in the library calls it yet"
+"openjd_model::template::ExprField::<Deserialize>::deserialize" = "templates decode an ExprField through deserialize_enable_if, never this impl; it serves callers that deserialize one directly"
+"openjd_model::template::ExprField::<PartialEq>::eq" = "comparison for callers; nothing in the library compares expression fields"
+"openjd_model::template::ExprField::as_bool" = "accessor for callers; nothing in the library calls it yet"
+"openjd_model::template::StepDependency::environment" = "accessor for callers; nothing in the library calls it yet"
+"openjd_model::template::StepDependency::is_required" = "accessor for callers; nothing in the library calls it yet"
+"openjd_model::template::StepDependency::on_step" = "constructor for callers; decoding never builds a StepDependency this way"
 # --- trait impls ------------------------------------------------------------
 "openjd_expr::ExprProfile::<Default>::default" = "constant default configuration; takes no input"
 "openjd_expr::ExprRevision::<Default>::default" = "constant default configuration; takes no input"
