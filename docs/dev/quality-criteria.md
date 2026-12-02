@@ -473,11 +473,14 @@ working tree:
   parallel jobs cannot compile against each other. It makes the copies in the
   system temporary directory (`TMPDIR`, or `/tmp` when that is unset), and
   each copy holds the tree and its job's build output. Where `/tmp` is a
-  RAM-backed tmpfs, set `TMPDIR` to a new directory on disk outside the
-  repository, as an absolute path, such as
-  `TMPDIR=$(mktemp -d "$(realpath ..)/mutants-tmp-<id>.XXXXXX")`, and remove
-  it when the run ends. A relative `TMPDIR` fails the baseline, because
-  doctests and other tests resolve it from inside the copy. The repository's
+  RAM-backed tmpfs, export `TMPDIR` as a new directory on disk outside the
+  repository, given as an absolute path, such as
+  `export TMPDIR=$(mktemp -d "$(realpath ..)/mutants-tmp-<id>.XXXXXX")` run
+  in the worktree, and remove it when the run ends. Without `export`, a
+  `TMPDIR=...` line on its own sets a shell variable that cargo-mutants does
+  not see, and the copies go to `/tmp`. A relative `TMPDIR` fails the
+  baseline, because doctests and other tests resolve it from inside the
+  copy. The repository's
   `.cargo/mutants.toml` sets `gitignore = true`, so the copies leave out what
   the `.gitignore` files ignore, such as `fuzz/target`. That holds in a
   `git worktree` and with `-d <worktree>`; with `--no-config`, cargo-mutants
@@ -526,9 +529,10 @@ working tree:
   that has none. Run the same command with `--list` first, which does not
   build, and check that it prints exactly the mutants you mean. Two mutants
   can have the same text, such as two `==` in one function. `--list` then
-  prints both and the rerun tests both. That still settles the one the
-  earlier run missed, because `caught.txt` and `missed.txt` give each
-  mutant's position. A fix diff
+  prints both and the rerun tests both. The earlier miss is settled only if
+  every mutant the rerun selects is caught: when the fix moved or edited the
+  line, the earlier position does not say which of the current mutants was
+  the missed one. A fix diff
   that only adds tests selects no mutants (`No mutants to filter`), so those
   reruns are then the whole check. Run the whole change's diff again instead
   when any of these holds:
@@ -552,7 +556,9 @@ working tree:
   have 30 minutes of wall-clock time: its cargo-mutants runs, its hand
   mutations, and its probes that generate many inputs or large ones. Stress
   probes, like the mutation run, cover the fix diff and the earlier findings
-  the fix claims to fix. Spend the time in this order:
+  the fix claims to fix, including the hostile inputs of any input boundary
+  (`implement-change` step 1) that the fix diff touches. The first round
+  probes every named boundary. Spend the time in this order:
   1. rerun by name the earlier `MISSED` mutants the fix claims to cover, and
      the mutants an earlier round left untested, with one `--re` per mutant
      (cargo-mutants tests every mutant that any of them matches), each the
@@ -568,8 +574,10 @@ working tree:
   longer limit. Report its outcomes, its untested list, and the stress probes
   that did not run. The next round starts with that untested list. If no
   round follows, the final report and the PR description list the untested
-  mutants and probes. The implementer's run and the first round are not
-  time-boxed, since they set the outcomes that later rounds carry forward.
+  mutants and probes. When the run that stopped was a whole-change rerun
+  that a condition above required, its untested mutants are untested: the
+  earlier outcomes that the condition made unreliable do not stand in for
+  them. The implementer's run and the first round are not time-boxed.
 - cargo-mutants' `--iterate` is not used for the fix-diff runs. It skips every
   mutant that an earlier run in the same output directory caught, matched by
   file, line, column and text, without checking that the tests that caught it
