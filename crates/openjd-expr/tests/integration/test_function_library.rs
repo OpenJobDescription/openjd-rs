@@ -981,9 +981,32 @@ fn regex_functions_validate_a_pattern_cached_unvalidated() {
         .with_library(&lib)
         .evaluate(&[&st])
         .unwrap_err();
-    let direct = ParsedExpression::new(r"re_search('a', r'a\z')")
-        .unwrap()
-        .evaluate(&st)
+    assert_eq!(
+        e.message(),
+        "Unsupported regex feature: end-of-string anchor \\z"
+    );
+}
+
+/// The default `get_or_compile_portable_regex` validates (64 + the length,
+/// then the translation), then calls `get_or_compile_regex`, which charges
+/// its own parse and the compile.
+#[test]
+fn default_get_or_compile_portable_regex_validates_then_compiles() {
+    let mut ctx = CountingCtx {
+        ops: 0,
+        limit: usize::MAX,
+        calls: Vec::new(),
+    };
+    let re = ctx
+        .get_or_compile_portable_regex("(?:a{100}){100}", true)
+        .unwrap();
+    assert_eq!(re.as_str(), "^(?:(?:a{100}){100})");
+    assert_eq!(ctx.calls, [79, 0, 84, 0, 10_104 - 20]);
+    let e = ctx
+        .get_or_compile_portable_regex(r"a\z", false)
         .unwrap_err();
-    assert_eq!(e.message(), direct.message());
+    assert_eq!(
+        e.message(),
+        "Unsupported regex feature: end-of-string anchor \\z"
+    );
 }

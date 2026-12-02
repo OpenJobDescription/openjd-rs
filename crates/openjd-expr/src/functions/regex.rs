@@ -538,14 +538,16 @@ fn parse_charged<C: EvalContext + ?Sized>(
 
 /// Charge the rest of a compile's estimated operations, past the
 /// `length_ops` already charged, then compile `compiled` with the
-/// per-regex `REGEX_SIZE_LIMIT`.
+/// per-regex `REGEX_SIZE_LIMIT`. The HIR is dropped first, so it is not
+/// live while `RegexBuilder` translates the pattern again.
 fn charge_and_build<C: EvalContext + ?Sized>(
     ctx: &mut C,
     compiled: &str,
-    hir: Option<&regex_syntax::hir::Hir>,
+    hir: Option<regex_syntax::hir::Hir>,
     length_ops: usize,
 ) -> Result<(regex::Regex, RegexCompileCost), ExpressionError> {
-    let cost = regex_compile_cost(hir, compiled.len());
+    let cost = regex_compile_cost(hir.as_ref(), compiled.len());
+    drop(hir);
     ctx.count_ops(cost.ops.saturating_sub(length_ops))?;
     let re = regex::RegexBuilder::new(compiled)
         .size_limit(crate::eval::evaluator::REGEX_SIZE_LIMIT)
@@ -570,7 +572,7 @@ pub(crate) fn compile_regex<C: EvalContext + ?Sized>(
     let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len());
     ctx.count_ops(length_ops)?;
     let hir = parse_charged(ctx, pattern, false)?;
-    charge_and_build(ctx, pattern, hir.as_ref(), length_ops)
+    charge_and_build(ctx, pattern, hir, length_ops)
 }
 
 /// The pattern a regex function compiles for `pattern`: with `anchored`
@@ -585,9 +587,9 @@ pub(crate) fn compiled_pattern(pattern: &str, anchored: bool) -> std::borrow::Co
 
 /// Validate and compile `pattern` for a built-in regex function, charging
 /// `ctx` as [`compile_regex`] does, with validation's parse as the one the
-/// estimate uses. Every `get_or_compile_portable_regex` compiles through
-/// here; the evaluator calls it only on a cache miss, so a cache hit is
-/// neither validated nor charged again.
+/// estimate uses. The evaluator's `get_or_compile_portable_regex` compiles
+/// through here, only on a cache miss, so a cache hit is neither validated
+/// nor charged again.
 ///
 /// Returns the regex for [`compiled_pattern`]`(pattern, anchored)` and its
 /// cost.
@@ -608,12 +610,14 @@ pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
         ])),
         (hir, _) => hir,
     };
-    charge_and_build(ctx, &compiled, hir.as_ref(), length_ops)
+    charge_and_build(ctx, &compiled, hir, length_ops)
 }
 
 /// Validate `pattern` for a built-in regex function without compiling it:
-/// the checks [`compile_portable_regex`] runs, charged the same way. For a
-/// cached regex that `get_or_compile_regex` compiled without them.
+/// the checks [`compile_portable_regex`] runs, charged the same way. The
+/// default `get_or_compile_portable_regex` runs this and then calls
+/// `get_or_compile_regex`, so an `EvalContext` that caches in
+/// `get_or_compile_regex` keeps its cache.
 pub(crate) fn validate_regex_pattern<C: EvalContext + ?Sized>(
     ctx: &mut C,
     pattern: &str,
@@ -1378,6 +1382,8 @@ mod tests {
         assert_eq!(translation("[a]").ranges, 2);
         assert_eq!(translation(".").ranges, 2);
         assert_eq!(translation(r"\pL").ranges, 8192);
+        assert_eq!(translation("[[:alpha:]]").ranges, 16);
+        assert_eq!(translation("[[:alpha:]]").fold_codepoints, 128);
         assert_eq!(translation(r"[\pL]").fold_codepoints, 0x11_0000);
         // The memory projection.
         let t = translation(r"(?i:[\s\S])");

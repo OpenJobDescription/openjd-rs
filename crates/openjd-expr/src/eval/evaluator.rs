@@ -228,15 +228,16 @@ const MAX_REGEX_CACHE_ENTRIES: usize = 32;
 /// program (see `functions::regex::regex_compile_cost`).
 pub(crate) const REGEX_SIZE_LIMIT: usize = 1 << 20; // 1 MiB
 
-/// A compiled regex in the evaluator's cache, keyed by the pattern it was
-/// compiled from.
-#[derive(Debug, Clone)]
-struct CachedRegex {
-    regex: regex::Regex,
-    /// Whether the pattern passed the built-in regex functions' validation
-    /// (it was compiled by `get_or_compile_portable_regex`, or validated
-    /// since). A cache hit there skips validation only when this is set.
-    portable: bool,
+/// The key of a compiled regex in the evaluator's cache.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum RegexKey {
+    /// A pattern `get_or_compile_regex` compiled as given, unvalidated.
+    Host(String),
+    /// A pattern `get_or_compile_portable_regex` validated and compiled,
+    /// as given (`anchored` false) or as `^(?:pattern)` (`anchored` true).
+    /// Keyed by the pattern as given, so `re_match('x', P)` never hits an
+    /// entry another function compiled for the string `^(?:P)`.
+    Portable { pattern: String, anchored: bool },
 }
 
 /// Result of expression evaluation.
@@ -299,7 +300,7 @@ pub struct Evaluator<'a> {
     /// target explicitly through `eval_node` so a caller's target can never
     /// leak into operand evaluation (RFC 0005 propagation rules).
     target_type: Option<crate::types::ExprType>,
-    regex_cache: std::collections::HashMap<String, CachedRegex>,
+    regex_cache: std::collections::HashMap<RegexKey, regex::Regex>,
     /// The failure typing the last comprehension over unknown elements
     /// absorbed (2026-02 §1.3.7), keyed by the comprehension node's
     /// address. Indexing that comprehension directly names it as the
@@ -2524,14 +2525,15 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         }
     }
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
-        if let Some(entry) = self.regex_cache.get(pattern) {
-            return Ok(entry.regex.clone());
+        let key = RegexKey::Host(pattern.to_string());
+        if let Some(re) = self.regex_cache.get(&key) {
+            return Ok(re.clone());
         }
         // `compile_regex` charges the compile's estimated operations before
         // compiling, on every miss, so the operation budget bounds the number
         // of compiles whether or not the result is cached.
         let (re, cost) = crate::functions::regex::compile_regex(self, pattern)?;
-        self.cache_regex(pattern, &re, cost.entry_bytes, false);
+        self.cache_regex(key, &re, cost.entry_bytes);
         Ok(re)
     }
     fn get_or_compile_portable_regex(
@@ -2539,31 +2541,24 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         pattern: &str,
         anchored: bool,
     ) -> Result<regex::Regex, ExpressionError> {
-        let compiled = crate::functions::regex::compiled_pattern(pattern, anchored);
-        match self.regex_cache.get(compiled.as_ref()) {
-            // A hit on a validated pattern is neither validated nor charged
-            // again.
-            Some(entry) if entry.portable => return Ok(entry.regex.clone()),
-            // `get_or_compile_regex` cached it unvalidated: validate it once.
-            Some(entry) => {
-                let re = entry.regex.clone();
-                crate::functions::regex::validate_regex_pattern(self, pattern)?;
-                if let Some(entry) = self.regex_cache.get_mut(compiled.as_ref()) {
-                    entry.portable = true;
-                }
-                return Ok(re);
-            }
-            None => {}
+        let key = RegexKey::Portable {
+            pattern: pattern.to_string(),
+            anchored,
+        };
+        // A hit was validated when it was compiled: it is neither validated
+        // nor charged again.
+        if let Some(re) = self.regex_cache.get(&key) {
+            return Ok(re.clone());
         }
         let (re, cost) = crate::functions::regex::compile_portable_regex(self, pattern, anchored)?;
-        self.cache_regex(&compiled, &re, cost.entry_bytes, true);
+        self.cache_regex(key, &re, cost.entry_bytes);
         Ok(re)
     }
 }
 
 impl Evaluator<'_> {
-    /// Cache `re`, compiled from `pattern`, charging `entry_cost` to the
-    /// memory budget, when the cache has room and the charge fits.
+    /// Cache `re` under `key`, charging `entry_cost` to the memory budget,
+    /// when the cache has room and the charge fits.
     ///
     /// Only a regex that is retained is charged. Past the cap, the regex is
     /// compiled, used for this call, and dropped — no persistent memory
@@ -2578,7 +2573,7 @@ impl Evaluator<'_> {
     /// the same uncached path: the regex is not retained, so memory stays
     /// bounded. `check_memory` only projects the charge, so nothing is
     /// charged (current or peak) on the fallback.
-    fn cache_regex(&mut self, pattern: &str, re: &regex::Regex, entry_cost: usize, portable: bool) {
+    fn cache_regex(&mut self, key: RegexKey, re: &regex::Regex, entry_cost: usize) {
         use crate::function_library::EvalContext;
         if self.regex_cache.len() < MAX_REGEX_CACHE_ENTRIES && self.check_memory(entry_cost).is_ok()
         {
@@ -2587,13 +2582,7 @@ impl Evaluator<'_> {
                 self.peak_memory = self.current_memory;
             }
             self.regex_cache_bytes = self.regex_cache_bytes.saturating_add(entry_cost);
-            self.regex_cache.insert(
-                pattern.to_string(),
-                CachedRegex {
-                    regex: re.clone(),
-                    portable,
-                },
-            );
+            self.regex_cache.insert(key, re.clone());
         }
     }
 }

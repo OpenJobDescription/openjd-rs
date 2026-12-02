@@ -907,15 +907,16 @@ as written (Template Schemas §7.3), so validation without EXPR uses
 
 ## Regex Cache
 
-The evaluator maintains a `HashMap<String, CachedRegex>` that caches compiled regex
-patterns across function calls within a single evaluation, keyed by the pattern
-compiled (`^(?:pattern)` for `re_match`). The built-in regex functions (`re_match`,
-`re_search`, `re_findall`, `re_sub`, `re_split`) call
+The evaluator maintains a `HashMap<RegexKey, regex::Regex>` that caches compiled
+regex patterns across function calls within a single evaluation. The built-in regex
+functions (`re_match`, `re_search`, `re_findall`, `re_sub`, `re_split`) call
 `EvalContext::get_or_compile_portable_regex`, which checks the cache before validating
-or compiling: a hit is neither validated nor charged again. An entry records whether
-its pattern passed validation (`portable`); one that `get_or_compile_regex` cached for
-a host function without validation is validated, and charged for it, the first time a
-regex function finds it. This avoids recompiling the same pattern when used multiple
+or compiling: a hit is neither validated nor charged again. Its entries are keyed
+`Portable { pattern, anchored }`, by the pattern as given and whether it is compiled as
+`^(?:pattern)` (`re_match`), so `re_match` never finds an entry another function
+compiled for the string `^(?:pattern)`. `get_or_compile_regex`, for host functions,
+keys its unvalidated entries `Host(pattern)`, which the regex functions never look
+up. This avoids recompiling the same pattern when used multiple
 times, e.g., in a list comprehension like
 `[x for x in items if re_search(x, "shot") != null]`.
 
@@ -1054,13 +1055,13 @@ Translating a pattern's AST to HIR can cost far more than its length suggests: a
 class such as `\W` builds a Unicode table of 797 ranges (8 µs, 25 KB), and
 case-insensitive matching folds a bracketed class one codepoint at a time, so
 `(?i:[\s\S])` takes about 4 ms. Unmetered, 200,000 copies of `[\w\W]` (a 1.2 MB pattern)
-took 2.7 GB of heap under the 100 MB default. `functions::regex::TranslationCost` walks
+would take 2.7 GB of heap under the 100 MB default. `functions::regex::TranslationCost` walks
 the AST, before translating it, and counts:
 
 - **ranges**: each Perl class's table (`\d`, `\s`, `\w` and their negations, read once
   from `regex_syntax`), 8,192 for a Unicode property class, 2 for `.`, and each item of
-  a bracketed class twice (its table or 1 for a literal or range), for the union and
-  the negation or fold after it;
+  a bracketed class twice (its table, 8 for an ASCII class such as `[:alpha:]`, or 1
+  for a literal or range), for the union and the negation or fold after it;
 - **fold codepoints**: the codepoints the bracketed classes' items cover, counted only
   when a flag turns on case-insensitive matching anywhere in the pattern;
 - **classes**: the bracketed classes.

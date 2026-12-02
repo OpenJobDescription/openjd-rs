@@ -1017,3 +1017,30 @@ fn regex_case_fold_refused_by_operation_budget() {
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
 }
+#[test]
+fn exact_regex_match_charges_the_anchor() {
+    // re_match compiles '^(?:' + pattern + ')': the look assertion and the
+    // pattern's 10,101 units in a two-child concatenation, 10,104 units, so
+    // the compile charges 64 + 10,104. dispatch(1) + count_string_ops(1)=1.
+    let r = eval_bounded("re_match('a', '(?:a{100}){100}')", 100_000_000, 10_000_000).unwrap();
+    assert_eq!(r.operation_count, 10_170);
+}
+#[test]
+fn re_match_does_not_hit_another_functions_entry() {
+    // re_search compiles the string '^(?:a)|(b)', which is what re_match
+    // compiles for 'a)|(b'; re_match still validates 'a)|(b' and rejects it.
+    let e = eval_bounded(
+        "re_search('q', '^(?:a)|(b)') == null and re_match('zzb', 'a)|(b')",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap_err();
+    let direct = eval_bounded("re_match('zzb', 'a)|(b')", 100_000_000, 10_000_000).unwrap_err();
+    assert_eq!(e.message(), direct.message());
+    assert!(
+        e.message()
+            .starts_with("Invalid regex pattern: regex parse error:"),
+        "{}",
+        e.message()
+    );
+}
