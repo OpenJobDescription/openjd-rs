@@ -343,7 +343,7 @@ struct TranslationCost {
     /// pattern's classes: set by [`Self::with_fold_walk`], 0 until then.
     fold_codepoints: usize,
     /// Classes a case-insensitive translation may fold: bracketed classes,
-    /// nested ones included, and Unicode property classes.
+    /// nested ones included, and Unicode property classes outside brackets.
     classes: usize,
     /// Whether any flag group turns on case-insensitive matching (an `i`
     /// before any `-`).
@@ -365,10 +365,10 @@ impl TranslationCost {
         }
     }
 
-    /// With `case_insensitive`, set the fold walk: for each class the
-    /// pattern folds, the codepoints of its ranges that overlap the case
-    /// folding table. Builds each bracketed class's ranges, so its work is
-    /// bounded by [`Self::ranges`], which [`Self::range_ops`] charges.
+    /// With `case_insensitive`, set the fold walk (see
+    /// [`class_set_fold_walk`]). It gathers and sorts each bracketed class's
+    /// ranges, so its work is O(n log n) in [`Self::ranges`], which
+    /// [`Self::range_ops`] charges first.
     fn with_fold_walk(mut self, ast: &regex_syntax::ast::Ast) -> TranslationCost {
         if self.case_insensitive {
             #[cfg(test)]
@@ -490,40 +490,84 @@ fn fold_walk(class: &regex_syntax::hir::ClassUnicode) -> usize {
         .sum()
 }
 
-/// The union of the ranges a bracketed class's set names. Folding comes
-/// before negation in the translation, so negation is ignored, and an
-/// intersection or difference is taken as the union of its sides, a
-/// superset.
-fn class_set_ranges(set: &regex_syntax::ast::ClassSet) -> regex_syntax::hir::ClassUnicode {
-    use regex_syntax::ast::{ClassSet, ClassSetItem};
-    use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
-    let all = || ClassUnicode::new([ClassUnicodeRange::new('\0', char::MAX)]);
-    fn item_ranges(item: &ClassSetItem, all: &dyn Fn() -> ClassUnicode) -> ClassUnicode {
-        match item {
-            ClassSetItem::Empty(_) => ClassUnicode::empty(),
-            ClassSetItem::Literal(lit) => ClassUnicode::new([ClassUnicodeRange::new(lit.c, lit.c)]),
-            ClassSetItem::Range(range) => {
-                ClassUnicode::new([ClassUnicodeRange::new(range.start.c, range.end.c)])
-            }
-            ClassSetItem::Ascii(_) => ClassUnicode::new([ClassUnicodeRange::new('\0', '\x7f')]),
-            ClassSetItem::Unicode(_) => all(),
-            ClassSetItem::Perl(perl) => perl_class(&perl.kind, perl.negated).clone(),
-            ClassSetItem::Bracketed(inner) => class_set_ranges(&inner.kind),
-            ClassSetItem::Union(union) => {
-                let mut class = ClassUnicode::empty();
-                for item in &union.items {
-                    class.union(&item_ranges(item, all));
-                }
-                class
+/// Codepoints `regex_syntax` walks to fold a case-insensitive bracketed
+/// class with this set (see [`fold_walk`]).
+///
+/// The translation folds a class and then negates it, so the outer class's
+/// own negation doesn't change its walk. It folds each nested class, and
+/// each side of a set operation, on its own first, so their walks are
+/// added, and a nested class's negation is applied before the outer class
+/// sees it. The result of a set operation is taken as the union of its
+/// sides, a superset of what it is. The ranges are gathered and then
+/// sorted once per class, so the work is O(n log n) in the ranges named,
+/// which [`TranslationCost::range_ops`] charges first.
+fn class_set_fold_walk(set: &regex_syntax::ast::ClassSet) -> usize {
+    let mut walk = 0usize;
+    let mut ranges = Vec::new();
+    collect_class_set(set, &mut ranges, &mut walk);
+    walk.saturating_add(fold_walk(&regex_syntax::hir::ClassUnicode::new(ranges)))
+}
+
+/// Add the ranges `set` names to `out`, and the fold walks of the classes
+/// folded on their own inside it to `walk` (see [`class_set_fold_walk`]).
+fn collect_class_set(
+    set: &regex_syntax::ast::ClassSet,
+    out: &mut Vec<regex_syntax::hir::ClassUnicodeRange>,
+    walk: &mut usize,
+) {
+    use regex_syntax::ast::ClassSet;
+    use regex_syntax::hir::ClassUnicode;
+    match set {
+        ClassSet::Item(item) => collect_class_set_item(item, out, walk),
+        ClassSet::BinaryOp(op) => {
+            for side in [&op.lhs, &op.rhs] {
+                let mut ranges = Vec::new();
+                collect_class_set(side, &mut ranges, walk);
+                let class = ClassUnicode::new(ranges);
+                *walk = walk.saturating_add(fold_walk(&class));
+                out.extend(class.ranges().iter().copied());
             }
         }
     }
-    match set {
-        ClassSet::Item(item) => item_ranges(item, &all),
-        ClassSet::BinaryOp(op) => {
-            let mut class = class_set_ranges(&op.lhs);
-            class.union(&class_set_ranges(&op.rhs));
-            class
+}
+
+fn collect_class_set_item(
+    item: &regex_syntax::ast::ClassSetItem,
+    out: &mut Vec<regex_syntax::hir::ClassUnicodeRange>,
+    walk: &mut usize,
+) {
+    use regex_syntax::ast::ClassSetItem;
+    use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
+    match item {
+        ClassSetItem::Empty(_) => {}
+        ClassSetItem::Literal(lit) => out.push(ClassUnicodeRange::new(lit.c, lit.c)),
+        ClassSetItem::Range(range) => {
+            out.push(ClassUnicodeRange::new(range.start.c, range.end.c));
+        }
+        ClassSetItem::Ascii(_) => out.push(ClassUnicodeRange::new('\0', '\x7f')),
+        ClassSetItem::Unicode(_) => out.push(ClassUnicodeRange::new('\0', char::MAX)),
+        ClassSetItem::Perl(perl) => {
+            out.extend(
+                perl_class(&perl.kind, perl.negated)
+                    .ranges()
+                    .iter()
+                    .copied(),
+            );
+        }
+        ClassSetItem::Bracketed(inner) => {
+            let mut ranges = Vec::new();
+            collect_class_set(&inner.kind, &mut ranges, walk);
+            let mut class = ClassUnicode::new(ranges);
+            *walk = walk.saturating_add(fold_walk(&class));
+            if inner.negated {
+                class.negate();
+            }
+            out.extend(class.ranges().iter().copied());
+        }
+        ClassSetItem::Union(union) => {
+            for item in &union.items {
+                collect_class_set_item(item, out, walk);
+            }
         }
     }
 }
@@ -544,7 +588,7 @@ impl regex_syntax::ast::Visitor for FoldWalk {
     fn visit_pre(&mut self, ast: &regex_syntax::ast::Ast) -> Result<(), Self::Err> {
         use regex_syntax::ast::Ast;
         let walk = match ast {
-            Ast::ClassBracketed(class) => fold_walk(&class_set_ranges(&class.kind)),
+            Ast::ClassBracketed(class) => class_set_fold_walk(&class.kind),
             Ast::ClassUnicode(_) => UNICODE_CODEPOINTS,
             _ => 0,
         };
@@ -598,23 +642,18 @@ impl regex_syntax::ast::Visitor for TranslationCost {
         item: &regex_syntax::ast::ClassSetItem,
     ) -> Result<(), Self::Err> {
         use regex_syntax::ast::ClassSetItem;
-        let (ranges, _codepoints) = match item {
-            ClassSetItem::Literal(_) => (1, 1),
-            ClassSetItem::Range(range) => (
-                1,
-                (u32::from(range.end.c).saturating_sub(u32::from(range.start.c)) as usize)
-                    .saturating_add(1),
-            ),
-            ClassSetItem::Ascii(_) => (8, 128),
-            ClassSetItem::Perl(perl) => perl_class_table(&perl.kind, perl.negated),
+        let ranges = match item {
+            ClassSetItem::Literal(_) | ClassSetItem::Range(_) => 1,
+            ClassSetItem::Ascii(_) => 8,
+            ClassSetItem::Perl(perl) => perl_class(&perl.kind, perl.negated).ranges().len(),
             // A nested class is counted as a class of its own for fold
             // memory.
             ClassSetItem::Bracketed(_) => {
                 self.classes = self.classes.saturating_add(1);
-                (0, 0)
+                0
             }
-            ClassSetItem::Unicode(_) => (UNICODE_CLASS_RANGES, UNICODE_CODEPOINTS),
-            ClassSetItem::Empty(_) | ClassSetItem::Union(_) => (0, 0),
+            ClassSetItem::Unicode(_) => UNICODE_CLASS_RANGES,
+            ClassSetItem::Empty(_) | ClassSetItem::Union(_) => 0,
         };
         self.ranges = self.ranges.saturating_add(ranges.saturating_mul(2));
         Ok(())
@@ -706,8 +745,9 @@ fn charge_and_build<C: EvalContext + ?Sized>(
 
 /// Compile `pattern` with the per-regex `REGEX_SIZE_LIMIT`, charging the
 /// operations [`regex_compile_cost`] estimates to `ctx` first, so a
-/// compile the operation budget can't pay for never starts. Every
-/// `get_or_compile_regex` compiles through here.
+/// compile the operation budget can't pay for never starts. The
+/// evaluator's `get_or_compile_regex` and the `EvalContext` default
+/// compile through here.
 ///
 /// The charge comes in parts: [`REGEX_COMPILE_BASE_OPS`] plus the
 /// pattern's length before the pattern is parsed, so a pattern the budget
@@ -1546,7 +1586,6 @@ mod tests {
             .with_library(&lib)
             .evaluate(&[&crate::SymbolTable::new()])
             .unwrap_err()
-            .message()
             .to_string();
         (e, ASTS.with(|n| n.get()), TRANSLATIONS.with(|n| n.get()))
     }
@@ -1554,10 +1593,20 @@ mod tests {
     #[test]
     fn host_path_charges_come_before_the_work_they_guard() {
         let (e, asts, translations) = host_refusal(r"r'[\w\W]' * 200000");
-        assert!(e.starts_with("Expression memory usage"), "{e}");
+        assert_eq!(
+            e,
+            "Expression memory usage (307200000 bytes) exceeded limit (100000000 bytes)\n\
+             \x20 compile(r'[\\w\\W]' * 200000)\n\
+             \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~"
+        );
         assert_eq!((asts, translations), (0, 0));
         let (e, asts, translations) = host_refusal(r"r'[\w\W]' * 2000");
-        assert!(e.starts_with("Expression memory usage"), "{e}");
+        assert_eq!(
+            e,
+            "Expression memory usage (261024000 bytes) exceeded limit (100000000 bytes)\n\
+             \x20 compile(r'[\\w\\W]' * 2000)\n\
+             \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~"
+        );
         assert_eq!((asts, translations), (1, 0));
     }
 
@@ -1636,12 +1685,17 @@ mod tests {
         assert_eq!(walk("(?i)[aK]"), 2);
         assert_eq!(walk("(?i)[a-c]"), 3);
         assert_eq!(walk("(?i)[0-9]"), 0);
-        // A nested class and both sides of a set operation are walked.
-        assert_eq!(walk(r"(?i)[0[\x{1E900}-\x{10FFFF}]]"), 0x11_0000 - 0x1E900);
-        assert_eq!(
-            walk(r"(?i)[0-9&&[\x{1E900}-\x{10FFFF}]]"),
-            0x11_0000 - 0x1E900
-        );
+        // A nested class is folded on its own and then again in the outer
+        // class, and each side of a set operation (here the nested class,
+        // then the side holding it) before the result.
+        let adlam_on = 0x11_0000 - 0x1E900;
+        assert_eq!(walk(r"(?i)[0[\x{1E900}-\x{10FFFF}]]"), 2 * adlam_on);
+        assert_eq!(walk(r"(?i)[0-9&&[\x{1E900}-\x{10FFFF}]]"), 3 * adlam_on);
+        // A nested class's negation applies before the outer fold: `[^b]`
+        // walks `b` alone, then the outer class walks nearly every
+        // codepoint.
+        assert_eq!(walk("(?i)[a[^b]]"), 1 + 0x11_0000 - 1);
+        assert_eq!(walk("(?i)[^ab]"), 2);
     }
 
     #[test]
@@ -1691,6 +1745,12 @@ mod tests {
         assert_eq!(translation(r"\pL").ranges, 8192);
         assert_eq!(translation("[[:alpha:]]").ranges, 16);
         assert_eq!(translation("(?i)[[:alpha:]]").fold_codepoints, 128);
+        // Classes for the fold memory cap: nested ones and top-level
+        // property classes count, a property class in brackets doesn't
+        // add one.
+        assert_eq!(translation(r"(?i)[[\s\S][\s\S]]").classes, 3);
+        assert_eq!(translation(r"(?i)\pL").classes, 1);
+        assert_eq!(translation(r"(?i)[\pL]").classes, 1);
         assert_eq!(translation(r"(?i)[\pL]").fold_codepoints, 0x11_0000);
         assert_eq!(translation(r"(?i)\pL").fold_codepoints, 0x11_0000);
         // The memory projection.

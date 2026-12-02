@@ -2282,3 +2282,36 @@ fn regex_cache_charge_survives_unresolved_iterable_typing() {
         r.peak_memory
     );
 }
+
+/// The translation's memory projection includes the fold walk's memory, so
+/// it comes after the walk: `(?i:[\s\S])` projects 72,848 bytes, over a
+/// 60,000-byte limit that its AST and ranges alone fit.
+#[test]
+fn regex_fold_memory_is_projected_with_the_translation() {
+    let e = eval_bounded(r"re_search('a', r'(?i:[\s\S])')", 60_000)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression memory usage (72848 bytes) exceeded limit (60000 bytes)\n\
+         \x20 re_search('a', r'(?i:[\\s\\S])')\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// A pattern the range charge refuses is never merged for the fold walk:
+/// 26,000 copies of `[\w\W]` under `(?i)` pass the AST projection and fail
+/// the range charge.
+#[test]
+fn regex_range_charge_refuses_before_the_fold_walk() {
+    let e = ParsedExpression::new(r"re_search('a', '(?i)' + r'[\w\W]' * 26000) == null")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression operation count (10511793) exceeded limit (10000000)\n\
+         \x20 re_search('a', '(?i)' + r'[\\w\\W]' * 26000) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}

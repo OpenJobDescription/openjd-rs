@@ -1155,3 +1155,17 @@ fn regex_case_fold_charges_only_cased_ranges() {
     .unwrap();
     assert_eq!(r.operation_count, 290_640);
 }
+#[test]
+fn regex_length_charge_uses_the_compiled_pattern() {
+    // re_match compiles '^(?:b)', so its first charge is 64 + 6, and the
+    // message counts it: dispatch(1) + count_string_ops(1)=1 + 70.
+    let e = eval_bounded("re_match('a', 'b')", 100_000_000, 2)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression operation count (72) exceeded limit (2)\n\
+         \x20 re_match('a', 'b')\n\
+         \x20 ^~~~~~~~~~~~~~~~~~"
+    );
+}
