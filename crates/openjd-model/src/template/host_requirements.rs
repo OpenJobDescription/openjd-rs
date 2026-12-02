@@ -170,6 +170,19 @@ impl<'de> Deserialize<'de> for AttributeValues {
 mod tests {
     use super::*;
 
+    /// A `null` `anyOf` or `allOf`, deserialized as `AttributeValues`
+    /// itself, is a decode error naming the accepted forms. (Through an
+    /// `Option` field, `null` is `None`.)
+    #[test]
+    fn a_null_attribute_values_is_a_decode_error() {
+        let err = serde_json::from_value::<AttributeValues>(serde_json::Value::Null).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid type: null, expected a list of values, or (with ENV_PARAMS) a string \
+             holding one {{ }} expression"
+        );
+    }
+
     #[test]
     fn may_be_discarded_follows_the_written_form() {
         let amount = |json| serde_json::from_value::<AmountRequirement>(json).unwrap();

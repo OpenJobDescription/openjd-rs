@@ -215,7 +215,7 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   field's target type, with no `nulltype` member (`{{Param.F}}` for a FLOAT `F`). The rest are
   compared at job creation, after discarding; this crate's `create_job` does not discard yet,
   so it compares them all. So a duplicate is reported early exactly when it holds
-  whatever the unknown values are (§7.6 rule 5). Without ENV_PARAMS nothing is discarded, and
+  whatever the unknown values are (§7.6 rule 6). Without ENV_PARAMS nothing is discarded, and
   every literal duplicate is reported.
 
   **`anyOf` / `allOf` as one expression (ENV_PARAMS, §3.3.2).** A string in place of the list
@@ -405,7 +405,7 @@ Environment's definitions are not known before the Job is created.
 **A value that may not be evaluated** (Template Schemas §7.4.2, as the RFC 0011 change to the
 specification proposes it). Job creation may never evaluate a value, or may not
 report its failures, and a check before then reports an error only when it holds whatever
-the unknown values are (§7.6 rule 5). Such a value is checked as the Expression Language
+the unknown values are (§7.6 rule 6). Such a value is checked as the Expression Language
 checks a part of an expression that a run may skip: only a name that resolves nowhere and an
 exceeded budget are reported (`ExpressionError::is_independent_of_values`), along with
 the parse errors that decode reports for every format string. That is:
@@ -752,7 +752,7 @@ Consequences of the target types worth naming:
   be attribute values: ...". The target type would convert each number to a string that
   starts with a digit or a sign, which is never an `<AttributeCapabilityValue>` (§3.3.2.2),
   and an empty list is an error too, so no value of that type is valid. The specification
-  checks the elements at job creation; §7.6 rule 5 allows reporting it earlier. A type that
+  checks the elements at job creation; §7.6 rule 6 allows reporting it earlier. A type that
   may be `null` (`list[int]?`) is accepted, since `null` omits the field, and so is a list of
   `bool`, whose string forms are identifiers. A static `[]` gets the empty-list message.
 - **A list of lists in a Step's `anyOf` or `allOf` (`ENV_PARAMS`).** In a document that lists

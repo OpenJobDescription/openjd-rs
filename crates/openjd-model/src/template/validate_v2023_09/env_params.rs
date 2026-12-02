@@ -770,9 +770,9 @@ struct StepCtx<'a> {
 /// rules for entries as written ([`check_entry_as_written`], and the form
 /// of each key and literal value), then constraints 5 and 6 for an entry
 /// known to be enabled. A disabled entry's parameters are not checked (§3.2 item 3.2),
-/// and one whose `enableIf` is not known may be disabled, so job creation
-/// checks it (§7.6 rule 5). An external Environment's definitions are
-/// known only when the Job is created.
+/// and one whose `enableIf` is not known may be disabled, so it is not
+/// checked (§7.6 rule 6). An external Environment's definitions are known
+/// only when the Job is created.
 fn check_environment_entry<'a>(
     dep: &'a StepDependency,
     env_name: &'a str,
@@ -868,7 +868,7 @@ fn check_entry_as_written<'a>(
     }
     // §3.2 item 3.2: a disabled entry for an `ALWAYS` Environment is an
     // error, known here for an entry known to be disabled that names a Job
-    // Environment (§7.6 rule 5); job creation reports the others.
+    // Environment (§7.6 rule 5); the others are not reported here.
     if known == Some(false)
         && job_env.is_some_and(|e| e.env.disabled_entry_effect(true) == DisabledEntryEffect::Error)
     {
@@ -944,8 +944,8 @@ fn check_key_as_written(
 /// and for an `ALWAYS` Environment is an error of its own (reported by
 /// [`check_entry_as_written`]), so its names are listed with the
 /// disabled-entry note. An entry whose `enableIf` is not known leaves a
-/// `BY_DEFAULT` or `ON_REQUEST` Environment to job creation, since a
-/// violation need not hold whatever it resolves to.
+/// `BY_DEFAULT` or `ON_REQUEST` Environment unchecked, since a violation
+/// need not hold whatever it resolves to (§7.6 rule 6).
 ///
 /// A Step costs O(its entries plus the required parameters). An
 /// Environment name or a parameter name that is duplicated (reported

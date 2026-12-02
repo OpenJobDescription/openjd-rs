@@ -265,8 +265,13 @@ budgets template validation and the session runtime apply.
      applied the same way: resolution stops at the element that takes the list past
      50 (`... -> anyOf: exceeds 50 elements after resolution`). An `anyOf` or `allOf`
      written as one expression (`AttributeValues::Expression`, which template validation
-     accepts only with ENV_PARAMS) resolves with the target type `list[string]?`, and a
-     `null` result is an empty list.
+     accepts only with ENV_PARAMS) resolves with the target type `list[string]?`: a list
+     has the same 50-value maximum (`... -> anyOf: exceeds 50 elements after resolution`),
+     a bad element is reported at the field with `list element <k>: `, an evaluation error
+     reads `Format string error: <field path>: <error>`, and `null` omits the field (§3.3.2).
+     The specification then discards an attribute left with neither field (§3.3 item 2);
+     `create_job` does not discard yet and reports `... -> attributes[j]: must have at
+     least one of anyOf or allOf after resolution.`
 
      Without EXPR an INT, CHUNK[INT] or FLOAT element is the base 2023-09
      `<TaskParameterStringValue>` and resolves to a string. A base format string

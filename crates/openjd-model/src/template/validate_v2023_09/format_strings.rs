@@ -667,7 +667,7 @@ pub(crate) fn known_environment_template_enable_if(
 ///
 /// `full` says whether job creation certainly evaluates the value and
 /// reports its failures. Where it may not (`false`), an error is reported
-/// only when it holds whatever the values not yet known are (§7.6 rule 5):
+/// only when it holds whatever the values not yet known are (§7.6 rule 6):
 /// the value is checked as the Expression Language checks a part of an
 /// expression that a run may skip, reporting only a name that resolves
 /// nowhere and an exceeded budget
@@ -2333,8 +2333,7 @@ fn always_list_of_lists(t: &ExprType) -> bool {
 /// `own`, cannot be coerced to `target`: openjd-expr's coercion message
 /// ("Cannot coerce list[list[string]] to list[string]?", built in
 /// `ExprValue::coerce` and `ExprValue::coerce_unresolved`, whose wording
-/// this copies; `the_list_of_lists_message_is_job_creations` pins the two
-/// together), with the expression and a caret under all of it, in the form
+/// this copies), with the expression and a caret under all of it, in the form
 /// of any other failed format string at template validation.
 fn add_coercion_error(
     fs: &FormatString,
@@ -2370,8 +2369,8 @@ fn add_coercion_error(
 /// `hostRequirements`, which job creation resolves for every Job), a list
 /// of lists, or a choice of lists of lists and the empty list
 /// ([`always_list_of_lists`]), is rejected with job creation's coercion
-/// message; an Environment's is left to job creation, which resolves it
-/// only when a Step's Sessions enter the Environment. Returns the static
+/// message; an Environment's is not, since the specification resolves it
+/// only when a Step's Sessions enter the Environment (§3.3.3). Returns the static
 /// resolution, or `None` when the expression failed to validate or is
 /// such a list.
 fn validate_attribute_values_expression(

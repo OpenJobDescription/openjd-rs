@@ -118,18 +118,36 @@ pub(super) fn resolve_host_requirements(
                     // §3.3.2 allows at most 50 values. Resolution stops as
                     // soon as a list would go past that, so a template cannot
                     // make job creation build a long list just to reject it.
+                    let field_path = |field: &str| {
+                        format!("steps[{step_index}] -> hostRequirements -> attributes[{attr_index}] -> {field}")
+                    };
                     let resolve = |field: &str,
                                    vals: &Option<template::AttributeValues>|
                      -> Result<Option<Vec<String>>, ModelError> {
                         let Some(vals) = vals else { return Ok(None) };
-                        resolve_attribute_values(vals, symtab, budgets)?.map(Some).ok_or_else(|| {
-                            ModelError::DecodeValidation(format!(
-                                "steps[{step_index}] -> hostRequirements -> attributes[{attr_index}] -> {field}: exceeds {MAX_ATTRIBUTE_VALUES} elements after resolution"
-                            ))
-                        })
+                        match resolve_attribute_values(vals, symtab, budgets, &field_path(field))? {
+                            AttributeValuesResolved::Omitted => Ok(None),
+                            AttributeValuesResolved::Values(values) => Ok(Some(values)),
+                            AttributeValuesResolved::TooMany => Err(ModelError::DecodeValidation(
+                                format!(
+                                    "{}: exceeds {MAX_ATTRIBUTE_VALUES} elements after resolution",
+                                    field_path(field)
+                                ),
+                            )),
+                        }
                     };
                     let any_of = resolve("anyOf", &a.any_of)?;
                     let all_of = resolve("allOf", &a.all_of)?;
+                    // A `null` from the expression form omits its field
+                    // (§3.3.2). The specification then discards an
+                    // attribute left with neither field (§3.3 item 2); this
+                    // crate's job creation does not discard yet, so that is
+                    // an error.
+                    if any_of.is_none() && all_of.is_none() {
+                        return Err(ModelError::DecodeValidation(format!(
+                            "steps[{step_index}] -> hostRequirements -> attributes[{attr_index}]: must have at least one of anyOf or allOf after resolution."
+                        )));
+                    }
                     let is_single_valued = crate::template::validate_v2023_09::helpers::is_single_valued_attribute(&name);
                     for (field, values) in [("anyOf", &any_of), ("allOf", &all_of)] {
                         if let Some(values) = values {
@@ -139,7 +157,8 @@ pub(super) fn resolve_host_requirements(
                             // §1.3.2), so the resolved count is unrelated
                             // to the count decode saw. Re-apply the rules
                             // on the resolved list (the 50-value maximum
-                            // is applied while resolving, above).
+                            // is applied while resolving, above, to both
+                            // forms).
                             if values.is_empty() {
                                 return Err(ModelError::DecodeValidation(format!(
                                     "steps[{step_index}] -> hostRequirements -> attributes[{attr_index}] -> {field}: has no elements after resolution"
@@ -150,8 +169,11 @@ pub(super) fn resolve_host_requirements(
                                     "steps[{step_index}] -> hostRequirements -> attributes[{attr_index}] -> {field}: single-valued attribute cannot have more than 1 element after resolution"
                                 )));
                             }
+                            let written = if field == "anyOf" { &a.any_of } else { &a.all_of };
+                            let expression =
+                                matches!(written, Some(template::AttributeValues::Expression(_)));
                             check_resolved_attribute_values(
-                                &name, field, values, standard, step_index, attr_index,
+                                &name, field, values, expression, standard, step_index, attr_index,
                             )?;
                         }
                     }
@@ -332,6 +354,7 @@ fn check_resolved_attribute_values(
     capability_name: &str,
     field: &str,
     values: &[String],
+    expression: bool,
     standard: &[(&str, &[&str])],
     step_index: usize,
     attr_index: usize,
@@ -343,38 +366,60 @@ fn check_resolved_attribute_values(
             value,
             standard,
         ) {
-            errors.add(
-                &[
-                    PathElement::Field("steps".to_string()),
-                    PathElement::Index(step_index),
-                    PathElement::Field("hostRequirements".to_string()),
-                    PathElement::Field("attributes".to_string()),
-                    PathElement::Index(attr_index),
-                    PathElement::Field(field.to_string()),
-                    PathElement::Index(value_index),
-                ],
-                message,
-            );
+            let mut path = vec![
+                PathElement::Field("steps".to_string()),
+                PathElement::Index(step_index),
+                PathElement::Field("hostRequirements".to_string()),
+                PathElement::Field("attributes".to_string()),
+                PathElement::Index(attr_index),
+                PathElement::Field(field.to_string()),
+            ];
+            // The expression form has no element paths, so an element is
+            // named in the message, as template validation names it.
+            let message = if expression {
+                format!("list element {value_index}: {message}")
+            } else {
+                path.push(PathElement::Index(value_index));
+                message
+            };
+            errors.add(&path, message);
         }
     }
     errors.into_result("JobTemplate")
 }
 
-/// Resolve an attribute's `anyOf` or `allOf` (§3.3.2) to its values, or
-/// `None` when the list form would hold more than [`MAX_ATTRIBUTE_VALUES`]
-/// values (resolution stops there). The list form resolves item by item
-/// ([`ranges::resolve_string_list`], so a `null` item is skipped and a list
-/// flattens); the expression form (`ENV_PARAMS`) resolves with the target
-/// type `list[string]?`, and its `null` result is an empty list.
+/// What an attribute's `anyOf` or `allOf` resolved to.
+enum AttributeValuesResolved {
+    /// The expression form resolved to `null`, which omits the field.
+    Omitted,
+    /// The resolved values.
+    Values(Vec<String>),
+    /// More than [`MAX_ATTRIBUTE_VALUES`] values. For the list form,
+    /// resolution stopped there, so the count is not known.
+    TooMany,
+}
+
+/// Resolve an attribute's `anyOf` or `allOf` (§3.3.2) at `path`: the list
+/// form item by item ([`ranges::resolve_string_list`], so a `null` item is
+/// skipped and a list flattens, stopping as soon as the list would hold
+/// more than [`MAX_ATTRIBUTE_VALUES`] values), or the expression form
+/// (`ENV_PARAMS`) with the target type `list[string]?`, whose `null` omits
+/// the field and whose list has the same maximum.
 fn resolve_attribute_values(
     vals: &template::AttributeValues,
     symtab: &SymbolTable,
     budgets: super::EvalBudgets,
-) -> Result<Option<Vec<String>>, ModelError> {
+    path: &str,
+) -> Result<AttributeValuesResolved, ModelError> {
     use openjd_expr::{ExprType, ExprValue};
     let fs = match vals {
         template::AttributeValues::List(items) => {
-            return ranges::resolve_string_list(items, symtab, budgets, MAX_ATTRIBUTE_VALUES);
+            return Ok(
+                match ranges::resolve_string_list(items, symtab, budgets, MAX_ATTRIBUTE_VALUES)? {
+                    Some(values) => AttributeValuesResolved::Values(values),
+                    None => AttributeValuesResolved::TooMany,
+                },
+            );
         }
         template::AttributeValues::Expression(fs) => fs,
     };
@@ -385,7 +430,7 @@ fn resolve_attribute_values(
     let value = fs
         .resolve_with(symtab, &budgets.fs_options().with_target_type(&target))
         .map_err(|e| ModelError::FormatStringError {
-            message: e.to_string(),
+            message: format!("{path}: {e}"),
             input: Some(fs.raw().to_string()),
             start: None,
             end: None,
@@ -393,12 +438,17 @@ fn resolve_attribute_values(
         })?;
     // The target type makes any value but a list of strings or `null` an
     // error above.
-    Ok(Some(
-        value
-            .list_elements()
-            .unwrap_or_default()
-            .iter()
-            .map(ExprValue::to_display_string)
-            .collect(),
-    ))
+    Ok(match value {
+        ExprValue::Null => AttributeValuesResolved::Omitted,
+        v => {
+            let elements = v.list_elements().unwrap_or_default();
+            if elements.len() > MAX_ATTRIBUTE_VALUES {
+                AttributeValuesResolved::TooMany
+            } else {
+                AttributeValuesResolved::Values(
+                    elements.iter().map(ExprValue::to_display_string).collect(),
+                )
+            }
+        }
+    })
 }
