@@ -57,6 +57,17 @@ pub fn openjd_expr::template::Environment::clone(&self) -> openjd_expr::template
 """
 
 
+GENERIC = """\
+pub mod openjd_expr
+pub struct openjd_expr::Manifest<P, K>
+impl<P, K> openjd_expr::Manifest<P, K>
+pub fn openjd_expr::Manifest<P, K>::new() -> Self
+pub fn openjd_expr::Manifest<P, K>::clear(&mut self)
+impl<P, K> core::fmt::Debug for openjd_expr::Manifest<P, K>
+pub fn openjd_expr::Manifest<P, K>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+"""
+
+
 class PublicApiDiffTest(unittest.TestCase):
 
     def setUp(self) -> None:
@@ -165,6 +176,22 @@ class PublicApiDiffTest(unittest.TestCase):
         self.assertNotIn("</details>", out)
         out = pad.cap("<details><summary>9 entries</summary>\n" + text)
         self.assertEqual(out.count("\n</details>\n"), 1)
+
+    def test_methods_of_a_generic_type_are_listed_apart(self) -> None:
+        more = GENERIC.replace("pub fn openjd_expr::Manifest<P, K>::clear(&mut self)\n",
+                               "pub fn openjd_expr::Manifest<P, K>::clear(&mut self)\n"
+                               "pub fn openjd_expr::Manifest<P, K>::len(&self) -> usize\n")
+        out = self.summary({"specs/expr/public-api.txt": GENERIC},
+                           {"specs/expr/public-api.txt": more})
+        self.assertIn("- `struct Manifest<P, K>`: new methods `len(&self) -> usize`\n", out)
+        # The trait impl's member stays out.
+        self.assertNotIn("fmt(", out)
+
+    def test_owner_generics_are_dropped_from_the_leading_path_only(self) -> None:
+        self.assertEqual(pad.drop_owner_generics("a::B<'a, Vec<T>>::c(&self) -> Option<T>"),
+                         "a::B::c(&self) -> Option<T>")
+        self.assertEqual(pad.drop_owner_generics("a::B<P, K>"), "a::B<P, K>")
+        self.assertEqual(pad.drop_owner_generics("a::B<P"), "a::B<P")
 
 
 if __name__ == "__main__":

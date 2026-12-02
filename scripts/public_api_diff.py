@@ -127,6 +127,38 @@ def head_path(body: str) -> str:
     return m.group(1) if m else body
 
 
+IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def drop_owner_generics(body: str) -> str:
+    """`body` with the generic arguments between the segments of its leading
+    path removed: `Manifest<P, K>::new(..)` becomes `Manifest::new(..)`.
+
+    cargo-public-api names a generic type's members with the type's
+    arguments, and without this every member of `Manifest<P, K>` would share
+    the path `Manifest`. Generics after the last segment, such as a type's
+    own parameters, are kept.
+    """
+    out, i = [], 0
+    while m := IDENT.match(body, i):
+        out.append(m.group())
+        i = j = m.end()
+        if body.startswith("<", j):
+            depth, k = 0, j
+            for k in range(j, len(body)):
+                depth += {"<": 1, ">": -1}.get(body[k], 0)
+                if depth == 0:
+                    break
+            if depth or not body.startswith("::", k + 1):
+                break
+            j = k + 1
+        if not body.startswith("::", j):
+            break
+        out.append("::")
+        i = j + 2
+    return "".join(out) + body[i:]
+
+
 def parse(lines: list[str]) -> tuple[list[Item], dict[str, str]]:
     """The listing's items, and each listed type's defining path.
 
@@ -160,6 +192,8 @@ def parse(lines: list[str]) -> tuple[list[Item], dict[str, str]]:
         kind = next((k for k in KINDS if body.startswith(k + " ")), None)
         if kind:
             body = body[len(kind) + 1:]
+        body = drop_owner_generics(body)
+        if kind:
             if (trait_impl_of and kind in (*FN_KINDS, "type", "const")
                     and head_path(body).rsplit("::", 1)[0] == trait_impl_of):
                 continue
