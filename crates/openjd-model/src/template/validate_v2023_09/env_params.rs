@@ -1233,6 +1233,10 @@ pub(crate) fn convert_literal_value(
 /// type `pt`, and return the decoded value in canonical JSON form: an
 /// integer for INT, a number or the trimmed `<floatstring>` for FLOAT, a
 /// bool for BOOL, and lists of those.
+// The decoder for each type is the one the type's `<JobParameterDefinition>`
+// `default` field uses (template/parameters.rs, template/expr_parameters.rs);
+// `decode_literal_form_matches_the_job_parameter_default_decoders` pins the
+// two together.
 pub(crate) fn decode_literal_form(
     pt: JobParameterType,
     lit: &serde_json::Value,
@@ -1286,6 +1290,61 @@ pub(crate) fn decode_literal_form(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `decode_literal_form` accepts a literal exactly when the `default` of
+    /// a `<JobParameterDefinition>` of the same type does (§4.5 item 1).
+    #[test]
+    fn decode_literal_form_matches_the_job_parameter_default_decoders() {
+        use serde_json::json;
+        let literals = [
+            json!("a"),
+            json!(" 3 "),
+            json!("+5"),
+            json!("5.0"),
+            json!("1_000"),
+            json!(3),
+            json!(-2),
+            json!(5.5),
+            json!(true),
+            json!("yes"),
+            json!("FALSE"),
+            json!("1-3"),
+            json!([]),
+            json!(["a", "b"]),
+            json!([1, "2", " 3 "]),
+            json!([1.5, "2.5"]),
+            json!([true, "no", "maybe"]),
+            json!([[1, 2], ["3"]]),
+            json!([[1.5]]),
+            json!([1, [2]]),
+        ];
+        for pt in [
+            JobParameterType::String,
+            JobParameterType::Path,
+            JobParameterType::Int,
+            JobParameterType::Float,
+            JobParameterType::Bool,
+            JobParameterType::RangeExpr,
+            JobParameterType::ListString,
+            JobParameterType::ListPath,
+            JobParameterType::ListInt,
+            JobParameterType::ListFloat,
+            JobParameterType::ListBool,
+            JobParameterType::ListListInt,
+        ] {
+            for lit in &literals {
+                let job = serde_json::from_value::<crate::template::JobParameterDefinition>(
+                    json!({"name": "P", "type": pt.as_spec_str(), "default": lit}),
+                );
+                assert_eq!(
+                    decode_literal_form(pt, lit).is_ok(),
+                    job.is_ok(),
+                    "{} {lit}",
+                    pt.as_spec_str()
+                );
+            }
+        }
+    }
 
     fn messages(errors: &ValidationErrors) -> Vec<String> {
         errors

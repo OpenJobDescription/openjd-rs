@@ -205,14 +205,16 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   §3.3 constraint 1 does not apply, so `hostRequirements: {}` and empty `amounts` and
   `attributes` lists are valid. An amount with neither `min` nor `max` ("must have at least
   one of min or max.") and a literal `anyOf: []` or `allOf: []` ("must not be empty.") stay
-  errors. Since job creation may discard a requirement that resolves to nothing and
-  constraints 3 and 4 apply to the requirements left (§3.3), the duplicate-name check here
+  errors. Since the specification discards at job creation a requirement that resolves to
+  nothing and applies constraints 3 and 4 to the requirements left (§3.3), the duplicate-name
+  check here
   skips a requirement that may be discarded, judged from its text: an amount whose every
   bound is a format string with expressions, or an attribute whose every field is written as
   one expression. Pass 8 also compares such a requirement when one of those fields is
   certainly present: fully static and not `null`, or of a static type, after coercion to the
-  field's target type, with no `nulltype` member (`{{Param.F}}` for a FLOAT `F`). Job creation
-  compares the rest after discarding. So a duplicate is reported early exactly when it holds
+  field's target type, with no `nulltype` member (`{{Param.F}}` for a FLOAT `F`). The rest are
+  compared at job creation, after discarding; this crate's `create_job` does not discard yet,
+  so it compares them all. So a duplicate is reported early exactly when it holds
   whatever the unknown values are (§7.6 rule 5). Without ENV_PARAMS nothing is discarded, and
   every literal duplicate is reported.
 
@@ -767,9 +769,9 @@ Consequences of the target types worth naming:
   converts to any list type, so the check with the target passes it. Job creation resolves
   every Step's `hostRequirements` and fails on every such value, with this error or, when it is
   empty, as an empty list, so §7.6 rule 6 lets template validation report it. The same field of
-  a Job Environment or an Environment Template is not checked this way: job creation resolves
-  an Environment's `hostRequirements` only for the Steps whose Sessions enter it, so a Job can be
-  created when none does (for example when its `enableIf` is false). A type that may be `null`,
+  a Job Environment or an Environment Template is not checked this way: the specification
+  resolves an Environment's `hostRequirements` only for the Steps whose Sessions enter it
+  (§3.3.3, §7.4.1 step 8), so a Job can be created when none does (for example when its `enableIf` is false). A type that may be `null`,
   or another kind of value, is accepted. A deeper list (`list[list[list[string]]]`) is left to
   job creation, which stops on it because lists nest at most 2 levels deep. A list item of the
   list form is not checked this way either: one that resolves to an empty list of lists
@@ -859,7 +861,8 @@ Validates or rejects the features of RFC 0010 (`ENV_PARAMS`) that do not involve
 strings; pass 8 checks their format strings and expression fields. A template can list
 `ENV_PARAMS` only when its caller sets `CallerLimits::accept_unreleased_env_params` (see
 [README.md](README.md#specification-version-coverage)). Job creation does not read the
-ENV_PARAMS fields.
+ENV_PARAMS fields, except that it resolves an attribute's `anyOf` or `allOf` written as one
+expression and accepts an empty `hostRequirements`.
 
 ### Without the extension
 

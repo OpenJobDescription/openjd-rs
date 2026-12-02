@@ -2091,3 +2091,68 @@ fn a_literal_range_expr_value_is_checked_as_written() {
         &["steps[0] -> dependencies[0] -> parameters -> R:\n\tParameter 'R': value '1,2,3' length 5 exceeds maximum 3"],
     );
 }
+
+/// Each `environment:` entry's checks read that entry's own `enableIf`,
+/// whatever its index (§3.2 constraints 5 to 7, §7.6 rule 5), and an entry
+/// whose `enableIf` is not known gets no constraint 5 or 6 check.
+#[test]
+fn each_entry_is_checked_with_its_own_enable_if() {
+    let envs = "parameterDefinitions: [{name: B, type: BOOL, default: true}]\n\
+                jobEnvironments:\n- {name: F, activation: ON_REQUEST, variables: {V: x}}\n\
+                - {name: E, activation: ON_REQUEST, envParameterDefinitions: [{name: P, type: STRING}], \
+                variables: {V: x}}\n";
+    let doc = |deps: &str| {
+        jt(&format!(
+            "{envs}steps:\n- name: S\n  dependencies: {deps}\n  {RUN}\n"
+        ))
+    };
+    decode_table(&[
+        (
+            "constraint 7 reads the second entry's enableIf",
+            decoding(
+                &doc("[{environment: F, enableIf: false}, {environment: E, enableIf: true}]"),
+                &[&format!("steps[0]:\n\t{}", c7("S", "'P' of Environment 'E'"))],
+            ),
+        ),
+        (
+            "constraint 5 reads the second entry's enableIf",
+            decoding(
+                &doc("[{environment: F, enableIf: false}, {environment: E, parameters: {P: x, Q: x}}]"),
+                &["steps[0] -> dependencies[1] -> parameters -> Q:\n\tStep 'S' supplies parameter 'Q' \
+                   to Environment 'E', which declares no such parameter. Declared: P."],
+            ),
+        ),
+        (
+            "an entry whose enableIf is not known gets no constraint 5 check",
+            decoding(
+                &doc("[{environment: E, enableIf: Param.B, parameters: {P: x, Q: x}}]"),
+                &[],
+            ),
+        ),
+    ]);
+}
+
+/// §4.5: a list literal's elements are literals, so one holding `{{`
+/// anywhere is an error.
+#[test]
+fn a_list_literal_element_with_braces_inside_is_an_error() {
+    job_err(
+        &jt(&format!(
+            "jobEnvironments:\n- name: E\n  envParameterDefinitions: [{{name: L, type: \"LIST[STRING]\", \
+             default: [\"a{{{{X}}}}\"]}}]\n  variables: {{V: x}}\n{STEP}"
+        )),
+        &["jobEnvironments[0] -> envParameterDefinitions[0] -> default[0]:\n\tthe elements of a list \
+           literal are literals, not format strings. Write the whole value as one '{{ }}' expression, \
+           for example '{{ [RawParam.Dir] }}'."],
+    );
+}
+
+/// §3.3.2.1: the one-value cap of `attr.worker.os.family` applies to its
+/// `allOf` only, so an `anyOf` expression with two values is valid.
+#[test]
+fn the_single_value_cap_is_for_all_of_only() {
+    job_ok(&jt(
+        "steps:\n- name: S\n  hostRequirements:\n    attributes: [{name: attr.worker.os.family, \
+         anyOf: \"{{ ['linux', 'windows'] }}\"}]\n  script: {actions: {onRun: {command: x}}}\n",
+    ));
+}

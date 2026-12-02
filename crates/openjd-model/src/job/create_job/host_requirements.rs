@@ -130,9 +130,7 @@ pub(super) fn resolve_host_requirements(
                     };
                     let any_of = resolve("anyOf", &a.any_of)?;
                     let all_of = resolve("allOf", &a.all_of)?;
-                    let attr_lower = name.to_lowercase();
-                    let is_single_valued = attr_lower == "attr.worker.os.family"
-                        || attr_lower == "attr.worker.cpu.arch";
+                    let is_single_valued = crate::template::validate_v2023_09::helpers::is_single_valued_attribute(&name);
                     for (field, values) in [("anyOf", &any_of), ("allOf", &all_of)] {
                         if let Some(values) = values {
                             // Decode checks these counts on the template's

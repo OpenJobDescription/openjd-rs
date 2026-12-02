@@ -2440,11 +2440,12 @@ fn compared_name(
 /// (template scope, `Job.*` and `Step.Name` with `EXPR`, and the Step's
 /// `let`), or an Environment's (`ENV_PARAMS` §7.3.2). `env_params` is
 /// whether the document lists `ENV_PARAMS`: a requirement that resolves to
-/// nothing is discarded, duplicates are counted among the rest (§3.3), and
+/// nothing is discarded at job creation and duplicates are counted among
+/// the rest (§3.3), so one that may be discarded is not compared here, and
 /// `anyOf` and `allOf` may be one expression (§3.3.2). `always_resolved`
-/// is whether job creation resolves the object for every Job, as it does a
-/// Step's; an Environment's is resolved only for the Steps whose Sessions
-/// enter it.
+/// is whether the specification resolves the object for every Job, as it
+/// does a Step's; an Environment's is resolved only for the Steps whose
+/// Sessions enter it (§3.3.3, §7.4.1 step 8).
 fn validate_host_requirements_fs(
     f: &FsCtx<'_>,
     hr: &HostRequirements,

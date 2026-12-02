@@ -80,5 +80,6 @@ Currently implements `2023-09` with extensions:
   `#[doc(hidden)]` opt-in that only this crate's tests set; for every other caller the name is
   unsupported, as on a build without the extension. It is not in `ModelExtension::ALL`, and
   `ModelExtension`'s `FromStr` does not parse it. Job creation does not read the ENV_PARAMS
-  fields. The Python reference does not implement the extension, so there is no Python behavior
+  fields, except an attribute's `anyOf` or `allOf` written as one expression, which it
+  resolves. The Python reference does not implement the extension, so there is no Python behavior
   to match.
