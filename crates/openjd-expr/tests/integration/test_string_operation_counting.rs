@@ -321,7 +321,7 @@ fn exact_regex_search_long_pattern() {
 fn exact_regex_search_long_pattern_fallback() {
     // Same expression with a memory limit too small for a cache entry: the
     // uncached fallback still charges the compile's 76 ops.
-    let r = eval_bounded("re_search('abc', r'abcdefghijkl')", 10_000, 10_000_000).unwrap();
+    let r = eval_bounded("re_search('abc', r'abcdefghijkl')", 500_000, 10_000_000).unwrap();
     assert_eq!(r.operation_count, 78);
 }
 #[test]

@@ -58,19 +58,13 @@ pub(crate) const MAX_REGEX_COMPILE_OPS: usize = 1 << 16;
 /// 10,000,000.
 pub(crate) const REGEX_COMPILE_BASE_OPS: usize = 64;
 
-/// Fixed part of a cached regex's memory charge. A compiled `regex::Regex`
-/// for a pattern of under 50 units held 2,648 to 8,208 bytes of heap
-/// (`b`, `(?i)abc`, `[a-z]+`, `^(?:x)`, `[ab]*a[ab]{15}`); 16 KiB covers
-/// that with room to spare.
-pub(crate) const REGEX_ENTRY_BASE_BYTES: usize = 16 * 1024;
-
 /// Heap bytes charged per unit of estimated program size. A compiled regex
 /// without a one-pass DFA or a multi-literal prefilter, for a pattern of
 /// 1,000 units or more, held up to 96.7 bytes of heap per unit for one
 /// forward and one reverse program (the most for optional repetition such
 /// as `a{0,10000}`, which compiles two states per copy), and up to about
 /// 145 when it also keeps a reverse program of the part before an inner
-/// literal (`[a-z]{0,9000}X[a-z]` held 1,303,188 bytes for 9,006 units).
+/// literal (`[a-z]{0,9000}X[a-z]` held about 1.3 MB for 9,006 units).
 ///
 /// The cache keeps a clone of the compiled regex, and a clone starts with
 /// empty search caches, so what an entry holds is the heap measured right
@@ -116,12 +110,19 @@ pub(crate) struct RegexCompileCost {
 /// - The operation charge is [`REGEX_COMPILE_BASE_OPS`] plus the units, but
 ///   never less than that base plus the pattern's length, which pays for
 ///   parsing it.
-/// - The memory charge is [`REGEX_ENTRY_BASE_BYTES`], plus
-///   [`REGEX_BYTES_PER_COST_UNIT`] per unit up to
-///   [`MAX_REGEX_PROGRAM_BYTES`], plus, when the HIR has an explicit capture
-///   group or a Unicode word boundary, [`REGEX_ONEPASS_BYTES_PER_UNIT_CLASS`]
-///   per unit per estimated byte class up to [`MAX_REGEX_ONEPASS_BYTES`],
-///   plus the pattern's length.
+/// - The memory charge is the larger of `REGEX_SIZE_LIMIT` (1 MiB) and the
+///   estimated size, plus the pattern's length. The estimated size is
+///   [`REGEX_BYTES_PER_COST_UNIT`] per unit up to [`MAX_REGEX_PROGRAM_BYTES`],
+///   plus, when the HIR has an explicit capture group or a Unicode word
+///   boundary, [`REGEX_ONEPASS_BYTES_PER_UNIT_CLASS`] per unit per estimated
+///   byte class up to [`MAX_REGEX_ONEPASS_BYTES`].
+///
+/// The 1 MiB floor stays because the HIR doesn't show everything a compiled
+/// regex keeps: a multi-literal prefilter, which the regex crate builds for
+/// an alternation of literals or a case-insensitive literal, can hold more
+/// than the program (`(?i)hello|world` held 26,736 bytes for 32 units, and
+/// an alternation of 65 eight-byte literals 532,484 bytes for 585 units),
+/// and the floor covers those up to 1 MiB.
 ///
 /// A pattern that does not parse is charged one unit: compiling it fails
 /// at once, and the compile reports the error.
@@ -149,9 +150,9 @@ pub(crate) fn regex_compile_cost(pattern: &str) -> RegexCompileCost {
     let program_bytes = units
         .saturating_mul(REGEX_BYTES_PER_COST_UNIT)
         .min(MAX_REGEX_PROGRAM_BYTES);
-    let entry_bytes = REGEX_ENTRY_BASE_BYTES
-        .saturating_add(program_bytes)
+    let entry_bytes = program_bytes
         .saturating_add(onepass_bytes)
+        .max(crate::eval::evaluator::REGEX_SIZE_LIMIT)
         .saturating_add(pattern.len());
     RegexCompileCost { ops, entry_bytes }
 }
@@ -206,8 +207,8 @@ impl CostWalk {
     ///
     /// Measured against the regex crate's compiles of patterns of 1,000
     /// units or more, other than alternations of many literals (see the
-    /// Compile Cost section of `specs/expr/evaluator.md`), a unit took 0.02
-    /// to 0.5 µs to compile, against 0.2 to 0.3 µs per evaluator operation,
+    /// Compile Cost section of `specs/expr/evaluator.md`), a unit took 0.05
+    /// to 0.7 µs to compile, against 0.2 to 0.3 µs per evaluator operation,
     /// so the units are charged as operations one for one.
     fn units(&mut self, hir: &regex_syntax::hir::Hir, limit: usize) -> usize {
         use regex_syntax::hir::{Class, HirKind};
@@ -1044,13 +1045,14 @@ mod tests {
         (c.ops, c.entry_bytes)
     }
 
-    /// Entry bytes for a pattern of `units` program units and `len` bytes,
-    /// with no one-pass part and under the program cap.
-    fn bytes(units: usize, len: usize) -> usize {
-        16_384 + units * 160 + len
+    /// Entry bytes for an estimated size of `size` bytes and a pattern of
+    /// `len` bytes.
+    fn bytes(size: usize, len: usize) -> usize {
+        size.max(1_048_576) + len
     }
 
-    /// The units and steps of a walk of `pattern` with `limit`.
+    /// The units, steps and byte classes of a walk of `pattern` with
+    /// `limit`.
     fn walk(pattern: &str, limit: usize) -> (usize, usize, usize) {
         let hir = regex_syntax::Parser::new().parse(pattern).unwrap();
         let mut walk = CostWalk::default();
@@ -1062,75 +1064,89 @@ mod tests {
     fn constants_by_value() {
         assert_eq!(REGEX_COMPILE_BASE_OPS, 64);
         assert_eq!(MAX_REGEX_COMPILE_OPS, 65_536);
-        assert_eq!(REGEX_ENTRY_BASE_BYTES, 16_384);
         assert_eq!(REGEX_BYTES_PER_COST_UNIT, 160);
         assert_eq!(MAX_REGEX_PROGRAM_BYTES, 3_145_728);
         assert_eq!(REGEX_ONEPASS_BYTES_PER_UNIT_CLASS, 24);
         assert_eq!(MAX_REGEX_ONEPASS_BYTES, 1_048_576);
+        assert_eq!(crate::eval::evaluator::REGEX_SIZE_LIMIT, 1_048_576);
     }
 
     #[test]
     fn compile_cost_per_hir_shape() {
-        // (pattern, program units, pattern length); none of these builds a
-        // one-pass DFA.
+        // (pattern, program units, pattern length); all charge the 1 MiB
+        // floor.
         let cases: &[(&str, usize, usize)] = &[
-            ("b", 1, 1),                     // one literal byte
-            ("abc", 3, 3),                   // a literal of three bytes
-            ("é", 2, 2),                     // a literal is counted in UTF-8 bytes
-            ("a+", 3, 2),                    // unbounded: (min 1 + 1) copies + 1
-            ("a*", 2, 2),                    // unbounded: (min 0 + 1) copies + 1
-            ("a{2,5}", 6, 6),                // bounded: max 5 copies + 1
-            ("ab|cd", 6, 5),                 // alternation: 2 branches + 2 + 2
-            ("^ab", 5, 3),                   // concatenation: 2 nodes + look 1 + literal 2
-            ("[é-ê]{10}", 21, 11),           // class: its UTF-8 sequence is 2 bytes; 10 copies + 1
-            ("(?-u:[ac]){50}", 101, 14),     // byte class: 2 ranges; 50 copies + 1
-            ("(?:a{100}){100}", 10_101, 15), // counted repetition multiplies
-            (r"[^\s\S]", 1, 7),              // an empty class is still one unit
-            (r"(?-u:\b)x", 4, 9),            // an ASCII word boundary builds no one-pass DFA
+            ("b", 1, 1),                 // one literal byte
+            ("abc", 3, 3),               // a literal of three bytes
+            ("é", 2, 2),                 // a literal is counted in UTF-8 bytes
+            ("a+", 3, 2),                // unbounded: (min 1 + 1) copies + 1
+            ("a*", 2, 2),                // unbounded: (min 0 + 1) copies + 1
+            ("a{2,5}", 6, 6),            // bounded: max 5 copies + 1
+            ("(a)", 3, 3),               // capture: body + 2
+            ("ab|cd", 6, 5),             // alternation: 2 branches + 2 + 2
+            ("a|", 4, 2),                // an empty branch is one unit
+            ("^ab", 5, 3),               // concatenation: 2 nodes + look 1 + literal 2
+            ("[é-ê]{10}", 21, 11),       // class: its UTF-8 sequence is 2 bytes; 10 copies + 1
+            ("(?-u:[ac]){50}", 101, 14), // byte class: 2 ranges; 50 copies + 1
+            ("(?:a{10}){10}", 111, 13),  // counted repetition multiplies
+            (r"[^\s\S]", 1, 7),          // an empty class is still one unit
+            (r"(?-u:\b)x", 4, 9),        // an ASCII word boundary
         ];
         for &(pattern, units, len) in cases {
             assert_eq!(pattern.len(), len, "{pattern}");
+            assert_eq!(walk(pattern, MAX_REGEX_COMPILE_OPS).0, units, "{pattern}");
             assert_eq!(
                 cost(pattern),
-                (64 + units.max(len), bytes(units, len)),
+                (64 + units.max(len), bytes(0, len)),
                 "{pattern}"
             );
         }
+        // Past the floor, the program size is charged.
+        assert_eq!(cost("(?:a{100}){100}"), (10_165, 10_101 * 160 + 15));
     }
 
     #[test]
     fn compile_cost_charges_one_pass_dfa() {
-        // A capture group: 3 units; the literal `a` splits the bytes at 97
-        // and 98, so 3 classes; 3 × 3 × 24 bytes of one-pass DFA.
-        assert_eq!(cost("(a)"), (67, bytes(3, 3) + 3 * 3 * 24));
+        // A capture of 1,000 copies of 2 classes: 6,001 units; [ab] and
+        // [cd] split the bytes at 97, 99 and 101, so 4 classes.
+        assert_eq!(walk("([ab][cd]){1000}", 100_000).2, 4);
+        assert_eq!(
+            cost("([ab][cd]){1000}"),
+            (64 + 6_001, bytes(6_001 * 160 + 6_001 * 4 * 24, 16))
+        );
+        // A capture of `a`: 3 classes (97 and 98).
         assert_eq!(walk("(a)", 100).2, 3);
-        // 5 units, 5 classes.
-        assert_eq!(cost("(abc)"), (69, bytes(5, 5) + 5 * 5 * 24));
-        // A Unicode word boundary also builds one: 8 units; the word bytes
-        // (0-9, A-Z, _, a-z, and 0x80 up) and `f` and `o` give 14 classes.
+        assert_eq!(
+            cost("(a{10000})"),
+            (64 + 10_003, bytes(10_003 * 160 + 10_003 * 3 * 24, 10))
+        );
+        // A Unicode word boundary also builds one: the word bytes (0-9, A-Z,
+        // _, a-z, and 0x80 up) and `f` and `o` give 14 classes.
         assert_eq!(walk(r"\bfoo\b", 100).2, 14);
-        assert_eq!(cost(r"\bfoo\b"), (72, bytes(8, 7) + 8 * 14 * 24));
-        // An anchored capture of the 127 bytes 0x01 to 0x7f: 132 units and
-        // 129 classes. The regex crate's compiled regex holds 278,208 bytes.
+        assert_eq!(
+            cost(r"\b(?:foo){1000}\b"),
+            (64 + 3_006, bytes(3_006 * 160 + 3_006 * 14 * 24, 17))
+        );
+        // A byte boundary at 0 does not add a class.
+        assert_eq!(walk(r"(\x00)", 100).2, 2);
+        // Four anchored captures of the 127 bytes 0x01 to 0x7f: 522 units
+        // and 129 classes, so the one-pass part is capped at 1 MiB. The
+        // regex crate's compiled regex holds 1,078,528 bytes.
         let body: String = (1u8..=127).map(|b| format!("\\x{b:02x}")).collect();
-        let pattern = format!("^({body})");
-        assert_eq!(walk(&pattern, MAX_REGEX_COMPILE_OPS).2, 129);
-        assert_eq!(cost(&pattern), (64 + 511, bytes(132, 511) + 132 * 129 * 24));
-    }
-
-    #[test]
-    fn byte_classes_follow_class_ranges() {
-        // [ab] and [cd] split the bytes at 97, 99 and 101: 4 classes. With a
-        // capture that is 6 units × 4 classes × 24 bytes of one-pass DFA.
-        assert_eq!(walk("([ab][cd])", 100).2, 4);
-        assert_eq!(cost("([ab][cd])"), (74, bytes(6, 10) + 6 * 4 * 24));
+        let pattern = format!("^{}", format!("({body})").repeat(4));
+        let (units, _, classes) = walk(&pattern, MAX_REGEX_COMPILE_OPS);
+        assert_eq!((units, classes), (522, 129));
+        assert_eq!(
+            cost(&pattern),
+            (64 + 2_041, bytes(522 * 160 + 1_048_576, 2_041))
+        );
     }
 
     #[test]
     fn compile_cost_charges_at_least_the_pattern_length() {
         // Verbose-mode comments add length but no program.
         let pattern = format!("(?x)a#{}", "c".repeat(1000));
-        assert_eq!(cost(&pattern), (64 + 1006, bytes(1, 1006)));
+        assert_eq!(cost(&pattern), (64 + 1006, bytes(0, 1006)));
         // The length is not capped with the program size.
         let pattern = format!("(?x)a#{}", "c".repeat(70_000));
         assert_eq!(cost(&pattern).0, 64 + 70_006);
@@ -1140,26 +1156,23 @@ mod tests {
     fn compile_cost_caps_huge_estimates() {
         // 65,536 × 65,535 + 1 units: the operation part is capped at 65,536
         // and the program part at 3 MiB.
-        assert_eq!(
-            cost("(?:a{65535}){65535}"),
-            (64 + 65_536, 16_384 + 3_145_728 + 19)
-        );
+        assert_eq!(cost("(?:a{65535}){65535}"), (64 + 65_536, 3_145_728 + 19));
         // Nesting far past usize::MAX is capped the same way.
         assert_eq!(
             cost("(?:(?:(?:(?:a{65535}){65535}){65535}){65535}){65535}"),
-            (64 + 65_536, 16_384 + 3_145_728 + 52)
+            (64 + 65_536, 3_145_728 + 52)
         );
         // With a capture, the one-pass part is capped at 1 MiB.
         assert_eq!(
             cost("((?:a{65535}){65535})"),
-            (64 + 65_536, 16_384 + 3_145_728 + 1_048_576 + 21)
+            (64 + 65_536, 3_145_728 + 1_048_576 + 21)
         );
         // Just under each cap, that part is charged in full.
-        assert_eq!(cost("a{19659}"), (64 + 19_660, bytes(19_660, 8)));
-        assert_eq!(cost("a{65534}"), (64 + 65_535, 16_384 + 3_145_728 + 8));
+        assert_eq!(cost("a{19659}"), (64 + 19_660, bytes(19_660 * 160, 8)));
+        assert_eq!(cost("a{65534}"), (64 + 65_535, 3_145_728 + 8));
         assert_eq!(
             cost("(a{14560})"),
-            (64 + 14_563, bytes(14_563, 10) + 14_563 * 3 * 24)
+            (64 + 14_563, bytes(14_563 * 160 + 14_563 * 3 * 24, 10))
         );
     }
 
@@ -1210,7 +1223,7 @@ mod tests {
 
     #[test]
     fn compile_cost_of_unparsable_pattern_is_one_unit() {
-        assert_eq!(cost("("), (65, bytes(1, 1)));
-        assert_eq!(cost("a{2"), (67, bytes(1, 3)));
+        assert_eq!(cost("("), (65, bytes(0, 1)));
+        assert_eq!(cost("a{2"), (67, bytes(0, 3)));
     }
 }

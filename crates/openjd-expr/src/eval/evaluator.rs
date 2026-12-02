@@ -205,10 +205,12 @@ pub const DEFAULT_OPERATION_LIMIT: usize = 10_000_000;
 const MAX_REGEX_CACHE_ENTRIES: usize = 32;
 
 /// Per-regex compiled-program size limit passed to `RegexBuilder::size_limit`.
-/// Set to 1 MiB — the same default the `regex` crate uses.  The memory
+/// Set to 1 MiB, a tenth of the `regex` crate's default.  The memory
 /// budget (not the per-regex limit) is the primary defense against cache
 /// growth; this limit rejects adversarial NFA patterns, and stops their
-/// compile, before they consume excessive compile time and memory.
+/// compile, before they consume excessive compile time and memory. It does
+/// not bound a multi-literal prefilter, which the crate can build without a
+/// program (see `functions::regex::regex_compile_cost`).
 pub(crate) const REGEX_SIZE_LIMIT: usize = 1 << 20; // 1 MiB
 
 /// Result of expression evaluation.
@@ -2570,8 +2572,9 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         // charging it would make `current_memory` diverge from real memory.
         //
         // `regex::Regex` does not expose its heap size, so the charge is
-        // the estimate from `regex_compile_cost`, which grows with the
-        // compiled program the pattern's HIR describes.
+        // the estimate from `regex_compile_cost`: at least
+        // `REGEX_SIZE_LIMIT`, and more for a pattern whose HIR describes a
+        // larger compiled program.
         //
         // When the entry's charge would not fit the memory budget, fall
         // back to the same uncached path: the regex is not retained, so
