@@ -468,7 +468,10 @@ working tree:
   `--output`, not a shell redirect: Windows PowerShell 5.1's `>` writes
   UTF-16, which cargo-mutants reads as an empty diff with no error. For a
   slice of a crate, use `cargo mutants -p <crate> -f <path>`. Pass `--output`
-  with a directory outside the repository. Never pass `--in-place`.
+  with a directory outside the repository, a new one for each run: a run
+  renames the `mutants.out` it finds there to `mutants.out.old`, replacing the
+  one before, so the third run into one directory loses the first run's
+  outcomes. Never pass `--in-place`.
   cargo-mutants builds and tests in copies of the tree, one per `-j` job, so
   parallel jobs cannot compile against each other. It makes the copies in the
   system temporary directory (`TMPDIR`, or `/tmp` when that is unset), and
@@ -477,20 +480,20 @@ working tree:
   repository, given as an absolute path, such as
   `export TMPDIR=$(mktemp -d "$(realpath ..)/mutants-tmp-<id>.XXXXXX")` run in
   the worktree. When the run ends, remove the directory and unset `TMPDIR`,
-  since later commands in that shell would use the missing directory. Without
-  `export`, a `TMPDIR=...` line on its own sets a shell variable that
-  cargo-mutants does not see, and the copies go to `/tmp`. A relative `TMPDIR`
-  fails the baseline, because doctests and other tests resolve it from inside
-  the copy. The repository's `.cargo/mutants.toml` sets `gitignore = true`, so
-  the copies leave out what the `.gitignore` files ignore, such as
-  `fuzz/target`. That holds in a `git worktree` and with `-d <worktree>`; with
-  `--no-config`, cargo-mutants 27.1.0 copies every ignored file except the
-  top-level `target/`, so don't pass it. A `MISSED` mutant is the evidence for
-  "this is untested". Quote its line from the output. If
-  `cargo mutants --version` fails, say so in the output and fall back to hand
-  mutations. A verifier reports, for each run, the command, the commit range
-  of its diff, the output directory, the summary line, and every `MISSED`
-  line, so that a later round can cite them.
+  since later commands in that shell would use the missing directory. Unless
+  `TMPDIR` is already exported, a `TMPDIR=...` line on its own without
+  `export` sets a shell variable that cargo-mutants does not see, and the
+  copies go to `/tmp`. A relative `TMPDIR` fails the baseline, because
+  doctests and other tests resolve it from inside the copy. The repository's
+  `.cargo/mutants.toml` sets `gitignore = true`, so the copies leave out what
+  the `.gitignore` files ignore, such as `fuzz/target`. That holds in a
+  `git worktree` and with `-d <worktree>`; with `--no-config`, cargo-mutants
+  27.1.0 copies every ignored file except the top-level `target/`, so don't
+  pass it. A `MISSED` mutant is the evidence for "this is untested". Quote its
+  line from the output. If `cargo mutants --version` fails, say so in the
+  output and fall back to hand mutations. A verifier reports, for each run,
+  the command, the commit range of its diff, the output directory, the summary
+  line, and every `MISSED` line, so that a later round can cite them.
 - A run that stops early, from `timeout` or Ctrl-C, keeps the outcomes of the
   mutants it finished, and those outcomes are evidence like any other run's.
   `<output>/mutants.out/caught.txt`, `missed.txt`, `timeout.txt` and
@@ -566,10 +569,12 @@ working tree:
      the mutants an earlier round left untested, with one `--re` per mutant
      (cargo-mutants tests every mutant that any of them matches), each the
      mutation's text with its regex characters escaped and `$` at the end,
-     checked with `--list` as above;
+     checked with `--list` as above, under `timeout` for the time that is
+     left;
   2. run the diff this round needs, the fix diff or the whole change's diff,
-     under `timeout`, keeping about a third of the 30 minutes for step 3, such
-     as `timeout 900 cargo mutants --in-diff ../fix-<id>.diff ...`;
+     under `timeout` for the time that is left less about 10 minutes for
+     step 3: after a 5-minute step 1, for example,
+     `timeout 900 cargo mutants --in-diff ../fix-<id>.diff ...`;
   3. make the hand mutations that the diff's string literals, constants and
      single statements need (see below), then run the stress probes, each
      under `timeout` too.
@@ -587,8 +592,8 @@ working tree:
 - cargo-mutants' `--iterate` is not used for the fix-diff runs. It skips every
   mutant that an earlier run in the same output directory caught, matched by
   file, line, column and text, without checking that the tests that caught it
-  still exist, and each run renames the earlier `mutants.out` to
-  `mutants.out.old`, which overwrites the runs a later round cites.
+  still exist, and it needs every run in one output directory, which loses
+  the earlier runs that a later round cites (see `--output` above).
 - cargo-mutants runs one job at a time by default. `-j 2` is allowed when the
   host has the cores and memory for two jobs and the tests under mutation do
   not share host state, such as the cross-user tests' user and containers. For

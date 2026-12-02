@@ -276,12 +276,11 @@ Instruct the auditor to:
   describes;
 - check that the diff does what the scope statement says, no more and no
   less. Unrequested scope is a finding;
-- for each input boundary the scope statement names, run the hostile inputs
-  it lists and check the properties it names, in round 1 for every boundary
-  and from round 2 on for the boundaries the fix diff touches, as §6
-  "Mutation testing" says. Tests and probes that use
-  well-formed input do not show those properties. A boundary the change
-  touches that the scope statement leaves out is a finding;
+- run the hostile inputs the scope statement lists for each input boundary
+  that §6 "Mutation testing" names for this round, and check the properties
+  the scope statement names. Tests and probes that use well-formed input do
+  not show those properties. A boundary the change touches that the scope
+  statement leaves out is a finding;
 - not report again a finding in the record of earlier findings (input 6)
   unless it has new evidence that contradicts what was done with it, and then
   say what the new evidence is;
