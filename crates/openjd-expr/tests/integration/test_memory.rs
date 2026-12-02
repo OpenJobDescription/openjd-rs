@@ -2157,6 +2157,42 @@ fn regex_size_limit_error_wins_over_huge_estimate() {
     );
 }
 
+/// Validation projects the AST's memory (192 bytes per pattern byte) before
+/// parsing: 200,000 copies of `[\w\W]` (1.2 MB of pattern), whose parse and
+/// translation would take 2.7 GB of heap under the 100 MB default, are
+/// refused before the parse starts.
+#[test]
+fn regex_validation_refuses_a_large_ast_before_parsing() {
+    let e = ParsedExpression::new(r"re_search('a', r'[\w\W]' * 200000) == null")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression memory usage (230400000 bytes) exceeded limit (100000000 bytes)\n\
+         \x20 re_search('a', r'[\\w\\W]' * 200000) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// Validation projects the translation's memory from the class tables the
+/// AST names before translating: 2,000 copies of `[\w\W]` (12 KB of
+/// pattern) name 2 × (796 + 797) ranges each, 40 bytes apiece, and are
+/// refused before the translation starts.
+#[test]
+fn regex_validation_refuses_class_expansion_before_translating() {
+    let e = ParsedExpression::new(r"re_search('a', r'[\w\W]' * 2000) == null")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression memory usage (260256000 bytes) exceeded limit (100000000 bytes)\n\
+         \x20 re_search('a', r'[\\w\\W]' * 2000) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
 /// Each cached regex charges at least `REGEX_SIZE_LIMIT + pattern.len()`;
 /// two cached entries are live at once, so the peak is at least this.
 const TWO_REGEX_ENTRIES: usize = 2 * ONE_REGEX_ENTRY;

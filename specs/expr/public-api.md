@@ -389,6 +389,16 @@ pub trait EvalContext {
     /// `EvalContext` impls (including the built-in evaluator) cache
     /// compiled regexes to amortize cost across reused patterns.
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError>;
+    /// Validate `pattern` against the expression language's regex dialect
+    /// and compile it (as `^(?:pattern)` with `anchored`), charging the
+    /// validation's parse before its expensive steps. The built-in regex
+    /// functions call this; the evaluator caches the result and does not
+    /// validate a cache hit again.
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<regex::Regex, ExpressionError>;
 }
 
 /// Arc-boxed function implementation. `Arc` (rather than `Box`) keeps

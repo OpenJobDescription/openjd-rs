@@ -901,9 +901,9 @@ fn default_get_or_compile_regex_charges_compile_cost() {
     let re = ctx.get_or_compile_regex("(?:a{100}){100}").unwrap();
     assert!(!re.is_match("b"));
     assert_eq!(ctx.ops, 10_165);
-    // 64 + the 15-byte length before the estimate parses the pattern, then
-    // the rest of the 10,101 units.
-    assert_eq!(ctx.calls, [79, 10_086]);
+    // 64 + the 15-byte length before the pattern is parsed, then its
+    // translation (no classes, so 0), then the rest of the 10,101 units.
+    assert_eq!(ctx.calls, [79, 0, 10_086]);
     ctx.get_or_compile_regex("(?:a{100}){100}").unwrap();
     assert_eq!(ctx.ops, 2 * 10_165);
 }
@@ -931,4 +931,59 @@ fn default_get_or_compile_regex_charges_before_compiling() {
         "Invalid regex: regex parse error:\n    (\n    ^\nerror: unclosed group"
     );
     assert_eq!(ctx.ops, 65);
+}
+
+/// A pattern that parses but doesn't translate is reported by the compile
+/// too, after its translation is charged.
+#[test]
+fn default_get_or_compile_regex_reports_translation_errors() {
+    let mut ctx = CountingCtx {
+        ops: 0,
+        limit: usize::MAX,
+        calls: Vec::new(),
+    };
+    let e = ctx.get_or_compile_regex(r"\p{Foo}").unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "Invalid regex: regex parse error:\n    \\p{Foo}\n    ^^^^^^^\nerror: Unicode property not found"
+    );
+    // 64 + 7, then the assumed 8,192 ranges of a property class, then
+    // nothing more for the one unit of a pattern with no HIR.
+    assert_eq!(ctx.calls, [71, 2 * 512, 0]);
+}
+
+/// A pattern a host function compiled through `get_or_compile_regex`, which
+/// doesn't validate, is still validated when a regex function finds it in
+/// the cache.
+#[test]
+fn regex_functions_validate_a_pattern_cached_unvalidated() {
+    fn compile(
+        ctx: &mut dyn EvalContext,
+        args: &[ExprValue],
+    ) -> Result<ExprValue, ExpressionError> {
+        let ExprValue::String(p) = &args[0] else {
+            return Err(ExpressionError::new("compile requires a string"));
+        };
+        ctx.get_or_compile_regex(p)?;
+        Ok(ExprValue::Bool(true))
+    }
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    lib.register_sig("compile", "(string) -> bool", compile)
+        .unwrap();
+    let st = SymbolTable::new();
+    let host_only = ParsedExpression::new(r"compile(r'a\z')")
+        .unwrap()
+        .with_library(&lib)
+        .evaluate(&[&st]);
+    assert_eq!(host_only.unwrap(), ExprValue::Bool(true));
+    let e = ParsedExpression::new(r"[compile(r'a\z'), re_search('a', r'a\z') == null]")
+        .unwrap()
+        .with_library(&lib)
+        .evaluate(&[&st])
+        .unwrap_err();
+    let direct = ParsedExpression::new(r"re_search('a', r'a\z')")
+        .unwrap()
+        .evaluate(&st)
+        .unwrap_err();
+    assert_eq!(e.message(), direct.message());
 }

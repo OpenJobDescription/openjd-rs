@@ -101,7 +101,8 @@ pub(crate) struct RegexCompileCost {
     pub(crate) entry_bytes: usize,
 }
 
-/// Estimate what compiling `pattern` costs, from its `regex_syntax` HIR.
+/// Estimate what compiling a pattern of `pattern_len` bytes costs, from its
+/// `regex_syntax` HIR (`None` for a pattern that does not parse).
 ///
 /// The estimate is in units of compiled program size, counted by
 /// [`CostWalk`] up to [`MAX_REGEX_COMPILE_OPS`]: it multiplies out counted
@@ -127,11 +128,14 @@ pub(crate) struct RegexCompileCost {
 ///
 /// A pattern that does not parse is charged one unit: compiling it fails
 /// at once, and the compile reports the error.
-pub(crate) fn regex_compile_cost(pattern: &str) -> RegexCompileCost {
-    let (units, onepass_bytes) = match regex_syntax::Parser::new().parse(pattern) {
-        Ok(hir) => {
+pub(crate) fn regex_compile_cost(
+    hir: Option<&regex_syntax::hir::Hir>,
+    pattern_len: usize,
+) -> RegexCompileCost {
+    let (units, onepass_bytes) = match hir {
+        Some(hir) => {
             let mut walk = CostWalk::default();
-            let units = walk.units(&hir, MAX_REGEX_COMPILE_OPS);
+            let units = walk.units(hir, MAX_REGEX_COMPILE_OPS);
             let props = hir.properties();
             let onepass =
                 props.explicit_captures_len() > 0 || props.look_set().contains_word_unicode();
@@ -145,16 +149,16 @@ pub(crate) fn regex_compile_cost(pattern: &str) -> RegexCompileCost {
             };
             (units, onepass_bytes)
         }
-        Err(_) => (1, 0),
+        None => (1, 0),
     };
-    let ops = REGEX_COMPILE_BASE_OPS.saturating_add(units.max(pattern.len()));
+    let ops = REGEX_COMPILE_BASE_OPS.saturating_add(units.max(pattern_len));
     let program_bytes = units
         .saturating_mul(REGEX_BYTES_PER_COST_UNIT)
         .min(MAX_REGEX_PROGRAM_BYTES);
     let entry_bytes = program_bytes
         .saturating_add(onepass_bytes)
         .max(crate::eval::evaluator::REGEX_SIZE_LIMIT)
-        .saturating_add(pattern.len());
+        .saturating_add(pattern_len);
     RegexCompileCost { ops, entry_bytes }
 }
 
@@ -284,31 +288,343 @@ impl CostWalk {
     }
 }
 
-/// Compile `pattern` with the per-regex `REGEX_SIZE_LIMIT`, charging the
-/// operations [`regex_compile_cost`] estimates to `ctx` first, so a
-/// compile the operation budget can't pay for never starts. Every
-/// `get_or_compile_regex` compiles through here.
+/// Heap bytes charged, as a projection, per pattern byte for the AST a
+/// parse builds: `regex_syntax`'s AST held 41 to 147 bytes per pattern
+/// byte (`\w` and `[\w\W]` repeated).
+pub(crate) const REGEX_AST_BYTES_PER_PATTERN_BYTE: usize = 192;
+
+/// Heap bytes charged, as a projection, per pattern byte for the HIR a
+/// translation builds, before its classes: a repeated `.`, the most per
+/// byte of the shapes measured, held 190.
+pub(crate) const REGEX_HIR_BYTES_PER_PATTERN_BYTE: usize = 256;
+
+/// Heap bytes charged, as a projection, per class range a translation
+/// builds: `\W`'s 797 ranges held 25,630 bytes (32 per range).
+pub(crate) const REGEX_HIR_BYTES_PER_CLASS_RANGE: usize = 40;
+
+/// Class ranges a translation builds per operation it is charged: `\W`
+/// (797 ranges) took 8.1 µs and `[\w\W]` (1,593) 22 µs to translate, about
+/// 16 ranges per 0.25 µs operation.
+pub(crate) const REGEX_CLASS_RANGES_PER_OP: usize = 16;
+
+/// Codepoints a case-insensitive translation folds per operation it is
+/// charged. Folding a class walks every codepoint of each of its ranges:
+/// `(?i:[\x00-\uFFFF])` took 1.14 ms (17 ns per codepoint) and
+/// `(?i:[\s\S])` 4.4 ms (4 ns per codepoint).
+pub(crate) const REGEX_FOLD_CODEPOINTS_PER_OP: usize = 8;
+
+/// Heap bytes charged, as a projection, per folded codepoint, up to
+/// [`MAX_REGEX_FOLD_CODEPOINTS_PER_CLASS`] codepoints per class: folding
+/// adds one range per case variant it finds (`(?i:[\s\S])` held 43,149
+/// bytes).
+pub(crate) const REGEX_HIR_BYTES_PER_FOLDED_CODEPOINT: usize = 16;
+
+/// The most codepoints per class charged for fold memory: the simple case
+/// folding table has under 4,096 entries, so a fold adds at most that many
+/// ranges to one class.
+pub(crate) const MAX_REGEX_FOLD_CODEPOINTS_PER_CLASS: usize = 4096;
+
+/// The class ranges and codepoints assumed for a Unicode property class
+/// (`\p{...}`), whose table the AST does not show. Validation rejects these,
+/// so only `get_or_compile_regex` callers can reach them.
+const UNICODE_CLASS_RANGES: usize = 8192;
+const UNICODE_CODEPOINTS: usize = 0x11_0000;
+
+/// What translating an AST to HIR will cost, estimated from the AST before
+/// translating it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct TranslationCost {
+    /// Class ranges the translation builds: each Perl class's table, each
+    /// item of a bracketed class counted twice (for the union and the
+    /// negation or fold that follow it), and 2 per `.`.
+    ranges: usize,
+    /// Codepoints the bracketed classes' ranges cover, which a
+    /// case-insensitive translation folds one by one.
+    fold_codepoints: usize,
+    /// Bracketed classes.
+    classes: usize,
+    /// Whether any flag group turns on case-insensitive matching.
+    case_insensitive: bool,
+}
+
+impl TranslationCost {
+    /// Walk `ast` (iteratively, through `regex_syntax::ast::visit`).
+    fn of(ast: &regex_syntax::ast::Ast) -> TranslationCost {
+        regex_syntax::ast::visit(ast, TranslationCost::default())
+            .unwrap_or_else(|never| match never {})
+    }
+
+    fn fold_codepoints(&self) -> usize {
+        if self.case_insensitive {
+            self.fold_codepoints
+        } else {
+            0
+        }
+    }
+
+    /// Operations to charge: the translation runs twice on a cache miss,
+    /// once for the estimate or validation and once in `RegexBuilder`.
+    fn ops(&self) -> usize {
+        let one = self
+            .ranges
+            .div_ceil(REGEX_CLASS_RANGES_PER_OP)
+            .saturating_add(
+                self.fold_codepoints()
+                    .div_ceil(REGEX_FOLD_CODEPOINTS_PER_OP),
+            );
+        one.saturating_mul(2)
+    }
+
+    /// Heap the HIR of a `pattern_len`-byte pattern may take while the AST
+    /// is still live, to project against the memory budget.
+    fn parse_bytes(&self, pattern_len: usize) -> usize {
+        let folded = self.fold_codepoints().min(
+            self.classes
+                .saturating_mul(MAX_REGEX_FOLD_CODEPOINTS_PER_CLASS),
+        );
+        pattern_len
+            .saturating_mul(REGEX_AST_BYTES_PER_PATTERN_BYTE + REGEX_HIR_BYTES_PER_PATTERN_BYTE)
+            .saturating_add(self.ranges.saturating_mul(REGEX_HIR_BYTES_PER_CLASS_RANGE))
+            .saturating_add(folded.saturating_mul(REGEX_HIR_BYTES_PER_FOLDED_CODEPOINT))
+    }
+}
+
+/// The ranges and codepoints of each Perl class table, in the order of
+/// `ClassPerlKind` (`\d`, `\s`, `\w`), plain and negated.
+fn perl_class_table(kind: &regex_syntax::ast::ClassPerlKind, negated: bool) -> (usize, usize) {
+    use regex_syntax::ast::ClassPerlKind;
+    static TABLES: std::sync::LazyLock<[(usize, usize); 6]> = std::sync::LazyLock::new(|| {
+        let size = |p: &str| match regex_syntax::Parser::new().parse(p).map(|h| h.into_kind()) {
+            Ok(regex_syntax::hir::HirKind::Class(regex_syntax::hir::Class::Unicode(c))) => (
+                c.ranges().len(),
+                c.ranges()
+                    .iter()
+                    .map(|r| (u32::from(r.end()) - u32::from(r.start()) + 1) as usize)
+                    .sum(),
+            ),
+            _ => (UNICODE_CLASS_RANGES, UNICODE_CODEPOINTS),
+        };
+        [
+            size(r"\d"),
+            size(r"\D"),
+            size(r"\s"),
+            size(r"\S"),
+            size(r"\w"),
+            size(r"\W"),
+        ]
+    });
+    let i = match kind {
+        ClassPerlKind::Digit => 0,
+        ClassPerlKind::Space => 2,
+        ClassPerlKind::Word => 4,
+    };
+    TABLES[i + usize::from(negated)]
+}
+
+impl regex_syntax::ast::Visitor for TranslationCost {
+    type Output = TranslationCost;
+    type Err = std::convert::Infallible;
+
+    fn finish(self) -> Result<TranslationCost, Self::Err> {
+        Ok(self)
+    }
+
+    fn visit_pre(&mut self, ast: &regex_syntax::ast::Ast) -> Result<(), Self::Err> {
+        use regex_syntax::ast::{Ast, Flag, FlagsItemKind, GroupKind};
+        let sets_case_insensitive = |flags: &regex_syntax::ast::Flags| {
+            flags
+                .items
+                .iter()
+                .any(|item| matches!(item.kind, FlagsItemKind::Flag(Flag::CaseInsensitive)))
+        };
+        match ast {
+            Ast::Flags(set) => self.case_insensitive |= sets_case_insensitive(&set.flags),
+            Ast::Group(group) => {
+                if let GroupKind::NonCapturing(flags) = &group.kind {
+                    self.case_insensitive |= sets_case_insensitive(flags);
+                }
+            }
+            Ast::ClassPerl(perl) => {
+                let (ranges, _) = perl_class_table(&perl.kind, perl.negated);
+                self.ranges = self.ranges.saturating_add(ranges);
+            }
+            Ast::ClassUnicode(_) => {
+                self.ranges = self.ranges.saturating_add(UNICODE_CLASS_RANGES);
+            }
+            Ast::Dot(_) => self.ranges = self.ranges.saturating_add(2),
+            Ast::ClassBracketed(_) => self.classes = self.classes.saturating_add(1),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn visit_class_set_item_pre(
+        &mut self,
+        item: &regex_syntax::ast::ClassSetItem,
+    ) -> Result<(), Self::Err> {
+        use regex_syntax::ast::ClassSetItem;
+        let (ranges, codepoints) = match item {
+            ClassSetItem::Literal(_) => (1, 1),
+            ClassSetItem::Range(range) => (
+                1,
+                (u32::from(range.end.c).saturating_sub(u32::from(range.start.c)) as usize)
+                    .saturating_add(1),
+            ),
+            ClassSetItem::Ascii(_) => (8, 128),
+            ClassSetItem::Perl(perl) => perl_class_table(&perl.kind, perl.negated),
+            ClassSetItem::Unicode(_) => (UNICODE_CLASS_RANGES, UNICODE_CODEPOINTS),
+            ClassSetItem::Empty(_) | ClassSetItem::Bracketed(_) | ClassSetItem::Union(_) => (0, 0),
+        };
+        self.ranges = self.ranges.saturating_add(ranges.saturating_mul(2));
+        self.fold_codepoints = self.fold_codepoints.saturating_add(codepoints);
+        Ok(())
+    }
+}
+
+/// Parse `pattern` to HIR, charging `ctx` before each step whose cost the
+/// pattern's length doesn't bound: the AST's memory is projected before
+/// parsing, and the translation's operations and memory, estimated from the
+/// AST by [`TranslationCost`], before translating.
 ///
-/// The charge comes in two parts: [`REGEX_COMPILE_BASE_OPS`] plus the
-/// pattern's length before the estimate parses the pattern, so a pattern
-/// the budget can't pay to parse is refused before the estimate parses it,
-/// and the rest of the estimate after.
-pub(crate) fn compile_regex<C: EvalContext + ?Sized>(
+/// With `portable`, this is validation: it also rejects what the
+/// expression language's regex dialect excludes (see
+/// [`check_ast_portability`] and [`check_hir_portability`]), and parse
+/// errors are reported in its terms. Without it, a pattern that does not
+/// parse gives `None`, and the compile reports the error.
+fn parse_charged<C: EvalContext + ?Sized>(
     ctx: &mut C,
     pattern: &str,
+    portable: bool,
+) -> Result<Option<regex_syntax::hir::Hir>, ExpressionError> {
+    #[cfg(test)]
+    tests::PARSES.with(|n| n.set(n.get() + 1));
+    ctx.check_memory(
+        pattern
+            .len()
+            .saturating_mul(REGEX_AST_BYTES_PER_PATTERN_BYTE),
+    )?;
+    // Parse the pattern into its AST first and walk it. Several Rust-only
+    // constructs are erased (or normalized away) by the AST→HIR translation
+    // — `(?<name>...)` vs `(?P<name>...)`, POSIX classes, `\p{...}`, and
+    // character class set operators all become plain captures/classes in
+    // HIR — so they can only be rejected at the AST level. Using
+    // `regex_syntax` (instead of a pure substring scan) means we correctly
+    // ignore lookaround-shaped sequences inside character classes, escapes,
+    // or regex comments. `regex_syntax` rejects lookaround, backreferences,
+    // and `\Z` at parse time.
+    let ast = match regex_syntax::ast::parse::Parser::new().parse(pattern) {
+        Ok(ast) => ast,
+        Err(e) if portable => return Err(translate_parse_error(e.into())),
+        Err(_) => return Ok(None),
+    };
+    if portable {
+        check_ast_portability(pattern, &ast)?;
+    }
+    let cost = TranslationCost::of(&ast);
+    ctx.count_ops(cost.ops())?;
+    ctx.check_memory(cost.parse_bytes(pattern.len()))?;
+    // Translate the already-parsed AST to HIR (equivalent to
+    // `regex_syntax::Parser::new().parse(pattern)` but without re-parsing).
+    let hir = match regex_syntax::hir::translate::Translator::new().translate(pattern, &ast) {
+        Ok(hir) => hir,
+        Err(e) if portable => return Err(translate_parse_error(e.into())),
+        Err(_) => return Ok(None),
+    };
+    if portable {
+        check_hir_portability(&hir)?;
+    }
+    Ok(Some(hir))
+}
+
+/// Charge the rest of a compile's estimated operations, past the
+/// `length_ops` already charged, then compile `compiled` with the
+/// per-regex `REGEX_SIZE_LIMIT`.
+fn charge_and_build<C: EvalContext + ?Sized>(
+    ctx: &mut C,
+    compiled: &str,
+    hir: Option<&regex_syntax::hir::Hir>,
+    length_ops: usize,
 ) -> Result<(regex::Regex, RegexCompileCost), ExpressionError> {
-    let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len());
-    ctx.count_ops(length_ops)?;
-    let cost = regex_compile_cost(pattern);
+    let cost = regex_compile_cost(hir, compiled.len());
     ctx.count_ops(cost.ops.saturating_sub(length_ops))?;
-    let re = regex::RegexBuilder::new(pattern)
+    let re = regex::RegexBuilder::new(compiled)
         .size_limit(crate::eval::evaluator::REGEX_SIZE_LIMIT)
         .build()
         .map_err(|e| ExpressionError::new(format!("Invalid regex: {e}")))?;
     Ok((re, cost))
 }
 
-fn validate_regex_pattern(pattern: &str) -> Result<(), ExpressionError> {
+/// Compile `pattern` with the per-regex `REGEX_SIZE_LIMIT`, charging the
+/// operations [`regex_compile_cost`] estimates to `ctx` first, so a
+/// compile the operation budget can't pay for never starts. Every
+/// `get_or_compile_regex` compiles through here.
+///
+/// The charge comes in parts: [`REGEX_COMPILE_BASE_OPS`] plus the
+/// pattern's length before the pattern is parsed, so a pattern the budget
+/// can't pay to parse is refused unparsed; then the translation's cost
+/// ([`parse_charged`]); then the rest of the estimate.
+pub(crate) fn compile_regex<C: EvalContext + ?Sized>(
+    ctx: &mut C,
+    pattern: &str,
+) -> Result<(regex::Regex, RegexCompileCost), ExpressionError> {
+    let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len());
+    ctx.count_ops(length_ops)?;
+    let hir = parse_charged(ctx, pattern, false)?;
+    charge_and_build(ctx, pattern, hir.as_ref(), length_ops)
+}
+
+/// The pattern a regex function compiles for `pattern`: with `anchored`
+/// (`re_match`), `^(?:pattern)`.
+pub(crate) fn compiled_pattern(pattern: &str, anchored: bool) -> std::borrow::Cow<'_, str> {
+    if anchored {
+        std::borrow::Cow::Owned(format!("^(?:{pattern})"))
+    } else {
+        std::borrow::Cow::Borrowed(pattern)
+    }
+}
+
+/// Validate and compile `pattern` for a built-in regex function, charging
+/// `ctx` as [`compile_regex`] does, with validation's parse as the one the
+/// estimate uses. Every `get_or_compile_portable_regex` compiles through
+/// here; the evaluator calls it only on a cache miss, so a cache hit is
+/// neither validated nor charged again.
+///
+/// Returns the regex for [`compiled_pattern`]`(pattern, anchored)` and its
+/// cost.
+pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
+    ctx: &mut C,
+    pattern: &str,
+    anchored: bool,
+) -> Result<(regex::Regex, RegexCompileCost), ExpressionError> {
+    validate_regex_source(pattern)?;
+    let compiled = compiled_pattern(pattern, anchored);
+    let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(compiled.len());
+    ctx.count_ops(length_ops)?;
+    let hir = parse_charged(ctx, pattern, true)?;
+    let hir = match (hir, anchored) {
+        (Some(hir), true) => Some(regex_syntax::hir::Hir::concat(vec![
+            regex_syntax::hir::Hir::look(regex_syntax::hir::Look::Start),
+            hir,
+        ])),
+        (hir, _) => hir,
+    };
+    charge_and_build(ctx, &compiled, hir.as_ref(), length_ops)
+}
+
+/// Validate `pattern` for a built-in regex function without compiling it:
+/// the checks [`compile_portable_regex`] runs, charged the same way. For a
+/// cached regex that `get_or_compile_regex` compiled without them.
+pub(crate) fn validate_regex_pattern<C: EvalContext + ?Sized>(
+    ctx: &mut C,
+    pattern: &str,
+) -> Result<(), ExpressionError> {
+    validate_regex_source(pattern)?;
+    ctx.count_ops(REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len()))?;
+    parse_charged(ctx, pattern, true).map(|_| ())
+}
+
+/// The checks on the pattern's source that come before parsing it.
+fn validate_regex_source(pattern: &str) -> Result<(), ExpressionError> {
     if pattern.is_empty() {
         return Err(ExpressionError::new("Empty regex pattern is not allowed"));
     }
@@ -326,29 +642,7 @@ fn validate_regex_pattern(pattern: &str) -> Result<(), ExpressionError> {
     // unescaped `\`). This correctly handles escape parity — e.g.,
     // `\\z` contains a literal backslash followed by a `z`, not the `\z`
     // anchor — without re-implementing the full regex grammar.
-    reject_rust_only_features(pattern)?;
-
-    // Parse the pattern into its AST first and walk it. Several Rust-only
-    // constructs are erased (or normalized away) by the AST→HIR translation
-    // — `(?<name>...)` vs `(?P<name>...)`, POSIX classes, `\p{...}`, and
-    // character class set operators all become plain captures/classes in
-    // HIR — so they can only be rejected at the AST level. Using
-    // `regex_syntax` (instead of a pure substring scan) means we correctly
-    // ignore lookaround-shaped sequences inside character classes, escapes,
-    // or regex comments. `regex_syntax` rejects lookaround, backreferences,
-    // and `\Z` at parse time.
-    let ast = regex_syntax::ast::parse::Parser::new()
-        .parse(pattern)
-        .map_err(|e| translate_parse_error(e.into()))?;
-    check_ast_portability(pattern, &ast)?;
-
-    // Translate the already-parsed AST to HIR (equivalent to
-    // `regex_syntax::Parser::new().parse(pattern)` but without re-parsing)
-    // for the belt-and-braces HIR walk below.
-    let hir = regex_syntax::hir::translate::Translator::new()
-        .translate(pattern, &ast)
-        .map_err(|e| translate_parse_error(e.into()))?;
-    check_hir_portability(&hir)
+    reject_rust_only_features(pattern)
 }
 
 /// Walk the pattern AST and reject constructs that Rust's `regex` crate
@@ -819,8 +1113,7 @@ pub fn re_escape_fn(ctx: Ctx, a: &[ExprValue]) -> R {
 pub fn re_match_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     let (s, pat) = get_two_strings(a, "re_match")?;
     ctx.count_string_ops(s.len())?;
-    validate_regex_pattern(&pat)?;
-    let re = ctx.get_or_compile_regex(&format!("^(?:{})", pat))?;
+    let re = ctx.get_or_compile_portable_regex(&pat, true)?;
     match re.captures(&s) {
         None => Ok(ExprValue::Null),
         Some(caps) => {
@@ -845,8 +1138,7 @@ pub fn re_match_fn(ctx: Ctx, a: &[ExprValue]) -> R {
 pub fn re_search_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     let (s, pat) = get_two_strings(a, "re_search")?;
     ctx.count_string_ops(s.len())?;
-    validate_regex_pattern(&pat)?;
-    let re = ctx.get_or_compile_regex(&pat)?;
+    let re = ctx.get_or_compile_portable_regex(&pat, false)?;
     match re.captures(&s) {
         None => Ok(ExprValue::Null),
         Some(caps) => {
@@ -871,8 +1163,7 @@ pub fn re_search_fn(ctx: Ctx, a: &[ExprValue]) -> R {
 pub fn re_findall_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     let (s, pat) = get_two_strings(a, "re_findall")?;
     ctx.count_string_ops(s.len())?;
-    validate_regex_pattern(&pat)?;
-    let re = ctx.get_or_compile_regex(&pat)?;
+    let re = ctx.get_or_compile_portable_regex(&pat, false)?;
     let num_groups = re.captures_len() - 1;
     if num_groups == 0 {
         let matches: Vec<ExprValue> = re
@@ -943,9 +1234,8 @@ pub fn re_replace_fn(ctx: Ctx, a: &[ExprValue]) -> R {
         ExprValue::String(s) => s.clone(),
         _ => return Err(ExpressionError::new("re_replace() requires strings")),
     };
-    validate_regex_pattern(&pat)?;
+    let re = ctx.get_or_compile_portable_regex(&pat, false)?;
     validate_regex_replacement(&repl)?;
-    let re = ctx.get_or_compile_regex(&pat)?;
     let result = re.replace_all(&s, regex::NoExpand(&repl));
     Ok(ExprValue::String(result.into_owned()))
 }
@@ -1008,12 +1298,11 @@ pub fn re_split_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     }
     let (s, pat) = get_two_strings(a, "re_split")?;
     ctx.count_string_ops(s.len())?;
-    validate_regex_pattern(&pat)?;
+    let re = ctx.get_or_compile_portable_regex(&pat, false)?;
     let maxsplit = a.get(2).and_then(|v| match v {
         ExprValue::Int(n) => Some(*n),
         _ => None,
     });
-    let re = ctx.get_or_compile_regex(&pat)?;
     // Python re.split semantics (unlike str.split): negative maxsplit means
     // no splits at all; 0 means unlimited.
     // The `i64 -> usize` conversion saturates rather than casting: on 32-bit
@@ -1041,8 +1330,85 @@ pub fn re_split_fn(ctx: Ctx, a: &[ExprValue]) -> R {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// Calls of `parse_charged` on this thread.
+        pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn translation(pattern: &str) -> TranslationCost {
+        TranslationCost::of(
+            &regex_syntax::ast::parse::Parser::new()
+                .parse(pattern)
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn perl_class_tables() {
+        use regex_syntax::ast::ClassPerlKind::{Digit, Space, Word};
+        assert_eq!(perl_class_table(&Word, false).0, 796);
+        assert_eq!(perl_class_table(&Word, true).0, 797);
+        // A class and its negation cover every codepoint between them (a
+        // range of the negation spans the surrogates).
+        for kind in [Digit, Space, Word] {
+            let (_, codepoints) = perl_class_table(&kind, false);
+            let (_, negated) = perl_class_table(&kind, true);
+            assert_eq!(codepoints + negated, 0x11_0000);
+        }
+    }
+
+    #[test]
+    fn translation_cost_from_ast() {
+        let t = translation(r"\W");
+        assert_eq!((t.ranges, t.classes, t.ops()), (797, 0, 2 * 50));
+        // Bracketed items count twice; the class covers every codepoint.
+        let t = translation(r"[\w\W]");
+        assert_eq!((t.ranges, t.classes), (2 * (796 + 797), 1));
+        assert_eq!(t.fold_codepoints, 0x11_0000);
+        assert!(!t.case_insensitive);
+        assert_eq!(t.ops(), 2 * 3186_usize.div_ceil(16));
+        // Case-insensitive folding is charged by codepoint.
+        let t = translation(r"(?i:[a-c])");
+        assert!(t.case_insensitive);
+        assert_eq!((t.ranges, t.fold_codepoints), (2, 3));
+        assert_eq!(t.ops(), 2 * (1 + 1));
+        assert!(translation(r"(?i)[a-c]").case_insensitive);
+        assert!(!translation(r"[a-c]i").case_insensitive);
+        // A literal item, a `.` and a Unicode property class.
+        assert_eq!(translation("[a]").ranges, 2);
+        assert_eq!(translation(".").ranges, 2);
+        assert_eq!(translation(r"\pL").ranges, 8192);
+        assert_eq!(translation(r"[\pL]").fold_codepoints, 0x11_0000);
+        // The memory projection.
+        let t = translation(r"(?i:[\s\S])");
+        assert_eq!(
+            t.parse_bytes(11),
+            11 * (192 + 256) + t.ranges * 40 + 4096 * 16
+        );
+        assert_eq!(translation("b").parse_bytes(1), 448);
+    }
+
+    #[test]
+    fn cache_hits_are_not_validated_again() {
+        let eval = |expr: &str| {
+            crate::ParsedExpression::new(expr)
+                .unwrap()
+                .evaluate(&crate::SymbolTable::new())
+                .unwrap()
+        };
+        PARSES.with(|n| n.set(0));
+        eval(r"[re_search('a', r'\W') == null for i in range(10)]");
+        assert_eq!(PARSES.with(|n| n.get()), 1);
+        // Past the cache cap every call validates and compiles: 40
+        // patterns twice over, the first 32 cached.
+        PARSES.with(|n| n.set(0));
+        eval(r"[re_search('a', r'\W' + string(i % 40)) == null for i in range(80)]");
+        assert_eq!(PARSES.with(|n| n.get()), 32 + 2 * 8);
+    }
+
     fn cost(pattern: &str) -> (usize, usize) {
-        let c = regex_compile_cost(pattern);
+        let hir = regex_syntax::Parser::new().parse(pattern).ok();
+        let c = regex_compile_cost(hir.as_ref(), pattern.len());
         (c.ops, c.entry_bytes)
     }
 
