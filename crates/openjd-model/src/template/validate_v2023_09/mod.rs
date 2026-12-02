@@ -239,6 +239,11 @@ pub fn validate_environment_template(
         }
     }
 
+    // Pass 5: Enforce limits on the parameter names and the environment.
+    // It runs after the parameter-definition checks, so their errors are
+    // listed first.
+    limits::enforce_environment_template_limits(et, &limits, &mut errors);
+
     // Validate the environment
     let env = &et.environment;
     let env_path = vec![crate::error::PathElement::Field("environment".into())];
