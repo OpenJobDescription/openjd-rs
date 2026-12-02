@@ -353,7 +353,16 @@ impl Session {
     /// Build the action-time symbol table: Param.*, RawParam.*,
     /// Task.Param.*, Task.RawParam.*, Session.WorkingDirectory, and
     /// (if base is provided) everything already in the resolved
-    /// step-scope symbol table.
+    /// step-scope symbol table. Fails with `SessionError::Runtime` when
+    /// `base` cannot be deserialized; when, with no base, a job parameter
+    /// value cannot be coerced to its declared type (a LIST[PATH] value may
+    /// also be a single path); when a task parameter
+    /// value other than CHUNK[INT] cannot be coerced to its declared type;
+    /// when a PATH value, with or without a base, is not a string or path,
+    /// or a LIST[PATH] value is not a list of them or a single path (see
+    /// session.md); when a path is longer than
+    /// `openjd_expr::path_mapping::MAX_PATH_LEN`; or when two keys
+    /// conflict. Every error but the first names the symbol key.
     pub fn build_symbol_table(
         &self,
         task_parameter_values: Option<&TaskParameterSet>,

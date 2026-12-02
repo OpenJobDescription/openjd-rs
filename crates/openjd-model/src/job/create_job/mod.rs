@@ -215,8 +215,20 @@ pub fn create_job(
         symtab.set("Job.Name", openjd_expr::ExprValue::String(job_name.clone()))?;
     }
 
-    let parameters: IndexMap<String, job::JobParameter> = job_parameter_values
+    // `job_parameter_values` is a HashMap, so its iteration order can
+    // differ from one map to the next. List the job template's parameters in
+    // definition order (`merged` is in that order), then the rest, such
+    // as those environment templates contribute, in byte-wise name order.
+    let defined: std::collections::HashSet<&str> = merged.iter().map(|p| p.name.as_str()).collect();
+    let mut others: Vec<_> = job_parameter_values
         .iter()
+        .filter(|(name, _)| !defined.contains(name.as_str()))
+        .collect();
+    others.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let parameters: IndexMap<String, job::JobParameter> = merged
+        .iter()
+        .filter_map(|p| job_parameter_values.get_key_value(&p.name))
+        .chain(others)
         .map(|(name, pv)| {
             (
                 name.clone(),
