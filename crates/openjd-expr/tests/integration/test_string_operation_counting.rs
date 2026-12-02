@@ -305,24 +305,94 @@ fn exact_string_contains() {
 fn exact_regex_search() {
     // 'a' * 500: dispatch(1) + count_string_ops(500)=2 → 3 ops
     // re_search(haystack, r'b'): dispatch(1) + count_string_ops(500)=2
-    //   + compile: count_ops(max(1,1))=1 → 4 ops from re_search
-    // total = 3 + 4 = 7
+    //   + compile: 64 base + max(1 unit, len 1) = 65 → 68 ops from re_search
+    // total = 3 + 68 = 71
     let r = eval_bounded("re_search('a' * 500, r'b')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 7);
+    assert_eq!(r.operation_count, 71);
 }
 #[test]
 fn exact_regex_search_long_pattern() {
     // re_search('abc', r'abcdefghijkl'): dispatch(1) + count_string_ops(3)=1
-    //   + compile: count_ops(max(12,1))=12 → 14 ops
+    //   + compile: 64 + max(12 units, len 12) = 76 → 78 ops
     let r = eval_bounded("re_search('abc', r'abcdefghijkl')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 14);
+    assert_eq!(r.operation_count, 78);
 }
 #[test]
 fn exact_regex_search_long_pattern_fallback() {
     // Same expression with a memory limit too small for a cache entry: the
-    // uncached fallback still charges max(len(pattern), 1) = 12 ops.
-    let r = eval_bounded("re_search('abc', r'abcdefghijkl')", 500_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 14);
+    // uncached fallback still charges the compile's 76 ops.
+    let r = eval_bounded("re_search('abc', r'abcdefghijkl')", 10_000, 10_000_000).unwrap();
+    assert_eq!(r.operation_count, 78);
+}
+#[test]
+fn exact_regex_search_counted_repetition() {
+    // (?:a{100}){100} is 15 characters but compiles to 10,101 units of
+    // program (100 × (100 + 1) + 1), so the compile charges 64 + 10,101.
+    // dispatch(1) + count_string_ops(1)=1 + 10,165 = 10,167 ops.
+    let r = eval_bounded("re_search('a', '(?:a{100}){100}')", 100_000_000, 10_000_000).unwrap();
+    assert_eq!(r.operation_count, 10_167);
+}
+#[test]
+fn exact_regex_match_charges_wrapped_pattern() {
+    // re_match compiles '^(?:' + pattern + ')': for 'b' that is a look
+    // assertion and a literal in a concatenation, 2 + 1 + 1 = 4 units,
+    // shorter than the 6-character wrapped pattern, so the compile charges
+    // 64 + 6. dispatch(1) + count_string_ops(1)=1 + 70 = 72 ops.
+    let r = eval_bounded("re_match('a', 'b')", 100_000_000, 10_000_000).unwrap();
+    assert_eq!(r.operation_count, 72);
+}
+#[test]
+fn exact_regex_cache_hit_charges_no_compile() {
+    // One pattern searched ten or eleven times compiles once (65 ops).
+    let ten = eval_bounded(
+        "[re_search('a', 'b') == null for i in range(10)]",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    let eleven = eval_bounded(
+        "[re_search('a', 'b') == null for i in range(11)]",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    // The extra iteration adds its range element (1), its comprehension
+    // element (1), the call (dispatch 1 + count_string_ops(1) 1) and the
+    // comparison with null (2), but no compile.
+    assert_eq!(eleven.operation_count - ten.operation_count, 6);
+    // range(10): dispatch(1) + 10 elements; the comprehension: 10 elements;
+    // each body: re_search 2 + == 2; one compile: 65.
+    assert_eq!(ten.operation_count, 11 + 10 + 40 + 65);
+}
+#[test]
+fn regex_compile_bomb_refused_by_operation_budget() {
+    // Distinct counted-repetition patterns, most of them past the 32-entry
+    // cache cap, each charge 64 + 10,103 + len(string(i)) operations to
+    // compile, so the operation budget stops the comprehension after 99
+    // compiles instead of letting all 2,000 run.
+    assert_op_limit_err(
+        "[re_search('a', '(?:a{100}){100}' + string(i)) == null for i in range(2000)]",
+        100_000_000,
+        1_000_000,
+        &[
+            "Expression operation count (1009324) exceeded limit (1000000)\n",
+            "  [re_search('a', '(?:a{100}){100}' + string(i)) == null for i in range(2000)]\n",
+            "   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+        ],
+    );
+}
+#[test]
+fn regex_distinct_small_patterns_stay_cheap() {
+    // 2,000 distinct one- to four-character patterns, most compiled past
+    // the cache cap, fit in a 200,000-operation budget: each compile
+    // charges 64 + its length.
+    let r = eval_bounded(
+        "[re_search('a', string(i)) == null for i in range(2000)]",
+        100_000_000,
+        200_000,
+    )
+    .unwrap();
+    assert!(r.operation_count < 200_000, "ops {}", r.operation_count);
 }
 #[test]
 fn exact_repr_sh_string() {

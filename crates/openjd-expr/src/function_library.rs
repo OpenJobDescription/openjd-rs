@@ -67,11 +67,12 @@ pub trait EvalContext {
     /// Pre-check that an allocation of `bytes` would not exceed the memory limit.
     /// Call before large allocations to avoid temporarily exceeding the limit.
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
+    /// Compile `pattern` for a regex function. The default compiles on
+    /// every call, with a 1 MiB compiled-program size limit, and first
+    /// charges [`Self::count_ops`] an estimate of the compile's cost; the
+    /// evaluator also caches the result.
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
-        regex::RegexBuilder::new(pattern)
-            .size_limit(crate::eval::evaluator::REGEX_SIZE_LIMIT)
-            .build()
-            .map_err(|e| ExpressionError::new(format!("Invalid regex: {e}")))
+        crate::functions::regex::compile_regex(self, pattern).map(|(re, _)| re)
     }
 }
 

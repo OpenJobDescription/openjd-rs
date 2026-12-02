@@ -75,20 +75,22 @@ pub trait EvalContext {
     /// the limit.
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
-        // Default: compile without caching
-        regex::RegexBuilder::new(pattern)
-            .size_limit(1 << 20)
-            .build()
-            .map_err(|e| ExpressionError::new(format!("Invalid regex: {e}")))
+        // Default: charge the compile's estimated cost, then compile
+        // without caching
+        crate::functions::regex::compile_regex(self, pattern).map(|(re, _)| re)
     }
 }
 ```
 
 `get_or_compile_regex` has a default implementation that compiles the pattern on every
 call via `RegexBuilder` with a **1 MiB compiled-program size limit** (to defend against
-adversarial NFA patterns). The evaluator overrides it with a caching version that charges
-each cached entry to the memory budget and caps the cache at 32 entries — see the
-evaluator spec's Regex Cache section for the full bounding design.
+adversarial NFA patterns). Before compiling, it charges `count_ops` an estimate of the
+compile's cost from the pattern's HIR: 64 plus the size of the program the pattern
+compiles to, so counted repetition such as `(?:a{100}){100}` costs far more than its
+length. The evaluator overrides it with a caching version that charges the same
+operations on every cache miss, charges each cached entry's estimated size to the
+memory budget, and caps the cache at 32 entries — see the evaluator spec's Regex Cache
+section for the full bounding design and the cost estimate.
 
 The evaluator implements `EvalContext` directly. This trait boundary prevents function
 implementations from calling evaluation methods (like `evaluate` or `dispatch`),
