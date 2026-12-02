@@ -989,6 +989,11 @@ a step the budgets can't pay for never starts:
    then its memory with the fold walk projected, before translating.
 4. The rest of the compile's `ops`, from the HIR, before building the regex.
 
+For a built-in function, the dialect checks on the AST come right after parsing,
+before step 3, and those on the HIR right after translating, so a pattern the dialect
+excludes is reported as such unless steps 1 and 2 exceed a budget. `re_sub` compiles
+its pattern before checking its replacement.
+
 The estimate is in *program units*, roughly one compiled automaton state each:
 
 | HIR node | Units |
@@ -1083,12 +1088,14 @@ walks the AST, before translating it, and counts:
   each class's merged ranges that contain any codepoint with a simple case mapping,
   each walked whole, since the fold skips a range only when no codepoint in it has
   one. So `(?i)[^\W_]` walks the few cased ranges of `\W` and `_`, and `(?i)[\s\S]`, one
-  merged range of every codepoint, walks 1,114,112, as does `(?i)[^\S\n]`. The ranges
+  merged range of every codepoint, walks 1,114,112 (`(?i)[^\S\n]` walks 1,113,953). The ranges
   are merged from the AST: each item's ranges (a Perl class's table, every codepoint
   for a Unicode property class, 0x00 to 0x7F for an ASCII class), with the class's own
   negation ignored (the fold comes before it). A nested class, and each side of a set
   operation, is folded on its own first, and a nested class's negation applies before
-  the class holding it sees it. A class made only of folded classes is folded already
+  the class holding it sees it; since the nested class's case variants aren't computed,
+  a class that holds a nested class with cased codepoints and anything else walks every
+  codepoint it holds. A class made only of folded classes is folded already
   and is not walked again (negation, union and intersection keep that), so `(?i)[[^b]]`
   walks 1. A set operation's result is taken as the union of its sides, a superset. A
   Unicode property class outside brackets counts as every codepoint. ASCII and Unicode

@@ -2315,3 +2315,35 @@ fn regex_range_charge_refuses_before_the_fold_walk() {
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
 }
+
+/// The ranges' memory projection refuses 2,000 case-insensitive `[\W]`
+/// classes before their fold walk.
+#[test]
+fn regex_range_memory_refuses_before_the_fold_walk() {
+    let e = ParsedExpression::new(r"re_search('a', '(?i)' + r'[\W]' * 2000) == null")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression memory usage (131618048 bytes) exceeded limit (100000000 bytes)\n\
+         \x20 re_search('a', '(?i)' + r'[\\W]' * 2000) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// One case-insensitive class of 20,000 `\W` is refused by its union
+/// charge: each `\W` after the first sorts the class again.
+#[test]
+fn regex_class_union_charge_refuses_repeated_tables() {
+    let e = ParsedExpression::new(r"re_search('a', '(?i)[' + r'\W' * 20000 + ']') == null")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression operation count (39852033047) exceeded limit (10000000)\n\
+         \x20 re_search('a', '(?i)[' + r'\\W' * 20000 + ']') == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
