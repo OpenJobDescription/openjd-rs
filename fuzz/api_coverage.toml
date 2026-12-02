@@ -132,14 +132,11 @@
 # the opt-in goes away once the extension is fully supported.
 "openjd_model::template::Environment::activation" = "read only for a document that lists ENV_PARAMS, which the fuzz targets cannot decode (accept_unreleased_env_params is unset)"
 "openjd_model::template::EnvironmentActivation::as_str" = "accessor for callers; nothing in the library calls it, and only a document that lists ENV_PARAMS gives an activation a meaning"
-"openjd_model::template::EnvironmentParameterDefinition::name" = "read only for a document that lists ENV_PARAMS, which the fuzz targets cannot decode (accept_unreleased_env_params is unset)"
-"openjd_model::template::EnvironmentParameterDefinition::job_param_type" = "accessor for callers; nothing in the library calls it yet"
 "openjd_model::template::EnvironmentParameterDefinition::type_name" = "accessor for callers; nothing in the library calls it yet"
 "openjd_model::template::ExprField::<Deserialize>::deserialize" = "templates decode an ExprField through deserialize_enable_if, never this impl; it serves callers that deserialize one directly"
 "openjd_model::template::ExprField::<PartialEq>::eq" = "comparison for callers; nothing in the library compares expression fields"
 "openjd_model::template::ExprField::as_bool" = "accessor for callers; nothing in the library calls it yet"
 "openjd_model::template::JobRangeExprParameterDefinition::validate_definition" = "template validation calls validate_definition_with, which the corpus executes; this public form, validate_definition_with(Unchecked), is called in the library only for an envParameterDefinitions entry, which needs a document that lists ENV_PARAMS and CallerLimits::accept_unreleased_env_params, which the fuzz targets do not set"
-"openjd_model::template::StepDependency::environment" = "accessor for callers; nothing in the library calls it yet"
 "openjd_model::template::StepDependency::is_required" = "accessor for callers; nothing in the library calls it yet"
 "openjd_model::template::StepDependency::on_step" = "constructor for callers; decoding never builds a StepDependency this way"
 # --- trait impls ------------------------------------------------------------
