@@ -558,15 +558,15 @@ working tree:
     would rerun the whole change.
 - From the second round on, each auditor's mutation and stress checks
   together have 30 minutes of wall-clock time: its cargo-mutants runs, its
-  hand mutations, and its probes that generate many inputs or large ones. When
-  a round has several auditors, they run in parallel (see the first bullet),
-  so the round's checks still take about 30 minutes. The first round probes
-  every input boundary the scope statement names (`implement-change` step 1).
-  A later round's stress probes cover what its mutation run covers: the fix
-  diff, the earlier findings the fix claims to fix, and the hostile inputs of
-  each named boundary that the fix diff touches; or every named boundary, when
-  one of the conditions above requires the whole change's diff. Spend the time
-  in this order:
+  hand mutations, and its probes that generate many inputs or large ones.
+  Several auditors in one round may run in parallel, as the first bullet
+  allows; when they do, the round's checks still take about 30 minutes. The
+  first round probes every input boundary the scope statement names
+  (`implement-change` step 1). A later round's stress probes cover what its
+  mutation run covers: the fix diff, the earlier findings the fix claims to
+  fix, and the hostile inputs of each named boundary that the fix diff
+  touches; or every named boundary, when one of the conditions above requires
+  the whole change's diff. Spend the time in this order:
   1. rerun by name the earlier `MISSED` mutants the fix claims to cover, and
      the mutants an earlier round left untested, with one `--re` per mutant
      (cargo-mutants tests every mutant that any of them matches), each the
@@ -584,11 +584,13 @@ working tree:
 
   When the time runs out, stop. The stopped run is a partial result, read as
   the bullet on early stops says, and it is not discarded or rerun with a
-  longer limit. Report its outcomes, its untested list, and the hand mutations
-  and stress probes that were not made or did not run, which together are the
-  round's untested items. The next round starts with them (steps 1 and 3). If
-  no round follows, the final report and the PR description list what is still
-  untested. When the run that stopped was a whole-change rerun that a
+  longer limit. Report its outcomes. Everything in the order above that did
+  not finish is the round's untested items: the untested list of a run that
+  stopped, the whole selection of a run that never started (its `--list`
+  output), and the hand mutations and stress probes that were not made or did
+  not run. Report them, and the next round starts with them (steps 1 and 3).
+  If no round follows, the final report and the PR description list what is
+  still untested. When the run that stopped was a whole-change rerun that a
   condition above required, its untested mutants are untested: the earlier
   outcomes that the condition made unreliable do not stand in for them. The
   implementer's run and the first round are not time-boxed.
