@@ -1010,10 +1010,12 @@ validation's parse for the estimate; the `EvalContext` default validates
 charges the pattern once more. Both charge
 before each expensive step, so a step the budgets can't pay for never starts:
 
-1. 64 plus the compiled pattern's length, to `count_ops`, before parsing. For a
+1. 64 plus the compiled pattern's length (in the `EvalContext` default, the pattern's
+   own length for validation, then the compiled length for `get_or_compile_regex`), to
+   `count_ops`, before parsing. For a
    built-in function, validation's source checks (empty pattern, the `\z` and brace
    escapes) come first.
-2. The AST's memory, 192 bytes per pattern byte, projected with `check_memory` before
+2. The AST's memory, 256 bytes per pattern byte, projected with `check_memory` before
    parsing.
 3. The translation to HIR, estimated from the AST (see
    [Translation Cost](#translation-cost)), to `count_ops` and then projected with
@@ -1115,12 +1117,14 @@ the AST, before translating it, and counts:
 The translation is charged `2 × (ceil(ranges / 16) + ceil(fold codepoints / 8))`
 operations at each charged parse, for the two translations of an evaluator miss
 (validation, and `RegexBuilder`); the `EvalContext` default parses three times and
-charges twice. Each charged parse also projects `len × (192 + 256)` bytes for the AST
+charges twice. Each charged parse also projects `len × (256 + 256)` bytes for the AST
 and HIR, plus 40 per range, plus 16 per fold codepoint, at most 4,096 times the number
-of bracketed classes. The constants'
+of bracketed classes. Every charged parse projects at least 512 bytes per pattern byte, so under
+the default 100 MB limit no pattern over about 195 KB is parsed, whatever it contains.
+The constants'
 measurements are on `REGEX_CLASS_RANGES_PER_OP` and the constants beside it. So
-200,000 copies of `[\w\W]` are refused before parsing (an AST projection of 230 MB), and
-2,000 copies before translating (260 MB).
+200,000 copies of `[\w\W]` are refused before parsing (an AST projection of 307 MB), and
+2,000 copies before translating (261 MB).
 
 The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
 together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,

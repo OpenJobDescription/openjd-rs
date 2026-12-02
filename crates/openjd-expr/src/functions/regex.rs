@@ -289,9 +289,9 @@ impl CostWalk {
 }
 
 /// Heap bytes charged, as a projection, per pattern byte for the AST a
-/// parse builds: `regex_syntax`'s AST held 41 to 147 bytes per pattern
-/// byte (`\w` and `[\w\W]` repeated).
-pub(crate) const REGEX_AST_BYTES_PER_PATTERN_BYTE: usize = 192;
+/// parse builds: `regex_syntax`'s AST held 41 to 220 bytes per pattern
+/// byte (`\w` repeated at the low end, `[ab]` at the high end).
+pub(crate) const REGEX_AST_BYTES_PER_PATTERN_BYTE: usize = 256;
 
 /// Heap bytes charged, as a projection, per pattern byte for the HIR a
 /// translation builds, before its classes: a repeated `.`, the most per
@@ -514,7 +514,11 @@ fn parse_charged<C: EvalContext + ?Sized>(
     // or regex comments. `regex_syntax` rejects lookaround, backreferences,
     // and `\Z` at parse time.
     let ast = match regex_syntax::ast::parse::Parser::new().parse(pattern) {
-        Ok(ast) => ast,
+        Ok(ast) => {
+            #[cfg(test)]
+            tests::ASTS.with(|n| n.set(n.get() + 1));
+            ast
+        }
         Err(e) if portable => return Err(translate_parse_error(e.into())),
         Err(_) => return Ok(None),
     };
@@ -526,6 +530,8 @@ fn parse_charged<C: EvalContext + ?Sized>(
     ctx.check_memory(cost.parse_bytes(pattern.len()))?;
     // Translate the already-parsed AST to HIR (equivalent to
     // `regex_syntax::Parser::new().parse(pattern)` but without re-parsing).
+    #[cfg(test)]
+    tests::TRANSLATIONS.with(|n| n.set(n.get() + 1));
     let hir = match regex_syntax::hir::translate::Translator::new().translate(pattern, &ast) {
         Ok(hir) => hir,
         Err(e) if portable => return Err(translate_parse_error(e.into())),
@@ -1353,6 +1359,42 @@ mod tests {
     thread_local! {
         /// Calls of `parse_charged` on this thread.
         pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// ASTs `parse_charged` built on this thread.
+        pub(super) static ASTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Translations `parse_charged` started on this thread.
+        pub(super) static TRANSLATIONS: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
+    }
+
+    /// Evaluate `expr`, which must fail, and return its error with the
+    /// ASTs built and translations started while evaluating it.
+    fn refusal(expr: &str) -> (String, usize, usize) {
+        ASTS.with(|n| n.set(0));
+        TRANSLATIONS.with(|n| n.set(0));
+        let e = crate::ParsedExpression::new(expr)
+            .unwrap()
+            .evaluate(&crate::SymbolTable::new())
+            .unwrap_err()
+            .message()
+            .to_string();
+        (e, ASTS.with(|n| n.get()), TRANSLATIONS.with(|n| n.get()))
+    }
+
+    #[test]
+    fn charges_come_before_the_work_they_guard() {
+        // The AST's projection refuses this before the parse.
+        let (e, asts, translations) = refusal(r"re_search('a', r'[\w\W]' * 200000) == null");
+        assert!(e.starts_with("Expression memory usage"), "{e}");
+        assert_eq!((asts, translations), (0, 0));
+        // The translation's memory projection refuses this after the parse,
+        // before translating.
+        let (e, asts, translations) = refusal(r"re_search('a', r'[\w\W]' * 2000) == null");
+        assert!(e.starts_with("Expression memory usage"), "{e}");
+        assert_eq!((asts, translations), (1, 0));
+        // The translation's operation charge refuses the case fold.
+        let (e, asts, translations) = refusal(r"re_search('a', r'(?i:[\s\S])' * 200) == null");
+        assert!(e.starts_with("Expression operation count"), "{e}");
+        assert_eq!((asts, translations), (1, 0));
     }
 
     fn translation(pattern: &str) -> TranslationCost {
@@ -1405,9 +1447,9 @@ mod tests {
         let t = translation(r"(?i:[\s\S])");
         assert_eq!(
             t.parse_bytes(11),
-            11 * (192 + 256) + t.ranges * 40 + 4096 * 16
+            11 * (256 + 256) + t.ranges * 40 + 4096 * 16
         );
-        assert_eq!(translation("b").parse_bytes(1), 448);
+        assert_eq!(translation("b").parse_bytes(1), 512);
     }
 
     #[test]
