@@ -478,10 +478,10 @@ fn class_codepoints(class: &regex_syntax::hir::ClassUnicode) -> usize {
 }
 
 /// The codepoints in `regex_syntax`'s simple case folding table, sorted:
-/// those that folding a class of the one codepoint adds to. The table comes
-/// from `regex_syntax` itself rather than the standard library's case
-/// mappings, which name other codepoints and follow the Unicode version of
-/// the toolchain that builds this crate.
+/// the codepoints that, folded as a one-codepoint class, add to it. The
+/// table comes from `regex_syntax` itself rather than the standard
+/// library's case mappings, which name other codepoints and follow the
+/// Unicode version of the toolchain that builds this crate.
 fn foldable_codepoints() -> &'static [u32] {
     use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
     static FOLDABLE: std::sync::LazyLock<Vec<u32>> = std::sync::LazyLock::new(|| {
@@ -1920,6 +1920,17 @@ mod tests {
             assert!(foldable.binary_search(&c).is_ok(), "U+{c:04X}");
         }
         assert!(foldable.is_sorted());
+        // Folding any one codepoint outside the table adds nothing, so the
+        // fold walk never skips a range regex_syntax walks, and folding any
+        // one codepoint in it adds a case variant.
+        use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
+        for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            let one = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
+            let mut folded = one.clone();
+            folded.case_fold_simple();
+            let listed = foldable.binary_search(&u32::from(c)).is_ok();
+            assert_eq!(folded != one, listed, "U+{:04X}", u32::from(c));
+        }
     }
 
     #[test]

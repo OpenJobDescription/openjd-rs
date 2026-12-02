@@ -1157,10 +1157,11 @@ fn regex_case_fold_charges_only_cased_ranges() {
 }
 #[test]
 fn regex_case_fold_walks_only_ranges_regex_syntax_folds() {
-    // U+16EA0 to U+16EFF have case mappings in the standard library of
-    // some Rust toolchains but none in regex_syntax's simple case folding
-    // table, so folding this class skips its one merged range and the
-    // charge is the same whichever toolchain builds this crate.
+    // U+16EA0 to U+16EFF hold codepoints with case mappings in the
+    // standard library of some Rust toolchains, but none in regex_syntax's
+    // simple case folding table, so folding this class skips its one merged
+    // range and the charge is the same whichever toolchain builds this
+    // crate.
     let r = eval_bounded(
         r"re_search('a', r'(?i)[\U00016EA0-\U0001AFFF]') == null",
         100_000_000,
