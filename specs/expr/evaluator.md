@@ -998,13 +998,16 @@ From the units, with crate-internal constants in `functions/regex.rs`:
   rather than the operation limit. The pattern length is never capped: it pays for
   parsing the pattern.
 - **`entry_bytes`** = `REGEX_ENTRY_BASE_BYTES` (16 KiB) + min(units ×
-  `REGEX_BYTES_PER_COST_UNIT` (128), `MAX_REGEX_PROGRAM_BYTES` (2 MiB)) + a one-pass
+  `REGEX_BYTES_PER_COST_UNIT` (160), `MAX_REGEX_PROGRAM_BYTES` (3 MiB)) + a one-pass
   part + `len(pattern)`. The base covers what a compiled regex holds for a short
-  pattern, and the per-unit figure the most program heap per unit measured. The
-  program cap is the forward and reverse programs at `REGEX_SIZE_LIMIT` each. The
-  pattern length pays for the cache key.
+  pattern, and the per-unit figure the most program heap per unit measured (up to
+  about 145 bytes, for a pattern with an inner literal, for which the regex crate
+  also keeps a reverse program of the part before the literal). The program cap is
+  those three programs at `REGEX_SIZE_LIMIT` each. The pattern length pays for the
+  cache key.
 - **The one-pass part** is charged when the HIR has an explicit capture group or a
-  Unicode word boundary, the patterns for which the regex crate builds a one-pass DFA:
+  Unicode word boundary, the patterns for which the regex crate tries to build a
+  one-pass DFA (it keeps none when the program isn't one-pass):
   units × byte classes × `REGEX_ONEPASS_BYTES_PER_UNIT_CLASS` (24), capped at
   `MAX_REGEX_ONEPASS_BYTES` (1 MiB, the regex crate's default one-pass size limit). The
   byte classes are estimated from the boundaries the walk sees: each literal byte and
@@ -1029,10 +1032,11 @@ The estimate does not cover these costs:
   then by the estimate and by `RegexBuilder` on a miss.
 - **Literal prefilters.** For an alternation of many literals, the regex crate builds
   a multi-literal prefilter (Teddy, or an Aho-Corasick automaton, which is a DFA for up
-  to 500 literals), which `size_limit` does not bound. For alternations of 65 to 240
-  literals, a compiled regex held about 1,000 bytes per unit and took about 1 µs per
-  unit to compile, so these are charged less than they cost; 240 literals of 80 bytes
-  held 19.5 MB.
+  to 500 literals), which `size_limit` does not bound; for at least 3,000 literals it
+  builds no program at all, so the operation cap does not bound the compile either.
+  For alternations of 65 to 240 literals, a compiled regex held up to about 1,000
+  bytes per unit, depending on the literals, and took about 1 µs per unit to compile,
+  so these can be charged less than they cost; 240 literals of 80 bytes held 19.5 MB.
 
 The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
 together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,

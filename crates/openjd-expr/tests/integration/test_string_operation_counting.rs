@@ -375,8 +375,8 @@ fn exact_regex_compile_ops_are_capped() {
 fn regex_compile_bomb_refused_by_operation_budget() {
     // Distinct counted-repetition patterns, most of them past the 32-entry
     // cache cap, each charge 64 + 10,103 + len(string(i)) operations to
-    // compile, so the operation budget lets 98 compiles run and refuses the
-    // 99th before it compiles, instead of letting all 2,000 run. The count
+    // compile, so the operation budget lets 98 compiles run, refuses the
+    // 99th before it compiles, and does not let all 2,000 run. The count
     // in the message includes the refused compile's charge.
     let e = eval_bounded(
         "[re_search('a', '(?:a{100}){100}' + string(i)) == null for i in range(2000)]",
