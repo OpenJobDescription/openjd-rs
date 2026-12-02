@@ -1832,6 +1832,8 @@ mod tests {
         assert!(w < 200_000, "{w}");
         // `[\s\S]` merges into one range, which is walked whole.
         assert_eq!(walk(r"(?i)[\s\S]"), 0x11_0000);
+        // The spec's `(?i)[^\S\n]`: `\S` with `\n` merges into 12 ranges.
+        assert_eq!(walk(r"(?i)[^\S\n]"), 1_113_953);
         // A range with no case mapping merged with one that has one is
         // walked whole: Adlam's cased letters (U+1E900 to U+1E943) and the
         // rest of the codepoints after them.
@@ -1861,6 +1863,16 @@ mod tests {
         let outer = 0x11_0000 - 0x1E944;
         assert_eq!(
             walk(r"(?i)[\x{1E944}-\x{10FFFF}[\x{1E921}]]"),
+            1 + outer + 1
+        );
+        // The same bridge through a set operation's side, and through a
+        // nested class that is itself the one walking everything.
+        assert_eq!(
+            walk(r"(?i)[\x{1E944}-\x{10FFFF}[\x{1E921}]&&\x{1E944}-\x{10FFFF}]"),
+            1 + outer + 1
+        );
+        assert_eq!(
+            walk(r"(?i)[[\x{1E944}-\x{10FFFF}[\x{1E921}]]]"),
             1 + outer + 1
         );
         // An uncased nested class doesn't.
