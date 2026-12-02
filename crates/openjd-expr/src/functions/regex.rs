@@ -1646,17 +1646,19 @@ mod tests {
 
     #[test]
     fn fold_table_covers_regex_syntax() {
-        // regex_syntax's simple case folding adds nothing to the codepoints
-        // outside `foldable_codepoints`, so each of those has no mapping
-        // there either.
+        // Folding any one codepoint outside `foldable_codepoints` adds
+        // nothing: regex_syntax has no simple case mapping for it.
         use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
-        let mut others = ClassUnicode::new(foldable_codepoints().iter().map(|&c| {
-            ClassUnicodeRange::new(char::from_u32(c).unwrap(), char::from_u32(c).unwrap())
-        }));
-        others.negate();
-        let mut folded = others.clone();
-        folded.case_fold_simple();
-        assert_eq!(folded, others);
+        let foldable = foldable_codepoints();
+        for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            if foldable.binary_search(&u32::from(c)).is_ok() {
+                continue;
+            }
+            let one = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
+            let mut folded = one.clone();
+            folded.case_fold_simple();
+            assert_eq!(folded, one, "U+{:04X}", u32::from(c));
+        }
     }
 
     #[test]

@@ -968,7 +968,8 @@ estimate below, they bound the cache and its compiles in four ways:
 
 `functions::regex::regex_compile_cost` estimates what compiling a pattern costs from
 its `regex_syntax` HIR, parsed with the same defaults `RegexBuilder` uses. Every
-`get_or_compile_regex` compiles through `functions::regex::compile_regex`. The
+The evaluator's `get_or_compile_regex` and the `EvalContext` default compile through
+`functions::regex::compile_regex`. The
 evaluator's `get_or_compile_portable_regex` compiles through
 `functions::regex::compile_portable_regex`, which validates the pattern and uses
 validation's parse for the estimate; the `EvalContext` default validates
@@ -1090,15 +1091,15 @@ the AST, before translating it, and counts:
   from the standard library's case tables, a superset of `regex_syntax`'s, and are
   computed once per process (about 25 ms);
 - **classes**: the bracketed classes, nested ones included, and the Unicode property
-  classes, for the fold memory cap.
+  classes outside brackets, for the fold memory cap.
 
 The translation is charged `2 × (ceil(ranges / 16) + ceil(fold codepoints / 8))`
 operations at each charged parse, for the two translations of an evaluator miss
 (validation, and `RegexBuilder`); the `EvalContext` default parses three times and
 charges twice. Each charged parse also projects `len × (256 + 256)` bytes for the AST
 and HIR, plus 40 per range, plus 16 per fold codepoint, at most 4,096 times the number
-of bracketed classes. A charged parse projects 256 bytes per pattern byte before parsing and at least 512
-before translating, so under the default 100 MB limit no pattern over about 390 KB is
+of classes. A charged parse projects 256 bytes per pattern byte before parsing and at
+least 512 before translating, so under the default 100 MB limit no pattern over about 390 KB is
 parsed, and none over about 195 KB is translated, whatever it contains.
 The constants'
 measurements are on `REGEX_CLASS_RANGES_PER_OP` and the constants beside it. So
