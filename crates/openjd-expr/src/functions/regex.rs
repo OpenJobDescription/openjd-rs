@@ -477,15 +477,22 @@ fn class_codepoints(class: &regex_syntax::hir::ClassUnicode) -> usize {
         .sum()
 }
 
-/// The codepoints with a simple case mapping, sorted: those whose
-/// lowercase or uppercase differs from them, by the standard library's
-/// Unicode tables (a superset of `regex_syntax`'s simple case folding
-/// table, which `fold_table_covers_regex_syntax` checks).
+/// The codepoints in `regex_syntax`'s simple case folding table, sorted:
+/// those that folding a class of the one codepoint adds to. The table comes
+/// from `regex_syntax` itself rather than the standard library's case
+/// mappings, which name other codepoints and follow the Unicode version of
+/// the toolchain that builds this crate.
 fn foldable_codepoints() -> &'static [u32] {
+    use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
     static FOLDABLE: std::sync::LazyLock<Vec<u32>> = std::sync::LazyLock::new(|| {
         (0..=u32::from(char::MAX))
             .filter_map(char::from_u32)
-            .filter(|&c| !c.to_lowercase().eq([c]) || !c.to_uppercase().eq([c]))
+            .filter(|&c| {
+                let one = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
+                let mut folded = one.clone();
+                folded.case_fold_simple();
+                folded != one
+            })
             .map(u32::from)
             .collect()
     });
@@ -1844,6 +1851,9 @@ mod tests {
             0x11_0000 - 0x1E900
         );
         assert_eq!(walk(r"(?i)[\x{1F000}-\x{10FFFF}]"), 0);
+        // A range with case mappings in the standard library but none in
+        // regex_syntax's simple case folding table is skipped.
+        assert_eq!(walk(r"(?i)[\x{16EA0}-\x{1AFFF}]"), 0);
         // Literals and ranges with a mapping.
         assert_eq!(walk("(?i)[abc]"), 3);
         // A one-codepoint range whose codepoint has a mapping.
@@ -1895,20 +1905,21 @@ mod tests {
     }
 
     #[test]
-    fn fold_table_covers_regex_syntax() {
-        // Folding any one codepoint outside `foldable_codepoints` adds
-        // nothing: regex_syntax has no simple case mapping for it.
-        use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
+    fn fold_table_is_regex_syntax_simple_case_folding() {
+        // The table is regex_syntax's: U+0130, U+0149 and U+FB00 have case
+        // mappings in the standard library but no simple case folding, and
+        // U+16EA0 and U+A7DD have case mappings in the standard library of
+        // some toolchains (U+A7DD from Rust 1.100) but none in
+        // regex_syntax's tables.
         let foldable = foldable_codepoints();
-        for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
-            if foldable.binary_search(&u32::from(c)).is_ok() {
-                continue;
-            }
-            let one = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
-            let mut folded = one.clone();
-            folded.case_fold_simple();
-            assert_eq!(folded, one, "U+{:04X}", u32::from(c));
+        for c in [0x130, 0x149, 0xFB00, 0x16EA0, 0xA7DD] {
+            assert!(foldable.binary_search(&c).is_err(), "U+{c:04X}");
         }
+        for c in ['A', 'a', 'K', '\u{212A}', '\u{1E900}', '\u{1E943}'] {
+            let c = u32::from(c);
+            assert!(foldable.binary_search(&c).is_ok(), "U+{c:04X}");
+        }
+        assert!(foldable.is_sorted());
     }
 
     #[test]
