@@ -84,7 +84,8 @@ checks have nothing to walk):
 ## Pass 5: Limits Enforcement
 
 Walks the template tree checking every name length, list count, and string length against
-`EffectiveLimits`. Pure numeric checks with no extension branching.
+`EffectiveLimits`. Pure numeric checks with no extension branching. A Job Template's
+`parameterDefinitions` count and name lengths are checked with their other rules in pass 6.
 
 Checks include:
 - Job name length vs `max_job_name_len`
