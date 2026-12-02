@@ -314,7 +314,7 @@ pub(crate) const REGEX_CLASS_RANGES_PER_OP: usize = 16;
 pub(crate) const REGEX_FOLD_CODEPOINTS_PER_OP: usize = 8;
 
 /// Heap bytes charged, as a projection, per folded codepoint, up to
-/// [`MAX_REGEX_FOLD_CODEPOINTS_PER_CLASS`] codepoints per class: folding
+/// [`MAX_REGEX_FOLD_CODEPOINTS_PER_CLASS`] times the number of classes: folding
 /// adds one range per case variant it finds (`(?i:[\s\S])` held 43,149
 /// bytes).
 pub(crate) const REGEX_HIR_BYTES_PER_FOLDED_CODEPOINT: usize = 16;
@@ -362,8 +362,9 @@ impl TranslationCost {
         }
     }
 
-    /// Operations to charge: the translation runs twice on a cache miss,
-    /// once for the estimate or validation and once in `RegexBuilder`.
+    /// Operations to charge at each charged parse: the translation runs
+    /// twice per charged parse on an evaluator cache miss, once here and
+    /// once in `RegexBuilder`.
     fn ops(&self) -> usize {
         let one = self
             .ranges
@@ -598,11 +599,9 @@ pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
     pattern: &str,
     anchored: bool,
 ) -> Result<(regex::Regex, RegexCompileCost), ExpressionError> {
-    validate_regex_source(pattern)?;
     let compiled = compiled_pattern(pattern, anchored);
     let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(compiled.len());
-    ctx.count_ops(length_ops)?;
-    let hir = parse_charged(ctx, pattern, true)?;
+    let hir = validated_hir(ctx, pattern, length_ops)?;
     let hir = match (hir, anchored) {
         (Some(hir), true) => Some(regex_syntax::hir::Hir::concat(vec![
             regex_syntax::hir::Hir::look(regex_syntax::hir::Look::Start),
@@ -614,17 +613,34 @@ pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
 }
 
 /// Validate `pattern` for a built-in regex function without compiling it:
-/// the checks [`compile_portable_regex`] runs, charged the same way. The
-/// default `get_or_compile_portable_regex` runs this and then calls
+/// the checks [`compile_portable_regex`] runs, charged the same way (both
+/// go through [`validated_hir`]). The default
+/// `get_or_compile_portable_regex` runs this and then calls
 /// `get_or_compile_regex`, so an `EvalContext` that caches in
 /// `get_or_compile_regex` keeps its cache.
 pub(crate) fn validate_regex_pattern<C: EvalContext + ?Sized>(
     ctx: &mut C,
     pattern: &str,
 ) -> Result<(), ExpressionError> {
+    validated_hir(
+        ctx,
+        pattern,
+        REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len()),
+    )
+    .map(|_| ())
+}
+
+/// The validation both [`compile_portable_regex`] and
+/// [`validate_regex_pattern`] run: the source checks, then `length_ops`
+/// to `count_ops`, then the charged, dialect-checked parse.
+fn validated_hir<C: EvalContext + ?Sized>(
+    ctx: &mut C,
+    pattern: &str,
+    length_ops: usize,
+) -> Result<Option<regex_syntax::hir::Hir>, ExpressionError> {
     validate_regex_source(pattern)?;
-    ctx.count_ops(REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len()))?;
-    parse_charged(ctx, pattern, true).map(|_| ())
+    ctx.count_ops(length_ops)?;
+    parse_charged(ctx, pattern, true)
 }
 
 /// The checks on the pattern's source that come before parsing it.

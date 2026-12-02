@@ -89,6 +89,10 @@ pub trait EvalContext {
     /// The evaluator overrides it to cache the result under the pattern and
     /// `anchored`, so a cache hit is neither validated nor charged again.
     ///
+    /// An implementer that overrides this takes over validation, and no
+    /// validation function is public; to cache compiled regexes, override
+    /// [`Self::get_or_compile_regex`] instead and keep this default.
+    ///
     /// # Errors
     ///
     /// "Empty regex pattern is not allowed", an "Unsupported regex feature"

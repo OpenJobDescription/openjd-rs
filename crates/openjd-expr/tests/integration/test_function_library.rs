@@ -952,11 +952,10 @@ fn default_get_or_compile_regex_reports_translation_errors() {
     assert_eq!(ctx.calls, [71, 2 * 512, 0]);
 }
 
-/// A pattern a host function compiled through `get_or_compile_regex`, which
-/// doesn't validate, is still validated when a regex function finds it in
-/// the cache.
+/// A pattern a host function compiled through `get_or_compile_regex`,
+/// which doesn't validate, does not let a regex function skip validating it.
 #[test]
-fn regex_functions_validate_a_pattern_cached_unvalidated() {
+fn regex_functions_validate_a_pattern_a_host_function_cached() {
     fn compile(
         ctx: &mut dyn EvalContext,
         args: &[ExprValue],
@@ -982,8 +981,10 @@ fn regex_functions_validate_a_pattern_cached_unvalidated() {
         .evaluate(&[&st])
         .unwrap_err();
     assert_eq!(
-        e.message(),
-        "Unsupported regex feature: end-of-string anchor \\z"
+        e.to_string(),
+        "Unsupported regex feature: end-of-string anchor \\z\n\
+         \x20 [compile(r'a\\z'), re_search('a', r'a\\z') == null]\n\
+         \x20                   ^~~~~~~~~~~~~~~~~~~~~~"
     );
 }
 
@@ -1009,4 +1010,61 @@ fn default_get_or_compile_portable_regex_validates_then_compiles() {
         e.message(),
         "Unsupported regex feature: end-of-string anchor \\z"
     );
+}
+
+/// A context that caches in `get_or_compile_regex` and records the patterns
+/// it is asked to compile.
+struct CachingCtx {
+    asked: Vec<String>,
+    cache: std::collections::HashMap<String, regex::Regex>,
+}
+impl EvalContext for CachingCtx {
+    fn path_format(&self) -> PathFormat {
+        PathFormat::Posix
+    }
+    fn count_op(&mut self) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn count_ops(&mut self, _n: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn count_string_ops(&mut self, _len: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn check_memory(&self, _bytes: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
+        self.asked.push(pattern.to_string());
+        if let Some(re) = self.cache.get(pattern) {
+            return Ok(re.clone());
+        }
+        let re = regex::Regex::new(pattern).unwrap();
+        self.cache.insert(pattern.to_string(), re.clone());
+        Ok(re)
+    }
+}
+
+/// The default `get_or_compile_portable_regex` compiles through an
+/// implementer's `get_or_compile_regex`, so its cache is used, with the
+/// anchored pattern for `re_match`, and it still validates.
+#[test]
+fn default_get_or_compile_portable_regex_uses_the_implementers_cache() {
+    let mut ctx = CachingCtx {
+        asked: Vec::new(),
+        cache: std::collections::HashMap::new(),
+    };
+    ctx.get_or_compile_portable_regex("a(b)", true).unwrap();
+    ctx.get_or_compile_portable_regex("a(b)", true).unwrap();
+    ctx.get_or_compile_portable_regex("a(b)", false).unwrap();
+    assert_eq!(ctx.asked, ["^(?:a(b))", "^(?:a(b))", "a(b)"]);
+    assert_eq!(ctx.cache.len(), 2);
+    let e = ctx
+        .get_or_compile_portable_regex(r"a\z", false)
+        .unwrap_err();
+    assert_eq!(
+        e.message(),
+        "Unsupported regex feature: end-of-string anchor \\z"
+    );
+    assert_eq!(ctx.asked.len(), 3);
 }
