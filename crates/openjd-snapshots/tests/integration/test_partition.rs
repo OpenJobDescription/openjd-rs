@@ -19,7 +19,7 @@ fn abs(files: Vec<FileEntry>, dirs: Vec<DirEntry>) -> AbsSnapshot {
         .with_dirs(dirs)
 }
 
-fn hf(path: &str, hash: &str, size: u64, mtime: u64) -> FileEntry {
+fn hf(path: &str, hash: &str, size: u64, mtime: i64) -> FileEntry {
     let mut f = FileEntry::file(path, size, mtime);
     f.hash = Some(hash.into());
     f

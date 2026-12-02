@@ -57,7 +57,9 @@ pub fn entries(
             FileEntry::symlink(path, mk(u))
         } else {
             let size = *pick(u, &[0u64, 1, 10, 1 << 20, u64::MAX / 4]);
-            let mut f = FileEntry::file(path, size, u.int_in_range(0u64..=3).unwrap_or(0));
+            // Four mtimes, two of them before 1970 (negative).
+            let mtime = u.int_in_range(-2i64..=1).unwrap_or(0);
+            let mut f = FileEntry::file(path, size, mtime);
             f.hash = Some(hash(u));
             f.runnable = flip(u);
             f

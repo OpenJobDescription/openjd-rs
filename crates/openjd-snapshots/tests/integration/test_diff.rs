@@ -25,7 +25,7 @@ fn opts() -> DiffOptions {
     DiffOptions::default()
 }
 
-fn hfile(path: &str, hash: &str, size: u64, mtime: u64) -> FileEntry {
+fn hfile(path: &str, hash: &str, size: u64, mtime: i64) -> FileEntry {
     let mut e = FileEntry::file(path, size, mtime);
     e.hash = Some(hash.into());
     e

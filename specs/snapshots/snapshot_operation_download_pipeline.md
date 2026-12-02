@@ -99,7 +99,7 @@ Deletions (from diff manifests) are processed longest-path-first:
 
 ## Modification Time Restoration
 
-Downloaded files have `mtime` set to the manifest value via `filetime` or `std::fs::set_permissions`, preserving original timestamps. The returned manifest has `mtime` updated to match actual filesystem values.
+Downloaded files have `mtime` set to the manifest value via `std::fs::File::set_modified`, preserving original timestamps. The returned manifest has `mtime` updated to match actual filesystem values.
 
 ## Symlink Handling
 
