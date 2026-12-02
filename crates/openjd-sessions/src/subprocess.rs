@@ -24,12 +24,15 @@ use crate::session_log;
 use crate::session_user::SessionUser;
 use std::sync::Arc;
 
-/// Grace time to wait for `c.wait()` to reap the child when the stdout
-/// read loop exited through a non-kill path (natural EOF, read error) or
-/// after a `NotifyThenTerminate` cancellation where the process may still
-/// be winding down gracefully in response to the notify signal. Used
-/// when no terminate has been issued yet from inside the stdout-read
-/// loop.
+/// Grace time for the command process and its output stream to finish in either order.
+///
+/// After stdout closes, this bounds the wait for the command process to exit. After the
+/// command exits, this bounds how long output is drained from descendants that inherited
+/// the stream. The latter is what permits an environment action to start a background
+/// daemon without the daemon holding the action open indefinitely.
+///
+/// Mirrors `helper/src/runner_common.rs::OUTPUT_DRAIN_AFTER_COMMAND_EXIT`; the
+/// `helper_output_drain_grace_matches_subprocess` test pins the crate-local copies together.
 const STDOUT_GRACE_TIME: Duration = Duration::from_secs(5);
 
 /// Grace time to wait for `c.wait()` to reap the child after we have
@@ -623,6 +626,7 @@ pub async fn run_subprocess(
     let mut terminate_sent = false;
     let mut stdout_collected = String::new();
     let mut saw_fail = false;
+    let mut command_exit_status = None;
 
     if let Some(stdout) = stdout_for_reading {
         let mut reader = BufReader::new(stdout);
@@ -643,6 +647,41 @@ pub async fn run_subprocess(
         // EOF. This deadline ensures we don't hang forever.
         let drain_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(drain_deadline);
+
+        // Wait for the command independently of its stdout. A descendant can inherit the
+        // stream and keep it open after the command exits. The wait future is cancel-safe,
+        // so select! can continue polling stdout until either EOF or the drain deadline.
+        let command_wait = async {
+            match child.as_mut() {
+                Some(command) => command.wait().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(command_wait);
+        let command_exit_drain_deadline = tokio::time::sleep(Duration::MAX);
+        tokio::pin!(command_exit_drain_deadline);
+
+        let mut process_buffered_line = |line_buf: &mut Vec<u8>| {
+            // Strip trailing newline (and \r on Windows).
+            if line_buf.last() == Some(&b'\n') {
+                line_buf.pop();
+            }
+            if line_buf.last() == Some(&b'\r') {
+                line_buf.pop();
+            }
+            let line = decode_backslashreplace(line_buf);
+            let line = truncate_line(&line).to_string();
+            line_buf.clear();
+            let (display, pass_through) =
+                process_line(&line, filter, session_id, &message_tx, &mut saw_fail);
+            if pass_through && filter.min_log_level() <= 20 {
+                session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
+            }
+            if config.debug_collect_stdout {
+                stdout_collected.push_str(&display);
+                stdout_collected.push('\n');
+            }
+        };
 
         loop {
             tokio::select! {
@@ -702,29 +741,40 @@ pub async fn run_subprocess(
                     terminate_sent = true;
                 }
 
+                status = &mut command_wait, if command_exit_status.is_none() => {
+                    match status {
+                        Ok(status) => {
+                            command_exit_status = Some(status);
+                            command_exit_drain_deadline.as_mut().reset(
+                                tokio::time::Instant::now() + STDOUT_GRACE_TIME,
+                            );
+                        }
+                        Err(_) => break,
+                    }
+                }
+
+                _ = &mut command_exit_drain_deadline, if command_exit_status.is_some() => {
+                    if !line_buf.is_empty() {
+                        process_buffered_line(&mut line_buf);
+                    }
+                    session_log!(warn, session_id, LogContent::PROCESS_CONTROL,
+                        "Command exited but stdout is still open after {:?}; ending action",
+                        STDOUT_GRACE_TIME);
+                    break;
+                }
+
                 n = reader.read_until(b'\n', &mut line_buf) => {
                     match n {
-                        Ok(0) => break, // EOF
-                        Ok(_) => {
-                            // Strip trailing newline (and \r on Windows)
-                            if line_buf.last() == Some(&b'\n') {
-                                line_buf.pop();
+                        Ok(0) => {
+                            // read_until is cancel-safe and preserves bytes it read before
+                            // another select branch won. At EOF those bytes are the final,
+                            // newline-less line and must still be emitted.
+                            if !line_buf.is_empty() {
+                                process_buffered_line(&mut line_buf);
                             }
-                            if line_buf.last() == Some(&b'\r') {
-                                line_buf.pop();
-                            }
-                            let line = decode_backslashreplace(&line_buf);
-                            let line = truncate_line(&line).to_string();
-                            line_buf.clear();
-                            let (display, pass_through) = process_line(&line, filter, session_id, &message_tx, &mut saw_fail);
-                            if pass_through && filter.min_log_level() <= 20 {
-                                session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
-                            }
-                            if config.debug_collect_stdout {
-                                stdout_collected.push_str(&display);
-                                stdout_collected.push('\n');
-                            }
+                            break;
                         }
+                        Ok(_) => process_buffered_line(&mut line_buf),
                         Err(_) => break,
                     }
                 }
@@ -733,7 +783,9 @@ pub async fn run_subprocess(
     }
 
     // Wait for process to exit
-    let exit_status = if let Some(ref mut c) = child {
+    let exit_status = if command_exit_status.is_some() {
+        command_exit_status
+    } else if let Some(ref mut c) = child {
         // If we already issued `send_terminate` from inside the read loop
         // (timeout, urgent cancel, or Terminate cancel), the child should
         // be dead and `c.wait()` just needs to reap it — a short bound
@@ -1368,6 +1420,81 @@ mod tests {
             }
             (result, msgs)
         })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_run_subprocess_preserves_trailing_output_when_command_exit_wins_select() {
+        // A fast command can exit while read_until has appended bytes but before it returns.
+        // Repeat enough times to exercise that select ordering and pin the EOF flush.
+        for _ in 0..50 {
+            let (result, _) = run_simple(vec!["printf".into(), "trailing-output".into()]);
+            assert_eq!(result.stdout, "trailing-output\n");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_ends_when_command_exits_with_stdout_still_open() {
+        let (msg_tx, _) = mpsc::unbounded_channel();
+        let mut filter = ActionFilter::new("test", true, false);
+        let token = CancellationToken::new();
+        let tempdir = tempfile::tempdir().unwrap();
+        let pid_file = tempdir.path().join("background.pid");
+        let mut env_vars = HashMap::new();
+        env_vars.insert(
+            "OPENJD_TEST_BG_PID_FILE".into(),
+            Some(pid_file.to_string_lossy().into_owned()),
+        );
+        let config = SubprocessConfig {
+            args: vec![
+                "sh".into(),
+                "-c".into(),
+                r#"sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#.into(),
+            ],
+            env_vars,
+            working_dir: None,
+            timeout: Some(Duration::from_secs(12)),
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: true,
+        };
+
+        let start = std::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            run_subprocess(config, &mut filter, "test", msg_tx, token),
+        )
+        .await
+        .expect("the action should finish after the command exits")
+        .unwrap();
+
+        assert_eq!(result.state, ActionState::Success);
+        assert_eq!(result.exit_code, Some(0));
+        assert!(result.stdout.contains("command_done"));
+        assert!(
+            start.elapsed() >= STDOUT_GRACE_TIME,
+            "the runtime should allow stdout to drain for the grace period"
+        );
+
+        let background_pid = std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse::<i32>()
+            .unwrap();
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(background_pid),
+            nix::sys::signal::Signal::SIGTERM,
+        );
+    }
+
+    #[test]
+    fn helper_output_drain_grace_matches_subprocess() {
+        assert_eq!(
+            crate::helper_runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
+            STDOUT_GRACE_TIME
+        );
     }
 
     #[cfg(unix)]

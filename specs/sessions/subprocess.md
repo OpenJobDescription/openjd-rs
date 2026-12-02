@@ -119,6 +119,15 @@ loop {
         // Timeout has second priority (continues draining, does not break)
         _ = &mut timeout_sleep => { /* send SIGKILL, continue reading until EOF */ }
 
+        // Command exit has third priority. Descendants can keep stdout open.
+        status = &mut command_wait => {
+            command_exit_status = Some(status);
+            command_exit_drain_deadline.reset(now + STDOUT_GRACE_TIME);
+        }
+
+        // Once the command has exited, stdout gets a bounded drain period.
+        _ = &mut command_exit_drain_deadline => { break; }
+
         // Stdout processing: reads raw bytes, escapes undecodable ones
         n = reader.read_until(b'\n', &mut line_buf) => {
             match n {
@@ -184,31 +193,32 @@ Escaping expands each undecodable byte from 1 byte to 4 characters, so a line
 consisting largely of undecodable bytes can grow up to fourfold before the 64KB
 truncation above is applied.
 
-### 5-Second Process Exit Grace Time
+### 5-Second Command/Output Grace Time
 
-After the stdout loop ends (EOF), the subprocess waits up to 5 seconds for the child
-process to exit via `child.wait()`. If the process hasn't exited within 5 seconds, it
-is forcefully killed:
+The command process and its output stream can finish in either order. The runtime allows
+up to 5 seconds for the second one after observing the first:
+
+- If stdout reaches EOF first, it waits up to 5 seconds for the command to exit, then
+  terminates a command that is still running.
+- If the command exits first, it drains stdout for up to 5 seconds and then ends the
+  Action with the command's exit status. A background descendant that inherited stdout
+  is left running; its open stream cannot hold the Action open indefinitely.
 
 ```rust
-match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
-    Ok(Ok(status)) => { /* normal exit */ }
-    Ok(Err(_)) => { /* wait error, send SIGKILL */ }
-    Err(_) => { /* timeout, send SIGKILL */ }
+match first_completion {
+    StdoutEof => timeout(STDOUT_GRACE_TIME, child.wait()).await,
+    CommandExit(status) => {
+        timeout(STDOUT_GRACE_TIME, drain_stdout()).await;
+        status
+    }
 }
 ```
 
-This prevents the session from hanging indefinitely on processes that ignore signals
-or are stuck in uninterruptible I/O.
-
-### Why 5 seconds
-
-The 5-second grace period balances two concerns: (1) giving the process enough time to
-flush buffers and exit cleanly after stdout closes, and (2) not blocking the session
-for an unreasonable time if the process is stuck. Most well-behaved processes exit
-within milliseconds of stdout closing. The 5-second limit catches processes that are
-stuck in uninterruptible I/O or have leaked file descriptors keeping stdout open.
-The Python library uses the same timeout.
+This matches the Python library and the Template Schemas §5 rule that an Action
+completes when its command exits. It supports environment actions that start background
+daemons for later actions while still forwarding output that was already in flight. A
+background process that should continue producing logs must redirect them independently;
+its output after the bounded drain is not part of the completed Action.
 
 ## Signal Delivery
 

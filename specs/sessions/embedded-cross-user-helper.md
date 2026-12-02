@@ -330,12 +330,15 @@ fn run_command(
         // cancel a running action.
         if stdin ready { read line, parse Command::Cancel(sig), verify token, killpg, child_killed = true }
 
-        // Child output → send {"out": line}
+        // Direct command output → send {"out": line}
         if child ready { read line, send }
 
-        // Child exited (POLLHUP or try_wait after kill)
-        // Kill process group to clean up descendants (e.g. grandchild shells)
-        if child done { killpg(child_pgid, SIGKILL); return child.wait().code() }
+        // Direct command exit ends the Action even if a descendant inherited stdout.
+        // Drain output for at most 5 seconds, then return the direct command's status.
+        if child exited { drain_for_at_most(5 seconds); return child.exit_code() }
+
+        // EOF before command exit → wait for the direct command and return its status.
+        if child output reached EOF { return child.wait().code() }
     }
 }
 ```
@@ -343,11 +346,13 @@ fn run_command(
 Key details:
 - `stdin(Stdio::null())` prevents child processes from reading cancel messages
 - Checks `stdin_buf.buffer()` before `poll(2)` to handle buffered data
-- After `killpg`, uses `try_wait()` with a 100ms poll timeout to detect exit
-  even when POLLHUP isn't delivered
-- Checks `POLLHUP | POLLERR` for child stdout close
-- Drains remaining buffered output before returning exit code
-- Kills the child's process group on exit to clean up descendants
+- Polls the direct command independently of its output descriptor, so a background
+  descendant that inherited stdout cannot hold the Action open
+- After direct command exit, forwards output for at most 5 seconds, then returns the
+  direct command's exit code and leaves descendants running for later Actions
+- Checks `POLLHUP | POLLERR` for direct command stdout close
+- Drains remaining buffered output before returning when the stream closes within the
+  grace period
 - Every cancel line read inside the runner is passed through the same
   constant-time token check the main loop uses. The Windows runner
   (`runner_win.rs`) receives already-validated `CancelMethod` values

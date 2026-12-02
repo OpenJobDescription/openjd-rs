@@ -16,6 +16,7 @@
 
 use super::job_object::JobObject;
 use super::protocol::{send, CancelMethod, Response, RunCommand};
+use super::runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
 use crate::framer::{fit_out_payload, LineFramer};
 // The helper can't log, so it ignores the returned kill outcomes. See
 // specs/sessions/subprocess.md § Logging skipped kills.
@@ -100,8 +101,10 @@ pub fn run_command(
 
     drop(out_tx);
 
-    // Drain output lines, checking for cancel between receives.
+    // Drain output lines, checking for cancel and command exit between receives.
     let mut escalation_deadline: Option<std::time::Instant> = None;
+    let mut command_exit_status = None;
+    let mut readers_finished = false;
     loop {
         // Check for cancel (non-blocking)
         if let Ok(method) = cancel_rx.try_recv() {
@@ -116,42 +119,63 @@ pub fn run_command(
             }
         }
 
-        // Read output with a short timeout so we can check cancel periodically
+        // Command exit, not pipe closure, ends the action. A background descendant can
+        // inherit either pipe and keep the reader threads blocked after this process exits.
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                command_exit_status = Some(status);
+                break;
+            }
+            Ok(None) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+
+        // Read output with a short timeout so cancel and command exit remain responsive.
         match out_rx.recv_timeout(std::time::Duration::from_millis(50)) {
-            Ok(line) => {
-                send(&Response::Out { out: line });
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // Check if child has exited
-                if let Ok(Some(_)) = child.try_wait() {
-                    break;
-                }
-            }
+            Ok(line) => send(&Response::Out { out: line }),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                // Both stdout and stderr closed
+                readers_finished = true;
                 break;
             }
         }
     }
 
-    // Drain until both reader threads finish and drop their senders. With the
-    // bounded channel a `try_recv` pass followed by `join` could deadlock: a
-    // reader parked in `send` on a full queue would never exit, and nothing
-    // would drain. Blocking `recv` returns Err(Disconnected) only after both
-    // threads have flushed their final (possibly newline-less) line via
-    // `framer.finish()` and exited, so this delivers everything and makes the
-    // joins below immediate. Its wait is bounded by the readers reaching EOF,
-    // the same bound the joins already had.
-    while let Ok(line) = out_rx.recv() {
-        send(&Response::Out { out: line });
+    if command_exit_status.is_some() {
+        // Forward output already in flight for a bounded grace period. If a descendant keeps
+        // a pipe open beyond it, drop the receiver and detach the blocked reader threads; they
+        // exit when that descendant closes the pipe or next tries to send.
+        let deadline = std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
+        while !readers_finished {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match out_rx.recv_timeout(remaining.min(std::time::Duration::from_millis(50))) {
+                Ok(line) => send(&Response::Out { out: line }),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => readers_finished = true,
+            }
+        }
+    } else {
+        // The pipes closed before the command exited. Deliver their buffered output, then wait
+        // for the command below. Blocking recv is bounded because both readers saw EOF.
+        while let Ok(line) = out_rx.recv() {
+            send(&Response::Out { out: line });
+        }
+        readers_finished = true;
     }
 
-    // Wait for child to exit
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = match command_exit_status {
+        Some(status) => status,
+        None => child.wait().map_err(|e| e.to_string())?,
+    };
     let exit_code = status.code().unwrap_or(-1);
 
-    let _ = stdout_thread.join();
-    let _ = stderr_thread.join();
+    if readers_finished {
+        let _ = stdout_thread.join();
+        let _ = stderr_thread.join();
+    }
 
     Ok(exit_code)
 }

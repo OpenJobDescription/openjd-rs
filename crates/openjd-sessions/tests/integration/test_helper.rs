@@ -109,6 +109,23 @@ fn echo_env_var_cmd(var_name: &str, var_value: &str) -> String {
     }
 }
 
+/// A command that exits after starting a background process which inherits its output.
+/// The background process keeps the pipe open for about 30 seconds.
+fn background_inheriting_output_cmd(pid_file: &std::path::Path) -> String {
+    if cfg!(windows) {
+        format!(
+            r#"{{"token": "{TEST_TOKEN}", "command": "cmd", "args": ["/c", "start /b ping -n 31 127.0.0.1 & echo command_done"], "env": {{}}, "cwd": "{}"}}"#,
+            tmp_cwd().replace('\\', "\\\\")
+        )
+    } else {
+        format!(
+            r#"{{"token": "{TEST_TOKEN}", "command": "sh", "args": ["-c", "sleep 30 & echo $! > '{}'; echo command_done"], "env": {{}}, "cwd": "{}"}}"#,
+            pid_file.display(),
+            tmp_cwd()
+        )
+    }
+}
+
 fn long_running_run_json() -> String {
     let (cmd, args) = long_running_cmd();
     let args_json = args
@@ -194,6 +211,46 @@ fn test_helper_startup_and_shutdown() {
     let helper = Helper::spawn();
     let status = helper.shutdown();
     assert!(status.success(), "helper should exit cleanly: {status:?}");
+}
+
+#[test]
+fn test_helper_action_ends_when_command_exits_with_output_still_open() {
+    let mut h = Helper::spawn();
+    let tempdir = tempfile::tempdir().unwrap();
+    let pid_file = tempdir.path().join("background.pid");
+
+    let start = std::time::Instant::now();
+    h.send(&background_inheriting_output_cmd(&pid_file));
+    let resp = h.read_until_done();
+    let elapsed = start.elapsed();
+
+    assert!(
+        resp.iter().any(|v| v
+            .get("out")
+            .and_then(|o| o.as_str())
+            .is_some_and(|s| s.contains("command_done"))),
+        "direct command output missing: {resp:?}"
+    );
+    assert_eq!(resp.last().unwrap()["exited"], 0, "responses: {resp:?}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "background process held the action open for {elapsed:?}"
+    );
+
+    assert!(h.shutdown().success());
+
+    #[cfg(unix)]
+    {
+        let background_pid = std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse::<i32>()
+            .unwrap();
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(background_pid),
+            nix::sys::signal::Signal::SIGTERM,
+        );
+    }
 }
 
 #[test]

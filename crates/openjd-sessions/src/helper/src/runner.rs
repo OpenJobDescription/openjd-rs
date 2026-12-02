@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 use super::protocol::{constant_time_eq, send, Command as HelperCommand, Response, RunCommand};
+use super::runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
 use crate::framer::{fit_out_payload, LineFramer};
 use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
 use nix::sys::signal::{killpg, Signal};
@@ -10,7 +11,7 @@ use nix::unistd::Pid;
 use std::io::BufRead;
 use std::os::unix::io::{AsRawFd, BorrowedFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 /// Run a command, reading cancel commands from the provided stdin reader.
 /// The stdin reader must be the same one used by main() to avoid buffering conflicts.
@@ -51,6 +52,8 @@ pub fn run_command(
     let mut child_buf = std::io::BufReader::new(child_stdout);
     let mut child_killed = false;
     let mut escalation_deadline: Option<std::time::Instant> = None;
+    let mut command_exit_status: Option<ExitStatus> = None;
+    let mut command_exit_deadline: Option<std::time::Instant> = None;
 
     // A bounded framer rather than read_line: non-UTF-8 does not abort the run,
     // per-line memory is bounded, and cancel is not starved by a blocking read.
@@ -65,6 +68,13 @@ pub fn run_command(
     };
 
     loop {
+        if command_exit_status.is_some()
+            && command_exit_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            framer.finish(&mut emit_out);
+            return Ok(command_exit_status.take().unwrap().code().unwrap_or(-1));
+        }
+
         let timeout = if child_killed {
             PollTimeout::from(100u16)
         } else if let Some(deadline) = escalation_deadline {
@@ -80,8 +90,14 @@ pub fn run_command(
                 let ms = remaining.as_millis().min(u16::MAX as u128) as u16;
                 PollTimeout::from(ms.max(1))
             }
+        } else if let Some(deadline) = command_exit_deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let ms = remaining.as_millis().min(u16::MAX as u128) as u16;
+            PollTimeout::from(ms.max(1))
         } else {
-            PollTimeout::NONE
+            // The stdout descriptor can stay open without becoming readable after the direct
+            // command exits, so wake periodically to poll the command independently.
+            PollTimeout::from(50u16)
         };
 
         // Check if the BufReader already has buffered data from a previous
@@ -159,11 +175,13 @@ pub fn run_command(
                 Err(e) => return Err(e.to_string()),
             };
             if data.is_empty() {
-                // EOF: flush the partial line, keep wait -> killpg -> return.
+                // EOF: flush the partial line and return the direct command's status. A
+                // descendant is allowed to keep running after the command exits.
                 framer.finish(&mut emit_out);
-                let status = child.wait().map_err(|e| e.to_string())?;
-                // Kill any remaining processes in the child's process group
-                let _ = killpg(child_pid, Signal::SIGKILL);
+                let status = match command_exit_status.take() {
+                    Some(status) => status,
+                    None => child.wait().map_err(|e| e.to_string())?,
+                };
                 return Ok(status.code().unwrap_or(-1));
             }
             let n = data.len();
@@ -184,9 +202,10 @@ pub fn run_command(
             // closed; the drain stops on EOF or a read error either way.
             drain_child_output(&mut child_buf, &mut framer, &mut emit_out);
             framer.finish(&mut emit_out);
-            let status = child.wait().map_err(|e| e.to_string())?;
-            // Kill any remaining processes in the child's process group
-            let _ = killpg(child_pid, Signal::SIGKILL);
+            let status = match command_exit_status.take() {
+                Some(status) => status,
+                None => child.wait().map_err(|e| e.to_string())?,
+            };
             return Ok(status.code().unwrap_or(-1));
         }
 
@@ -205,6 +224,16 @@ pub fn run_command(
                 drain_child_output(&mut child_buf, &mut framer, &mut emit_out);
                 framer.finish(&mut emit_out);
                 return Ok(status.code().unwrap_or(-1));
+            }
+        } else if command_exit_status.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    command_exit_status = Some(status);
+                    command_exit_deadline =
+                        Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
+                }
+                Ok(None) => {}
+                Err(e) => return Err(e.to_string()),
             }
         }
     }
