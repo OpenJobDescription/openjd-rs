@@ -250,9 +250,11 @@ impl RangeExprLengthCheck {
 /// first spelling that breaks a bound is reported, "Parameter 'R': value
 /// '1,2,3' length 5 exceeds maximum 3" or "Parameter 'R': canonical form
 /// '1,3' length 3 is less than minimum 4". A definition's `default`
-/// ([`JobRangeExprParameterDefinition::validate_definition_with`]) and a
+/// ([`JobRangeExprParameterDefinition::validate_definition_with`]), a
 /// merged definition's values (`MergedParameterDefinition::check_range_expr`)
-/// both apply it.
+/// and an Environment parameter's value
+/// (`JobParameterDefinition::check_constraints_and_canonical_form`) all apply
+/// it.
 pub(crate) fn check_range_expr_lengths(
     name: &str,
     written: Option<&str>,
@@ -364,8 +366,7 @@ impl JobRangeExprParameterDefinition {
     /// [`RangeExprLengthCheck::AsWrittenAndCanonical`] a valid `default`
     /// must also satisfy `minLength` and `maxLength` as written and in
     /// canonical form (§2.10, §4.5 item 4, [`check_range_expr_lengths`]). The
-    /// message
-    /// about the `default` comes first.
+    /// message about the `default` comes first.
     pub(crate) fn validate_definition_with(
         &self,
         length_check: RangeExprLengthCheck,

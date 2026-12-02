@@ -952,6 +952,16 @@ fn test_public_parameter_checks_use_the_rule_without_env_params() {
         def.check_constraints_and_canonical_form(&value),
         Err(canonical.to_string())
     );
+    // A string that is not a range expression is reported as one.
+    let bogus = ExprValue::String("bogus".into());
+    assert_eq!(
+        def.check_constraints_and_canonical_form(&bogus),
+        def.check_constraints(&bogus)
+    );
+    assert!(def
+        .check_constraints_and_canonical_form(&bogus)
+        .unwrap_err()
+        .contains("is not a valid range expression"));
     // Every other type is checked by the public method under either rule.
     let def: JobParameterDefinition = serde_json::from_value(serde_json::json!({
         "name": "S", "type": "STRING", "minLength": 3, "default": "ab"
