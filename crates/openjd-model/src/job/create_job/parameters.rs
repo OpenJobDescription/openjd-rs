@@ -1445,7 +1445,7 @@ pub(super) fn list_element_type(param_type: JobParameterType) -> Option<JobParam
 ///
 /// A value that is not a list where a list type is declared is an error: the declared type
 /// is the only thing that can say so, and no later stage checks it.
-pub(super) fn coerce_json_to_job_parameter_type(
+pub(crate) fn coerce_json_to_job_parameter_type(
     val: &serde_json::Value,
     param_type: JobParameterType,
 ) -> Result<openjd_expr::ExprValue, String> {

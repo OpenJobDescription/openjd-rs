@@ -20,9 +20,11 @@ use openjd_expr::value::ExprValue;
 use openjd_expr::FormatString;
 
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
+use crate::template::expr_field::{self, ExprFieldEval};
 use crate::template::*;
 use crate::types::{fixed_type, JobParameterType, ModelExtension, ValidationContext};
 
+use super::env_params::JobEnvs;
 use super::helpers;
 
 /// Maximum length of a `let` binding's `<UserIdentifier>` (§3.6.1).
@@ -42,16 +44,20 @@ const COMPLEX_EXPRESSION_REQUIRES_EXPR: &str = "complex expressions require the 
 const RANGE_EXPRESSION_REQUIRES_EXPR: &str =
     "A range expression (format string) requires the EXPR extension.";
 
-/// Add `Param.<name>` and `RawParam.<name>` for each definition in `defs`,
-/// as unresolved values of the types Template Schemas §7.3.1 gives them:
-/// `Param` has the expression type of the parameter type, and `RawParam`
-/// the same except `string` for PATH and `list[string]` for LIST[PATH].
-/// Without `host`, the `Param` of a PATH or LIST[PATH] parameter is left
-/// out, since mapping a path needs a host (the template scope). A
-/// name that `defs` yields twice (an error another pass reports) is set by
-/// each in turn.
-fn add_params<'d>(
+/// Add `{prefix}Param.<name>` and `{prefix}RawParam.<name>` for each
+/// definition in `defs`, as unresolved values of the types Template Schemas
+/// §7.3.1 gives them: `Param` has the expression type of the parameter
+/// type, and `RawParam` the same except `string` for PATH and
+/// `list[string]` for LIST[PATH]. Without `host`, the `Param` of a PATH or
+/// LIST[PATH] parameter is left out, since mapping a path needs a host
+/// (the template scope, §7.3.2). A name that `defs` yields twice (an error
+/// another pass reports) is set by each in turn.
+///
+/// `prefix` is `""` for Job Parameters and `"Env."` for an Environment's
+/// own `envParameterDefinitions` (`ENV_PARAMS`, §4.5).
+pub(crate) fn add_params<'d>(
     symtab: &mut SymbolTable,
+    prefix: &str,
     defs: impl IntoIterator<Item = (&'d str, JobParameterType)>,
     host: bool,
 ) {
@@ -59,12 +65,12 @@ fn add_params<'d>(
         // A parameter name is an `<Identifier>`, so `set` cannot fail.
         if host || !matches!(pt, JobParameterType::Path | JobParameterType::ListPath) {
             let _ = symtab.set(
-                &format!("Param.{name}"),
+                &format!("{prefix}Param.{name}"),
                 ExprValue::unresolved(pt.expr_type()),
             );
         }
         let _ = symtab.set(
-            &format!("RawParam.{name}"),
+            &format!("{prefix}RawParam.{name}"),
             ExprValue::unresolved(pt.raw_expr_type()),
         );
     }
@@ -80,6 +86,18 @@ fn job_params(
         .map(|p| (p.name(), p.job_param_type()))
 }
 
+/// The name and type of each of `env`'s `envParameterDefinitions`, for
+/// [`add_params`]. A duplicated name (reported by pass 11) is typed by its
+/// first definition, as the entry checks type it.
+pub(crate) fn env_params(env: &Environment) -> impl Iterator<Item = (&str, JobParameterType)> {
+    let mut seen = HashSet::new();
+    env.env_parameter_definitions
+        .iter()
+        .flatten()
+        .filter(move |d| seen.insert(d.name()))
+        .map(|d| (d.name(), d.job_param_type()))
+}
+
 /// Add `Session.*` (§7.3.1), which only a Session on a host binds.
 fn add_session_symbols(symtab: &mut SymbolTable) {
     for (name, t) in [
@@ -91,13 +109,25 @@ fn add_session_symbols(symtab: &mut SymbolTable) {
     }
 }
 
-/// Add `Job.Name`, a symbol of the job, Step, session and task scopes,
-/// for a caller that has checked the `EXPR` extension. It is not in the
-/// template scope, the scope of the Job Template's `name`.
-fn add_job_symbols(symtab: &mut SymbolTable) {
+/// Add the `Job.*` symbols of the template and session scopes, for a
+/// caller that has checked the `EXPR` extension: `Job.Name`, and with
+/// `env_names_active` (`ENV_PARAMS`, which requires `EXPR`) `Job.EnvNames`,
+/// whose value is known only when the Job is created (Template Schemas
+/// §7.3.1, §7.4). Neither is in the scope of the Job Template's `name`, and
+/// an Environment parameter `default` has `Job.Name` only
+/// ([`FsCtx::env_default_scope`]).
+fn add_job_symbols(symtab: &mut SymbolTable, env_names_active: bool) {
     symtab
         .set("Job.Name", ExprValue::unresolved(ExprType::STRING))
         .expect("symtab");
+    if env_names_active {
+        symtab
+            .set(
+                "Job.EnvNames",
+                ExprValue::unresolved(fixed_type(ExprType::list(ExprType::STRING))),
+            )
+            .expect("symtab");
+    }
 }
 
 /// Add `{prefix}File.<name>` (`Env.File.*` or `Task.File.*`) for each
@@ -115,13 +145,17 @@ fn add_files(symtab: &mut SymbolTable, prefix: &str, files: Option<&[EmbeddedFil
     }
 }
 
-/// The names `bindings` bind: the text before each `=`, trimmed.
-fn let_names(bindings: Option<&[String]>) -> HashSet<String> {
+/// The names `bindings` bind, in order: the text before each `=`, trimmed.
+fn let_name_strs(bindings: Option<&[String]>) -> impl Iterator<Item = &str> {
     bindings
         .into_iter()
         .flatten()
-        .filter_map(|b| b.find('=').map(|eq| b[..eq].trim().to_string()))
-        .collect()
+        .filter_map(|b| b.find('=').map(|eq| b[..eq].trim()))
+}
+
+/// The names `bindings` bind, as a set.
+fn let_names(bindings: Option<&[String]>) -> HashSet<String> {
+    let_name_strs(bindings).map(str::to_string).collect()
 }
 
 /// Copy the values of `step`'s `let` bindings from `step_scope`, its
@@ -148,7 +182,6 @@ fn copy_step_lets(symtab: &mut SymbolTable, step: &StepTemplate, step_scope: &Sy
             let _ = symtab.set(name, value.clone());
         }
     }
-    // Host scope: their paths are in the worker's format there.
     unresolve_template_paths(symtab);
 }
 
@@ -241,8 +274,7 @@ fn exact_heap_size(value: &ExprValue) -> Option<usize> {
 /// What pass 8 uses throughout one document: the validation context, the
 /// document's own Job Parameters, the extensions that change a scope, the
 /// evaluators, the limits and the standard capabilities. Its methods build
-/// the scopes of Template Schemas §7.3.1 (each value's Scope) and §7.4
-/// (the stage that resolves each field).
+/// the scopes of Template Schemas §7.3.2.
 struct FsCtx<'a> {
     ctx: &'a ValidationContext,
     params: Option<&'a [JobParameterDefinition]>,
@@ -250,6 +282,8 @@ struct FsCtx<'a> {
     /// rules, and the whole-field STRING, PATH and FLOAT `range`.
     /// [`FsEval`] carries the same flag for expressions beyond a reference.
     expr: bool,
+    /// `ENV_PARAMS`, which requires `EXPR`.
+    env_params: bool,
     /// Whether the Job Template itself lists `EXPR`, which decides the
     /// target type of a numeric range list element
     /// (`TaskParameterType::range_list_item_target`). `false` for an
@@ -259,12 +293,15 @@ struct FsCtx<'a> {
     template: FsEval,
     /// Session and task scopes: host functions type-check, unresolved.
     host: FsEval,
+    /// Expression fields (`enableIf`), in template scope.
+    field: ExprFieldEval,
     limits: super::EffectiveLimits,
     standards: HostRequirementsStandards,
 }
 
 impl<'a> FsCtx<'a> {
     fn new(ctx: &'a ValidationContext, params: Option<&'a [JobParameterDefinition]>) -> Self {
+        let env_params = ctx.profile.has_extension(ModelExtension::EnvParams);
         // Only an unsupported revision errs, and it cannot reach v2023-09
         // validation.
         let attributes = crate::capabilities::standard_attribute_capabilities(
@@ -281,9 +318,11 @@ impl<'a> FsCtx<'a> {
             ctx,
             params,
             expr: ctx.profile.has_extension(ModelExtension::Expr),
+            env_params,
             template_expr: false,
             template: FsEval::new(ctx, openjd_expr::HostContext::None),
             host: FsEval::new(ctx, openjd_expr::HostContext::Unresolved),
+            field: ExprFieldEval::template_scope(ctx),
             limits: super::EffectiveLimits::from_context(ctx),
             standards: HostRequirementsStandards {
                 amounts,
@@ -293,21 +332,21 @@ impl<'a> FsCtx<'a> {
         }
     }
 
-    /// The template scope: `RawParam.*` and the non-PATH
+    /// The template scope (§7.3.2): `RawParam.*` and the non-PATH
     /// `Param.*`. The scope of the Job Template's `name`.
     fn template_scope(&self) -> SymbolTable {
         let mut symtab = SymbolTable::new();
-        add_params(&mut symtab, job_params(self.params), false);
+        add_params(&mut symtab, "", job_params(self.params), false);
         symtab
     }
 
-    /// The template scope and, with `EXPR`, `Job.Name`: the scope of a Job
-    /// Environment's fields that are resolved when the Job is created, such
-    /// as `timeout`.
+    /// The template scope and, with `EXPR`, `Job.Name` (and `Job.EnvNames`
+    /// with `ENV_PARAMS`): the scope of a Job Environment's fields that are
+    /// resolved when the Job is created, such as `timeout`.
     fn job_scope(&self) -> SymbolTable {
         let mut symtab = self.template_scope();
         if self.expr {
-            add_job_symbols(&mut symtab);
+            add_job_symbols(&mut symtab, self.env_params);
         }
         symtab
     }
@@ -327,9 +366,9 @@ impl<'a> FsCtx<'a> {
     /// A Step's template scope: [`step_base_scope`](Self::step_base_scope)
     /// with, under `EXPR`, the Step's `let` bindings evaluated in by
     /// `validate_let_bindings`, which reports into `errors`. The scope of
-    /// the Step's `hostRequirements`, `parameterSpace` and `timeout`s.
-    /// Without `EXPR` it evaluates nothing, and the Step body reports the
-    /// `let`.
+    /// the Step's `hostRequirements`, `parameterSpace`, `environment:`
+    /// entries, `timeout`s, and Step Environment `enableIf`s. Without
+    /// `EXPR` it evaluates nothing, and the Step body reports the `let`.
     fn step_let_scope(
         &self,
         step: &StepTemplate,
@@ -352,15 +391,36 @@ impl<'a> FsCtx<'a> {
         StepLetScope { symtab, names }
     }
 
+    /// The scope of an Environment parameter `default` (`ENV_PARAMS`,
+    /// §4.5 item 1, §7.3.2): the template scope of the document's own Job
+    /// Parameters, and `Job.Name`. `Job.EnvNames` is not in it.
+    fn env_default_scope(&self) -> SymbolTable {
+        let mut symtab = self.template_scope();
+        add_job_symbols(&mut symtab, false);
+        symtab
+    }
+
+    /// The scope of an Environment's `hostRequirements` and of a Job
+    /// Environment's or an Environment Template's `enableIf` (`ENV_PARAMS`,
+    /// §7.3.2): the template scope, `Job.Name`, `Job.EnvNames`, and the
+    /// Environment's own `Env.RawParam.*` and non-PATH `Env.Param.*`. No
+    /// `Step.Name`, `let` binding, `Session.*`, or `Env.File.*`.
+    fn env_host_requirements_scope(&self, env: &Environment) -> SymbolTable {
+        let mut symtab = self.template_scope();
+        add_job_symbols(&mut symtab, true);
+        add_params(&mut symtab, "Env.", env_params(env), false);
+        symtab
+    }
+
     /// What the session and task scopes share: every `Param.*` and
-    /// `RawParam.*`, `Session.*`, and, with `EXPR`, `Job.Name` and, for a
-    /// Step, `Step.Name`.
+    /// `RawParam.*`, `Session.*`, and, with `EXPR`, `Job.Name` (and with
+    /// `ENV_PARAMS`, `Job.EnvNames`) and, for a Step, `Step.Name`.
     fn host_scope(&self, step: bool) -> SymbolTable {
         let mut symtab = SymbolTable::new();
-        add_params(&mut symtab, job_params(self.params), true);
+        add_params(&mut symtab, "", job_params(self.params), true);
         add_session_symbols(&mut symtab);
         if self.expr {
-            add_job_symbols(&mut symtab);
+            add_job_symbols(&mut symtab, self.env_params);
             if step {
                 symtab
                     .set("Step.Name", ExprValue::unresolved(ExprType::STRING))
@@ -371,8 +431,11 @@ impl<'a> FsCtx<'a> {
     }
 
     /// `env`'s session scope: the host scope, the Environment's `Env.File.*`,
+    /// and its own `Env.Param.*` and `Env.RawParam.*` (`ENV_PARAMS`, §7.3.1),
     /// and for a Step Environment, with `EXPR`, `Step.Name` and the Step's
-    /// `let` values from `step`, the Step and its template scope.
+    /// `let` values from `step`, the Step and its template scope. Only the
+    /// Environment's own parameters are added, so a reference to another
+    /// Environment's is an undefined variable.
     fn session_scope(
         &self,
         env: &Environment,
@@ -386,6 +449,7 @@ impl<'a> FsCtx<'a> {
                 .as_ref()
                 .and_then(|s| s.embedded_files.as_deref()),
         );
+        add_params(&mut symtab, "Env.", env_params(env), true);
         if let (true, Some((step, step_scope))) = (self.expr, step) {
             copy_step_lets(&mut symtab, step, step_scope);
         }
@@ -393,9 +457,9 @@ impl<'a> FsCtx<'a> {
     }
 
     /// `step`'s task scope, the scope of its script: the host scope with
-    /// `Task.Param.*`, `Task.RawParam.*` (`string` for PATH), `Task.File.*`,
-    /// and, with `EXPR`, `Step.Name` and the Step's `let` values from
-    /// `step_scope`, its template scope. `Env.File.*` is only in an Environment's own scripts
+    /// `Step.Name`, `Task.Param.*`, `Task.RawParam.*` (`string` for PATH),
+    /// `Task.File.*`, and the Step's `let` values from `step_scope`, its
+    /// template scope. `Env.File.*` is only in an Environment's own scripts
     /// (§7.3).
     fn task_scope(&self, step: &StepTemplate, step_scope: &SymbolTable) -> SymbolTable {
         let mut symtab = self.host_scope(true);
@@ -438,6 +502,328 @@ impl<'a> FsCtx<'a> {
         } else {
             errors.add(let_path, "'let' requires the EXPR extension.");
         }
+    }
+}
+
+/// What each `enableIf` of a Job Template is known to be at template
+/// validation (Template Schemas §7.6 rule 5, §3.2.2 item 5): `Some(true)`
+/// or `Some(false)` when it is absent (`true`), a boolean scalar, or an
+/// expression that evaluates to one with every Job Parameter, `Job.*`,
+/// `Step.Name`, and `Env.Param.*` value as `unresolved[T]` of its type
+/// ([`expr_field::known_bool`]); `None` when it is not known. Every check
+/// before job creation that depends on whether an entry is enabled or an
+/// Environment is disabled reads these, so they all agree.
+#[derive(Debug, Default)]
+pub(crate) struct KnownEnableIfs {
+    /// Per `jobEnvironments` entry, in order.
+    job_environments: Vec<Option<bool>>,
+    /// Per Step, per `dependencies` entry: the entry's `enableIf`,
+    /// `Some(true)` for one that is absent or not an `environment:`
+    /// entry.
+    entries: Vec<Vec<Option<bool>>>,
+    /// Per Step, per `stepEnvironments` entry.
+    step_environments: Vec<Vec<Option<bool>>>,
+}
+
+impl KnownEnableIfs {
+    /// The `enableIf` of `jobEnvironments[k]`.
+    pub(crate) fn job_environment(&self, k: usize) -> Option<bool> {
+        self.job_environments.get(k).copied().unwrap_or(Some(true))
+    }
+
+    /// The `enableIf` of `steps[i] -> dependencies[j]`.
+    pub(crate) fn entry(&self, i: usize, j: usize) -> Option<bool> {
+        self.entries
+            .get(i)
+            .and_then(|e| e.get(j))
+            .copied()
+            .unwrap_or(Some(true))
+    }
+
+    /// The `enableIf` of `steps[i] -> stepEnvironments[j]`.
+    pub(crate) fn step_environment(&self, i: usize, j: usize) -> Option<bool> {
+        self.step_environments
+            .get(i)
+            .and_then(|e| e.get(j))
+            .copied()
+            .unwrap_or(Some(true))
+    }
+
+    /// What `steps[i]`'s first well-formed `environment:` entry naming
+    /// `name` is known to be (a second one is a constraint 3 error).
+    pub(crate) fn entry_in_step(&self, i: usize, step: &StepTemplate, name: &str) -> KnownEntry {
+        let found = step
+            .dependencies
+            .iter()
+            .flatten()
+            .position(|d| d.environment() == Some(name));
+        match found {
+            None => KnownEntry::Absent,
+            Some(j) => KnownEntry::from_known(self.entry(i, j)),
+        }
+    }
+}
+
+/// [`KnownEnableIfs`] for `jt`, in each `enableIf`'s template-validation
+/// scope (§7.3.2): a Job Environment's, the `hostRequirements` scope; an
+/// entry's and a Step Environment's, the Step's template scope with its
+/// `let` bindings evaluated (a failed binding is `unresolved`).
+pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> KnownEnableIfs {
+    let f = FsCtx::new(ctx, jt.parameter_definitions.as_deref());
+    let job_environments = jt
+        .job_environments
+        .iter()
+        .flatten()
+        .map(|env| match &env.enable_if {
+            None => Some(true),
+            Some(field) => {
+                expr_field::known_bool(Some(field), &f.env_host_requirements_scope(env), &f.field)
+            }
+        })
+        .collect();
+    let mut entries = Vec::with_capacity(jt.steps.len());
+    let mut step_environments = Vec::with_capacity(jt.steps.len());
+    for step in &jt.steps {
+        let has_expression = step
+            .dependencies
+            .iter()
+            .flatten()
+            .any(|d| matches!(d.enable_if, Some(ExprField::Expression(_))))
+            || step
+                .step_environments
+                .iter()
+                .flatten()
+                .any(|e| matches!(e.enable_if, Some(ExprField::Expression(_))));
+        // The Step's template scope, built only when an expression needs
+        // it. Pass 8 reports its `let` errors.
+        let symtab = if has_expression {
+            f.step_let_scope(step, &[], &mut ValidationErrors::default())
+                .symtab
+        } else {
+            SymbolTable::new()
+        };
+        let known = |field: Option<&ExprField>| expr_field::known_bool(field, &symtab, &f.field);
+        entries.push(
+            step.dependencies
+                .iter()
+                .flatten()
+                .map(|d| {
+                    if d.environment().is_some() {
+                        known(d.enable_if.as_ref())
+                    } else {
+                        Some(true)
+                    }
+                })
+                .collect(),
+        );
+        step_environments.push(
+            step.step_environments
+                .iter()
+                .flatten()
+                .map(|e| known(e.enable_if.as_ref()))
+                .collect(),
+        );
+    }
+    KnownEnableIfs {
+        job_environments,
+        entries,
+        step_environments,
+    }
+}
+
+/// What an Environment Template's own `enableIf` is known to be at
+/// template validation, in its `hostRequirements` scope (§7.3.2, §7.6
+/// rule 5); `Some(true)` when it is absent.
+pub(crate) fn known_environment_template_enable_if(
+    et: &crate::template::EnvironmentTemplate,
+    ctx: &ValidationContext,
+) -> Option<bool> {
+    let env = &et.environment;
+    let Some(field) = &env.enable_if else {
+        return Some(true);
+    };
+    let f = FsCtx::new(ctx, et.parameter_definitions.as_deref());
+    expr_field::known_bool(Some(field), &f.env_host_requirements_scope(env), &f.field)
+}
+
+/// Pass-8 check of one format-string Environment parameter value against
+/// `symtab`: the default scope for a `default`, the entry-value scope for
+/// an `environment:` entry value. `target` is the parameter's expression
+/// type, which a single `{{ }}` expression resolves with (§3.2, §4.5 item
+/// 1), or `None` when the parameter is not known here.
+///
+/// `full` says whether job creation certainly evaluates the value and
+/// reports its failures. Where it may not (`false`), an error is reported
+/// only when it holds whatever the values not yet known are (§7.6 rule 5):
+/// the value is checked as the Expression Language checks a part of an
+/// expression that a run may skip, reporting only a name that resolves
+/// nowhere and an exceeded budget
+/// ([`openjd_expr::ExpressionError::is_reported_in_skippable_part`]). Job
+/// creation reports the rest where it evaluates the value.
+fn validate_env_param_value_fs(
+    fs: &FormatString,
+    target: Option<&ExprType>,
+    full: bool,
+    symtab: &SymbolTable,
+    ev: &FsEval,
+    path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    if fs.is_literal() {
+        return;
+    }
+    if let Err(e) = fs.validate_expressions(symtab, &ev.options(target)) {
+        let reported = full
+            || e.expression_error
+                .as_deref()
+                .is_none_or(openjd_expr::ExpressionError::is_reported_in_skippable_part);
+        if reported {
+            add_fs_validation_error(&e, path, errors);
+        }
+    }
+}
+
+/// Pass-8 checks of a Step's format-string `environment:` entry values
+/// (`ENV_PARAMS`, §3.2) against `symtab`, the Step's template scope. A
+/// value for a Job Environment's parameter has that parameter's type as
+/// its target type; one for an external Environment, whose definitions are
+/// known only when the Job is created, has none. A value is checked in full
+/// where job creation
+/// [certainly resolves](super::env_params::JobEnvIndex::resolved_values) it,
+/// and otherwise as one that job creation may not evaluate: for an
+/// external Environment, for an entry whose `enableIf` is not known to be
+/// `true`, and wherever the Environment may be disabled for the Step and
+/// its own `enableIf` does not read the value.
+#[allow(clippy::too_many_arguments)]
+fn validate_env_entry_values(
+    f: &FsCtx<'_>,
+    job_envs: &JobEnvs<'_>,
+    step: &StepTemplate,
+    step_index: usize,
+    known: &KnownEnableIfs,
+    symtab: &SymbolTable,
+    step_path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let Some(deps) = &step.dependencies else {
+        return;
+    };
+    let deps_path = path_field(step_path, "dependencies");
+    for (j, dep) in deps.iter().enumerate() {
+        let (Some(env_name), Some(params)) = (dep.environment(), &dep.parameters) else {
+            continue;
+        };
+        let job_env = job_envs.get(env_name);
+        let entry = KnownEntry::from_known(known.entry(step_index, j));
+        let resolved = job_env.map(|e| e.resolved_values(entry, Some(&params.0)));
+        let params_path = path_field(&path_index(&deps_path, j), "parameters");
+        for (key, value) in params.iter() {
+            let EnvironmentParameterValue::FormatString(fs) = value else {
+                continue;
+            };
+            let target = job_env
+                .and_then(|e| e.defs.get(key.as_str()))
+                .map(|d| d.job_param_type().expr_type());
+            let full = resolved.as_ref().is_some_and(|r| r(key));
+            validate_env_param_value_fs(
+                fs,
+                target.as_ref(),
+                full,
+                symtab,
+                &f.template,
+                &path_field(&params_path, key),
+                errors,
+            );
+        }
+    }
+}
+
+/// Pass-8 check of each `environment:` entry's `enableIf` (`ENV_PARAMS`,
+/// §3.2 item 3.2 and constraint 9): an expression field of type
+/// `bool` (§7.6), checked against `symtab`, the Step's template scope,
+/// which is the scope of a `parameters` value. A scalar must be a boolean,
+/// a `null` is an error, and an expression must parse and have a type that
+/// fits `bool` (a `bool?` is accepted, its `null` being an error when the
+/// Job is created). An `enableIf` on an entry that is not a well-formed
+/// `environment:` entry is reported by pass 6 and not checked here.
+fn validate_enable_if(
+    f: &FsCtx<'_>,
+    step: &StepTemplate,
+    symtab: &SymbolTable,
+    step_path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let deps_path = path_field(step_path, "dependencies");
+    for (j, dep) in step.dependencies.iter().flatten().enumerate() {
+        let (Some(_), Some(enable_if)) = (dep.environment(), &dep.enable_if) else {
+            continue;
+        };
+        if let Err(msg) = expr_field::validate(enable_if, &ExprType::BOOL, symtab, &f.field) {
+            errors.add(&path_field(&path_index(&deps_path, j), "enableIf"), msg);
+        }
+    }
+}
+
+/// Pass-8 check of an Environment's own `enableIf` (`ENV_PARAMS`, §4 item
+/// 6): an expression field of type `bool` (§7.6), checked
+/// against `symtab`, the scope §7.3.2 gives it. For a
+/// `jobEnvironments` entry or an Environment Template's `environment` that
+/// is its `hostRequirements` scope (§7.3.2); for a `stepEnvironments`
+/// entry, the Step's template scope (`RawParam.*`, non-PATH `Param.*`,
+/// `Job.Name`, `Job.EnvNames`, `Step.Name`, and the Step's `let`). The
+/// caller checks it only in a document that lists `ENV_PARAMS`; pass 11
+/// rejects it otherwise.
+fn validate_env_enable_if(
+    f: &FsCtx<'_>,
+    env: &Environment,
+    symtab: &SymbolTable,
+    env_path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let Some(enable_if) = &env.enable_if else {
+        return;
+    };
+    if let Err(msg) = expr_field::validate(enable_if, &ExprType::BOOL, symtab, &f.field) {
+        errors.add(&path_field(env_path, "enableIf"), msg);
+    }
+}
+
+/// Pass-8 checks of the format-string `default`s of an Environment's
+/// `envParameterDefinitions` (`ENV_PARAMS`, §4.5 item 1, §7.3.2). A `default` may
+/// reference `RawParam.*` and the non-PATH `Param.*` of the same
+/// document's top-level `parameterDefinitions`, and `Job.Name`, and nothing
+/// else, so it is
+/// checked against `default_symtab`, the template-scope table of the
+/// document's own parameters with `Job.Name`
+/// ([`FsCtx::env_default_scope`]), which the caller builds once per
+/// document. A `default` is checked in full when `taken` says that some
+/// Step is known to take it, and otherwise as a value that job creation
+/// may not evaluate (§4.5 item 2; [`validate_env_param_value_fs`]).
+fn validate_env_param_defaults(
+    env: &Environment,
+    taken: &dyn Fn(&str) -> bool,
+    default_symtab: &SymbolTable,
+    ev: &FsEval,
+    env_path: &[PathElement],
+    errors: &mut ValidationErrors,
+) {
+    let Some(defs) = &env.env_parameter_definitions else {
+        return;
+    };
+    let defs_path = path_field(env_path, "envParameterDefinitions");
+    for (k, def) in defs.iter().enumerate() {
+        let Some(EnvironmentParameterValue::FormatString(fs)) = &def.default else {
+            continue;
+        };
+        validate_env_param_value_fs(
+            fs,
+            Some(&def.job_param_type().expr_type()),
+            taken(def.name()),
+            default_symtab,
+            ev,
+            &path_field(&path_index(&defs_path, k), "default"),
+            errors,
+        );
     }
 }
 
@@ -682,8 +1068,7 @@ impl ResolvedConstraint<'_> {
 
 impl ResolvedConstraint<'_> {
     /// Apply this constraint to what static evaluation determined, `sr`, of
-    /// the format string `fs` at `path`, with one helper function per
-    /// variant.
+    /// the format string `fs` at `path`. One method per variant.
     fn check(
         &self,
         sr: &openjd_expr::StaticResolution,
@@ -1402,10 +1787,11 @@ fn add_fs_validation_error(
 
 /// Pass-8 checks for one step script (§3.5), rooted at `script_path`:
 /// script-level `let` bindings (evaluated into `task_symtab`, the Step's
-/// task scope), the body ([`validate_step_script_body`]), and comprehension-variable rules against
-/// the Step and script `let` names. `step_lets` are the Step's `let`
-/// bindings and `step_template_symtab` its template scope. Their names are
-/// collected where they are needed and dropped before the body is checked.
+/// task scope), the body ([`validate_step_script_body`]), and
+/// comprehension-variable rules against the Step and script `let` names.
+/// `step_lets` are the Step's `let` bindings and `step_template_symtab` its
+/// template scope. The names are taken from the bindings where they are
+/// needed and dropped, so they are not held while the body is checked.
 ///
 /// Shared by the authored `script` field and the desugared SimpleAction
 /// forms (§8); the latter run it into a scratch collection rooted at `[]`
@@ -1855,14 +2241,15 @@ fn validate_host_requirements_fs(
     }
 }
 
-/// Pass 8 for a Job Template: its `name`; the `let` bindings and
-/// `hostRequirements` of each Step that has `hostRequirements`; each Job
-/// Environment ([`validate_environment`]); each
+/// Pass 8 for a Job Template: its `name`; each Step's `let` bindings and
+/// `hostRequirements`; each Job Environment ([`validate_environment`]); each
 /// Step's other fields ([`validate_step`]); and, with `EXPR`, the
 /// comprehension-variable rules of every Environment's script.
 pub fn validate_format_strings(
     jt: &JobTemplate,
     ctx: &ValidationContext,
+    known: &KnownEnableIfs,
+    job_envs: &JobEnvs<'_>,
     errors: &mut ValidationErrors,
 ) {
     let f = FsCtx {
@@ -1913,9 +2300,25 @@ pub fn validate_format_strings(
         }
     }
     let job_scope = f.job_scope();
+    let default_scope = f.env_default_scope();
     let envs_path = path_field(&[], "jobEnvironments");
+    let defaults_taken = if f.env_params {
+        super::env_params::defaults_taken(jt, job_envs, known)
+    } else {
+        Vec::new()
+    };
     for (i, env) in jt.job_environments.iter().flatten().enumerate() {
-        validate_environment(&f, env, &job_scope, &path_index(&envs_path, i), errors);
+        let env_path = path_index(&envs_path, i);
+        let taken = |name: &str| defaults_taken.get(i).is_some_and(|t| t.contains(name));
+        validate_environment(
+            &f,
+            env,
+            &taken,
+            &job_scope,
+            &default_scope,
+            &env_path,
+            errors,
+        );
     }
     for (i, step) in jt.steps.iter().enumerate() {
         let step_path = path_index(&path_field(&[], "steps"), i);
@@ -1923,7 +2326,7 @@ pub fn validate_format_strings(
             Some(kept) if kept.step == i => retained.pop_front(),
             _ => None,
         };
-        validate_step(&f, step, kept, &step_path, errors);
+        validate_step(&f, step, i, kept, known, job_envs, &step_path, errors);
     }
     if f.expr {
         let envs = jt
@@ -1937,16 +2340,30 @@ pub fn validate_format_strings(
 }
 
 /// Pass-8 checks of a Job Environment or an Environment Template's
-/// `environment` at `env_path`: its script's `let` bindings and body
+/// `environment` at `env_path`. With `ENV_PARAMS`: its `enableIf` and
+/// `hostRequirements` in their scope (§7.3.2), and its parameter `default`s
+/// in `default_scope`, in full where `taken` says a Step is known to take
+/// them. Then its script's `let` bindings and body
 /// ([`validate_env_body`]) in its session scope, its `timeout`s in
 /// `job_scope`.
 fn validate_environment(
     f: &FsCtx<'_>,
     env: &Environment,
+    taken: &dyn Fn(&str) -> bool,
     job_scope: &SymbolTable,
+    default_scope: &SymbolTable,
     env_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
+    if f.env_params {
+        let hr_scope = f.env_host_requirements_scope(env);
+        validate_env_enable_if(f, env, &hr_scope, env_path, errors);
+        if let Some(hr) = &env.host_requirements {
+            let hr_path = path_field(env_path, "hostRequirements");
+            validate_host_requirements_fs(f, hr, &hr_scope, &hr_path, errors);
+        }
+        validate_env_param_defaults(env, taken, default_scope, &f.template, env_path, errors);
+    }
     let mut symtab = f.session_scope(env, None);
     f.validate_lets(
         env.script.as_ref().and_then(|s| s.let_bindings.as_deref()),
@@ -1960,13 +2377,19 @@ fn validate_environment(
 }
 
 /// Pass-8 checks of a Step after its `hostRequirements`: its
-/// `parameterSpace`, its `let` bindings, its script or SimpleAction (§8)
-/// in its task scope, and its Step Environments. `kept` holds the Step's
-/// clean `let` values from its `hostRequirements`, if they were kept.
+/// `parameterSpace`, its `let` bindings, with `ENV_PARAMS` its
+/// `environment:` entries' values and `enableIf`s, its script or
+/// SimpleAction (§8) in its task scope, and its Step Environments. `kept`
+/// holds the Step's clean `let` values from its `hostRequirements`, if
+/// they were kept.
+#[allow(clippy::too_many_arguments)]
 fn validate_step(
     f: &FsCtx<'_>,
     step: &StepTemplate,
+    step_index: usize,
     kept: Option<RetainedBindings>,
+    known: &KnownEnableIfs,
+    job_envs: &JobEnvs<'_>,
     step_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
@@ -2005,6 +2428,13 @@ fn validate_step(
             &path_field(step_path, "let"),
             "'let' requires the EXPR extension.",
         );
+    }
+    if f.env_params {
+        validate_env_entry_values(
+            f, job_envs, step, step_index, known, step_scope, step_path, errors,
+        );
+        // `enableIf` has the same scope (§7.3.2).
+        validate_enable_if(f, step, step_scope, step_path, errors);
     }
     let step_lets = step.let_bindings.as_deref();
     let mut task_scope = f.task_scope(step, step_scope);
@@ -2054,6 +2484,11 @@ fn validate_step(
     let envs_path = path_field(step_path, "stepEnvironments");
     for (j, env) in step.step_environments.iter().flatten().enumerate() {
         let env_path = path_index(&envs_path, j);
+        // §7.3.2: a Step Environment's `enableIf` has the Step's template
+        // scope, the scope of an `environment:` entry's `enableIf`.
+        if f.env_params {
+            validate_env_enable_if(f, env, step_scope, &env_path, errors);
+        }
         let mut symtab = f.session_scope(env, Some((step, step_scope)));
         if let Some(bindings) = env.script.as_ref().and_then(|s| s.let_bindings.as_deref()) {
             f.validate_lets(
@@ -2233,8 +2668,7 @@ fn validate_parameter_space(
 /// ([`validate_environment`]), with the template's own
 /// `parameterDefinitions` as the Job Parameters: the body is validated in
 /// session scope, and action `timeout` and `notifyPeriodInSeconds` (plain
-/// `@fmtstring`, resolved at job creation) in the job scope (the template
-/// scope and, with `EXPR`, `Job.Name`).
+/// `@fmtstring`, resolved at job creation) in template scope with `Job.*`.
 /// `Step.Name` is in neither: an environment template is not attached to a
 /// step.
 pub fn validate_format_strings_environment_template(
@@ -2244,7 +2678,17 @@ pub fn validate_format_strings_environment_template(
 ) {
     let f = FsCtx::new(ctx, et.parameter_definitions.as_deref());
     let env_path = path_field(&[], "environment");
-    validate_environment(&f, &et.environment, &f.job_scope(), &env_path, errors);
+    // No Step is known to take a `default` of an Environment Template
+    // validated alone.
+    validate_environment(
+        &f,
+        &et.environment,
+        &|_| false,
+        &f.job_scope(),
+        &f.env_default_scope(),
+        &env_path,
+        errors,
+    );
     if f.expr {
         validate_env_comprehensions(&et.environment, errors);
     }

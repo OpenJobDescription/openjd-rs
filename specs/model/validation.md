@@ -77,6 +77,10 @@ checks have nothing to walk):
   EXPR](#format-string-grammar-without-expr)). Embedded-file
   `filename` is a plain string (not `@fmtstring`) — brace syntax in it is
   literal text and no format-string validation applies.
+- With ENV_PARAMS, pass 6's host requirement checks and pass 8's checks of the
+  environment's own ENV_PARAMS fields (see
+  [Environment parameter scopes](#environment-parameter-scopes-env_params)) apply as for a
+  Job Environment.
 - **Pass 10** — WRAP_ACTIONS gating (see below).
 - **Pass 11** — ENV_PARAMS gating and the structure of the environment's ENV_PARAMS fields
   (see below). With ENV_PARAMS, its `hostRequirements` gets pass 6's host-requirement checks.
@@ -138,8 +142,9 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   job creation does not, even when its context sets it. Entries are counted with or without
   ENV_PARAMS. The limit accepts any value, including one below the 50 entries that §3 item 4
   requires an implementation to accept.
-- Host requirements: amounts/attributes validation, capability name patterns,
-  reserved scope checks (reserved scopes: `worker`, `job`, `step`, `task`),
+- Host requirements: a Step's, and with ENV_PARAMS a Job Environment's or an Environment
+  Template's (§4 item 5), each checked on its own (§3.3.3): amounts/attributes validation,
+  capability name patterns, reserved scope checks (reserved scopes: `worker`, `job`, `step`, `task`),
   standard capability value validation. Expression-free amount `min`/`max` values must
   parse as finite numbers; validation of values containing expressions is deferred until
   job creation.
@@ -161,7 +166,7 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   `<AttributeCapabilityValue>` pattern, length and standard-value checks here, and job
   creation resumes all three (see [job-creation.md](job-creation.md)). The single-valued
   standard-attribute rule (`attr.worker.os.family` / `attr.worker.cpu.arch` `allOf` may
-  have at most one element) fires at decode when the list has **more than one element
+  have at most one element, Template Schemas §3.3.2.1) fires at decode when the list has **more than one element
   that certainly contributes exactly one resolved element**: literals, and multi-segment
   format strings, which always concatenate to a single string (Expression Language
   §1.3.2). Only a whole-field single-expression element can null-skip or list-flatten,
@@ -266,23 +271,27 @@ turn, so the last one that the scope includes gives its type: in the template sc
 no PATH `Param.*`, a PATH definition adds no `Param.<name>`.
 
 1. **Template scope** — `RawParam.*` and the non-PATH `Param.*`. The Job Template's `name`.
-2. **Job scope** — the template scope and, with EXPR, `Job.Name`.
+2. **Job scope** — the template scope and, with EXPR, `Job.Name` (and `Job.EnvNames`, below).
    The action timing fields of a Job Environment or an Environment Template.
 3. **Step template scope** — the job scope and, with EXPR, `Step.Name` and the Step's `let`
-   bindings, whose errors are reported once (see [Let Binding Validation](#let-binding-validation)). The Step's `hostRequirements`, `parameterSpace` and action timing
-   fields, and its Step Environments' timing fields.
-4. **Session scope** — every `Param.*` and `RawParam.*`, `Session.*`, with EXPR `Job.Name`, the
-   environment's `Env.File.*`, and in a Step Environment, with EXPR, `Step.Name` and the Step's
-   `let` values from its Step template scope (its script's and SimpleActions' `let` bindings,
-   and a Step `let` with no expression, are not in it); then the environment script's `let`
-   bindings. An environment's script body, for environments inside a Job Template and for
-   Environment Templates (which never get `Step.Name`).
-5. **Task scope** — every `Param.*` and `RawParam.*`, `Session.*`, with EXPR `Job.Name` and `Step.Name`,
-   `Task.Param.*`, `Task.RawParam.*`, `Task.File.*` and, with EXPR, the Step's `let` values;
-   then the script's `let` bindings. A step script. `Env.File.*` is not in it. A task
-   parameter's two symbols are typed by `TaskParameterType::expr_type` and `raw_expr_type`
-   (`string` for PATH's `Task.RawParam.*`), which job creation also uses, and the session
-   binds values of those types.
+   bindings, whose errors are reported once (see [Let Binding Validation](#let-binding-validation)).
+   The Step's `hostRequirements`, `parameterSpace` and action timing fields, the ENV_PARAMS
+   fields of its `environment:` entries, and its Step Environments' timing fields and
+   `enableIf`.
+4. **Session scope** — every `Param.*` and `RawParam.*`, `Session.*`, with EXPR `Job.Name` (and
+   with ENV_PARAMS `Job.EnvNames`), the environment's `Env.File.*` and its own `Env.Param.*` /
+   `Env.RawParam.*` (see [Environment parameter scopes](#environment-parameter-scopes-env_params)),
+   and in a Step Environment, with EXPR, `Step.Name` and the Step's `let` values from its Step
+   template scope (its script's and SimpleActions' `let` bindings, and a Step `let` with no
+   expression, are not in it); then the environment script's `let` bindings. An environment's
+   script body, for environments inside a Job Template and for Environment Templates (which
+   never get `Step.Name`).
+5. **Task scope** — every `Param.*` and `RawParam.*`, `Session.*`, with EXPR `Job.Name` (and
+   with ENV_PARAMS `Job.EnvNames`) and `Step.Name`, `Task.Param.*`, `Task.RawParam.*`,
+   `Task.File.*` and, with EXPR, the Step's `let` values; then the script's `let` bindings. A
+   step script. `Env.File.*` is not in it. A task parameter's two symbols are typed by
+   `TaskParameterType::expr_type` and `raw_expr_type` (`string` for PATH's `Task.RawParam.*`),
+   which job creation also uses, and the session binds values of those types.
 
 The Step's `let` values are copied into the session and task scopes after the scope's other
 symbols, so a binding with a name the naming rule rejects can replace a symbol (a dotted name)
@@ -303,6 +312,106 @@ every action; job creation calls the same helpers with the parameters
 bound, so a parameter-dependent violation (`timeout: "{{ Param.T }}"`
 with `T = 0`) fails at submission at the same path with the same
 message (see `specs/model/job-creation.md`).
+
+**`Job.EnvNames`** (ENV_PARAMS, §7.3.1) is `unresolved[list[string]]` in every table that
+has `Job.Name` when the document lists ENV_PARAMS, except an Environment parameter `default`'s.
+It is not in the Job Template `name`'s table either, so a reference in either place is
+"Undefined variable" (§7.3.1); in a `default`, whose table has `Job.Name`, the message suggests
+`Job.Name`.
+
+### Environment parameter scopes (ENV_PARAMS)
+
+When the document lists ENV_PARAMS, pass 8 checks each ENV_PARAMS format string and
+expression field against the table §7.3.2 gives it. Without the extension pass 11 rejects
+those fields and pass 8 does not check them.
+
+| Field | Table |
+|---|---|
+| `envParameterDefinitions[k] -> default` | the template scope and `Job.Name` |
+| an `environment:` entry's `parameters` values and `enableIf` | the Step template scope |
+| a Step Environment's `enableIf` | the Step template scope |
+| `hostRequirements`, and `enableIf`, of a Job Environment or an Environment Template | the template scope, `Job.Name`, `Job.EnvNames`, and the environment's own `Env.RawParam.*` of every type and `Env.Param.*` of types other than PATH and LIST[PATH] |
+
+A name outside the field's table is "Undefined variable". An Environment Template's tables use
+its own `parameterDefinitions`. A Step's own `hostRequirements` keep the Step template scope,
+which has no `Env.*`.
+
+`Env.Param.<name>` and `Env.RawParam.<name>` (§4.5, §7.3.1) have the types of `Param.*` and
+`RawParam.*` for the same parameter type. Besides the `hostRequirements` and `enableIf` table
+above, they are in the environment's session scope, for its own definitions only, so its
+`variables`, script `let`, action `command`/`args` (wrap hooks included) and embedded-file
+`data` see them, and a Step, another environment or an action timing field does not. A
+parameter name defined twice is typed by its first definition. They are added to the session
+scope whether or not the document lists ENV_PARAMS, so without it pass 11's error on
+`envParameterDefinitions` is not followed by "Undefined variable" errors for the environment's
+references.
+
+Both `enableIf` fields are checked with the expression-field checker and its messages (see
+[template-types.md](template-types.md#expression-fields-76)), the entry's only on a
+well-formed `environment:` entry (pass 6 reports the others). An Environment whose `enableIf`
+is known to be `false` is still checked against every scope, and its parameter values get the
+checks below, as for any Environment that may be disabled for the Step.
+
+**Target type of a value.** A `default` or entry value that is a single `{{ }}` expression is
+checked with the parameter's expression type as its target type (§3.2, §4.5 item 1), so where
+it is checked in full, a static type that cannot convert (`{{ [1] }}` for an INT) is an error,
+as is a constant that cannot (`{{ 'abc' }}` for an INT), since static evaluation folds constants
+as it does for any EXPR-typed field. A value check that depends on what the expression reads is left to job
+creation. A `default` has its target type, and so does an entry value for a Job
+Environment's parameter. An entry value for an external Environment has none, since that
+Environment's definitions are not known before the Job is created.
+
+**A value that may not be evaluated.** Job creation may never evaluate a value, or may not
+report its failures, and a check before then reports an error only when it holds whatever
+the unknown values are (§7.6 rule 5). Such a value is checked as the Expression Language
+checks a part of an expression that a run may skip: only a name that resolves nowhere and an
+exceeded budget are reported (`ExpressionError::is_reported_in_skippable_part`), along with
+the parse errors that decode reports for every format string. That is:
+
+- an entry value, unless job creation certainly resolves it: the entry names a Job
+  Environment that the Step certainly enters with the entry's values (the entry is absent or
+  known to be enabled, the Environment applies to the Step and has no `exclusiveGroup`, and it
+  is `ALWAYS`, its `enableIf` is known to be `true`, or its `enableIf` reads a parameter whose
+  value for the Step is a literal that does not convert, so job creation does not evaluate it,
+  §3.2.2 item 2), or the Environment's own `enableIf` reads the
+  parameter, the entry is known to be enabled, the Environment applies to the Step, and it has
+  no `exclusiveGroup`, since that `enableIf` is then evaluated for the Step with the value
+  (§3.2.2 item 2). So an
+  entry that is disabled or whose `enableIf` is not known, an entry for an external
+  Environment, and an entry for an Environment that may be disabled for the Step (§3.2.2
+  item 3) get only these checks;
+- a format-string `default`, unless some Step is known to take it (§4.5 item 2): a Step whose
+  entry does not supply the parameter, or that has none, and for which job creation certainly
+  resolves the value in the same sense, with no entry if it has none. A Step's first entry
+  for the Environment is the one that counts. No Step is known to take a `default` of an
+  Environment Template validated alone, or of a `jobEnvironments` entry whose name an earlier
+  entry already has.
+
+So with an INT parameter, `{{ abs('5') }}` is accepted everywhere, `{{ nosuchfn(1) }}` and
+`{{ Param.Typo }}` are rejected everywhere, and `{{ 1 // 0 }}`, `{{ int('x') }}` and
+`{{ 'abc' }}` are rejected only in a value that is checked in full. Evaluation stops at the first
+failing `{{ }}` part, as it does when the Job is created, so a name in a later part of a value
+whose earlier part always fails (`{{ 1 // 0 }}{{ nosuchfn(1) }}`) is not reached and not
+reported: no run evaluates it.
+
+### Known enableIf values (ENV_PARAMS)
+
+Every check before job creation that depends on whether an entry is enabled or an Environment
+is disabled reads one value per `enableIf`, so they agree. The values are computed once per
+Job Template, after pass 7, and read by passes 8, 10 and 11; an Environment Template's own is
+computed the same way. Each `enableIf` is evaluated in its table above as §7.6 rule 5
+describes: absent is `true`, and an expression is known when it gives `true` or `false` with
+every value not known at template validation bound to `unresolved[T]` of its type. The Step's
+`let` bindings are evaluated as the Step template scope evaluates them, and one that fails is
+`unresolved`. An expression that fails to parse or evaluate is not known; pass 8 reports its
+error. These values decide only which errors template validation reports.
+
+An `ALWAYS` Environment cannot be disabled (§4 item 4, §3.2.2 item 6). Pass 11 reports one
+whose own `enableIf` is known to be `false`, on a Job Environment or an Environment Template,
+at its `enableIf`: "Environment 'Lic' has activation ALWAYS, so it cannot be disabled, but its
+enableIf is false for every Step (Template Schemas §4 item 4)." An `enableIf` that is not
+known is not reported. Every check that depends on
+whether a Step enters an `ALWAYS` Environment treats it as entered (§4 item 4).
 
 ### Step Scripts and SimpleActions
 
@@ -412,7 +521,7 @@ evaluation is alive at a time.
 Two evaluators, each a profile, its function library and the caller's evaluation budgets,
 control the functions available in expressions:
 - **Template scope** — built from a profile with `HostContext::None` (no host functions
-  registered at all).
+  registered at all). Expression fields (`enableIf`) use the same profile.
 - **Task and session scopes** — built from a profile with `HostContext::Unresolved` so
   `apply_path_mapping` type-checks against its signature (a stub returning
   `Unresolved(path)`) without real rules being available at validation time. In this
@@ -636,10 +745,10 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
 - **All-or-nothing rule**: an environment that defines any one wrap hook must define all
   three. Defining a partial set is an error.
 - **Single-wrap-layer rule**: at most one environment reachable in a session may define
-  wrap hooks. A session's environment stack is the job's `jobEnvironments` plus exactly
-  one step's `stepEnvironments`, so this is enforced per step: a step's layers are the
-  `jobEnvironments` and its own `stepEnvironments` that define a wrap hook, and two or more
-  is an error at `steps[i]`, naming them in the order a session enters them, with
+  wrap hooks. A session's environment stack is the job's `jobEnvironments` its Sessions enter
+  plus exactly one step's `stepEnvironments`, so this is enforced per step: a step's layers
+  are the `jobEnvironments` and its own `stepEnvironments` that define a wrap hook, and two or
+  more is an error at `steps[i]`, naming them in the order a session enters them, with
   `(stepEnvironments)` after a step environment's name: `its Sessions would enter 2
   Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit):
   'A', 'B'. A Session may have at most one Environment defining wrap hooks (RFC 0008).`
@@ -648,6 +757,21 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
   `helpers::capped_name_list` caps them (at most 50 names and 512 bytes, then
   `and N more`). The rule needs a Step: a template with no Steps gets only the error for
   having none.
+
+  In a document that lists ENV_PARAMS, a step's layers are the wrapping environments its
+  Sessions certainly enter (§4, the bullets after item 10; see
+  [Known enableIf values](#known-enableif-values-env_params)):
+  - a Job Environment whose `activation` is `ALWAYS`;
+  - a `BY_DEFAULT` one for which the step has no entry or an entry known to be enabled, and an
+    `ON_REQUEST` one that the step requests with an entry known to be enabled, each only when
+    its own `enableIf` is known to be `true`;
+  - but no Job Environment with an `exclusiveGroup`, which an attached Environment of its
+    group may supersede (§4 item 7);
+  - and each `stepEnvironments` entry whose `enableIf` is known to be `true`.
+
+  Those layers depend on the step, so none are named once for every step. An environment
+  whose entry or `enableIf` is not known here is not counted. Two `ON_REQUEST`
+  wrapping environments requested by different steps are valid.
 
 The single-layer rule runs only in the job-template path. An environment template defines
 one environment, so the rule is trivially satisfied for an isolated env template; if
@@ -672,6 +796,9 @@ list only when its caller sets `CallerLimits::accept_unreleased_env_params` (see
   `enableIf` is permitted there.
 - **`exclusiveGroup`** (§4 item 7). An `<Identifier>` of at most `max_identifier_len`
   characters, and not on an Environment with `activation: ALWAYS` (constraint 1).
+- **`ALWAYS` and `enableIf`** (§4 item 4). An `ALWAYS` Job Environment or Environment
+  Template whose own `enableIf` is known to be `false` is an error at its `enableIf` (see
+  [Known enableIf values](#known-enableif-values-env_params)).
 - **`envParameterDefinitions`** (§4 item 3, §4.5). Through `validate_parameter_definitions`:
   1 to 50 definitions (the cap is fixed; FEATURE_BUNDLE_1 does not raise it), names unique
   within the Environment and at most
@@ -688,10 +815,12 @@ function checks them for a `jobEnvironments` entry and an Environment Template's
 `environment`, not a `stepEnvironments` entry, where this pass rejects them. The §3.3 and §3.3.2 rules that `ENV_PARAMS` relaxes (an
 empty `hostRequirements` meaning no requirements, `anyOf` written as one expression,
 discarded requirements) are not relaxed yet, for a Step's or an Environment's, so a document
-that lists `ENV_PARAMS` gets the rules of one that does not. This pass does not check a value that is a format string
-or an expression: an Environment parameter's `default`, an entry's `parameters`, an
-`enableIf`, or the format strings of an Environment's `hostRequirements`. Job creation does
-not read the ENV_PARAMS fields.
+that lists `ENV_PARAMS` gets the rules of one that does not. Pass 8 checks the format strings
+and expression fields: an Environment parameter's `default`, an entry's `parameters`, an
+`enableIf`, and the format strings of an Environment's `hostRequirements` (see
+[Environment parameter scopes](#environment-parameter-scopes-env_params)). This pass does not
+check §3.2 constraints 2 to 9 or a literal `default` or entry value. Job creation does not read
+the ENV_PARAMS fields.
 
 ## Error Infrastructure
 

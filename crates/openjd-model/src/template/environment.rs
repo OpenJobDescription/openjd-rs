@@ -70,6 +70,217 @@ pub struct Environment {
     pub variables: Option<HashMap<String, FormatString>>,
 }
 
+impl Environment {
+    /// `activation` with its default applied (§4 item 4: absent means
+    /// `BY_DEFAULT`), as it applies in a document that lists `ENV_PARAMS`.
+    ///
+    /// An Environment from a document that does not list `ENV_PARAMS`
+    /// behaves as one with `activation: ALWAYS` and no `enableIf`, except
+    /// that a Step's disabled `environment:` entry for it has no effect and
+    /// is not an error (§4 item 4, §3.2 item 3.2). This method does not know the document, so it returns the value as
+    /// written, or `BY_DEFAULT`. In a Job Template that does not list
+    /// `ENV_PARAMS` the two readings agree: no Step has an `environment:`
+    /// entry and no Environment has an `enableIf`, so every Session enters
+    /// every Job Environment either way.
+    #[must_use]
+    pub fn activation(&self) -> EnvironmentActivation {
+        self.activation.unwrap_or_default()
+    }
+
+    /// Whether a Step's Sessions are known before the Job is created to enter
+    /// the Environment (§4, after item 10), where `enabled` is what its own
+    /// `enableIf` is known to be (§7.6 rule 5; `Some(true)` when absent) and
+    /// `entry` what the Step's `environment:` entry for it is known to be:
+    /// always for `ALWAYS`, which cannot be disabled or declined (§3.2.2
+    /// item 6); for `BY_DEFAULT` when its `enableIf` is known to be `true`
+    /// and the Step has no entry for it or one known to be enabled (a
+    /// disabled entry declines it, and an undetermined one may, §3.2 item
+    /// 3.2); and for `ON_REQUEST` when its `enableIf` is known to be `true`
+    /// and an entry known to be enabled requests it.
+    ///
+    /// This is before the `exclusiveGroup` rule (§4 item 7). It is not what
+    /// constraint 7 reads: whether an Environment applies to a Step does not
+    /// depend on its `enableIf` or its group (§3.2 constraint 7).
+    pub(crate) fn certainly_entered(&self, enabled: Option<bool>, entry: KnownEntry) -> bool {
+        self.applies(true, entry) == Known::Entered
+            && (!self.activation().can_be_disabled() || enabled == Some(true))
+    }
+
+    /// The `activation` the Environment behaves with in a document that
+    /// lists `ENV_PARAMS` exactly when `lists_env_params`: `ALWAYS` in one
+    /// that does not, whatever it writes (§4 item 4), else
+    /// [`activation`](Self::activation).
+    pub(crate) fn effective_activation(&self, lists_env_params: bool) -> EnvironmentActivation {
+        if lists_env_params {
+            self.activation()
+        } else {
+            EnvironmentActivation::Always
+        }
+    }
+
+    /// Whether the Environment applies to a Step whose `environment:` entry
+    /// for it is `entry` (§4 item 4, §3.2 item 3.2, §3.2 constraint 7),
+    /// before its own `enableIf` and its `exclusiveGroup`; see
+    /// [`EnvironmentActivation::applies`]. One from a document that does not
+    /// list `ENV_PARAMS` applies to every Step.
+    pub(crate) fn applies(&self, lists_env_params: bool, entry: KnownEntry) -> Known {
+        self.effective_activation(lists_env_params).applies(entry)
+    }
+
+    /// Whether the Environment defines any of the `WRAP_ACTIONS` hooks
+    /// (RFC 0008), which the single-layer rule counts.
+    pub(crate) fn defines_wrap_hooks(&self) -> bool {
+        self.script
+            .as_ref()
+            .is_some_and(|s| s.actions.has_any_wrap_hook())
+    }
+
+    /// The `exclusiveGroup` that the superseding rule (§4 item 7) applies
+    /// with: none for an Environment whose `activation` does not
+    /// [allow one](EnvironmentActivation::allows_group) (constraint 1,
+    /// reported by template validation).
+    pub(crate) fn group(&self) -> Option<&str> {
+        self.exclusive_group
+            .as_deref()
+            .filter(|_| self.activation().allows_group())
+    }
+}
+
+/// What is known before the Job is created about whether a Step's Sessions
+/// enter one Environment (§4, after item 10; §7.6 rule 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Known {
+    /// Known to be entered.
+    Entered,
+    /// Known not to be entered.
+    NotEntered,
+    /// Decided only when the Job is created.
+    Undetermined,
+}
+
+/// What a Step's `environment:` entry for one Environment is known to be
+/// before the Job is created (§3.2 item 3.2, checked-at paragraph; §7.6 rule
+/// 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KnownEntry {
+    /// The Step has no entry for the Environment.
+    Absent,
+    /// An entry whose `enableIf` is absent or known to be `true`.
+    Enabled,
+    /// An entry whose `enableIf` is known to be `false`: it
+    /// requests nothing, declines a `BY_DEFAULT` Environment, is an error
+    /// for an `ALWAYS` one, and has no effect on one from a document that
+    /// does not list `ENV_PARAMS`.
+    Disabled,
+    /// An entry whose `enableIf` is not known before the Job is created
+    /// (§7.6 rule 5), decided then.
+    Undetermined,
+}
+
+impl KnownEntry {
+    /// The state of an entry whose `enableIf` is known to be `known`
+    /// (§7.6 rule 5): `Some(true)` enabled, `Some(false)` disabled, `None`
+    /// undetermined.
+    pub(crate) fn from_known(known: Option<bool>) -> Self {
+        match known {
+            Some(true) => Self::Enabled,
+            Some(false) => Self::Disabled,
+            None => Self::Undetermined,
+        }
+    }
+}
+
+/// §4 item 4 `<EnvironmentActivation>` (`ENV_PARAMS` extension): which Sessions of a
+/// Job enter an Environment, and whether its own `enableIf` (§4 item 6) may
+/// leave a Step's Sessions out. Values are case-sensitive; an unrecognized
+/// value is rejected at decode (constraint 1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EnvironmentActivation {
+    /// `ALWAYS`: every Session of the Job enters the Environment, in its
+    /// position in the Job's Environment order, and it cannot be disabled
+    /// or declined: its `enableIf` being `false` for a Step is an error
+    /// (§4 item 4, §3.2.2 item 6), and so is a Step's disabled
+    /// `environment:` entry for it (§3.2 item 3.2). Template validation
+    /// reports an Environment's own `enableIf` known then to be `false`
+    /// (§7.6 rule 5), such as the scalar or `"false"`. An
+    /// Environment from a document that does not list `ENV_PARAMS` behaves
+    /// as `ALWAYS`, but a disabled entry for it has no effect and is not an
+    /// error (see [`Environment::activation`]).
+    Always,
+    /// `BY_DEFAULT`: every Session of the Job enters the Environment, in its
+    /// position in the Job's Environment order, except the Sessions of a
+    /// Step that declines it with a disabled `environment:` entry (§3.2
+    /// item 3.2), of a Step for which its `enableIf` is `false`, and of a
+    /// Step for which an earlier Environment of its `exclusiveGroup`
+    /// supersedes it (§4 item 7). The default in a document that lists
+    /// `ENV_PARAMS`. An Environment from a document that does not list it
+    /// behaves as `ALWAYS` instead, except that a disabled entry for it has
+    /// no effect (see [`Environment::activation`]).
+    #[default]
+    ByDefault,
+    /// `ON_REQUEST`: only the Sessions of a Step that requests the
+    /// Environment through an enabled `environment:` entry of its
+    /// `dependencies` enter it, less any for which its `enableIf` is
+    /// `false` or an earlier Environment of its `exclusiveGroup` supersedes
+    /// it (§4 item 7).
+    OnRequest,
+}
+
+impl EnvironmentActivation {
+    /// Whether an Environment with this `activation`, in a document that
+    /// lists `ENV_PARAMS`, applies to a Step whose `environment:` entry for
+    /// it is `entry`, before its own `enableIf` and its `exclusiveGroup`
+    /// (§4 item 4, §3.2 item 3.2): `ALWAYS` applies to every Step;
+    /// `BY_DEFAULT` to every Step but one whose disabled entry declines it;
+    /// `ON_REQUEST` to a Step whose enabled entry requests it. An entry
+    /// whose `enableIf` is not known leaves a `BY_DEFAULT` or `ON_REQUEST`
+    /// one undetermined. Constraint 7 holds for each Environment that
+    /// applies (§3.2 constraint 7).
+    pub(crate) fn applies(self, entry: KnownEntry) -> Known {
+        use KnownEntry::{Absent, Disabled, Enabled, Undetermined};
+        match (self, entry) {
+            (Self::Always, Absent | Enabled | Disabled | Undetermined)
+            | (Self::ByDefault, Absent | Enabled)
+            | (Self::OnRequest, Enabled) => Known::Entered,
+            (Self::ByDefault | Self::OnRequest, Undetermined) => Known::Undetermined,
+            (Self::ByDefault, Disabled) | (Self::OnRequest, Absent | Disabled) => Known::NotEntered,
+        }
+    }
+
+    /// Whether an Environment with this `activation` can be disabled for a
+    /// Step, by its own `enableIf` or by a Step's disabled entry: not for
+    /// `ALWAYS`, for which either is an error (§4 item 4, §3.2.2 item 6).
+    pub(crate) fn can_be_disabled(self) -> bool {
+        match self {
+            Self::Always => false,
+            Self::ByDefault | Self::OnRequest => true,
+        }
+    }
+
+    /// Whether an Environment with this `activation` may have an
+    /// `exclusiveGroup`: not `ALWAYS` (§4 item 7 constraint 1).
+    pub(crate) fn allows_group(self) -> bool {
+        match self {
+            Self::Always => false,
+            Self::ByDefault | Self::OnRequest => true,
+        }
+    }
+}
+
+impl EnvironmentActivation {
+    /// The value as a template writes it: `ALWAYS`, `BY_DEFAULT`, or
+    /// `ON_REQUEST`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "ALWAYS",
+            Self::ByDefault => "BY_DEFAULT",
+            Self::OnRequest => "ON_REQUEST",
+        }
+    }
+}
+
 /// §4.1 EnvironmentScript
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -102,69 +313,86 @@ pub struct EmbeddedFile {
     pub end_of_line: Option<EndOfLine>,
 }
 
-impl Environment {
-    /// `activation` with its default applied (§4 item 4: absent means
-    /// `BY_DEFAULT`), as it applies in a document that lists `ENV_PARAMS`.
-    #[must_use]
-    pub fn activation(&self) -> EnvironmentActivation {
-        self.activation.unwrap_or_default()
-    }
-
-    /// Whether the Environment defines any of the `WRAP_ACTIONS` hooks
-    /// (RFC 0008), which the single-layer rule counts.
-    pub(crate) fn defines_wrap_hooks(&self) -> bool {
-        self.script
-            .as_ref()
-            .is_some_and(|s| s.actions.has_any_wrap_hook())
-    }
-}
-
-/// §4 item 4 `<EnvironmentActivation>` (`ENV_PARAMS` extension): which
-/// Sessions of a Job enter an Environment. Values are case-sensitive; an
-/// unrecognized value is rejected at decode (constraint 1).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum EnvironmentActivation {
-    /// `ALWAYS`: every Session of the Job enters the Environment, and it
-    /// cannot be disabled or declined (§4 item 4, §3.2.2 item 6).
-    Always,
-    /// `BY_DEFAULT`: every Session of the Job enters the Environment,
-    /// except the Sessions of a Step that declines it or for which it is
-    /// disabled (§4 items 4, 6 and 7, §3.2 item 3.2). The default in a
-    /// document that lists `ENV_PARAMS`.
-    #[default]
-    ByDefault,
-    /// `ON_REQUEST`: only the Sessions of a Step that requests the
-    /// Environment through an enabled `environment:` entry of its
-    /// `dependencies` enter it (§4 item 4).
-    OnRequest,
-}
-
-impl EnvironmentActivation {
-    /// Whether an Environment with this `activation` may have an
-    /// `exclusiveGroup`: not `ALWAYS` (§4 item 7 constraint 1).
-    pub(crate) fn allows_group(self) -> bool {
-        match self {
-            Self::Always => false,
-            Self::ByDefault | Self::OnRequest => true,
-        }
-    }
-
-    /// The value as a template writes it: `ALWAYS`, `BY_DEFAULT`, or
-    /// `ON_REQUEST`.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Always => "ALWAYS",
-            Self::ByDefault => "BY_DEFAULT",
-            Self::OnRequest => "ON_REQUEST",
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use EnvironmentActivation::{Always, ByDefault, OnRequest};
+    use KnownEntry::{Absent, Disabled, Enabled, Undetermined};
+
+    fn env(activation: EnvironmentActivation) -> Environment {
+        Environment {
+            name: "E".into(),
+            description: None,
+            env_parameter_definitions: None,
+            activation: Some(activation),
+            host_requirements: None,
+            enable_if: None,
+            exclusive_group: None,
+            script: None,
+            variables: None,
+        }
+    }
+
+    /// The §4 item 4 / §3.2 item 3.2 table, for every activation and entry.
+    #[test]
+    fn applies_follows_the_activation_and_entry_table() {
+        use Known::{Entered as E, NotEntered as N, Undetermined as U};
+        let table = [
+            (Always, [E, E, E, E]),
+            (ByDefault, [E, E, N, U]),
+            (OnRequest, [N, E, N, U]),
+        ];
+        for (activation, row) in table {
+            for (entry, want) in [Absent, Enabled, Disabled, Undetermined]
+                .into_iter()
+                .zip(row)
+            {
+                assert_eq!(activation.applies(entry), want, "{activation:?} {entry:?}");
+                assert_eq!(env(activation).applies(true, entry), want);
+                // Without ENV_PARAMS every Environment behaves as ALWAYS.
+                assert_eq!(env(activation).applies(false, entry), E);
+            }
+        }
+    }
+
+    /// §4 item 4: an Environment from a document without ENV_PARAMS
+    /// behaves as ALWAYS.
+    #[test]
+    fn without_env_params_every_environment_is_always() {
+        for activation in [Always, ByDefault, OnRequest] {
+            assert_eq!(env(activation).effective_activation(true), activation);
+            assert_eq!(env(activation).effective_activation(false), Always);
+        }
+    }
+
+    #[test]
+    fn only_always_cannot_be_disabled_or_have_a_group() {
+        for (activation, want) in [(Always, false), (ByDefault, true), (OnRequest, true)] {
+            assert_eq!(activation.can_be_disabled(), want, "{activation:?}");
+            assert_eq!(activation.allows_group(), want, "{activation:?}");
+        }
+        let mut grouped = env(Always);
+        grouped.exclusive_group = Some("G".into());
+        assert_eq!(grouped.group(), None);
+        grouped.activation = Some(ByDefault);
+        assert_eq!(grouped.group(), Some("G"));
+    }
+
+    /// `certainly_entered` is `applies`, and for an Environment that is not
+    /// `ALWAYS`, an `enableIf` known to be `true`.
+    #[test]
+    fn certainly_entered_combines_applies_with_the_enable_if() {
+        let by_default = env(ByDefault);
+        for enabled in [Some(true), None, Some(false)] {
+            let known_true = enabled == Some(true);
+            assert_eq!(by_default.certainly_entered(enabled, Absent), known_true);
+            assert_eq!(by_default.certainly_entered(enabled, Enabled), known_true);
+            assert!(!by_default.certainly_entered(enabled, Undetermined));
+            assert!(!by_default.certainly_entered(enabled, Disabled));
+            assert!(!env(OnRequest).certainly_entered(enabled, Absent));
+            assert!(env(Always).certainly_entered(enabled, Disabled));
+        }
+    }
 
     #[test]
     fn activation_decodes_case_sensitively_with_by_default_as_default() {
@@ -185,12 +413,5 @@ mod tests {
             EnvironmentActivation::default(),
             EnvironmentActivation::ByDefault
         );
-    }
-
-    #[test]
-    fn only_always_does_not_allow_a_group() {
-        assert!(!EnvironmentActivation::Always.allows_group());
-        assert!(EnvironmentActivation::ByDefault.allows_group());
-        assert!(EnvironmentActivation::OnRequest.allows_group());
     }
 }

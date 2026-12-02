@@ -1,0 +1,575 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! `ENV_PARAMS`: template validation of an Environment parameter value that
+//! job creation may never evaluate, or whose failure it does not report.
+//!
+//! Such a value is an `environment:` entry's value where the entry is
+//! disabled, its `enableIf` is not known, it names an external Environment,
+//! or the Environment may be disabled for the Step (Template Schemas §3.2,
+//! §3.2.2 item 3), and a non-literal `default` that no Step is known to take
+//! (§4.5 item 2). A check before job creation reports an error only when it
+//! holds whatever the unknown values are (§7.6 rule 5). Such a value is
+//! checked as the Expression Language checks a part of an expression that a
+//! run may skip ("Names that Resolve Nowhere"): with the parameter's type as
+//! its target type where that is known, reporting only a name that resolves
+//! nowhere and an exceeded budget. A value that is certainly evaluated keeps
+//! the full check.
+
+use openjd_model::{decode_environment_template, decode_job_template, CallerLimits};
+
+use crate::env_params_common::{
+    assert_errors, doc_expect, limits, table, yaml, ALLOW, ENV_HEAD, HEAD, RUN,
+};
+
+/// A row: its name, a template, and the errors its template validation gives.
+type Case = (String, String, Vec<String>);
+
+/// The error at `path` for an expression that fails at `[0, end]` with `message`.
+fn fs_err(path: &str, end: usize, message: &str) -> String {
+    format!("{path}:\n\tFailed to parse interpolation expression at [0, {end}]. {message}")
+}
+
+/// The path of Step 0's first entry's value `N`.
+const ENTRY_N: &str = "steps[0] -> dependencies[0] -> parameters -> N";
+
+/// A Job Template with the STRING Job Parameter `Mode`, a Job Environment
+/// `Lic` with `env_lines` (for example `activation: BY_DEFAULT`) and the
+/// INT parameter `N` with `default: 1`, and one Step whose entry for
+/// `entry_env` has `entry_lines` and supplies `N: "<value>"`.
+fn entry_jt(env_lines: &str, entry_env: &str, entry_lines: &str, value: &str) -> String {
+    format!(
+        "{HEAD}parameterDefinitions:\n- {{name: Mode, type: STRING, allowedValues: [\"on\", \"off\"]}}\n\
+         jobEnvironments:\n- name: Lic\n  {env_lines}\n  \
+         envParameterDefinitions: [{{name: N, type: INT, default: 1}}]\n  variables: {{V: x}}\n\
+         steps:\n- name: S\n  dependencies:\n  - environment: {entry_env}\n    {entry_lines}\n    \
+         parameters: {{N: \"{value}\"}}\n  {RUN}\n"
+    )
+}
+
+/// The ways an entry's value can be reached: (case, env lines, entry
+/// environment, entry lines, whether the value is certainly evaluated).
+const ENTRIES: &[(&str, &str, &str, &str, bool)] = &[
+    (
+        "no enableIf",
+        "activation: BY_DEFAULT",
+        "Lic",
+        "required: true",
+        true,
+    ),
+    (
+        "enableIf known true",
+        "activation: BY_DEFAULT",
+        "Lic",
+        "enableIf: \"Param.Mode == 'on' or true\"",
+        true,
+    ),
+    // EP-2.
+    (
+        "enableIf not known",
+        "activation: BY_DEFAULT",
+        "Lic",
+        "enableIf: \"Param.Mode == 'on'\"",
+        false,
+    ),
+    // EP-4.
+    (
+        "enableIf false",
+        "activation: BY_DEFAULT",
+        "Lic",
+        "enableIf: false",
+        false,
+    ),
+    (
+        "the Environment's enableIf not known",
+        "enableIf: \"Param.Mode == 'on'\"",
+        "Lic",
+        "required: true",
+        false,
+    ),
+    (
+        "the Environment in an exclusiveGroup",
+        "exclusiveGroup: g",
+        "Lic",
+        "required: true",
+        false,
+    ),
+    (
+        "an external Environment",
+        "activation: BY_DEFAULT",
+        "Ext",
+        "required: true",
+        false,
+    ),
+    // The Environment's own enableIf reads N, so job creation resolves N
+    // to evaluate it whatever Mode is (§3.2.2 item 2).
+    (
+        "the Environment's enableIf not known, reading N",
+        "enableIf: \"Env.Param.N > 0 and Param.Mode == 'on'\"",
+        "Lic",
+        "required: true",
+        true,
+    ),
+];
+
+/// An entry's value, in each of [`ENTRIES`], that is checked in full or
+/// only for names and budgets.
+fn entry_value_cases() -> Vec<Case> {
+    // (value, the error of a value that is certainly evaluated, whether a
+    // value that may not be evaluated reports it too).
+    let values: &[(&str, Option<String>, bool)] = &[
+        // abs('5') has the INT target's int argument (Expression Language
+        // §1.3.1), so it is valid where it is checked in full. Where it is
+        // not, its "No matching signature" without that target is not
+        // reported either.
+        ("{{ abs('5') }}", None, false),
+        ("{{ abs(-5) }}", None, false),
+        (
+            "{{ 'abc' }}",
+            Some(fs_err(
+                ENTRY_N,
+                11,
+                "Cannot convert 'abc' to int: invalid digit found in string",
+            )),
+            false,
+        ),
+        (
+            "{{ 1 // 0 }}",
+            Some(fs_err(ENTRY_N, 12, "Division by zero")),
+            false,
+        ),
+        (
+            "{{ int('x') }}",
+            Some(fs_err(ENTRY_N, 14, "Cannot convert 'x' to int")),
+            false,
+        ),
+        (
+            "{{ nosuchfn(1) }}",
+            Some(fs_err(ENTRY_N, 17, "Unknown function: 'nosuchfn'")),
+            true,
+        ),
+        (
+            "{{ Param.Typo }}",
+            Some(fs_err(
+                ENTRY_N,
+                16,
+                "Undefined variable: 'Param.Typo'. Did you mean: Param.Mode",
+            )),
+            true,
+        ),
+        (
+            "{{ 'a'.uper() }}",
+            Some(fs_err(ENTRY_N, 16, "Unknown function: 'uper'")),
+            true,
+        ),
+        (
+            "{{ Param.Mode.nosuchprop }}",
+            Some(fs_err(
+                ENTRY_N,
+                27,
+                "Cannot access attribute 'nosuchprop' on string",
+            )),
+            true,
+        ),
+        (
+            "{{ len('a' * 200000000) }}",
+            Some(fs_err(
+                ENTRY_N,
+                26,
+                "Expression memory usage (200000136 bytes) exceeded limit (100000000 bytes)",
+            )),
+            true,
+        ),
+    ];
+    let mut cases = Vec::new();
+    for (case, env_lines, entry_env, entry_lines, evaluated) in ENTRIES {
+        for (value, error, always) in values {
+            let expected = error
+                .iter()
+                .filter(|_| *evaluated || *always)
+                .cloned()
+                .collect();
+            cases.push((
+                format!("entry value, {case}: {value}"),
+                entry_jt(env_lines, entry_env, entry_lines, value),
+                expected,
+            ));
+        }
+    }
+    cases
+}
+
+/// An Environment Template with the INT parameter `N` and `default: "<value>"`.
+fn et_default(value: &str) -> String {
+    format!(
+        "{ENV_HEAD}environment:\n  name: Lic\n  activation: ON_REQUEST\n  \
+         envParameterDefinitions: [{{name: N, type: INT, default: \"{value}\"}}]\n  \
+         variables: {{V: x}}\n"
+    )
+}
+
+/// A Job Template with a Job Environment `Lic` with `activation`, the INT
+/// parameter `N` with `default: "<value>"`, and one Step with the
+/// `dependencies` entries `deps` (a YAML flow list), or none when `deps`
+/// is empty.
+fn jt_default(activation: &str, value: &str, deps: &str) -> String {
+    format!(
+        "{HEAD}parameterDefinitions:\n- {{name: Mode, type: STRING, allowedValues: [\"on\", \"off\"]}}\n\
+         jobEnvironments:\n- name: Lic\n  activation: {activation}\n  \
+         envParameterDefinitions: [{{name: N, type: INT, default: \"{value}\"}}]\n  \
+         variables: {{V: x}}\n\
+         steps:\n- name: S\n  {deps}{RUN}\n",
+        deps = if deps.is_empty() { String::new() } else { format!("dependencies: {deps}\n  ") }
+    )
+}
+
+/// A non-literal `default`, in an Environment Template and in Job
+/// Environments that a Step is or is not known to take.
+fn default_cases() -> Vec<Case> {
+    const ET_N: &str = "environment -> envParameterDefinitions[0] -> default";
+    const JT_N: &str = "jobEnvironments[0] -> envParameterDefinitions[0] -> default";
+    // (case, template with `VALUE` for the default, error path, whether a
+    // Step is known to take the default).
+    let docs = [
+        // EP-3: no Step is known when the Environment Template is
+        // validated alone.
+        ("an Environment Template", et_default("VALUE"), ET_N, false),
+        (
+            "a BY_DEFAULT Job Environment the Step takes by having no entry",
+            jt_default("BY_DEFAULT", "VALUE", ""),
+            JT_N,
+            true,
+        ),
+        (
+            "an ON_REQUEST Job Environment the Step requests without N",
+            jt_default("ON_REQUEST", "VALUE", "[{environment: Lic}]"),
+            JT_N,
+            true,
+        ),
+        (
+            "a Job Environment whose own enableIf, not known, reads N",
+            jt_default(
+                "BY_DEFAULT\n  enableIf: \"Env.Param.N > 0 and Param.Mode == 'on'\"",
+                "VALUE",
+                "",
+            ),
+            JT_N,
+            true,
+        ),
+        (
+            "a Job Environment whose own enableIf, not known, does not read N",
+            jt_default(
+                "BY_DEFAULT\n  enableIf: \"Param.Mode == 'on'\"",
+                "VALUE",
+                "",
+            ),
+            JT_N,
+            false,
+        ),
+        (
+            "a Job Environment whose every Step supplies N",
+            jt_default(
+                "BY_DEFAULT",
+                "VALUE",
+                "[{environment: Lic, parameters: {N: 3}}]",
+            ),
+            JT_N,
+            false,
+        ),
+        (
+            "an ON_REQUEST Job Environment no Step requests",
+            jt_default("ON_REQUEST", "VALUE", ""),
+            JT_N,
+            false,
+        ),
+        (
+            "a Job Environment the Step's entry, not known, may decline",
+            jt_default(
+                "BY_DEFAULT",
+                "VALUE",
+                "[{environment: Lic, enableIf: \"Param.Mode == 'on'\"}]",
+            ),
+            JT_N,
+            false,
+        ),
+        (
+            "a Job Environment the Step declines",
+            jt_default(
+                "BY_DEFAULT",
+                "VALUE",
+                "[{environment: Lic, enableIf: false}]",
+            ),
+            JT_N,
+            false,
+        ),
+    ];
+    // (value, its error where a Step takes it, whether it is reported
+    // where none is known to).
+    let values: &[(&str, usize, Option<&str>, bool)] = &[
+        ("{{ abs('5') }}", 14, None, false),
+        (
+            "{{ 'abc' }}",
+            11,
+            Some("Cannot convert 'abc' to int: invalid digit found in string"),
+            false,
+        ),
+        ("{{ 1 // 0 }}", 12, Some("Division by zero"), false),
+        (
+            "{{ int('x') }}",
+            14,
+            Some("Cannot convert 'x' to int"),
+            false,
+        ),
+        (
+            "{{ nosuchfn(1) }}",
+            17,
+            Some("Unknown function: 'nosuchfn'"),
+            true,
+        ),
+        (
+            "{{ Param.Qqqqqqq }}",
+            19,
+            Some("Undefined variable: 'Param.Qqqqqqq'."),
+            true,
+        ),
+        (
+            "{{ Job.Name.nosuchprop }}",
+            25,
+            Some("Cannot access attribute 'nosuchprop' on string"),
+            true,
+        ),
+    ];
+    let mut cases = Vec::new();
+    for (case, doc, path, taken) in &docs {
+        for (value, end, error, always) in values {
+            let expected = error
+                .iter()
+                .filter(|_| *taken || *always)
+                .map(|m| fs_err(path, *end, m))
+                .collect();
+            cases.push((
+                format!("default, {case}: {value}"),
+                doc.replace("VALUE", value),
+                expected,
+            ));
+        }
+    }
+    cases
+}
+
+/// A Job Template named `J` with the Job Environments `envs` and the Steps
+/// `steps`, both YAML block lists.
+fn jt_envs_steps(envs: &str, steps: &str) -> String {
+    format!("{HEAD}jobEnvironments:\n{envs}steps:\n{steps}")
+}
+
+/// Which Step takes a `default`, and which values are checked in full.
+fn which_default_cases() -> Vec<Case> {
+    const LIC_N_DIV0: &str = "- name: Lic\n  activation: BY_DEFAULT\n  \
+         envParameterDefinitions: [{name: N, type: INT, default: \"{{ 1 // 0 }}\"}]\n  \
+         variables: {V: x}\n";
+    vec![
+        // Each Job Environment's own defaults: the Step takes B's, not A's.
+        (
+            "the second Job Environment's default".into(),
+            jt_envs_steps(
+                &format!(
+                    "- name: A\n  activation: ON_REQUEST\n  \
+                     envParameterDefinitions: [{{name: N, type: INT, default: 1}}]\n  \
+                     variables: {{V: x}}\n{}",
+                    LIC_N_DIV0.replace("name: Lic", "name: B")
+                ),
+                &format!("- name: S\n  {RUN}\n"),
+            ),
+            vec![fs_err(
+                "jobEnvironments[1] -> envParameterDefinitions[0] -> default",
+                12,
+                "Division by zero",
+            )],
+        ),
+        // The second of two Job Environments named Lic is reached by no
+        // entry, so no Step takes its default.
+        (
+            "a duplicated Job Environment name".into(),
+            jt_envs_steps(
+                &format!(
+                    "- name: Lic\n  activation: ON_REQUEST\n  variables: {{V: x}}\n{LIC_N_DIV0}"
+                ),
+                &format!("- name: S\n  {RUN}\n"),
+            ),
+            vec!["jobEnvironments[1]:\n\tduplicate environment name: 'Lic'".into()],
+        ),
+        // An enableIf that reads N is evaluated with it for the Step only
+        // where the entry is absent or enabled, the Environment applies,
+        // and no Environment of a group can supersede it (§3.2.2 items 1
+        // and 2). Otherwise N's value gets the light check.
+        (
+            "an ALWAYS Environment whose enableIf reads N, with an entry not known".into(),
+            jt_envs_steps(
+                "- name: Lic\n  activation: ALWAYS\n  enableIf: \"Env.Param.N > 0\"\n  \
+                 envParameterDefinitions: [{name: N, type: INT, default: 1}]\n  \
+                 variables: {V: x}\n",
+                &format!(
+                    "- name: S\n  dependencies: [{{environment: Lic, enableIf: \"Job.Name == \
+                     'x'\", parameters: {{N: \"{{{{ 1 // 0 }}}}\"}}}}]\n  {RUN}\n"
+                ),
+            ),
+            vec![],
+        ),
+        (
+            "an ON_REQUEST Environment whose enableIf reads N, which no Step requests".into(),
+            jt_envs_steps(
+                &LIC_N_DIV0.replace(
+                    "activation: BY_DEFAULT",
+                    "activation: ON_REQUEST\n  enableIf: \"Env.Param.N > 0\"",
+                ),
+                &format!("- name: S\n  {RUN}\n"),
+            ),
+            vec![],
+        ),
+        (
+            "a grouped Environment whose enableIf reads N".into(),
+            jt_envs_steps(
+                &LIC_N_DIV0.replace(
+                    "activation: BY_DEFAULT",
+                    "exclusiveGroup: g\n  enableIf: \"Env.Param.N > 0\"",
+                ),
+                &format!("- name: S\n  {RUN}\n"),
+            ),
+            vec![],
+        ),
+    ]
+}
+
+/// Template validation of an entry's value and of a non-literal `default`
+/// (§3.2, §3.2.2 item 3, §4.5 item 2, §7.6 rule 5): a value certainly
+/// evaluated gets the full check, and any other reports only a name that
+/// resolves nowhere and an exceeded budget.
+#[test]
+fn a_value_that_may_not_be_evaluated_reports_only_names_and_budgets() {
+    let cases = [entry_value_cases(), default_cases(), which_default_cases()].concat();
+    let rows: Vec<(&str, (&str, &[String]))> = cases
+        .iter()
+        .map(|(name, doc, expected)| (name.as_str(), (doc.as_str(), expected.as_slice())))
+        .collect();
+    table(&rows, |(doc, expected)| doc_expect(doc, expected));
+}
+
+#[test]
+fn an_exceeded_operation_budget_is_reported_in_a_value_that_may_not_be_evaluated() {
+    // A caller's operation limit of 5 makes `len(range(10))` exceed it.
+    let limits = CallerLimits {
+        max_eval_operations: Some(5),
+        ..limits()
+    };
+    let message = "Expression operation count (6) exceeded limit (5)";
+    let doc = entry_jt(
+        "activation: BY_DEFAULT",
+        "Lic",
+        "enableIf: false",
+        "{{ len(range(10)) }}",
+    );
+    let err = decode_job_template(yaml(&doc), Some(ALLOW), &limits).unwrap_err();
+    assert_errors(
+        &err.to_string(),
+        "JobTemplate",
+        &[&fs_err(ENTRY_N, 20, message)],
+    );
+    let err = decode_environment_template(
+        yaml(&et_default("{{ len(range(10)) }}")),
+        Some(ALLOW),
+        &limits,
+    )
+    .unwrap_err();
+    assert_errors(
+        &err.to_string(),
+        "EnvironmentTemplate",
+        &[&fs_err(
+            "environment -> envParameterDefinitions[0] -> default",
+            20,
+            message,
+        )],
+    );
+}
+
+/// An Environment that does not apply to the Step takes none of its
+/// values, even when its own `enableIf` reads a literal `default` that does
+/// not convert: the `ON_REQUEST` `Lic`, which the Step does not request,
+/// gets only the names-and-budgets check for its `default` of `N`, so the
+/// division by zero is not reported (§3.2 constraint 7, §3.2.2 item 2).
+#[test]
+fn an_environment_that_does_not_apply_takes_no_default() {
+    let doc = format!(
+        "{HEAD}jobEnvironments:\n- name: Lic\n  activation: ON_REQUEST\n  \
+         envParameterDefinitions:\n  - {{name: A, type: INT, default: x}}\n  \
+         - {{name: N, type: INT, default: \"{{{{ 1 // 0 }}}}\"}}\n  \
+         enableIf: \"Env.Param.A > 0\"\n  variables: {{V: x}}\nsteps:\n- name: S\n  {RUN}\n"
+    );
+    doc_expect(&doc, &[]);
+}
+
+/// An Environment's own `enableIf` that reads a literal value of the
+/// Step's that does not convert to its type is not evaluated for the Step,
+/// so the Environment is entered and the Step's other values are checked in
+/// full (§3.2.2 item 2): `N`'s division by zero is reported exactly when
+/// `A`'s value does not convert. A value with an object or `null` in it,
+/// or a list element holding `{{`, does not convert.
+#[test]
+fn an_enable_if_that_reads_an_unconvertible_literal_makes_the_values_checked() {
+    let doc = |ty: &str, value: &str| {
+        format!(
+            "{HEAD}parameterDefinitions: [{{name: F, type: BOOL, default: true}}]\n\
+             jobEnvironments:\n- name: E\n  \
+             envParameterDefinitions: [{{name: A, type: \"{ty}\"}}, {{name: N, type: INT}}]\n  \
+             enableIf: \"Param.F or Env.RawParam.A == Env.RawParam.A\"\n  variables: {{V: x}}\n\
+             steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{A: {value}, \
+             N: \"{{{{ 1 // 0 }}}}\"}}}}]\n  {RUN}\n"
+        )
+    };
+    let n = vec![fs_err(
+        "steps[0] -> dependencies[0] -> parameters -> N",
+        12,
+        "Division by zero",
+    )];
+    let rows: Vec<(&str, (String, Vec<String>))> = vec![
+        ("an INT that converts", (doc("INT", "3"), vec![])),
+        ("an INT string that converts", (doc("INT", "\"3\""), vec![])),
+        ("a FLOAT that converts", (doc("FLOAT", "1.5"), vec![])),
+        ("an INT that does not convert", (doc("INT", "x"), n.clone())),
+        ("a null", (doc("STRING", "null"), n.clone())),
+        ("an object", (doc("STRING", "{a: 1}"), n.clone())),
+        (
+            "an object in a list",
+            (doc("LIST[STRING]", "[{a: 1}]"), n.clone()),
+        ),
+        ("a list that converts", (doc("LIST[STRING]", "[a]"), vec![])),
+        (
+            "a list element holding {{",
+            (doc("LIST[STRING]", "[\"{{x}}\"]"), n.clone()),
+        ),
+    ];
+    table(&rows, |(doc, expected)| doc_expect(doc, expected));
+}
+
+/// A Step Environment whose `enableIf` is known to be `false` is not a
+/// wrap layer, and an `ALWAYS` Environment Template whose `enableIf` is
+/// known to be `true` is valid (§7.6 rule 5).
+#[test]
+fn a_step_environment_known_disabled_is_not_a_layer() {
+    let wrap = "script: {actions: {onWrapEnvEnter: {command: x}, onWrapTaskRun: {command: x}, \
+                onWrapEnvExit: {command: x}}}";
+    let doc = format!(
+        "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, WRAP_ACTIONS]\n\
+         name: J\nsteps:\n- name: S\n  stepEnvironments:\n  - {{name: A, {wrap}}}\n  \
+         - {{name: B, enableIf: false, {wrap}}}\n  {RUN}\n"
+    );
+    doc_expect(&doc, &[]);
+    doc_expect(
+        &format!(
+            "{ENV_HEAD}environment: {{name: E, activation: ALWAYS, enableIf: \"true\", \
+             variables: {{V: x}}}}\n"
+        ),
+        &[],
+    );
+}
