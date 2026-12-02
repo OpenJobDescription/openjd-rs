@@ -168,18 +168,28 @@ mod platform {
         .map_err(std::io::Error::other)
     }
 
+    /// The pinned identity of the command process. POSIX kills address the process
+    /// group, which `setsid` gave the command, so there is nothing to pin.
+    #[derive(Clone, Copy)]
+    pub struct RootIdentity;
+
+    /// Pin the command's identity right after spawn. A no-op on POSIX.
+    pub fn pin_root_identity(_pid: i32) -> RootIdentity {
+        RootIdentity
+    }
+
     /// Send SIGKILL to the process group.
-    pub fn send_terminate(pid: i32) {
+    pub fn send_terminate(pid: i32, _root_identity: RootIdentity) {
         let _ = terminate_process_group(pid);
     }
 
     /// Send SIGTERM to the process group.
-    pub fn send_notify(pid: i32) {
+    pub fn send_notify(pid: i32, _root_identity: RootIdentity) {
         let _ = notify_process_group(pid);
     }
 
     /// Spawn a delayed SIGKILL after a grace period.
-    pub fn spawn_delayed_terminate(pid: i32, delay: Duration) {
+    pub fn spawn_delayed_terminate(pid: i32, delay: Duration, _root_identity: RootIdentity) {
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
             let _ = terminate_process_group(pid);
@@ -294,40 +304,48 @@ mod platform {
         }
     }
 
+    /// The command's creation time, read right after spawn while the live `Child`
+    /// pins its PID. Tree kills pass it as the root identity so they still find the
+    /// command's descendants after the command has exited and been reaped (a reaped
+    /// `tokio::process::Child` no longer holds the process handle). `None` means the
+    /// query was denied, for example for a protected process. See
+    /// specs/sessions/subprocess.md § Root identity.
+    pub type RootIdentity = Option<u64>;
+
+    /// Pin the command's identity right after spawn.
+    pub fn pin_root_identity(pid: i32) -> RootIdentity {
+        super::process_tree_win::process_creation_time(pid as u32)
+    }
+
     /// Terminate: kill the entire process tree.
-    pub fn send_terminate(pid: i32) {
-        // The caller's live `Child` pins the root's PID, so pass no identity.
-        kill_process_tree(pid as u32, None);
+    pub fn send_terminate(pid: i32, root_identity: RootIdentity) {
+        kill_process_tree(pid as u32, root_identity);
     }
 
     /// Notify: send CTRL_BREAK_EVENT for graceful shutdown.
-    pub fn send_notify(pid: i32) {
+    pub fn send_notify(pid: i32, root_identity: RootIdentity) {
         if !send_ctrl_break(pid as u32) {
             log::warn!(target: "openjd.sessions", "Failed to send CTRL_BREAK to pid {pid}, falling back to terminate");
-            send_terminate(pid);
+            send_terminate(pid, root_identity);
         }
     }
 
-    /// Delayed terminate: kill the process tree after a grace period.
-    ///
-    /// Reads the root's creation time now, while the caller's live `Child`
-    /// pins the PID, and passes it to the kill as the pinned identity. See
-    /// specs/sessions/subprocess.md § Root identity.
-    pub fn spawn_delayed_terminate(pid: i32, delay: Duration) {
-        let root_identity = super::process_tree_win::process_creation_time(pid as u32);
+    /// Delayed terminate: kill the process tree after a grace period, validated
+    /// against the identity pinned at spawn so a PID recycled during the grace
+    /// period is never walked.
+    pub fn spawn_delayed_terminate(pid: i32, delay: Duration, root_identity: RootIdentity) {
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
             match root_identity {
                 Some(ct) => {
                     // collect_tree_validated re-reads the root and walks
-                    // nothing unless it still reports `ct`.
+                    // nothing unless it still reports `ct`, or seeds the walk
+                    // with `ct` when the root has exited.
                     kill_process_tree(pid as u32, Some(ct));
                 }
                 None => {
-                    // The held `Child` keeps the creation time readable, so
-                    // `None` means the query was denied. With nothing to pin,
-                    // don't walk the tree.
-                    log::warn!(target: "openjd.sessions", "Delayed terminate for pid {pid}: root creation time could not be queried at schedule time (access denied?); no identity to validate against, so the tree will not be walked after the grace period");
+                    // With nothing to pin, don't walk the tree.
+                    log::warn!(target: "openjd.sessions", "Delayed terminate for pid {pid}: root creation time could not be queried at spawn (access denied?); no identity to validate against, so the tree will not be walked after the grace period");
                 }
             }
         });
@@ -597,6 +615,8 @@ pub async fn run_subprocess(
         (Some(c), p, stdout)
     };
 
+    let root_identity = pin_root_identity(pid);
+
     session_log!(
         info,
         session_id,
@@ -714,12 +734,12 @@ pub async fn run_subprocess(
                     match (&config.cancel_method, time_limit) {
                         (_, Some(limit)) if limit.is_zero() => {
                             session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Urgent cancel (time_limit=0), sending SIGKILL to process group {}", pid);
-                            send_terminate(pid);
+                            send_terminate(pid, root_identity);
                             terminate_sent = true;
                         }
                         (CancelMethod::Terminate, _) => {
                             session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Sending SIGKILL to process group {}", pid);
-                            send_terminate(pid);
+                            send_terminate(pid, root_identity);
                             terminate_sent = true;
                         }
                         (CancelMethod::NotifyThenTerminate { terminate_delay }, _) => {
@@ -731,8 +751,8 @@ pub async fn run_subprocess(
                                 write_cancel_info(dir, delay);
                             }
                             session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Sending SIGTERM to process group {} (grace period: {:?})", pid, delay);
-                            send_notify(pid);
-                            spawn_delayed_terminate(pid, delay);
+                            send_notify(pid, root_identity);
+                            spawn_delayed_terminate(pid, delay, root_identity);
                             // Deliberately do NOT set terminate_sent here —
                             // the terminate is only scheduled (via
                             // `spawn_delayed_terminate`), not yet delivered.
@@ -749,7 +769,7 @@ pub async fn run_subprocess(
                     cancel_requested = true;
                     drain_deadline.as_mut().reset(tokio::time::Instant::now() + STDOUT_DRAIN_AFTER_KILL);
                     session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Action timed out, sending SIGKILL to process group");
-                    send_terminate(pid);
+                    send_terminate(pid, root_identity);
                     terminate_sent = true;
                 }
 
@@ -782,7 +802,7 @@ pub async fn run_subprocess(
                     session_log!(warn, session_id, LogContent::PROCESS_CONTROL,
                         "Stdout closed but the command is still running after {:?}; terminating it",
                         STDOUT_GRACE_TIME);
-                    send_terminate(pid);
+                    send_terminate(pid, root_identity);
                     terminate_sent = true;
                 }
 
@@ -831,11 +851,11 @@ pub async fn run_subprocess(
         match tokio::time::timeout(grace, c.wait()).await {
             Ok(Ok(s)) => Some(s),
             Ok(Err(_)) => {
-                send_terminate(pid);
+                send_terminate(pid, root_identity);
                 None
             }
             Err(_) => {
-                send_terminate(pid);
+                send_terminate(pid, root_identity);
                 c.wait().await.ok()
             }
         }
@@ -1462,6 +1482,16 @@ mod tests {
         timeout: Option<Duration>,
         cancel_after: Option<Duration>,
     ) -> (SubprocessResult, Duration, Option<i32>) {
+        run_background_script_with(script, timeout, cancel_after, CancelMethod::Terminate).await
+    }
+
+    #[cfg(unix)]
+    async fn run_background_script_with(
+        script: &str,
+        timeout: Option<Duration>,
+        cancel_after: Option<Duration>,
+        cancel_method: CancelMethod,
+    ) -> (SubprocessResult, Duration, Option<i32>) {
         let (msg_tx, _) = mpsc::unbounded_channel();
         let mut filter = ActionFilter::new("test", true, false);
         let token = CancellationToken::new();
@@ -1478,7 +1508,7 @@ mod tests {
             working_dir: None,
             timeout,
             user: None,
-            cancel_method: CancelMethod::Terminate,
+            cancel_method,
             cancel_request_rx: None,
             debug_collect_stdout: true,
         };
@@ -1629,6 +1659,32 @@ mod tests {
         assert_eq!(result.state, ActionState::Canceled);
         assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
         assert!(!process_is_alive(pid), "cancel kills the process group");
+    }
+
+    /// A notify cancel that arrives during the post-exit drain reports Canceled and the
+    /// delayed terminate kills a descendant that ignored the notify signal.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_notify_cancel_during_drain_kills_descendant_after_delay() {
+        let (result, elapsed, pid) = run_background_script_with(
+            r#"python3 -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)' & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#,
+            None,
+            Some(Duration::from_millis(500)),
+            CancelMethod::NotifyThenTerminate {
+                terminate_delay: Duration::from_secs(2),
+            },
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert!(elapsed < Duration::from_secs(6), "took {elapsed:?}");
+        // The delayed terminate fires two seconds after the cancel.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(
+            !process_is_alive(pid),
+            "the delayed terminate kills the descendant that ignored SIGTERM"
+        );
     }
 
     /// The command closes stdout and keeps running: the timeout still applies while the

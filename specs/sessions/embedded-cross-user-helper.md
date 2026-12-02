@@ -360,6 +360,15 @@ Key details:
   direct command's exit code and leaves descendants running for later Actions
 - After output EOF, keeps polling stdin so a cancel still reaches a command that closed
   its output; a command still running 5 seconds after EOF is killed with its group
+- Polls for at most 50 ms (100 ms after a kill), so the direct command's exit is
+  observed within that bound even while a descendant holds stdout open and the poll
+  has no fd event to wake on, including while a notify period is pending
+- A notify cancel sent while the command is running: when the command exits in
+  response, the rest of its group is SIGKILLed and the action ends (the group's
+  members were given the command's notification). A notify cancel sent after the
+  command had already exited instead gives the remaining group the whole notify
+  period: the action ends when the group closes stdout or when the period ends,
+  and whatever is left of the group is SIGKILLed at that point
 - Checks `POLLHUP | POLLERR` for direct command stdout close
 - Drains remaining buffered output before returning when the stream closes within the
   grace period
@@ -381,7 +390,11 @@ on every iteration and applies the same two bounded waits as the Unix runner: af
 direct command exits it drains output for at most `OUTPUT_DRAIN_AFTER_COMMAND_EXIT`
 and then returns the command's exit code, detaching reader threads still blocked on a
 descendant's pipe; after both pipes reach EOF it waits the same bound for the command
-to exit and then kills its process tree.
+to exit and then kills its process tree. A pending notify escalation is never dropped
+by the drain deadline: the return waits until the notified tree closed its pipes or the
+notify period ended, and the tree is killed at that point. Every kill passes the
+command's creation time read at spawn as the root identity, so a kill issued after the
+command exited still reaches its descendants (see subprocess.md § Root identity).
 
 ### Windows runner: Job Object kill-on-close
 

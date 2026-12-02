@@ -450,16 +450,20 @@ another way.
 
 Callers:
 
-- `send_terminate` (immediate) and every kill in the cross-user helper pass
-  `None`. Each holds the workload's live `Child`, whose handle keeps its PID
-  from being reused.
-- `spawn_delayed_terminate` reads the root's creation time when it is called,
-  while the caller still holds the `Child`, and passes it as `Some(ct)` after
-  the delay, so a PID recycled during the grace period is never walked. The
-  held handle keeps even an exited process's object, and its creation time,
-  readable, so a `None` at that point means the query was denied (for example a
-  protected process), not that the process is gone. With nothing to pin, the
-  delayed kill doesn't walk the tree at all; it logs a warning and returns.
+- `run_subprocess` reads the root's creation time right after spawn
+  (`pin_root_identity`), while the live `Child` pins its PID, and every kill it
+  issues passes that value: `send_terminate` (immediate), `send_notify`'s
+  terminate fallback, and `spawn_delayed_terminate` after its delay. A cancel or
+  timeout can arrive after the command has exited and been reaped, during the
+  bounded output drain, when a reaped `tokio::process::Child` no longer holds the
+  process handle; the pinned identity is what still lets the kill seed the walk
+  with the exited root and reach its descendants. It also keeps a PID recycled
+  during a notify grace period from being walked. A `None` means the query was
+  denied at spawn (for example a protected process); the immediate kill then
+  behaves as an unpinned kill, and the delayed kill does not walk the tree at
+  all; it logs a warning and returns.
+- The cross-user helper's Windows runner pins the same value at spawn and passes
+  it to every kill (`handle_cancel`, escalation, the EOF grace kill).
 
 #### Edge validation
 

@@ -4,8 +4,9 @@
 
 //! Windows implementation of the helper runner.
 //!
-//! Spawns a child process with CREATE_NEW_PROCESS_GROUP, reads its stdout
-//! on background threads, and handles cancel commands via a channel from main.
+//! Spawns a child process with CREATE_NEW_PROCESS_GROUP, reads raw chunks of
+//! its stdout and stderr on background threads, frames them into lines on the
+//! runner thread, and handles cancel commands via a channel from main.
 //!
 //! When the helper is configured with a [`JobObject`], every workload is
 //! also assigned to the job. This is technically redundant — Windows
@@ -20,7 +21,7 @@ use super::runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
 use crate::framer::{fit_out_payload, LineFramer};
 // The helper can't log, so it ignores the returned kill outcomes. See
 // specs/sessions/subprocess.md § Logging skipped kills.
-use crate::process_tree_win::kill_process_tree;
+use crate::process_tree_win::{kill_process_tree, process_creation_time};
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -34,8 +35,8 @@ const OUT_QUEUE_CHUNKS: usize = 256;
 /// Run a command, receiving cancel signals from the provided channel.
 ///
 /// Architecture:
-/// - Background threads read child stdout + stderr, send lines via channel
-/// - Main thread drains output lines
+/// - Background threads read child stdout + stderr and send raw chunks via channel
+/// - Main thread frames the chunks into lines and sends them as `Out` responses
 /// - Cancel signals arrive via `cancel_rx` from the stdin reader in main.rs
 ///
 /// If `job` is `Some`, the spawned workload is explicitly assigned to it.
@@ -129,25 +130,33 @@ pub fn run_command(
     // - output EOF first: `eof_deadline` bounds the wait for the command to exit,
     //   then its tree is terminated;
     // - command exit first: `command_exit_deadline` bounds how long output is
-    //   drained from descendants that inherited a pipe.
+    //   drained from descendants that inherited a pipe. A notify cancel that
+    //   arrives in this window holds the return until the remaining tree closed
+    //   its pipes or the notify period ended, and the tree is killed either way.
+    //
+    // Kills pass the creation time read at spawn as the root identity, so they
+    // still find the command's descendants after the command itself has exited.
+    let root_identity = process_creation_time(child_pid);
     let mut escalation_deadline: Option<std::time::Instant> = None;
+    let mut tree_killed = false;
     let mut command_exit_status = None;
     let mut command_exit_deadline: Option<std::time::Instant> = None;
     let mut readers_finished = false;
     let mut eof_deadline: Option<std::time::Instant> = None;
-    let mut eof_kill_sent = false;
     loop {
         // Check for cancel (non-blocking)
         if let Ok(method) = cancel_rx.try_recv() {
-            escalation_deadline = handle_cancel(child_pid, &method);
+            match handle_cancel(child_pid, root_identity, &method) {
+                Some(deadline) => escalation_deadline = Some(deadline),
+                None => tree_killed = true,
+            }
         }
 
         // If a soft signal was sent and the grace window expired, escalate.
-        if let Some(deadline) = escalation_deadline {
-            if std::time::Instant::now() >= deadline {
-                kill_process_tree(child_pid, None);
-                escalation_deadline = None;
-            }
+        if escalation_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            kill_process_tree(child_pid, root_identity);
+            escalation_deadline = None;
+            tree_killed = true;
         }
 
         // Command exit, not pipe closure, ends the action. A background descendant can
@@ -156,9 +165,6 @@ pub fn run_command(
             match child.try_wait() {
                 Ok(Some(status)) => {
                     command_exit_status = Some(status);
-                    if readers_finished {
-                        break;
-                    }
                     command_exit_deadline =
                         Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
                 }
@@ -167,20 +173,28 @@ pub fn run_command(
             }
         }
 
-        if command_exit_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-            // A descendant keeps a pipe open past the grace period. Flush any partial
-            // line, drop the receiver, and detach the blocked reader threads; they exit
-            // when that descendant closes the pipe or next tries to send.
-            break;
+        if command_exit_status.is_some() {
+            let drain_over =
+                command_exit_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline);
+            if readers_finished || (escalation_deadline.is_none() && (tree_killed || drain_over)) {
+                if escalation_deadline.is_some() {
+                    // The notified tree closed its pipes; kill whatever is left of it.
+                    kill_process_tree(child_pid, root_identity);
+                }
+                // Past the drain deadline a descendant still holds a pipe: the reader
+                // threads stay blocked and are detached below; they exit when that
+                // descendant closes the pipe or next tries to send.
+                break;
+            }
         }
 
-        if !eof_kill_sent
+        if !tree_killed
             && eof_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
         {
             // The command closed its output but is still running past the grace
             // period. Terminate its tree rather than wait for it indefinitely.
-            kill_process_tree(child_pid, None);
-            eof_kill_sent = true;
+            kill_process_tree(child_pid, root_identity);
+            tree_killed = true;
         }
 
         if readers_finished {
@@ -195,10 +209,10 @@ pub fn run_command(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 readers_finished = true;
-                if command_exit_status.is_some() {
-                    break;
+                if command_exit_status.is_none() {
+                    eof_deadline =
+                        Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
                 }
-                eof_deadline = Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
             }
         }
     }
@@ -244,7 +258,7 @@ fn forward_child_output<R: Read>(
             Ok(n) => n,
             // A signal can interrupt the read mid-call; retry rather than end the stream.
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return, // read error ends the thread, as lines() did
+            Err(_) => return, // a read error ends the stream like EOF
         };
         if tx.send((stream, buf[..n].to_vec())).is_err() {
             return; // receiver dropped
@@ -262,11 +276,18 @@ fn to_payload(line: &str) -> String {
 }
 
 /// Handle a cancel request. Returns an escalation deadline for soft signals
-/// (the caller must force-kill if the child is still alive after this instant).
-fn handle_cancel(child_pid: u32, method: &CancelMethod) -> Option<std::time::Instant> {
+/// (the caller must force-kill if the tree is still alive after this instant);
+/// `None` means the tree was killed. `root_identity` is the creation time read
+/// at spawn, which lets a kill find the command's descendants after the command
+/// has exited.
+fn handle_cancel(
+    child_pid: u32,
+    root_identity: Option<u64>,
+    method: &CancelMethod,
+) -> Option<std::time::Instant> {
     match method {
         CancelMethod::Terminate => {
-            kill_process_tree(child_pid, None);
+            kill_process_tree(child_pid, root_identity);
             None
         }
         CancelMethod::NotifyThenTerminate {
@@ -275,7 +296,7 @@ fn handle_cancel(child_pid: u32, method: &CancelMethod) -> Option<std::time::Ins
             // Platform-appropriate soft signal
             if !send_ctrl_break(child_pid) {
                 // Couldn't even deliver the signal; kill immediately.
-                kill_process_tree(child_pid, None);
+                kill_process_tree(child_pid, root_identity);
                 None
             } else {
                 // Signal delivered — give the child the notify period to exit.
@@ -555,10 +576,11 @@ mod tests {
     }
 
     /// Guards stdout/stderr symmetry: both threads route through this one
-    /// `frame_child_output`, so this shared-path check (lines split on `\n`,
-    /// CRLF stripped, EOF partial flushed) is the framing both channels get.
+    /// `forward_child_output` and one per-stream `LineFramer`, so this
+    /// shared-path check (lines split on `\n`, CRLF stripped, EOF partial
+    /// flushed) is the framing both channels get.
     #[test]
-    fn frame_child_output_shared_by_both_channels() {
+    fn forward_child_output_shared_by_both_channels() {
         assert_eq!(
             frame_reader(b"one\r\ntwo\nthree"),
             vec!["one".to_string(), "two".to_string(), "three".to_string()]

@@ -74,10 +74,15 @@ pub fn run_command(
 
     loop {
         if let Some(status) = command_exit_status {
-            if stdout_done
-                || command_exit_deadline
-                    .is_some_and(|deadline| std::time::Instant::now() >= deadline)
-            {
+            // A cancel that arrived after the command exited notified its remaining
+            // process group; hold the return until that group closed stdout or the
+            // notify period ended, and SIGKILL whatever is left either way.
+            let drain_over =
+                command_exit_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline);
+            if stdout_done || (escalation_deadline.is_none() && (child_killed || drain_over)) {
+                if escalation_deadline.is_some() || child_killed {
+                    let _ = killpg(child_pid, Signal::SIGKILL);
+                }
                 framer.finish(&mut emit_out);
                 return Ok(status.code().unwrap_or(-1));
             }
@@ -92,29 +97,29 @@ pub fn run_command(
             eof_deadline = None;
         }
 
-        let timeout = if child_killed {
-            PollTimeout::from(100u16)
-        } else if let Some(deadline) = escalation_deadline {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                // Deadline passed — escalate now.
+        if let Some(deadline) = escalation_deadline {
+            if std::time::Instant::now() >= deadline {
+                // Notify period over — escalate now.
                 let _ = killpg(child_pid, Signal::SIGKILL);
                 child_killed = true;
                 escalation_deadline = None;
-                PollTimeout::from(100u16)
-            } else {
-                // Poll until the deadline so we can escalate on time.
-                let ms = remaining.as_millis().min(u16::MAX as u128) as u16;
-                PollTimeout::from(ms.max(1))
             }
-        } else if let Some(deadline) = command_exit_deadline.or(eof_deadline) {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            let ms = remaining.as_millis().min(u16::MAX as u128).min(50) as u16;
-            PollTimeout::from(ms.max(1))
+        }
+
+        // Poll for at most 50 ms (100 ms after a kill), or until the nearest pending
+        // deadline. The direct command's exit produces no fd event while a descendant
+        // holds stdout, so the loop must wake periodically to poll it with try_wait.
+        let timeout = if child_killed {
+            PollTimeout::from(100u16)
         } else {
-            // The stdout descriptor can stay open without becoming readable after the direct
-            // command exits, so wake periodically to poll the command independently.
-            PollTimeout::from(50u16)
+            let now = std::time::Instant::now();
+            let nearest = [escalation_deadline, command_exit_deadline, eof_deadline]
+                .into_iter()
+                .flatten()
+                .map(|deadline| deadline.saturating_duration_since(now))
+                .min();
+            let ms = nearest.map_or(50, |remaining| remaining.as_millis().min(50) as u16);
+            PollTimeout::from(ms.max(1))
         };
 
         // Check if the BufReader already has buffered data from a previous
@@ -239,8 +244,10 @@ pub fn run_command(
             continue;
         }
 
-        // After kill or soft signal, poll for child exit even without fd events
-        if child_killed || escalation_deadline.is_some() {
+        // After kill or soft signal, poll for child exit even without fd events. An exit
+        // recorded before the signal is handled at the loop head instead, so a notify sent
+        // after the command exited gives the remaining group its full notify period.
+        if command_exit_status.is_none() && (child_killed || escalation_deadline.is_some()) {
             if let Ok(Some(status)) = child.try_wait() {
                 // Kill the child's process group first so write ends held by
                 // group members close and the drain below normally reaches EOF
