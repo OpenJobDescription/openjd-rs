@@ -397,7 +397,9 @@ pub trait EvalContext {
     /// `get_or_compile_regex`; the evaluator caches the result and does not
     /// validate a cache hit again. Errors: an empty pattern, the dialect's
     /// "Unsupported regex feature" and "Invalid regex pattern" errors, an
-    /// "Invalid regex" compile error, or a budget error.
+    /// "Invalid regex" compile error, or a budget error. An override takes
+    /// over validation, and no validation function is public; to cache,
+    /// override `get_or_compile_regex` and keep this default.
     fn get_or_compile_portable_regex(
         &mut self,
         pattern: &str,
@@ -1888,7 +1890,8 @@ merely recommendations:
 3. **Operation-bounded evaluation** — each function call counts as 1
    op; iterating a list adds `n` ops; processing a string adds
    `ceil(len / 256)` ops; compiling a regex adds 64 plus its estimated
-   program size (capped at 65,536, and at least the pattern's length).
+   program size (capped at 65,536, and at least the pattern's length)
+   plus its translation's estimated cost.
    `OperationLimitExceeded` surfaces at the first op that crosses the
    limit.
 4. **Deterministic evaluation** — no mutable globals in the dispatch

@@ -1060,3 +1060,64 @@ fn re_match_and_re_search_cache_the_same_pattern_apart() {
         assert_eq!(r.value.to_display_string(), expected, "{expr}");
     }
 }
+#[test]
+fn regex_dialect_errors_come_before_the_translation_charge() {
+    // 400 `\pL` classes would project 400 × 8,192 ranges of translation,
+    // far over the memory limit, but the AST dialect check runs first.
+    let e = eval_bounded(
+        r"re_search('a', r'\pL' * 400) == null",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        e,
+        "Unsupported regex feature: Unicode property class \\p{...}\n\
+         \x20 re_search('a', r'\\pL' * 400) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+#[test]
+fn regex_source_checks_come_before_the_length_charge() {
+    // Under 10 operations the length charge (64 + 3) would fail, but the
+    // `\z` check on the source runs first.
+    let e = eval_bounded(r"re_search('a', r'a\z') == null", 100_000_000, 10)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Unsupported regex feature: end-of-string anchor \\z\n\
+         \x20 re_search('a', r'a\\z') == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+#[test]
+fn regex_translation_ops_are_charged_before_its_memory() {
+    // Over both budgets: the operation charge comes first.
+    let e = eval_bounded(
+        r"re_search('a', '(?i)' + r'[\s\S]' * 2000) == null",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        e,
+        "Expression operation count (557078667) exceeded limit (10000000)\n\
+         \x20 re_search('a', '(?i)' + r'[\\s\\S]' * 2000) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+#[test]
+fn re_sub_compiles_its_pattern_before_checking_the_replacement() {
+    let e = eval_bounded(r"re_sub('ab', r'\w{100}', r'\1')", 100_000_000, 10_000_000)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Invalid regex: Compiled regex exceeds size limit of 1048576 bytes.\n\
+         \x20 re_sub('ab', r'\\w{100}', r'\\1')\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
