@@ -1122,10 +1122,13 @@ the AST, before translating it, and counts:
   `(?i)[\s\S]`, one merged range of every codepoint, walks 1,114,112. The class's
   ranges are merged after its range charge, from the AST: each item's ranges (a Perl
   class's table, every codepoint for a Unicode property class, 0x00 to 0x7F for an
-  ASCII class), with negation ignored and a set operation taken as a union. A Unicode
-  property class outside brackets counts as every codepoint. The cased codepoints come
-  from the standard library's case tables, a superset of `regex_syntax`'s, and are
-  computed once per process (about 25 ms);
+  ASCII class), with the class's own negation ignored (the fold comes before it). A
+  nested class, and each side of a set operation, is folded on its own first, so its
+  walk is added, and a nested class's negation applies before the outer fold; a set
+  operation's result is taken as the union of its sides. The ranges are gathered and
+  sorted once per class. A Unicode property class outside brackets counts as every
+  codepoint. The cased codepoints come from the standard library's case tables, a
+  superset of `regex_syntax`'s, and are computed once per process (about 25 ms);
 - **classes**: the bracketed classes, nested ones included, and the Unicode property
   classes outside brackets, for the fold memory cap.
 
