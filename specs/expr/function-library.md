@@ -94,14 +94,15 @@ pub trait EvalContext {
 
 `get_or_compile_regex` has a default implementation that compiles the pattern on every
 call via `RegexBuilder` with a **1 MiB compiled-program size limit** (to defend against
-adversarial NFA patterns). Before compiling, it charges `count_ops` an estimate of the
-compile's cost from the pattern's HIR: 64 plus the size of the program the pattern
-compiles to (capped at 65,536, and never less than the pattern's length), so counted
-repetition such as `(?:a{100}){100}` costs far more than its length. The evaluator
-overrides it with a caching version that charges the same operations on every cache
-miss, charges each cached entry's estimated size (at least 1 MiB) to the memory budget,
-and caps the cache at 32 entries — see the evaluator spec's Regex Cache section for the
-full bounding design and the cost estimate.
+adversarial NFA patterns). Before compiling, it charges `count_ops` and `check_memory`
+for the parse (see the evaluator spec's Translation Cost), then `count_ops` an estimate
+of the compile's cost from the pattern's HIR: 64 plus the size of the program the
+pattern compiles to (capped at 65,536, and never less than the pattern's length), so
+counted repetition such as `(?:a{100}){100}` costs far more than its length. The
+evaluator overrides it with a caching version that charges the same operations on every
+cache miss, charges each cached entry's estimated size (at least 1 MiB) to the memory
+budget, and caps the cache at 32 entries — see the evaluator spec's Regex Cache section
+for the full bounding design and the cost estimate.
 
 `get_or_compile_portable_regex` is what the built-in regex functions call. It validates
 the pattern against the expression language's regex dialect, then compiles it
@@ -113,7 +114,9 @@ validation on a cache hit. The default validates on every call and then calls
 there keeps its cache; `get_or_compile_regex` itself is for host functions and does not
 validate. The errors are "Empty regex pattern is not allowed", the dialect's
 "Unsupported regex feature" and "Invalid regex pattern" errors, an "Invalid regex"
-error from the compile, or a budget error.
+error from the compile, or a budget error. An implementer that overrides
+`get_or_compile_portable_regex` takes over validation, and no validation function is
+public; to cache, override `get_or_compile_regex` and keep this default.
 
 The evaluator implements `EvalContext` directly. This trait boundary prevents function
 implementations from calling evaluation methods (like `evaluate` or `dispatch`),

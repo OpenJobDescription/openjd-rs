@@ -60,7 +60,7 @@ methods on `ParsedExpression`):
 |--------|---------|---------|-------|
 | `with_library(&FunctionLibrary)` | `FunctionLibrary::for_profile(&ExprProfile::current())` | Custom function library | Add host-context functions or restrict operations |
 | `with_memory_limit(usize)` | 100,000,000 (100 MB) | Memory bound | Tracks all intermediate values; returns `MemoryLimitExceeded` |
-| `with_operation_limit(usize)` | 10,000,000 (10M) | Operation bound | Each call=1, list iteration=N, string ops=ceil(len/256), regex compile=64+estimated program size (see [Operation Counting](#operation-counting)) |
+| `with_operation_limit(usize)` | 10,000,000 (10M) | Operation bound | Each call=1, list iteration=N, string ops=ceil(len/256), regex compile=64+estimated program size+translation (see [Operation Counting](#operation-counting)) |
 | `with_path_format(PathFormat)` | Host native | Path normalization format | Also validates that `Path` values in symbol table match |
 | `with_target_type(&ExprType)` | None | Final-result coercion + per-node hint | Operators evaluate operands unconstrained per RFC 0005 (see [Target Type Propagation](#target-type-propagation)) |
 
@@ -104,7 +104,7 @@ Every function call increments the operation counter:
 | Function/operator call | 1 |
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
-| Regex compile (cache miss, cached or not) | +64 + max(min(program units, 65,536), len(pattern)) |
+| Regex compile (cache miss, cached or not) | +64 + max(min(program units, 65,536), len(pattern)) + the translation (see [Translation Cost](#translation-cost)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.
@@ -974,13 +974,20 @@ validation's parse for the estimate; the `EvalContext` default validates
 charges the pattern once more. Both charge
 before each expensive step, so a step the budgets can't pay for never starts:
 
-1. 64 plus the compiled pattern's length, to `count_ops`, before parsing.
+1. 64 plus the compiled pattern's length, to `count_ops`, before parsing. For a
+   built-in function, validation's source checks (empty pattern, the `\z` and brace
+   escapes) come first.
 2. The AST's memory, 192 bytes per pattern byte, projected with `check_memory` before
    parsing.
 3. The translation to HIR, estimated from the AST (see
-   [Translation Cost](#translation-cost)), to `count_ops` and projected with
+   [Translation Cost](#translation-cost)), to `count_ops` and then projected with
    `check_memory`, before translating.
 4. The rest of the compile's `ops`, from the HIR, before building the regex.
+
+For a built-in function, the dialect checks on the AST come right after parsing,
+before step 3, and those on the HIR right after translating, so a pattern the dialect
+excludes is reported as such unless steps 1 and 2 exceed a budget. `re_sub` compiles
+its pattern before checking its replacement.
 
 The estimate is in *program units*, roughly one compiled automaton state each:
 
@@ -1072,9 +1079,9 @@ the AST, before translating it, and counts:
 The translation is charged `2 × (ceil(ranges / 16) + ceil(fold codepoints / 8))`
 operations at each charged parse, for the two translations of an evaluator miss
 (validation, and `RegexBuilder`); the `EvalContext` default parses three times and
-charges twice, and projected at `len × (192 + 256)` bytes for the AST and HIR, plus 40
-per range, plus 16 per fold codepoint, at most 4,096 times the number of bracketed
-classes. The constants'
+charges twice. Each charged parse also projects `len × (192 + 256)` bytes for the AST
+and HIR, plus 40 per range, plus 16 per fold codepoint, at most 4,096 times the number
+of bracketed classes. The constants'
 measurements are on `REGEX_CLASS_RANGES_PER_OP` and the constants beside it. So
 200,000 copies of `[\w\W]` are refused before parsing (an AST projection of 230 MB), and
 2,000 copies before translating (260 MB).
