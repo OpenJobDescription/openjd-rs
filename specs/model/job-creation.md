@@ -263,7 +263,10 @@ budgets template validation and the session runtime apply.
      the cap's message is not shown. Attribute `anyOf`/`allOf` values get the same
      list-item treatment in `instantiate`, with their §3.3.2 maximum of 50 values
      applied the same way: resolution stops at the element that takes the list past
-     50 (`... -> anyOf: exceeds 50 elements after resolution`).
+     50 (`... -> anyOf: exceeds 50 elements after resolution`). An `anyOf` or `allOf`
+     written as one expression (`AttributeValues::Expression`, which template validation
+     accepts only with ENV_PARAMS) resolves with the target type `list[string]?`, and a
+     `null` result is an empty list.
 
      Without EXPR an INT, CHUNK[INT] or FLOAT element is the base 2023-09
      `<TaskParameterStringValue>` and resolves to a string. A base format string

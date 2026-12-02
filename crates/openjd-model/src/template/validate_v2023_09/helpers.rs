@@ -84,9 +84,17 @@ pub fn check_capability_name(
     check_capability_reserved_scope(name, standard, path, errors);
 }
 
+/// Whether a host has exactly one value of attribute `name` (§3.3.2.1,
+/// §3.3.3 item 2.1): `attr.worker.os.family` and `attr.worker.cpu.arch`,
+/// compared ignoring case. Their `allOf` may hold at most one value.
+pub fn is_single_valued_attribute(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name == "attr.worker.os.family" || name == "attr.worker.cpu.arch"
+}
+
 /// Check the rule that `allOf` on the single-valued standard attributes
 /// (`attr.worker.os.family`, `attr.worker.cpu.arch`) has at most one
-/// element, for an attribute whose name is known.
+/// element (§3.3.2.1), for an attribute whose name is known.
 ///
 /// Counted on the elements that certainly contribute exactly one resolved
 /// element: literals, and multi-segment format strings, which always
@@ -101,8 +109,7 @@ pub fn check_single_valued_all_of(
     attr_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
-    let lower = capability_name.to_lowercase();
-    if lower != "attr.worker.os.family" && lower != "attr.worker.cpu.arch" {
+    if !is_single_valued_attribute(capability_name) {
         return;
     }
     let Some(vals) = all_of else {

@@ -16,10 +16,10 @@
 use openjd_model::decode_environment_template;
 use openjd_model::decode_job_template;
 use openjd_model::template::{
-    Action, AmountRequirement, AttributeRequirement, BoolUserInterface, CancelationMode,
-    ChunkIntTaskParameterDefinition, ChunksDefinition, Description, EmbeddedFile, Environment,
-    EnvironmentActions, EnvironmentScript, EnvironmentTemplate, ExtensionName, FileFilter,
-    FlexFloat, FlexInt, FloatRange, FloatRangeItem, FloatTaskParameterDefinition,
+    Action, AmountRequirement, AttributeRequirement, AttributeValues, BoolUserInterface,
+    CancelationMode, ChunkIntTaskParameterDefinition, ChunksDefinition, Description, EmbeddedFile,
+    Environment, EnvironmentActions, EnvironmentScript, EnvironmentTemplate, ExtensionName,
+    FileFilter, FlexFloat, FlexInt, FloatRange, FloatRangeItem, FloatTaskParameterDefinition,
     FloatUserInterface, HiddenOnlyUserInterface, HostRequirements, IntOrFormatString, IntRange,
     IntTaskParameterDefinition, IntUserInterface, JobBoolParameterDefinition,
     JobFloatParameterDefinition, JobIntParameterDefinition, JobListBoolParameterDefinition,
@@ -204,7 +204,10 @@ fn step_template_full_surface() {
     assert_eq!(amount.min.as_ref().unwrap().raw(), "4");
     let attr: &AttributeRequirement = &hr.attributes.as_ref().unwrap()[0];
     assert_eq!(attr.name.raw(), "attr.worker.os.family");
-    assert_eq!(attr.any_of.as_ref().unwrap()[0].raw(), "linux");
+    let Some(AttributeValues::List(any_of)) = &attr.any_of else {
+        panic!("anyOf is a list: {:?}", attr.any_of);
+    };
+    assert_eq!(any_of[0].raw(), "linux");
 
     let script: &StepScript = s.script.as_ref().unwrap();
     let actions: &StepActions = &script.actions;

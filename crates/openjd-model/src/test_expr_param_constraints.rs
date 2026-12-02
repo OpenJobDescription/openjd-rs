@@ -948,6 +948,10 @@ fn test_public_parameter_checks_use_the_rule_without_env_params() {
     );
     let value = ExprValue::String("1-3:2".into());
     assert_eq!(def.check_constraints(&value), Ok(()));
+    assert_eq!(
+        def.check_constraints_and_canonical_form(&value),
+        Err(canonical.to_string())
+    );
     // Every other type is checked by the public method under either rule.
     let def: JobParameterDefinition = serde_json::from_value(serde_json::json!({
         "name": "S", "type": "STRING", "minLength": 3, "default": "ab"

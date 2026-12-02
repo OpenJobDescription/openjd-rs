@@ -112,6 +112,11 @@ pub struct EffectiveRules {
     /// acceptable choice, and which wording the error uses when no action is
     /// defined. It does not make `onEnter` required.
     pub wrap_actions_enabled: bool,
+    /// The document lists `ENV_PARAMS`: an empty `hostRequirements` is
+    /// valid (§3.3 constraint 1 does not apply), a requirement whose
+    /// values may resolve to nothing is not counted as a duplicate, and an
+    /// attribute's `anyOf` or `allOf` may be one expression (§3.3.2).
+    pub env_params_enabled: bool,
 }
 
 impl EffectiveRules {
@@ -132,6 +137,7 @@ impl EffectiveRules {
         let fb1 = ctx.profile.has_extension(ModelExtension::FeatureBundle1);
         let chunking = ctx.profile.has_extension(ModelExtension::TaskChunking);
         let wrap_actions = ctx.profile.has_extension(ModelExtension::WrapActions);
+        let env_params = ctx.profile.has_extension(ModelExtension::EnvParams);
 
         let mut job_param_types: std::collections::HashSet<JobParameterType> = [
             JobParameterType::String,
@@ -171,6 +177,7 @@ impl EffectiveRules {
             allowed_task_param_types: task_param_types,
             allow_fmtstring_in_numeric_fields: fb1,
             wrap_actions_enabled: wrap_actions,
+            env_params_enabled: env_params,
         }
     }
 }
@@ -205,7 +212,7 @@ pub(crate) fn validate_job_template(
     // What each `enableIf` is known to be here (§7.6 rule 5), which every
     // check below that depends on one reads.
     let known = format_strings::known_enable_ifs(jt, ctx);
-    // The Job Environments that entries name, for pass 8.
+    // The Job Environments that entries name, for passes 8 and 11.
     let job_envs = env_params::index_job_environments(jt, ctx, &known);
 
     // Pass 8: Format strings (base or EXPR profile)
@@ -218,7 +225,7 @@ pub(crate) fn validate_job_template(
     wrap_actions::validate_wrap_actions_job_template(jt, ctx, &known, &mut errors);
 
     // Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
-    env_params::validate_env_params_job_template(jt, ctx, &known, &mut errors);
+    env_params::validate_env_params_job_template(jt, ctx, &known, &job_envs, &mut errors);
 
     errors.into_result("JobTemplate")
 }
@@ -244,14 +251,23 @@ pub fn validate_environment_template(
     // held in `limits.max_env_template_param_count` so the rule is
     // revision-aware (and does NOT scale with FEATURE_BUNDLE_1 in 2023-09).
     if let Some(params) = &et.parameter_definitions {
+        let env_params = ctx.profile.has_extension(ModelExtension::EnvParams);
         helpers::validate_parameter_definitions(
             params,
             &crate::error::path_field(&[], "parameterDefinitions"),
             limits.max_env_template_param_count,
             JobParameterDefinition::name,
-            // Template validation checks no definition of an Environment
-            // Template on its own.
-            |_, _, _| {},
+            // Each definition is a <JobParameterDefinition> (§1.2 item 4).
+            // In a document that lists ENV_PARAMS it is checked by the Job
+            // Template's rules (§2); otherwise only its count, its name's
+            // uniqueness and its default's type are checked.
+            |p, p_path, errors| {
+                if env_params {
+                    structure::validate_job_parameter_definition(
+                        p, p_path, &limits, &rules, ctx, errors,
+                    );
+                }
+            },
             &mut errors,
         );
     }

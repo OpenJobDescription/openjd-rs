@@ -119,16 +119,14 @@ pub(super) fn resolve_host_requirements(
                     // soon as a list would go past that, so a template cannot
                     // make job creation build a long list just to reject it.
                     let resolve = |field: &str,
-                                   vals: &Option<Vec<openjd_expr::FormatString>>|
+                                   vals: &Option<template::AttributeValues>|
                      -> Result<Option<Vec<String>>, ModelError> {
                         let Some(vals) = vals else { return Ok(None) };
-                        ranges::resolve_string_list(vals, symtab, budgets, MAX_ATTRIBUTE_VALUES)?
-                            .map(Some)
-                            .ok_or_else(|| {
-                                ModelError::DecodeValidation(format!(
-                                    "steps[{step_index}] -> hostRequirements -> attributes[{attr_index}] -> {field}: exceeds {MAX_ATTRIBUTE_VALUES} elements after resolution"
-                                ))
-                            })
+                        resolve_attribute_values(vals, symtab, budgets)?.map(Some).ok_or_else(|| {
+                            ModelError::DecodeValidation(format!(
+                                "steps[{step_index}] -> hostRequirements -> attributes[{attr_index}] -> {field}: exceeds {MAX_ATTRIBUTE_VALUES} elements after resolution"
+                            ))
+                        })
                     };
                     let any_of = resolve("anyOf", &a.any_of)?;
                     let all_of = resolve("allOf", &a.all_of)?;
@@ -362,4 +360,47 @@ fn check_resolved_attribute_values(
         }
     }
     errors.into_result("JobTemplate")
+}
+
+/// Resolve an attribute's `anyOf` or `allOf` (§3.3.2) to its values, or
+/// `None` when the list form would hold more than [`MAX_ATTRIBUTE_VALUES`]
+/// values (resolution stops there). The list form resolves item by item
+/// ([`ranges::resolve_string_list`], so a `null` item is skipped and a list
+/// flattens); the expression form (`ENV_PARAMS`) resolves with the target
+/// type `list[string]?`, and its `null` result is an empty list.
+fn resolve_attribute_values(
+    vals: &template::AttributeValues,
+    symtab: &SymbolTable,
+    budgets: super::EvalBudgets,
+) -> Result<Option<Vec<String>>, ModelError> {
+    use openjd_expr::{ExprType, ExprValue};
+    let fs = match vals {
+        template::AttributeValues::List(items) => {
+            return ranges::resolve_string_list(items, symtab, budgets, MAX_ATTRIBUTE_VALUES);
+        }
+        template::AttributeValues::Expression(fs) => fs,
+    };
+    let target = crate::types::fixed_type(ExprType::union(vec![
+        crate::types::fixed_type(ExprType::list(ExprType::STRING)),
+        ExprType::NULLTYPE,
+    ]));
+    let value = fs
+        .resolve_with(symtab, &budgets.fs_options().with_target_type(&target))
+        .map_err(|e| ModelError::FormatStringError {
+            message: e.to_string(),
+            input: Some(fs.raw().to_string()),
+            start: None,
+            end: None,
+            source: Some(e),
+        })?;
+    // The target type makes any value but a list of strings or `null` an
+    // error above.
+    Ok(Some(
+        value
+            .list_elements()
+            .unwrap_or_default()
+            .iter()
+            .map(ExprValue::to_display_string)
+            .collect(),
+    ))
 }

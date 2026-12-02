@@ -4,16 +4,38 @@
 
 //! `ENV_PARAMS` Step-side selection at template validation: `activation`
 //! (Template Schemas §4 item 4), the `environment:` entry's `enableIf`
-//! (§3.2 item 3.2, the checked-at paragraph), `Job.EnvNames` (§7.3.1), and
-//! the `WRAP_ACTIONS` single-layer rule over each Step's set.
+//! (§3.2 item 3.2, constraint 9, the checked-at paragraph), constraint 7 over
+//! each Step's Environment set, `Job.EnvNames` (§7.3.1), the `WRAP_ACTIONS`
+//! single-layer rule over each Step's set, and the
+//! `<nonnegativefloatstring>` erratum (§3.3.1).
+//!
+//! Job creation of the same features is in
+//! `test_env_params_selection_job.rs`.
 
 use openjd_model::template::{EnvironmentActivation, ExprField};
 use openjd_model::{decode_job_template, CallerLimits};
 
 use crate::env_params_common::{
-    at, decode_table, decoding, doc_expect, gate, job_ok, jt, table, two_wrap_layers, wrap_env,
-    wrap_job, yaml, ALLOW, HEAD, PLAIN_HEAD, RUN,
+    always_disabled, at, c7, decode_table, decoding, doc_expect, gate, job_ok, jt, table,
+    two_wrap_layers, wrap_env, wrap_job, yaml, ALLOW, DISABLED_NOTE, HEAD, PLAIN_HEAD, RUN,
 };
+
+/// Job Environment `Lic`, `ON_REQUEST` with `Product` without a default;
+/// Step `Render` requests it and supplies `Product`, Step `Encode` does not.
+fn on_request_license() -> String {
+    jt(r#"jobEnvironments:
+- name: Lic
+  activation: ON_REQUEST
+  envParameterDefinitions: [{name: Product, type: STRING}]
+  variables: {V: v}
+steps:
+- name: Render
+  dependencies: [{environment: Lic, parameters: {Product: maya}}]
+  script: {actions: {onRun: {command: x}}}
+- name: Encode
+  script: {actions: {onRun: {command: x}}}
+"#)
+}
 
 /// The body of a Job Template whose Step S has an entry for `Conda`
 /// with `enableIf: ENABLE`.
@@ -154,7 +176,90 @@ fn activation_is_rejected_where_not_permitted() {
     ]);
 }
 
-// ── §3.2 item 3.2: an entry's enableIf ───────────────────────────────
+// ── §3.2 constraint 7 over each Step's Environment set ───────────────
+
+/// §3.2 constraint 7 over each Step's set: only a requesting Step supplies
+/// an `ON_REQUEST` Environment's parameters, and a requesting Step that
+/// does not supply them is still rejected; every Step supplies an `ALWAYS`
+/// one's; one list names the `BY_DEFAULT` and the requested Environments
+/// together; an Environment whose entry's `enableIf` is unknown at template
+/// validation is not listed; and the first of duplicate entries supplies.
+#[test]
+fn constraint_7_over_each_steps_set() {
+    let missing = |path: &str, step: &str, list: &str| vec![at(path, &c7(step, list))];
+    table(
+        &[
+            (
+                "only requesting steps supply",
+                (on_request_license(), vec![]),
+            ),
+            (
+                "a requesting step that does not supply",
+                (
+                    on_request_license().replace(", parameters: {Product: maya}", ""),
+                    missing("steps[0]", "Render", "'Product' of Environment 'Lic'"),
+                ),
+            ),
+            (
+                "every step supplies an always environment",
+                (
+                    on_request_license().replace("activation: ON_REQUEST", "activation: ALWAYS"),
+                    missing("steps[1]", "Encode", "'Product' of Environment 'Lic'"),
+                ),
+            ),
+            (
+                "by default and requested together",
+                (
+                    jt(r#"jobEnvironments:
+- {name: A, envParameterDefinitions: [{name: X, type: STRING}], variables: {V: v}}
+- {name: O, activation: ON_REQUEST, envParameterDefinitions: [{name: Y, type: STRING}], variables: {V: v}}
+- {name: P, activation: ON_REQUEST, envParameterDefinitions: [{name: Z, type: STRING}], variables: {V: v}}
+steps:
+- name: S
+  dependencies: [{environment: O}]
+  script: {actions: {onRun: {command: x}}}
+"#),
+                    missing("steps[0]", "S", "'X' of Environment 'A'; 'Y' of Environment 'O'"),
+                ),
+            ),
+            // The Step's entry for A has an `enableIf` that reads
+            // `Job.Name`, unknown at template validation, so A is deferred to
+            // job creation and only B's parameter is reported (§7.6 rule 5).
+            (
+                "a deferred environment is not listed as missing",
+                (
+                    jt(r#"jobEnvironments:
+- {name: A, envParameterDefinitions: [{name: a, type: STRING}], variables: {V: v}}
+- {name: B, envParameterDefinitions: [{name: b, type: STRING}], variables: {V: v}}
+steps:
+- name: S
+  dependencies: [{environment: A, enableIf: "Job.Name == 'J'"}]
+  script: {actions: {onRun: {command: x}}}
+"#),
+                    missing("steps[0]", "S", "'b' of Environment 'B'"),
+                ),
+            ),
+            // The duplicate is reported (constraint 3); the first entry
+            // supplies the parameter, so constraint 7 adds nothing.
+            (
+                "the first of duplicate entries supplies",
+                (
+                    jt(r#"jobEnvironments:
+- {name: A, envParameterDefinitions: [{name: a, type: STRING}], variables: {V: v}}
+steps:
+- name: S
+  dependencies: [{environment: A, parameters: {a: x}}, {environment: A}]
+  script: {actions: {onRun: {command: x}}}
+"#),
+                    vec!["steps[0] -> dependencies[1] -> environment:\n\tduplicate environment dependency 'A'.".to_string()],
+                ),
+            ),
+        ],
+        |(doc, expected)| doc_expect(doc, expected),
+    );
+}
+
+// ── §3.2 item 3.2 and constraint 9: an entry's enableIf ──────────────
 
 #[test]
 fn enable_if_decodes_as_an_expression_field() {
@@ -380,6 +485,85 @@ fn an_entrys_enable_if_at_template_validation() {
             ),
         ),
     ], |(doc, expected)| doc_expect(doc, expected));
+}
+
+/// §3.2 constraints 3 to 5 apply to an entry as written, whatever its
+/// `enableIf`, and a literal `false` entry supplies nothing (§3.2 item
+/// 3.2): constraint 5 does not apply to its parameters; it declines a
+/// `BY_DEFAULT` Environment, so constraint 7 does not apply to the Step; for
+/// an `ALWAYS` Environment it is an error, and the Environment is still
+/// checked as entered, with every default; and it requests an `ON_REQUEST`
+/// one nothing.
+#[test]
+fn an_entry_as_written_and_a_literal_false_one() {
+    let src = jt(&ENABLE_IF
+        .replace(
+            "{name: Packages, type: STRING, default: numpy}",
+            "{name: Packages, type: STRING}",
+        )
+        .replace(
+            "    enableIf: ENABLE\n",
+            "    enableIf: false\n    parameters: {Packages: x}\n",
+        ));
+    table(
+        &[
+            (
+                "constraint 5 does not apply to a literal false entry",
+                (
+                    enable_if_with(
+                        "    enableIf: ENABLE\n",
+                        "    enableIf: false\n    parameters: {Nope: x}\n",
+                    ),
+                    vec![],
+                ),
+            ),
+            (
+                "a literal false entry declines a by default environment",
+                (src.clone(), vec![]),
+            ),
+            (
+                "a literal false entry for an always environment",
+                (
+                    src.replace("- name: Conda\n", "- name: Conda\n  activation: ALWAYS\n"),
+                    vec![
+                        always_disabled(ENTRY_ENABLE_IF, "S", "'Conda'"),
+                        at(
+                            "steps[0]",
+                            &c7("S", &format!("'Packages' of Environment 'Conda'{DISABLED_NOTE}")),
+                        ),
+                    ],
+                ),
+            ),
+            (
+                "a literal false entry requests nothing",
+                (
+                    src.replace("- name: Conda\n", "- name: Conda\n  activation: ON_REQUEST\n"),
+                    vec![],
+                ),
+            ),
+            (
+                "constraint 4 applies to a literal false entry",
+                (
+                    enable_if_with(
+                        "    enableIf: ENABLE\n",
+                        "    enableIf: false\n    parameters: {}\n",
+                    ),
+                    vec!["steps[0] -> dependencies[0] -> parameters:\n\tif provided, must contain at least one entry.".to_string()],
+                ),
+            ),
+            (
+                "constraint 3 applies to entries as written",
+                (
+                    enable_if_with(
+                        "    enableIf: ENABLE\n",
+                        "    enableIf: \"wanted\"\n  - environment: Conda\n    enableIf: \"not wanted\"\n",
+                    ),
+                    vec!["steps[0] -> dependencies[1] -> environment:\n\tduplicate environment dependency 'Conda'.".to_string()],
+                ),
+            ),
+        ],
+        |(doc, expected)| doc_expect(doc, expected),
+    );
 }
 
 // ── §7.3.1: Job.EnvNames ─────────────────────────────────────────────

@@ -73,7 +73,8 @@ Currently implements `2023-09` with extensions:
   run (needed to resolve `Env.File.*` inside `onWrapTaskRun` scripts) is a
   follow-up.
 - `ENV_PARAMS` (RFC 0010), in part: decode of its template fields, their structural checks, and
-  template validation of their format strings and expression fields in their scopes
+  template validation of their format strings and expression fields in their scopes, of §3.2
+  constraints 2 to 9 and literal values, and of the §3.3 host-requirement rules ENV_PARAMS relaxes
   ([validation.md](validation.md#pass-11-env_params-gating)). Decoding accepts a template that
   lists it only when the caller sets `CallerLimits::accept_unreleased_env_params`, a
   `#[doc(hidden)]` opt-in that only this crate's tests set; for every other caller the name is

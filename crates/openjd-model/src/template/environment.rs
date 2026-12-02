@@ -128,6 +128,18 @@ impl Environment {
         self.effective_activation(lists_env_params).applies(entry)
     }
 
+    /// What a Step's disabled `environment:` entry naming the Environment
+    /// does (§3.2 item 3.2): none for one from a document that does not
+    /// list `ENV_PARAMS` (§4 item 4), else
+    /// [`EnvironmentActivation::disabled_entry_effect`].
+    pub(crate) fn disabled_entry_effect(&self, lists_env_params: bool) -> DisabledEntryEffect {
+        if lists_env_params {
+            self.activation().disabled_entry_effect()
+        } else {
+            DisabledEntryEffect::NoEffect
+        }
+    }
+
     /// Whether the Environment defines any of the `WRAP_ACTIONS` hooks
     /// (RFC 0008), which the single-layer rule counts.
     pub(crate) fn defines_wrap_hooks(&self) -> bool {
@@ -202,11 +214,12 @@ impl KnownEntry {
 pub enum EnvironmentActivation {
     /// `ALWAYS`: every Session of the Job enters the Environment, in its
     /// position in the Job's Environment order, and it cannot be disabled
-    /// or declined: the specification makes its `enableIf` being `false`
-    /// for a Step an error (§4 item 4, §3.2.2 item 6), and a Step's
-    /// disabled `environment:` entry for it too (§3.2 item 3.2). Of these,
-    /// template validation reports an Environment's own `enableIf` known
-    /// then to be `false` (§7.6 rule 5), such as the scalar or `"false"`. An
+    /// or declined: its `enableIf` being `false` for a Step is an error
+    /// (§4 item 4, §3.2.2 item 6), and so is a Step's disabled
+    /// `environment:` entry for it (§3.2 item 3.2). Template validation
+    /// reports each one known then to be `false` (§7.6 rule 5), such as the
+    /// scalar or `"false"`, on the Environment or on an entry naming a Job
+    /// Environment. An
     /// Environment from a document that does not list `ENV_PARAMS` behaves
     /// as `ALWAYS`, but a disabled entry for it has no effect and is not an
     /// error (see [`Environment::activation`]).
@@ -271,6 +284,33 @@ impl EnvironmentActivation {
             Self::ByDefault | Self::OnRequest => true,
         }
     }
+
+    /// What a Step's disabled `environment:` entry does to an Environment
+    /// with this `activation`, in a document that lists `ENV_PARAMS` (§3.2
+    /// item 3.2): it declines a `BY_DEFAULT` one, requests nothing of an
+    /// `ON_REQUEST` one, and is an error for an `ALWAYS` one, which no
+    /// Step can leave out (§3.2.2 item 6).
+    pub(crate) fn disabled_entry_effect(self) -> DisabledEntryEffect {
+        match self {
+            Self::Always => DisabledEntryEffect::Error,
+            Self::ByDefault => DisabledEntryEffect::Declines,
+            Self::OnRequest => DisabledEntryEffect::NoEffect,
+        }
+    }
+}
+
+/// What a Step's disabled `environment:` entry does to the Environment it
+/// names (§3.2 item 3.2); see [`Environment::disabled_entry_effect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DisabledEntryEffect {
+    /// None: the Environment is `ON_REQUEST`, or from a document that does
+    /// not list `ENV_PARAMS`.
+    NoEffect,
+    /// The Step declines the `BY_DEFAULT` Environment: its Sessions do not
+    /// enter it, and it does not apply to the Step.
+    Declines,
+    /// An error: the Environment is `ALWAYS`.
+    Error,
 }
 
 impl EnvironmentActivation {
@@ -357,11 +397,18 @@ mod tests {
         }
     }
 
-    /// §4 item 4: an Environment from a document without ENV_PARAMS
-    /// behaves as ALWAYS.
     #[test]
-    fn without_env_params_every_environment_is_always() {
-        for activation in [Always, ByDefault, OnRequest] {
+    fn a_disabled_entry_declines_by_default_and_is_an_error_for_always() {
+        use DisabledEntryEffect::{Declines, Error, NoEffect};
+        for (activation, want) in [
+            (Always, Error),
+            (ByDefault, Declines),
+            (OnRequest, NoEffect),
+        ] {
+            assert_eq!(activation.disabled_entry_effect(), want);
+            assert_eq!(env(activation).disabled_entry_effect(true), want);
+            // §4 item 4: no effect in a document without ENV_PARAMS.
+            assert_eq!(env(activation).disabled_entry_effect(false), NoEffect);
             assert_eq!(env(activation).effective_activation(true), activation);
             assert_eq!(env(activation).effective_activation(false), Always);
         }
