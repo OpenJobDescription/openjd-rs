@@ -75,7 +75,8 @@ other spec files, linked from `public-api.md`.
 **Q3. Code implements the specs.** Code MUST faithfully implement what the
 specs say. Error messages MUST be high quality: specific, actionable, located
 (a path or a caret), and consistent with the Python reference where one exists.
-Naming MUST be consistent within the crate and across the openjd crates.
+Naming MUST be consistent within the crate and across the openjd crates, and
+names MUST be clear (Q16).
 
 **Q4. Tests confirm the specs.** Tests MUST confirm that the implementation
 does what the specs say. They SHOULD cover both the happy path and edge cases,
@@ -273,6 +274,30 @@ that a variant added later is a compile error rather than a silent default.
 For example, a session group that does not resolve is an error, not a skipped
 `chown` followed by a wider mode (#603).
 
+**Q16. Names say what they mean.** A name MUST say what its item does or
+holds, in the caller's terms, so that a call site reads correctly without the
+reader opening the definition. This matters most for public items, and it
+applies as well to crate-private items called from other modules, to test
+names, and to file and directory names.
+
+- Prefer a longer, explicit name to a short, ambiguous one. A short name is
+  best when it is also explicit, usually because its type or module already
+  supplies the context, as in `Duration::from_micros` or `Path::extension`.
+- A function that converts or reads a value SHOULD name both what it takes
+  and what it returns when its receiver and argument types do not:
+  `manifest_mtime_from_system_time`, not `to_micros` or `of_time` (#642), and
+  `coerce_to_job_parameter_type`, not `coerce_to_type` (#335).
+- Use the domain's term rather than a generic one ("job parameter type", not
+  "type"). Names MUST NOT rely on a vague modifier (`_as`, `_ex`, `2`), a bare
+  preposition (`of_`), an abbreviation the reader would have to look up, or
+  an issue number (#297).
+- The Rust API Guidelines' conversion prefixes (`as_`, `to_`, `into_`,
+  `from_`) keep their cost and ownership meanings, but a prefix does not
+  replace naming the domain.
+- Siblings share one pattern, and renaming one renames the others (#335).
+- A test's name says what the test checks, and changes when that does
+  (#368).
+
 ## 3. Evidence
 
 No claim is accepted on the strength of having been generated. Each kind of
@@ -317,7 +342,7 @@ consequence, not the effort needed to fix it.
 | Severity | Meaning | Examples |
 |----------|---------|----------|
 | **high** | Wrong behavior, or a statement people will act on that is false. | Incorrect results, panics on reachable input, conformance violations, security issues, `public-api.md` contradicting the code or the public API listing, a spec that contradicts the code in an area other work relies on |
-| **medium** | Correct today, but quality has degraded in a way that will cause defects or cost later. | Specified behavior with no test that would catch its breakage, misleading or unlocated error messages, inconsistent public naming, undocumented Python divergences, a rule implemented twice without the cross-references and equivalence pin Q11 requires, avoidable super-linear algorithms on realistic inputs, missing `///` docs |
+| **medium** | Correct today, but quality has degraded in a way that will cause defects or cost later. | Specified behavior with no test that would catch its breakage, misleading or unlocated error messages, inconsistent or ambiguous public naming (Q16), undocumented Python divergences, a rule implemented twice without the cross-references and equivalence pin Q11 requires, avoidable super-linear algorithms on realistic inputs, missing `///` docs |
 | **low** | Polish. | Wording, internal naming, test organization, minor duplication that encodes no rule, idiomatic rewrites with no behavioral effect |
 
 A report's prioritized recommendations MAY reorder findings by value or
@@ -366,7 +391,7 @@ leaving the file behind.
 
 ### Verifier rules
 1. When several verifiers run, they MUST get disjoint slices and different
-   angles, chosen from: spec fidelity (Q1, Q2, Q8, Q10), implementation
+   angles, chosen from: spec fidelity (Q1, Q2, Q8, Q10, Q16), implementation
    correctness (Q3, Q5, Q6, Q11, Q12, Q13, Q14, Q15), test adequacy by
    mutation (Q4), and Python divergence (Q7).
 2. Each verifier MUST be told that it is one of several and will not see the
