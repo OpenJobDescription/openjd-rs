@@ -510,7 +510,9 @@ working tree:
   ```
 
   An untested mutant is neither caught nor `MISSED`. Report the untested list
-  with the run.
+  with the run. An earlier `MISSED` mutant whose rerun did not finish is
+  still `MISSED`, not untested: report it as a miss whose fix is not
+  verified.
 - The implementer's run before the implement commit
   (`implement-change` step 4) and the first audit round use the whole change's
   diff, as above. From the second round on, the mutation verifier uses that

@@ -249,12 +249,13 @@ Give the auditor these inputs:
    cargo-mutants results of the implementer's run and of every earlier round,
    and the untested items (mutants, hand mutations and stress probes) that a
    time budget left, which §6 "Mutation testing" carries forward;
-6. from round 2 on, the record of every earlier finding, taken from the fix
-   commits and, for a round that changed no files, from the user's decisions
-   and the implementer's notes of that round: its summary, criterion and
-   severity, what was done with it (fixed and how, deferred and why,
-   withdrawn and the evidence, listed as out of scope, or decided by the user
-   and the decision), and the root-cause class of each high (step 7).
+6. from round 2 on, and in round 1 of a restarted loop (step 7), the record of
+   every earlier finding, taken from the fix commits and, for a round that
+   changed no files, from the user's decisions and the implementer's notes of
+   that round: its summary, criterion and severity, what was done with it
+   (fixed and how, deferred and why, withdrawn and the evidence, listed as out
+   of scope, or decided by the user and the decision), and the root-cause
+   class of each high (step 7).
 
 The working tree MUST be clean when the audit starts, with everything under
 audit committed.
@@ -377,9 +378,10 @@ outstanding findings, the record of earlier findings (step 5, input 6), and
 the design questions still open. A change that does not converge within
 these limits usually has a scoping or design problem, and more rounds will
 not solve it. Start the rounds again from round 1 only when the user decides
-to. The new auditors get the step 5 inputs, including the record of earlier
-findings (input 6) from their first round, but not the earlier auditors'
-reasoning or probe results.
+to. The new auditors get inputs 1 to 4 and, from their first round, the
+record of earlier findings (input 6). They do not get the earlier auditors'
+reasoning, probe results or cargo-mutants results (input 5), since their
+round 1 covers the whole change again.
 
 ### 8. Report
 
