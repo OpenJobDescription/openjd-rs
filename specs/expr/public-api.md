@@ -384,7 +384,8 @@ pub trait EvalContext {
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
     /// Default implementation compiles each regex from scratch, after
     /// charging `count_ops` an estimate of the compile's cost from the
-    /// pattern's HIR (64 plus its compiled program size). Custom
+    /// pattern's HIR (64 plus its compiled program size, capped at 65,536
+    /// and at least the pattern's length). Custom
     /// `EvalContext` impls (including the built-in evaluator) cache
     /// compiled regexes to amortize cost across reused patterns.
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError>;
@@ -1816,8 +1817,9 @@ merely recommendations:
 3. **Operation-bounded evaluation** — each function call counts as 1
    op; iterating a list adds `n` ops; processing a string adds
    `ceil(len / 256)` ops; compiling a regex adds 64 plus its estimated
-   program size. `OperationLimitExceeded` surfaces at the first op that
-   crosses the limit.
+   program size (capped at 65,536, and at least the pattern's length).
+   `OperationLimitExceeded` surfaces at the first op that crosses the
+   limit.
 4. **Deterministic evaluation** — no mutable globals in the dispatch
    path; regex caches are local to each `Evaluator` instance, bounded to
    32 entries, and charged to the memory budget.
