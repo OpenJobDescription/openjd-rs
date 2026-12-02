@@ -367,9 +367,11 @@ fn exact_regex_cache_hit_charges_no_compile() {
 #[test]
 fn exact_regex_compile_ops_are_capped() {
     // \w{20} compiles, and is 67,761 units, so the compile charges the
-    // capped 64 + 65,536. dispatch(1) + count_string_ops(1)=1 + 65,600.
+    // capped 64 + 65,536, and translating its one `\w` table (796 ranges)
+    // 2 × ceil(796 / 16) = 100. dispatch(1) + count_string_ops(1)=1 +
+    // 65,700.
     let r = eval_bounded("re_search('a', r'\\w{20}')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 65_602);
+    assert_eq!(r.operation_count, 65_702);
 }
 #[test]
 fn regex_compile_bomb_refused_by_operation_budget() {
@@ -968,4 +970,50 @@ fn apply_path_mapping_rejects_a_path_over_the_limit() {
         .evaluate(&[&st])
         .unwrap();
     assert_eq!(ok.to_display_string().len(), MAX_PATH_LEN);
+}
+#[test]
+fn exact_regex_translation_ops() {
+    // Translating `\W` builds its 797-range table, charged
+    // 2 × ceil(797 / 16) = 100 (once for validation, once for the build),
+    // on top of 64 + its 3,121 program units and the call's 2.
+    let r = eval_bounded(r"re_search('a', r'\W')", 100_000_000, 10_000_000).unwrap();
+    assert_eq!(r.operation_count, 3_287);
+}
+#[test]
+fn exact_regex_cache_hit_skips_validation() {
+    // One more iteration of a cached `\W` adds only its range element (1),
+    // comprehension element (1), call (2) and comparison (2): neither the
+    // validation's translation nor the compile is charged again.
+    let ten = eval_bounded(
+        r"[re_search('a', r'\W') == null for i in range(10)]",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    let eleven = eval_bounded(
+        r"[re_search('a', r'\W') == null for i in range(11)]",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    assert_eq!(eleven.operation_count - ten.operation_count, 6);
+}
+#[test]
+fn regex_case_fold_refused_by_operation_budget() {
+    // Folding `(?i:[\s\S])` walks all 1,114,112 codepoints, charged
+    // 2 × 1,114,112 / 8 operations per class, so 200 of them are refused
+    // before translation starts.
+    let e = eval_bounded(
+        r"re_search('a', r'(?i:[\s\S])' * 200) == null",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        e,
+        "Expression operation count (55708927) exceeded limit (10000000)\n\
+         \x20 re_search('a', r'(?i:[\\s\\S])' * 200) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
 }

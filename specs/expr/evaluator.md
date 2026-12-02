@@ -907,10 +907,15 @@ as written (Template Schemas §7.3), so validation without EXPR uses
 
 ## Regex Cache
 
-The evaluator maintains a `HashMap<String, regex::Regex>` that caches compiled regex
-patterns across function calls within a single evaluation. When a regex function
-(`re_match`, `re_search`, `re_sub`, `re_findall`) is called, the evaluator checks the
-cache before compiling. This avoids recompiling the same pattern when used multiple
+The evaluator maintains a `HashMap<String, CachedRegex>` that caches compiled regex
+patterns across function calls within a single evaluation, keyed by the pattern
+compiled (`^(?:pattern)` for `re_match`). The built-in regex functions (`re_match`,
+`re_search`, `re_findall`, `re_sub`, `re_split`) call
+`EvalContext::get_or_compile_portable_regex`, which checks the cache before validating
+or compiling: a hit is neither validated nor charged again. An entry records whether
+its pattern passed validation (`portable`); one that `get_or_compile_regex` cached for
+a host function without validation is validated, and charged for it, the first time a
+regex function finds it. This avoids recompiling the same pattern when used multiple
 times, e.g., in a list comprehension like
 `[x for x in items if re_search(x, "shot") != null]`.
 
@@ -960,12 +965,18 @@ estimate below, they bound the cache and its compiles in four ways:
 
 `functions::regex::regex_compile_cost` estimates what compiling a pattern costs from
 its `regex_syntax` HIR, parsed with the same defaults `RegexBuilder` uses. Every
-`get_or_compile_regex`, the evaluator's and the `EvalContext` default, compiles through
-`functions::regex::compile_regex`, which charges the estimate's `ops` to `count_ops`
-before building the regex, so a compile the operation budget can't pay for never
-starts. It charges in two parts: 64 plus the pattern's length first, so a pattern the
-budget can't pay to parse is refused before the estimate parses it, then the rest
-after the estimate.
+`get_or_compile_regex` compiles through `functions::regex::compile_regex`, and every
+`get_or_compile_portable_regex` through `functions::regex::compile_portable_regex`,
+which validates the pattern and uses validation's parse for the estimate. Both charge
+before each expensive step, so a step the budgets can't pay for never starts:
+
+1. 64 plus the compiled pattern's length, to `count_ops`, before parsing.
+2. The AST's memory, 192 bytes per pattern byte, projected with `check_memory` before
+   parsing.
+3. The translation to HIR, estimated from the AST (see
+   [Translation Cost](#translation-cost)), to `count_ops` and projected with
+   `check_memory`, before translating.
+4. The rest of the compile's `ops`, from the HIR, before building the regex.
 
 The estimate is in *program units*, roughly one compiled automaton state each:
 
@@ -1026,12 +1037,6 @@ measurement. The constants' doc comments give the measurements they come from.
 
 The estimate does not cover these costs:
 
-- **Translation.** Translating the pattern to HIR is charged only through
-  `len(pattern)`. Its cost depends on more than the length: a Perl class such as `\W`
-  builds a Unicode table of about 800 ranges, and case-insensitive matching folds each
-  codepoint of a class's ranges, so `(?i:[\s\S])` takes milliseconds to translate. The
-  pattern is translated by `validate_regex_pattern` on every call, cache hit or not,
-  then by the estimate and by `RegexBuilder` on a miss.
 - **Literal prefilters.** For an alternation of many literals, the regex crate builds
   a multi-literal prefilter (Teddy, or an Aho-Corasick automaton, which is a DFA for up
   to 500 literals), which `size_limit` does not bound; for at least 3,000 literals it
@@ -1042,6 +1047,31 @@ The estimate does not cover these costs:
   8 bytes held 1.8 MB, and 240 literals of 80 bytes 19.5 MB. A case-insensitive literal
   builds such a prefilter from its case variants and also compiles slower than it is
   charged: `(?i)aiqvznyonzupemdb` took 315 µs and is charged 112 operations.
+
+### Translation Cost
+
+Translating a pattern's AST to HIR can cost far more than its length suggests: a Perl
+class such as `\W` builds a Unicode table of 797 ranges (8 µs, 25 KB), and
+case-insensitive matching folds a bracketed class one codepoint at a time, so
+`(?i:[\s\S])` takes about 4 ms. Unmetered, 200,000 copies of `[\w\W]` (a 1.2 MB pattern)
+took 2.7 GB of heap under the 100 MB default. `functions::regex::TranslationCost` walks
+the AST, before translating it, and counts:
+
+- **ranges**: each Perl class's table (`\d`, `\s`, `\w` and their negations, read once
+  from `regex_syntax`), 8,192 for a Unicode property class, 2 for `.`, and each item of
+  a bracketed class twice (its table or 1 for a literal or range), for the union and
+  the negation or fold after it;
+- **fold codepoints**: the codepoints the bracketed classes' items cover, counted only
+  when a flag turns on case-insensitive matching anywhere in the pattern;
+- **classes**: the bracketed classes.
+
+The translation is charged `2 × (ceil(ranges / 16) + ceil(fold codepoints / 8))`
+operations, for the two translations of a miss (validation or the estimate, and
+`RegexBuilder`), and projected at `len × (192 + 256)` bytes for the AST and HIR, plus 40
+per range, plus 16 per fold codepoint up to 4,096 per class. The constants'
+measurements are on `REGEX_CLASS_RANGES_PER_OP` and the constants beside it. So
+200,000 copies of `[\w\W]` are refused before parsing (an AST projection of 230 MB), and
+2,000 copies before translating (260 MB).
 
 The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
 together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,

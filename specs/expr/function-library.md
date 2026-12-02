@@ -79,6 +79,14 @@ pub trait EvalContext {
         // without caching
         crate::functions::regex::compile_regex(self, pattern).map(|(re, _)| re)
     }
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<regex::Regex, ExpressionError> {
+        // Default: validate, charging as it goes, then compile without caching
+        crate::functions::regex::compile_portable_regex(self, pattern, anchored).map(|(re, _)| re)
+    }
 }
 ```
 
@@ -92,6 +100,13 @@ overrides it with a caching version that charges the same operations on every ca
 miss, charges each cached entry's estimated size (at least 1 MiB) to the memory budget,
 and caps the cache at 32 entries — see the evaluator spec's Regex Cache section for the
 full bounding design and the cost estimate.
+
+`get_or_compile_portable_regex` is what the built-in regex functions call. It validates
+the pattern against the expression language's regex dialect, then compiles it
+(`^(?:pattern)` when `anchored`, for `re_match`). Validation's parse is charged before
+its expensive steps: the AST's memory before parsing, and the translation's estimated
+operations and memory before translating. The evaluator caches the result and skips
+validation on a cache hit; the default validates and compiles on every call.
 
 The evaluator implements `EvalContext` directly. This trait boundary prevents function
 implementations from calling evaluation methods (like `evaluate` or `dispatch`),

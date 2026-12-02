@@ -74,6 +74,21 @@ pub trait EvalContext {
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
         crate::functions::regex::compile_regex(self, pattern).map(|(re, _)| re)
     }
+    /// Validate and compile `pattern` for a built-in regex function: check
+    /// that it stays within the expression language's regex dialect, then
+    /// compile it (as `^(?:pattern)` with `anchored`, for `re_match`). The
+    /// validation's parse is charged before its expensive steps, to
+    /// [`Self::check_memory`] and [`Self::count_ops`], along with the
+    /// compile's estimated cost. The default validates and compiles on every
+    /// call; the evaluator also caches the result, and a cache hit is neither
+    /// validated nor charged again.
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<regex::Regex, ExpressionError> {
+        crate::functions::regex::compile_portable_regex(self, pattern, anchored).map(|(re, _)| re)
+    }
 }
 
 /// Registry of functions available in expressions.
