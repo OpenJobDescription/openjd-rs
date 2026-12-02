@@ -37,8 +37,7 @@ async fn store(dc: &dyn AsyncDataCache, content: &[u8]) -> String {
 
 async fn hashed_entry(path: &str, content: &[u8], dc: &dyn AsyncDataCache) -> FileEntry {
     let hash = store(dc, content).await;
-    // Use 2020-01-01T00:00:00 UTC — a realistic timestamp that works on all platforms
-    // (Windows set_modified fails for timestamps near the Unix epoch).
+    // 2020-01-01T00:00:00 UTC.
     let mut e = FileEntry::file(path, content.len() as u64, 1_577_836_800_000_000);
     e.hash = Some(hash);
     e

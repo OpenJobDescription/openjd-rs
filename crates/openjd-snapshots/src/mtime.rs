@@ -93,17 +93,18 @@ mod tests {
     }
 
     /// Sub-microsecond times round toward negative infinity on both sides of
-    /// the epoch, as Python's floor division does.
+    /// the epoch, as Python's floor division does. The offsets are whole
+    /// multiples of 100 ns, the resolution of `SystemTime` on Windows.
     #[test]
     fn rounds_down() {
-        assert_eq!(to_micros(UNIX_EPOCH + Duration::from_nanos(1_999)), Some(1));
-        assert_eq!(to_micros(UNIX_EPOCH - Duration::from_nanos(1)), Some(-1));
+        assert_eq!(to_micros(UNIX_EPOCH + Duration::from_nanos(1_900)), Some(1));
+        assert_eq!(to_micros(UNIX_EPOCH - Duration::from_nanos(100)), Some(-1));
         assert_eq!(
             to_micros(UNIX_EPOCH - Duration::from_nanos(1_000)),
             Some(-1)
         );
         assert_eq!(
-            to_micros(UNIX_EPOCH - Duration::from_nanos(1_001)),
+            to_micros(UNIX_EPOCH - Duration::from_nanos(1_100)),
             Some(-2)
         );
     }
