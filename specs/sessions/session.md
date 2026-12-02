@@ -549,8 +549,18 @@ around the number (Expression Language §1.2.3, as for the numeric strings of Te
 Schemas §7.5): `" 5 "` → `Int(5)`, and
 `" 2.50 "` → a float that renders `2.50`. **Divergence from openjd-sessions-for-python:**
 Python does not parse parameter values, so it renders `" 5 "` as given.
-`CHUNK_INT` task parameters are exempt and remain strings — chunk range
-expressions are not numeric values. A value that cannot be coerced to its declared type
+`Task.RawParam.*` of a PATH task parameter is coerced to a string (its
+`TaskParameterType::raw_expr_type`, the type template validation checks it
+against), so it is the unmapped string whether the value arrives as a string or as
+a path, as the CLI's `--task-param` passes it. A `CHUNK_INT` value is bound to both
+symbols as a `range_expr`, its `expr_type`: a `range_expr` value as given, and a
+string parsed and written in canonical form, except that a string written `<N>-<M>`
+is marked contiguous, as a `CONTIGUOUS` chunk is, and keeps that form (`"5-6"` is
+written `5-6`; `"5,6"` and `"5-6:1"` are written `5,6`). A string that is not a range
+expression, or any other value (an int, a list, a path), fails, naming the parameter.
+**Divergence from openjd-sessions-for-python:** Python binds a `CHUNK_INT` value as
+a string, so an expression template validation accepts, such as
+`{{ Task.Param.Frames[0] + 1 }}`, fails there at run time. A value that cannot be coerced to its declared type
 (e.g. INT `"abc"`) fails symbol table construction with a `SessionError::Runtime` naming
 the parameter.
 
