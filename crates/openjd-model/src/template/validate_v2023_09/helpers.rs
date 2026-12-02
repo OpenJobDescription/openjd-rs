@@ -214,6 +214,35 @@ pub(crate) fn validate_environment_name(
     }
 }
 
+/// §7.1 `<Identifier>` at `path`, of at most `limits.max_identifier_len`
+/// characters, for a field whose value `value` is checked by hand rather
+/// than decoded as an `Identifier` (whose length limit is fixed). `what`
+/// names the field in the message: "'1x' is not a valid exclusiveGroup: it
+/// must match [A-Za-z_][A-Za-z0-9_]* and be at most 64 characters (Template
+/// Schemas §7.1).". Returns `false` when it reported an error. Checks an
+/// Environment's `exclusiveGroup` and the keys of an `environment:` entry's
+/// `parameters` (ENV_PARAMS).
+pub(crate) fn validate_identifier(
+    value: &str,
+    what: &str,
+    path: &[PathElement],
+    limits: &super::EffectiveLimits,
+    errors: &mut ValidationErrors,
+) -> bool {
+    if crate::template::is_identifier(value) && value.chars().count() <= limits.max_identifier_len {
+        return true;
+    }
+    errors.add(
+        path,
+        format!(
+            "'{value}' is not a valid {what}: it must match [A-Za-z_][A-Za-z0-9_]* and be at \
+             most {} characters (Template Schemas §7.1).",
+            limits.max_identifier_len
+        ),
+    );
+    false
+}
+
 /// A list of parameter definitions at `path`: at least one element, at most
 /// `max`, and unique names, then `check` on each definition at its own path.
 /// A duplicate name is reported at the definition's path, before `check`

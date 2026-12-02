@@ -1227,7 +1227,7 @@ fn a_template_profile_lists_what_the_document_says() {
 fn invalid_key(path: &str, key: &str) -> String {
     format!(
         "{path} -> {key}:\n\t'{key}' is not a valid parameter name: it must match \
-         [A-Za-z_][A-Za-z0-9_]* and be at most 64 characters."
+         [A-Za-z_][A-Za-z0-9_]* and be at most 64 characters (Template Schemas §7.1)."
     )
 }
 

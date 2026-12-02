@@ -1016,6 +1016,10 @@ Note: Standard capability names include their `amount.` or `attr.` prefix.
   non-empty, at most `max_env_name_len` characters, no control characters. Used for an
   Environment's `name` (pass 6) and the name an `environment:` entry gives (pass 11), so the
   messages match.
+- `validate_identifier(value, what, path, limits, errors)` — §7.1 `<Identifier>` of at most
+  `max_identifier_len` characters, for an Environment's `exclusiveGroup` and the keys of an
+  `environment:` entry's `parameters` (pass 11): "'1x' is not a valid parameter name: it must
+  match [A-Za-z_][A-Za-z0-9_]* and be at most 64 characters (Template Schemas §7.1)."
 - `validate_parameter_definitions(defs, path, max, name, check, errors)` — a list of
   parameter definitions: at least one element, at most `max`, unique names ("duplicate
   parameter name: 'X'" at the definition), then `check` on each definition. Used for a Job

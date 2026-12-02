@@ -62,7 +62,9 @@
 //! values, `default`s, and `enableIf` expressions are checked against their
 //! scopes in pass 8.
 
-use super::helpers::{validate_environment_name, validate_parameter_definitions, EnvPlacement};
+use super::helpers::{
+    validate_environment_name, validate_identifier, validate_parameter_definitions, EnvPlacement,
+};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -77,7 +79,6 @@ use crate::template::{
 use crate::types::{JobParameterType, ModelExtension, ValidationContext};
 
 use super::format_strings::KnownEnableIfs;
-use crate::template::is_identifier;
 
 /// §4 item 3 constraint 2 and §3.2 constraint 4: at most 50 definitions
 /// on an Environment and at most 50 entries in a `parameters` map. Fixed
@@ -670,17 +671,7 @@ fn check_environment(
     // Environment (constraint 1).
     if let Some(group) = &env.exclusive_group {
         let path = path_field(env_path, "exclusiveGroup");
-        if !is_identifier(group) || group.chars().count() > limits.max_identifier_len {
-            errors.add(
-                &path,
-                format!(
-                    "'{group}' is not a valid exclusiveGroup: it must match \
-                     [A-Za-z_][A-Za-z0-9_]* and be at most {} characters (Template Schemas \
-                     §7.1).",
-                    limits.max_identifier_len
-                ),
-            );
-        }
+        validate_identifier(group, "exclusiveGroup", &path, limits, errors);
         if !env.activation().allows_group() {
             errors.add(
                 &path,
@@ -916,15 +907,7 @@ fn check_key_as_written(
     limits: &EffectiveLimits,
     errors: &mut ValidationErrors,
 ) -> bool {
-    if !is_identifier(key) || key.chars().count() > limits.max_identifier_len {
-        errors.add(
-            path,
-            format!(
-                "'{key}' is not a valid parameter name: it must match \
-                 [A-Za-z_][A-Za-z0-9_]* and be at most {} characters.",
-                limits.max_identifier_len
-            ),
-        );
+    if !validate_identifier(key, "parameter name", path, limits, errors) {
         return false;
     }
     match value {
