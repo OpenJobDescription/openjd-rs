@@ -343,7 +343,8 @@ struct TranslationCost {
     fold_codepoints: usize,
     /// Bracketed classes.
     classes: usize,
-    /// Whether any flag group turns on case-insensitive matching.
+    /// Whether any flag group turns on case-insensitive matching (an `i`
+    /// before any `-`).
     case_insensitive: bool,
 }
 
@@ -432,10 +433,12 @@ impl regex_syntax::ast::Visitor for TranslationCost {
 
     fn visit_pre(&mut self, ast: &regex_syntax::ast::Ast) -> Result<(), Self::Err> {
         use regex_syntax::ast::{Ast, Flag, FlagsItemKind, GroupKind};
+        // `i` turns case-insensitive matching on only before a `-`.
         let sets_case_insensitive = |flags: &regex_syntax::ast::Flags| {
             flags
                 .items
                 .iter()
+                .take_while(|item| !matches!(item.kind, FlagsItemKind::Negation))
                 .any(|item| matches!(item.kind, FlagsItemKind::Flag(Flag::CaseInsensitive)))
         };
         match ast {
@@ -1380,6 +1383,44 @@ mod tests {
         (e, ASTS.with(|n| n.get()), TRANSLATIONS.with(|n| n.get()))
     }
 
+    /// Like [`refusal`], through `get_or_compile_regex` (the host path).
+    fn host_refusal(pattern: &str) -> (String, usize, usize) {
+        let mut lib =
+            (*crate::FunctionLibrary::for_profile(&crate::ExprProfile::current())).clone();
+        lib.register_sig(
+            "compile",
+            "(string) -> bool",
+            |ctx: &mut dyn EvalContext, args: &[ExprValue]| {
+                let ExprValue::String(p) = &args[0] else {
+                    return Err(ExpressionError::new("compile requires a string"));
+                };
+                ctx.get_or_compile_regex(p)?;
+                Ok(ExprValue::Bool(true))
+            },
+        )
+        .unwrap();
+        ASTS.with(|n| n.set(0));
+        TRANSLATIONS.with(|n| n.set(0));
+        let e = crate::ParsedExpression::new(&format!("compile({pattern})"))
+            .unwrap()
+            .with_library(&lib)
+            .evaluate(&[&crate::SymbolTable::new()])
+            .unwrap_err()
+            .message()
+            .to_string();
+        (e, ASTS.with(|n| n.get()), TRANSLATIONS.with(|n| n.get()))
+    }
+
+    #[test]
+    fn host_path_charges_come_before_the_work_they_guard() {
+        let (e, asts, translations) = host_refusal(r"r'[\w\W]' * 200000");
+        assert!(e.starts_with("Expression memory usage"), "{e}");
+        assert_eq!((asts, translations), (0, 0));
+        let (e, asts, translations) = host_refusal(r"r'[\w\W]' * 2000");
+        assert!(e.starts_with("Expression memory usage"), "{e}");
+        assert_eq!((asts, translations), (1, 0));
+    }
+
     #[test]
     fn charges_come_before_the_work_they_guard() {
         // The AST's projection refuses this before the parse.
@@ -1435,7 +1476,11 @@ mod tests {
         assert_eq!((t.ranges, t.fold_codepoints), (2, 3));
         assert_eq!(t.ops(), 2 * (1 + 1));
         assert!(translation(r"(?i)[a-c]").case_insensitive);
+        assert!(translation(r"(?si-x:[a-c])").case_insensitive);
         assert!(!translation(r"[a-c]i").case_insensitive);
+        // Turning it off doesn't count.
+        assert!(!translation(r"(?-i:[a-c])").case_insensitive);
+        assert!(!translation(r"(?s-i)[a-c]").case_insensitive);
         // A literal item, a `.` and a Unicode property class.
         assert_eq!(translation("[a]").ranges, 2);
         assert_eq!(translation(".").ranges, 2);

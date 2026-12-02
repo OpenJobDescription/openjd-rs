@@ -1121,3 +1121,17 @@ fn re_sub_compiles_its_pattern_before_checking_the_replacement() {
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
 }
+#[test]
+fn regex_case_fold_turned_off_is_not_charged_as_one() {
+    // `(?-i:...)` turns case-insensitive matching off, so its classes are
+    // charged for their ranges, not for folding: 6,729 operations, where
+    // folding them would cost 55,708,927.
+    let r = eval_bounded(
+        r"re_search('a', r'(?-i:[\s\S])' * 200) == null",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    assert_eq!(r.value, ExprValue::Bool(true));
+    assert_eq!(r.operation_count, 6_729);
+}
