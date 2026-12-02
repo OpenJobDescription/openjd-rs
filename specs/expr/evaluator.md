@@ -1124,9 +1124,9 @@ walks the AST, before translating it, and counts:
 - **fold codepoints**: when a flag turns on case-insensitive matching anywhere in the
   pattern (an `i` before any `-` in a flag group: `(?-i:...)` turns it off and doesn't
   count), the codepoints `regex_syntax` walks to fold the pattern's classes: those of
-  each class's merged ranges that contain any codepoint with a simple case mapping,
-  each walked whole, since the fold skips a range only when no codepoint in it has
-  one. So `(?i)[^\W_]` walks the few cased ranges of `\W` and `_`, and `(?i)[\s\S]`, one
+  each class's merged ranges that contain any codepoint in the simple case folding table,
+  each walked whole, since the fold skips a range only when none of its codepoints is
+  in the table. So `(?i)[^\W_]` walks the few cased ranges of `\W` and `_`, and `(?i)[\s\S]`, one
   merged range of every codepoint, walks 1,114,112 (`(?i)[^\S\n]` walks 1,113,953). The ranges
   are merged from the AST: each item's ranges (a Perl class's table, every codepoint
   for a Unicode property class, 0x00 to 0x7F for an ASCII class), with the class's own
@@ -1140,8 +1140,9 @@ walks the AST, before translating it, and counts:
   walks 1. A set operation's result is taken as the union of its sides, a superset. A
   Unicode property class outside brackets counts as every codepoint. ASCII and Unicode
   property items are also folded on their own; the range charge covers that. The cased
-  codepoints come from the standard library's case tables, a superset of
-  `regex_syntax`'s, computed once per process (about 25 ms);
+  codepoints are those in `regex_syntax`'s simple case folding table, found once per
+  process by folding each codepoint on its own (about 70 ms in an optimized build), so
+  the charge doesn't depend on the Unicode version of the Rust toolchain;
 - **classes**: the bracketed classes, nested ones included, and the Unicode property
   classes outside brackets, for the fold memory cap.
 

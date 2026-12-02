@@ -1146,14 +1146,29 @@ fn regex_case_fold_charges_only_cased_ranges() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(r.operation_count, 7_075);
+    assert_eq!(r.operation_count, 7_041);
     let r = eval_bounded(
         r"[re_search('Shot' + string(i), r'(?i)[^\W_]+' + string(i)) == null for i in range(41)]",
         100_000_000,
         10_000_000,
     )
     .unwrap();
-    assert_eq!(r.operation_count, 290_640);
+    assert_eq!(r.operation_count, 289_246);
+}
+#[test]
+fn regex_case_fold_walks_only_ranges_regex_syntax_folds() {
+    // U+16EA0 to U+16EFF have case mappings in the standard library of
+    // some Rust toolchains but none in regex_syntax's simple case folding
+    // table, so folding this class skips its one merged range and the
+    // charge is the same whichever toolchain builds this crate.
+    let r = eval_bounded(
+        r"re_search('a', r'(?i)[\U00016EA0-\U0001AFFF]') == null",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    assert_eq!(r.value, ExprValue::Bool(true));
+    assert_eq!(r.operation_count, 97);
 }
 #[test]
 fn regex_length_charge_uses_the_compiled_pattern() {
