@@ -966,9 +966,12 @@ estimate below, they bound the cache and its compiles in four ways:
 
 `functions::regex::regex_compile_cost` estimates what compiling a pattern costs from
 its `regex_syntax` HIR, parsed with the same defaults `RegexBuilder` uses. Every
-`get_or_compile_regex` compiles through `functions::regex::compile_regex`, and every
-`get_or_compile_portable_regex` through `functions::regex::compile_portable_regex`,
-which validates the pattern and uses validation's parse for the estimate. Both charge
+`get_or_compile_regex` compiles through `functions::regex::compile_regex`. The
+evaluator's `get_or_compile_portable_regex` compiles through
+`functions::regex::compile_portable_regex`, which validates the pattern and uses
+validation's parse for the estimate; the `EvalContext` default validates
+(`validate_regex_pattern`) and then calls `get_or_compile_regex`, so it parses and
+charges the pattern once more. Both charge
 before each expensive step, so a step the budgets can't pay for never starts:
 
 1. 64 plus the compiled pattern's length, to `count_ops`, before parsing.
@@ -1067,9 +1070,11 @@ the AST, before translating it, and counts:
 - **classes**: the bracketed classes.
 
 The translation is charged `2 × (ceil(ranges / 16) + ceil(fold codepoints / 8))`
-operations, for the two translations of a miss (validation or the estimate, and
-`RegexBuilder`), and projected at `len × (192 + 256)` bytes for the AST and HIR, plus 40
-per range, plus 16 per fold codepoint up to 4,096 per class. The constants'
+operations at each charged parse, for the two translations of an evaluator miss
+(validation, and `RegexBuilder`); the `EvalContext` default parses three times and
+charges twice, and projected at `len × (192 + 256)` bytes for the AST and HIR, plus 40
+per range, plus 16 per fold codepoint, at most 4,096 times the number of bracketed
+classes. The constants'
 measurements are on `REGEX_CLASS_RANGES_PER_OP` and the constants beside it. So
 200,000 copies of `[\w\W]` are refused before parsing (an AST projection of 230 MB), and
 2,000 copies before translating (260 MB).

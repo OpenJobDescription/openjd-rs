@@ -1034,13 +1034,29 @@ fn re_match_does_not_hit_another_functions_entry() {
         100_000_000,
         10_000_000,
     )
-    .unwrap_err();
-    let direct = eval_bounded("re_match('zzb', 'a)|(b')", 100_000_000, 10_000_000).unwrap_err();
-    assert_eq!(e.message(), direct.message());
-    assert!(
-        e.message()
-            .starts_with("Invalid regex pattern: regex parse error:"),
-        "{}",
-        e.message()
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        e,
+        "Invalid regex pattern: regex parse error:\n    a)|(b\n     ^\nerror: unopened group\n\
+         \x20 re_search('q', '^(?:a)|(b)') == null and re_match('zzb', 'a)|(b')\n\
+         \x20                                          ^~~~~~~~~~~~~~~~~~~~~~~~"
     );
+}
+#[test]
+fn re_match_and_re_search_cache_the_same_pattern_apart() {
+    // 'a' searched unanchored matches 'xa'; anchored, it does not, whichever
+    // function compiles it first.
+    for expr in [
+        "[re_search('xa', 'a') != null, re_match('xa', 'a') != null]",
+        "[re_match('xa', 'a') != null, re_search('xa', 'a') != null]",
+    ] {
+        let r = eval_bounded(expr, 100_000_000, 10_000_000).unwrap();
+        let expected = if expr.starts_with("[re_search") {
+            "[true, false]"
+        } else {
+            "[false, true]"
+        };
+        assert_eq!(r.value.to_display_string(), expected, "{expr}");
+    }
 }
