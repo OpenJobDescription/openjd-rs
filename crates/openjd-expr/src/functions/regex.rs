@@ -294,8 +294,10 @@ impl CostWalk {
 pub(crate) const REGEX_AST_BYTES_PER_PATTERN_BYTE: usize = 256;
 
 /// Heap bytes charged, as a projection, per pattern byte for the HIR a
-/// translation builds, before its classes: a repeated `.`, the most per
-/// byte of the shapes measured, held 190.
+/// translation builds, before its classes: a repeated `.` held 190 bytes
+/// per pattern byte after translating, and repeated `|` peaked at 363 while
+/// translating. With [`REGEX_AST_BYTES_PER_PATTERN_BYTE`], 512 covers the
+/// AST and the translation's peak together, which reached at most 437.
 pub(crate) const REGEX_HIR_BYTES_PER_PATTERN_BYTE: usize = 256;
 
 /// Heap bytes charged, as a projection, per class range a translation
@@ -311,7 +313,9 @@ pub(crate) const REGEX_CLASS_RANGES_PER_OP: usize = 16;
 /// charged. Folding a class walks every codepoint of each of its merged
 /// ranges that has any codepoint in the case folding table, and skips the
 /// others (see [`fold_walk`]): `(?i:[\x00-\uFFFF])` took 1.14 ms (17 ns per
-/// codepoint) and `(?i:[\s\S])` 4.4 ms (4 ns per codepoint).
+/// codepoint) and `(?i:[\s\S])` 4.4 ms (4 ns per codepoint). At 0.25 µs
+/// per operation those are 15 and 62 codepoints' worth; 8 leaves a margin
+/// of about 2 times over the slowest.
 pub(crate) const REGEX_FOLD_CODEPOINTS_PER_OP: usize = 8;
 
 /// Heap bytes charged, as a projection, per folded codepoint, up to
@@ -333,12 +337,23 @@ const UNICODE_CODEPOINTS: usize = 0x11_0000;
 
 /// What translating an AST to HIR will cost, estimated from the AST before
 /// translating it.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct TranslationCost {
-    /// Class ranges the translation builds: each Perl class's table, each
-    /// item of a bracketed class counted twice (for the union and the
-    /// negation or fold that follow it), and 2 per `.`.
+    /// Class ranges the translation builds: each Perl class's table, 2 per
+    /// `.`, and each item of a bracketed class counted twice (for the union
+    /// and the negation or fold that follow it) at each level of class
+    /// nesting or set operation it is inside, since each level builds its
+    /// class again from what it holds.
     ranges: usize,
+    /// For each bracketed class, its table items (Perl, ASCII and Unicode
+    /// classes, and nested classes) after the first, times the ranges it
+    /// holds: the translation unions each such item into the class built so
+    /// far, which sorts the whole class again.
+    union_ranges: usize,
+    /// The open classes' (table items, ranges) during the walk.
+    open: Vec<(usize, usize)>,
+    /// Open classes and set operations during the walk.
+    depth: usize,
     /// Codepoints a case-insensitive translation walks to fold the
     /// pattern's classes: set by [`Self::with_fold_walk`], 0 until then.
     fold_codepoints: usize,
@@ -379,11 +394,12 @@ impl TranslationCost {
         self
     }
 
-    /// Operations to charge for the ranges, at each charged parse: the
-    /// translation runs twice per charged parse on an evaluator cache miss,
-    /// once here and once in `RegexBuilder`.
+    /// Operations to charge for the ranges and the class unions, at each
+    /// charged parse: the translation runs twice per charged parse on an
+    /// evaluator cache miss, once here and once in `RegexBuilder`.
     fn range_ops(&self) -> usize {
         self.ranges
+            .saturating_add(self.union_ranges)
             .div_ceil(REGEX_CLASS_RANGES_PER_OP)
             .saturating_mul(2)
     }
@@ -495,57 +511,76 @@ fn fold_walk(class: &regex_syntax::hir::ClassUnicode) -> usize {
 ///
 /// The translation folds a class and then negates it, so the outer class's
 /// own negation doesn't change its walk. It folds each nested class, and
-/// each side of a set operation, on its own first, so their walks are
-/// added, and a nested class's negation is applied before the outer class
-/// sees it. The result of a set operation is taken as the union of its
-/// sides, a superset of what it is. The ranges are gathered and then
-/// sorted once per class, so the work is O(n log n) in the ranges named,
-/// which [`TranslationCost::range_ops`] charges first.
+/// each side of a set operation, on its own first, then the class holding
+/// them; a class built only from folded classes is marked folded and isn't
+/// walked again (negation, union and intersection keep the mark). A nested
+/// class's negation applies before the outer class sees it. The result of a
+/// set operation is taken as the union of its sides, a superset of what it
+/// is. Each level gathers and sorts what it holds, which
+/// [`TranslationCost::ranges`] charges per level.
 fn class_set_fold_walk(set: &regex_syntax::ast::ClassSet) -> usize {
-    let mut walk = 0usize;
-    let mut ranges = Vec::new();
-    collect_class_set(set, &mut ranges, &mut walk);
-    walk.saturating_add(fold_walk(&regex_syntax::hir::ClassUnicode::new(ranges)))
-}
-
-/// Add the ranges `set` names to `out`, and the fold walks of the classes
-/// folded on their own inside it to `walk` (see [`class_set_fold_walk`]).
-fn collect_class_set(
-    set: &regex_syntax::ast::ClassSet,
-    out: &mut Vec<regex_syntax::hir::ClassUnicodeRange>,
-    walk: &mut usize,
-) {
-    use regex_syntax::ast::ClassSet;
-    use regex_syntax::hir::ClassUnicode;
-    match set {
-        ClassSet::Item(item) => collect_class_set_item(item, out, walk),
-        ClassSet::BinaryOp(op) => {
-            for side in [&op.lhs, &op.rhs] {
-                let mut ranges = Vec::new();
-                collect_class_set(side, &mut ranges, walk);
-                let class = ClassUnicode::new(ranges);
-                *walk = walk.saturating_add(fold_walk(&class));
-                out.extend(class.ranges().iter().copied());
-            }
-        }
+    let (class, folded, walk) = fold_class_set(set);
+    if folded {
+        walk
+    } else {
+        walk.saturating_add(fold_walk(&class))
     }
 }
 
+/// The ranges `set` names, whether they are all from folded classes, and
+/// the walks of the classes folded on their own inside it.
+fn fold_class_set(
+    set: &regex_syntax::ast::ClassSet,
+) -> (regex_syntax::hir::ClassUnicode, bool, usize) {
+    use regex_syntax::ast::ClassSet;
+    use regex_syntax::hir::ClassUnicode;
+    let mut walk = 0usize;
+    let mut ranges = Vec::new();
+    let folded = match set {
+        ClassSet::Item(item) => collect_class_set_item(item, &mut ranges, &mut walk),
+        ClassSet::BinaryOp(op) => {
+            for side in [&op.lhs, &op.rhs] {
+                let (class, folded, side_walk) = fold_class_set(side);
+                walk = walk.saturating_add(side_walk);
+                if !folded {
+                    walk = walk.saturating_add(fold_walk(&class));
+                }
+                ranges.extend(class.ranges().iter().copied());
+            }
+            true
+        }
+    };
+    (ClassUnicode::new(ranges), folded, walk)
+}
+
+/// Add the ranges `item` names to `out` and the walks of the classes folded
+/// on their own inside it to `walk`; returns whether it is made only of
+/// folded classes.
 fn collect_class_set_item(
     item: &regex_syntax::ast::ClassSetItem,
     out: &mut Vec<regex_syntax::hir::ClassUnicodeRange>,
     walk: &mut usize,
-) {
+) -> bool {
     use regex_syntax::ast::ClassSetItem;
-    use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
+    use regex_syntax::hir::ClassUnicodeRange;
     match item {
-        ClassSetItem::Empty(_) => {}
-        ClassSetItem::Literal(lit) => out.push(ClassUnicodeRange::new(lit.c, lit.c)),
+        ClassSetItem::Empty(_) => true,
+        ClassSetItem::Literal(lit) => {
+            out.push(ClassUnicodeRange::new(lit.c, lit.c));
+            false
+        }
         ClassSetItem::Range(range) => {
             out.push(ClassUnicodeRange::new(range.start.c, range.end.c));
+            false
         }
-        ClassSetItem::Ascii(_) => out.push(ClassUnicodeRange::new('\0', '\x7f')),
-        ClassSetItem::Unicode(_) => out.push(ClassUnicodeRange::new('\0', char::MAX)),
+        ClassSetItem::Ascii(_) => {
+            out.push(ClassUnicodeRange::new('\0', '\x7f'));
+            false
+        }
+        ClassSetItem::Unicode(_) => {
+            out.push(ClassUnicodeRange::new('\0', char::MAX));
+            false
+        }
         ClassSetItem::Perl(perl) => {
             out.extend(
                 perl_class(&perl.kind, perl.negated)
@@ -553,21 +588,26 @@ fn collect_class_set_item(
                     .iter()
                     .copied(),
             );
+            false
         }
         ClassSetItem::Bracketed(inner) => {
-            let mut ranges = Vec::new();
-            collect_class_set(&inner.kind, &mut ranges, walk);
-            let mut class = ClassUnicode::new(ranges);
-            *walk = walk.saturating_add(fold_walk(&class));
+            let (mut class, folded, inner_walk) = fold_class_set(&inner.kind);
+            *walk = walk.saturating_add(inner_walk);
+            if !folded {
+                *walk = walk.saturating_add(fold_walk(&class));
+            }
             if inner.negated {
                 class.negate();
             }
             out.extend(class.ranges().iter().copied());
+            true
         }
         ClassSetItem::Union(union) => {
+            let mut folded = true;
             for item in &union.items {
-                collect_class_set_item(item, out, walk);
+                folded &= collect_class_set_item(item, out, walk);
             }
+            folded
         }
     }
 }
@@ -597,12 +637,66 @@ impl regex_syntax::ast::Visitor for FoldWalk {
     }
 }
 
+impl TranslationCost {
+    fn open_class(&mut self) {
+        self.open.push((0, 0));
+        self.depth = self.depth.saturating_add(1);
+    }
+
+    /// Close the innermost class: charge its unions, and pass its ranges to
+    /// the class holding it.
+    fn close_class(&mut self) {
+        if let Some((tables, ranges)) = self.open.pop() {
+            self.union_ranges = self
+                .union_ranges
+                .saturating_add(tables.saturating_sub(1).saturating_mul(ranges));
+            if let Some(parent) = self.open.last_mut() {
+                parent.1 = parent.1.saturating_add(ranges);
+            }
+        }
+        self.depth = self.depth.saturating_sub(1);
+    }
+}
+
 impl regex_syntax::ast::Visitor for TranslationCost {
     type Output = TranslationCost;
     type Err = std::convert::Infallible;
 
     fn finish(self) -> Result<TranslationCost, Self::Err> {
         Ok(self)
+    }
+
+    fn visit_post(&mut self, ast: &regex_syntax::ast::Ast) -> Result<(), Self::Err> {
+        if let regex_syntax::ast::Ast::ClassBracketed(_) = ast {
+            self.close_class();
+        }
+        Ok(())
+    }
+
+    fn visit_class_set_item_post(
+        &mut self,
+        item: &regex_syntax::ast::ClassSetItem,
+    ) -> Result<(), Self::Err> {
+        if let regex_syntax::ast::ClassSetItem::Bracketed(_) = item {
+            self.close_class();
+        }
+        Ok(())
+    }
+
+    fn visit_class_set_binary_op_pre(
+        &mut self,
+        _op: &regex_syntax::ast::ClassSetBinaryOp,
+    ) -> Result<(), Self::Err> {
+        self.depth = self.depth.saturating_add(1);
+        Ok(())
+    }
+
+    fn visit_class_set_binary_op_post(
+        &mut self,
+        _op: &regex_syntax::ast::ClassSetBinaryOp,
+    ) -> Result<(), Self::Err> {
+        self.depth = self.depth.saturating_sub(1);
+        Ok(())
     }
 
     fn visit_pre(&mut self, ast: &regex_syntax::ast::Ast) -> Result<(), Self::Err> {
@@ -631,7 +725,10 @@ impl regex_syntax::ast::Visitor for TranslationCost {
                 self.classes = self.classes.saturating_add(1);
             }
             Ast::Dot(_) => self.ranges = self.ranges.saturating_add(2),
-            Ast::ClassBracketed(_) => self.classes = self.classes.saturating_add(1),
+            Ast::ClassBracketed(_) => {
+                self.classes = self.classes.saturating_add(1);
+                self.open_class();
+            }
             _ => {}
         }
         Ok(())
@@ -647,15 +744,32 @@ impl regex_syntax::ast::Visitor for TranslationCost {
             ClassSetItem::Ascii(_) => 8,
             ClassSetItem::Perl(perl) => perl_class(&perl.kind, perl.negated).ranges().len(),
             // A nested class is counted as a class of its own for fold
-            // memory.
+            // memory, and is unioned into its parent like a table.
             ClassSetItem::Bracketed(_) => {
                 self.classes = self.classes.saturating_add(1);
-                0
+                if let Some(parent) = self.open.last_mut() {
+                    parent.0 = parent.0.saturating_add(1);
+                }
+                self.open_class();
+                return Ok(());
             }
             ClassSetItem::Unicode(_) => UNICODE_CLASS_RANGES,
             ClassSetItem::Empty(_) | ClassSetItem::Union(_) => 0,
         };
-        self.ranges = self.ranges.saturating_add(ranges.saturating_mul(2));
+        if matches!(
+            item,
+            ClassSetItem::Ascii(_) | ClassSetItem::Perl(_) | ClassSetItem::Unicode(_)
+        ) {
+            if let Some(class) = self.open.last_mut() {
+                class.0 = class.0.saturating_add(1);
+            }
+        }
+        if let Some(class) = self.open.last_mut() {
+            class.1 = class.1.saturating_add(ranges);
+        }
+        self.ranges = self
+            .ranges
+            .saturating_add(ranges.saturating_mul(2).saturating_mul(self.depth.max(1)));
         Ok(())
     }
 }
@@ -705,6 +819,9 @@ fn parse_charged<C: EvalContext + ?Sized>(
     }
     let cost = TranslationCost::of(&ast);
     ctx.count_ops(cost.range_ops())?;
+    // The fold walk gathers the classes' ranges, which this projection
+    // covers, so it comes first.
+    ctx.check_memory(cost.parse_bytes(pattern.len()))?;
     let cost = cost.with_fold_walk(&ast);
     ctx.count_ops(cost.fold_ops())?;
     ctx.check_memory(cost.parse_bytes(pattern.len()))?;
@@ -1618,6 +1735,37 @@ mod tests {
         assert!(e.starts_with("Expression operation count"), "{e}");
         assert_eq!((asts, translations), (1, 0));
         assert_eq!(FOLD_WALKS.with(|n| n.get()), 0);
+        // So is one the ranges' memory projection refuses: 2,000 `[\W]`
+        // classes pass the range charge, but their 3,188,000 ranges project
+        // 128 MB.
+        let (e, asts, translations) = refusal(r"re_search('a', '(?i)' + r'[\W]' * 2000) == null");
+        assert!(e.starts_with("Expression memory usage"), "{e}");
+        assert_eq!((asts, translations), (1, 0));
+        assert_eq!(FOLD_WALKS.with(|n| n.get()), 0);
+    }
+
+    #[test]
+    fn class_unions_and_nesting_are_charged() {
+        // 20,000 `\W` in one class: each after the first re-sorts the class,
+        // so the union charge refuses it.
+        let (e, asts, translations) =
+            refusal(r"re_search('a', '(?i)[' + r'\W' * 20000 + ']') == null");
+        assert!(e.starts_with("Expression operation count"), "{e}");
+        assert_eq!((asts, translations), (1, 0));
+        // Each table item after the first is unioned into the class so far:
+        // `[a\sb\s]` holds 1 + 10 + 1 + 10 ranges, and its second `\s`
+        // re-sorts them.
+        let t = translation(r"[a\sb\s]");
+        assert_eq!((t.ranges, t.union_ranges), (2 * 22, 22));
+        // A nested class's items are built again at each level.
+        assert_eq!(translation("[a]").ranges, 2);
+        assert_eq!(translation("[[a]]").ranges, 4);
+        assert_eq!(translation("[[[a]]]").ranges, 6);
+        assert_eq!(translation("[a-z&&b]").ranges, 2 * 2 * 2);
+        // The set operation's level ends with it.
+        assert_eq!(translation("[a-z&&b][c]").ranges, 2 * 2 * 2 + 2);
+        // A nested class counts as a table item of its parent.
+        assert_eq!(translation(r"[[a]\s]").union_ranges, 11);
     }
 
     #[test]
@@ -1685,12 +1833,14 @@ mod tests {
         assert_eq!(walk("(?i)[aK]"), 2);
         assert_eq!(walk("(?i)[a-c]"), 3);
         assert_eq!(walk("(?i)[0-9]"), 0);
-        // A nested class is folded on its own and then again in the outer
-        // class, and each side of a set operation (here the nested class,
-        // then the side holding it) before the result.
+        // A nested class is folded on its own and then again in an outer
+        // class that holds anything else.
         let adlam_on = 0x11_0000 - 0x1E900;
         assert_eq!(walk(r"(?i)[0[\x{1E900}-\x{10FFFF}]]"), 2 * adlam_on);
-        assert_eq!(walk(r"(?i)[0-9&&[\x{1E900}-\x{10FFFF}]]"), 3 * adlam_on);
+        // A class or side made only of folded classes is folded already.
+        assert_eq!(walk(r"(?i)[0-9&&[\x{1E900}-\x{10FFFF}]]"), adlam_on);
+        assert_eq!(walk(r"(?i)[[^b]]"), 1);
+        assert_eq!(walk(r"(?i)[[[[[\s\S]]]]]"), 0x11_0000);
         // A nested class's negation applies before the outer fold: `[^b]`
         // walks `b` alone, then the outer class walks nearly every
         // codepoint.
@@ -1727,7 +1877,10 @@ mod tests {
         // Under `(?i)`, the class's one merged range (every codepoint)
         // overlaps the fold table and is walked whole.
         assert_eq!(translation(r"(?i:[\w\W])").fold_codepoints, 0x11_0000);
-        assert_eq!(t.ops(), 2 * 3186_usize.div_ceil(16));
+        // Its second table is unioned into the first's 796 ranges and its
+        // own 797: 1,593 more.
+        assert_eq!(t.union_ranges, 1593);
+        assert_eq!(t.ops(), 2 * (3186_usize + 1593).div_ceil(16));
         // Case-insensitive folding is charged by codepoint.
         let t = translation(r"(?i:[a-c])");
         assert!(t.case_insensitive);
