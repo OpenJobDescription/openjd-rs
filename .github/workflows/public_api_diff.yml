@@ -1,0 +1,68 @@
+# Posts a summary of a PR's public API changes as a PR comment, so that
+# reviewers look closely at every public interface the PR adds, removes, or
+# changes (quality-criteria Q2 and Q16).
+#
+# The summary comes from the committed `specs/<crate>/public-api*.txt`
+# listings, which the `public-api` job in ci.yml keeps in step with the code.
+# scripts/public_api_diff.py diffs them between the PR's merge base and head.
+#
+# Security: this runs on pull_request_target so that it can comment on PRs
+# from forks. It checks out the base branch, so the workflow and the script
+# are the reviewed copies on the base branch, and it reads the PR's listings
+# as data with `git show`. It never checks out, builds, or runs PR code. PR
+# values reach shell steps only through environment variables.
+name: Public API diff
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: public-api-diff-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Workflow-root default: deny everything.
+permissions: {}
+
+jobs:
+  comment:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Summarize public API changes
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          merge_base="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
+          python3 scripts/public_api_diff.py "$merge_base" "$HEAD_SHA" > "$RUNNER_TEMP/summary.md"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          marker='<!-- public-api-diff -->'
+          existing="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${marker}\"))) | .id" | head -n 1)"
+          if [ -z "$existing" ] && grep -q '^No public API changes' "$RUNNER_TEMP/summary.md"; then
+            exit 0  # nothing to say, and no earlier comment to correct
+          fi
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" -F "body=@${RUNNER_TEMP}/summary.md" > /dev/null
+          else
+            gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" -F "body=@${RUNNER_TEMP}/summary.md" > /dev/null
+          fi
