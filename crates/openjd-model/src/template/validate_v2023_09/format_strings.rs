@@ -2231,7 +2231,7 @@ struct HostRequirementsStandards {
 }
 
 /// Whether a field that resolved as `sr` is certainly present after
-/// resolution, whatever the unknown values are (§7.6 rule 5): a literal
+/// resolution, whatever the unknown values are (§7.6 rule 6): a literal
 /// (`sr` is `None` for one), a fully static value that is not `null`, or
 /// an expression whose static type cannot be `null`. That type is the one
 /// after coercion to the field's target type (`float?` for an amount
@@ -2501,7 +2501,7 @@ fn validate_host_requirements_fs(
             }
             // With ENV_PARAMS an amount whose bounds may both resolve to
             // `null` may be discarded, so it is not compared here (§3.3,
-            // and §7.6 rule 5); job creation compares the amounts it keeps.
+            // and §7.6 rule 6); job creation compares the amounts it keeps.
             let kept = !env_params || present;
             known_names.push(compared_name(
                 known_capability_name(&amt.name, sr.as_ref()),

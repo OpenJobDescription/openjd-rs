@@ -483,8 +483,8 @@ the §3.3.1.1 / §3.3.2.1 constraints apply to the resolved name. The job types
 carry the resolved name as a `String`.
 
 `min` and `max` are a number or a numeric format string (§3.3.1), so they
-deserialize from a JSON or YAML number as well as a string. `name`, `anyOf`,
-and `allOf` are format strings and take only a string (see
+deserialize from a JSON or YAML number as well as a string. `name` and each
+item of `anyOf` and `allOf` are format strings and take only a string (see
 [parsing.md](parsing.md#pass-3-serde-deserialization)).
 `anyOf` and `allOf` deserialize as `AttributeValues`: a list is `List`, and a string is
 `Expression`, which template validation accepts only in a document that lists ENV_PARAMS and

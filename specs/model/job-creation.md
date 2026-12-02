@@ -219,8 +219,8 @@ budgets template validation and the session runtime apply.
      `<AttributeCapabilityValue>` (§3.3.2.2) via
      `capabilities::validate_attribute_capability_value`, because decode skips that check
      when the element is a format string. Errors are reported at
-     `steps[i] -> hostRequirements -> attributes[j] -> anyOf[k]` so they read like the
-     decode-time error for a literal value. Only the first failing `anyOf`/`allOf` group on
+     `steps[i] -> hostRequirements -> attributes[j] -> anyOf[k]` for the list form, so they
+     read like the decode-time error for a literal value (the expression form is below). Only the first failing `anyOf`/`allOf` group on
      the first failing attribute is reported; decode accumulates every violation instead.
      The amount bound constraints (`min` non-negative, `max` positive, `min <= max`) are
      re-applied on the resolved value by `check_resolved_amount_bounds`, and the

@@ -115,9 +115,11 @@ pub(super) fn resolve_host_requirements(
                 .zip(names)
                 .enumerate()
                 .map(|(attr_index, (a, name))| {
-                    // §3.3.2 allows at most 50 values. Resolution stops as
-                    // soon as a list would go past that, so a template cannot
-                    // make job creation build a long list just to reject it.
+                    // §3.3.2 allows at most 50 values. The list form's
+                    // resolution stops as soon as a list would go past that,
+                    // so it cannot make job creation build a long list just
+                    // to reject it; the expression form's list is bounded by
+                    // the expression memory budget, then checked.
                     let field_path = |field: &str| {
                         format!("steps[{step_index}] -> hostRequirements -> attributes[{attr_index}] -> {field}")
                     };

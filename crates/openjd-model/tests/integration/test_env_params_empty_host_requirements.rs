@@ -316,7 +316,7 @@ fn duplicates_at_template_validation() {
             ),
         ),
         (
-            // §7.6 rule 5: a bound or expression whose static type has no
+            // §7.6 rule 6: a bound or expression whose static type has no
             // `null` keeps its requirement whatever the values are, so the
             // duplicate holds for every value and is reported at once.
             "bounds that cannot be null",
@@ -409,8 +409,8 @@ fn list_of_lists(path: &str, expr: &str, own: &str, target: &str) -> String {
 /// for an empty list, as an empty `anyOf` or `allOf`. Job creation resolves
 /// a Step's `hostRequirements` for every Job, so with `ENV_PARAMS`, template
 /// validation reports such a Step requirement with job creation's coercion
-/// message (§7.6 rule 6). An Environment's is resolved only for the Steps
-/// that enter it, so it is left to job creation. The
+/// message (§7.6 rule 6). An Environment's is not, since the specification
+/// resolves it only for the Steps that enter it (§3.3.3). The
 /// type-level coercion lets any list convert to any list type, since the
 /// empty list does, so the check with the target alone passes it. A list
 /// item is not checked this way: one that resolves to an empty list
@@ -501,8 +501,9 @@ fn a_list_of_lists_is_rejected_with_job_creations_coercion_error() {
                 &[&list_of_lists(&attr("anyOf"), "[['a']]", nested, flat)],
             ),
         ),
-        // An Environment's requirement is left to job creation, which
-        // resolves it only when a Step's Sessions enter the Environment.
+        // An Environment's requirement is not rejected, since the
+        // specification resolves it only when a Step's Sessions enter the
+        // Environment (§3.3.3).
         (
             "a Job Environment's requirement",
             decoding(
@@ -644,7 +645,7 @@ fn expression_job(attr: &str) -> String {
 }
 
 /// A Job Template and what creating its Job gives: text in the first
-/// Step's requirements, or the start of the error.
+/// Step's requirements, or the whole error.
 type Creation<'a> = (String, Result<&'a str, String>);
 
 /// The expression form at job creation: the 50-value maximum, a `null`
@@ -666,6 +667,13 @@ fn the_expression_form_at_job_creation() {
             (
                 expression_job("{name: attr.custom, anyOf: \"{{ Param.L[0:50] }}\"}"),
                 Ok("\"v49\"]), all_of: None"),
+            ),
+        ),
+        (
+            "an empty list",
+            (
+                expression_job("{name: attr.custom, anyOf: \"{{ [] if Param.N == 'x' else ['a'] }}\"}"),
+                Err(format!("Validation error: {path} -> anyOf: has no elements after resolution")),
             ),
         ),
         (
@@ -702,7 +710,7 @@ fn the_expression_form_at_job_creation() {
                     "{name: attr.custom, anyOf: \"{{ [Param.L] if Param.N == 'x' else ['a'] }}\"}",
                 ),
                 Err(format!(
-                    "Format string error: {path} -> anyOf: Cannot coerce list[list[string]] to list[string]?"
+                    "Format string error: {path} -> anyOf: Cannot coerce list[list[string]] to list[string]?\n  [Param.L] if Param.N == 'x' else ['a']\n  ^~~~~~~~~"
                 )),
             ),
         ),
@@ -722,8 +730,31 @@ fn the_expression_form_at_job_creation() {
         let got = created_attributes(doc);
         match (want, &got) {
             (Ok(w), Ok(g)) => assert!(g.contains(w), "{g}"),
-            (Err(w), Err(g)) => assert!(g.starts_with(w.as_str()), "{g}"),
+            (Err(w), Err(g)) => assert_eq!(g, w),
             _ => panic!("{got:?}"),
         }
     });
+}
+
+/// The expression form's evaluation error at job creation carries the
+/// expression as written and no position, since the caret in its message
+/// marks the failing part.
+#[test]
+fn the_expression_forms_evaluation_error_carries_the_expression() {
+    let raw = "{{ [Param.L] if Param.N == 'x' else ['a'] }}";
+    let jt = job_ok(&expression_job(&format!(
+        "{{name: attr.custom, anyOf: \"{raw}\"}}"
+    )));
+    let opts = openjd_model::PathParameterOptions::new("/t", "/t");
+    let params =
+        openjd_model::preprocess_job_parameters(&jt, &Default::default(), &[], &opts).unwrap();
+    let ctx = jt
+        .default_validation_context()
+        .with_caller_limits(crate::env_params_common::limits());
+    match openjd_model::create_job(&jt, &params, &ctx) {
+        Err(openjd_model::ModelError::FormatStringError {
+            input, start, end, ..
+        }) => assert_eq!((input.as_deref(), start, end), (Some(raw), None, None)),
+        other => panic!("{other:?}"),
+    }
 }

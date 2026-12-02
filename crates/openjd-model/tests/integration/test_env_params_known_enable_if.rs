@@ -54,7 +54,7 @@ fn a_missing_parameter_is_an_error_whatever_the_enable_if() {
     let missing_x = missing_job("'X'", "E");
     let missing_product = missing_job("'Product'", "Lic");
     // An entry that supplies Product leaves nothing certain: enabled it is
-    // valid, and the disabled case is left to job creation.
+    // valid, and the disabled case is not reported here (§7.6 rule 6).
     let supplied = entry("ALWAYS", "Param.F").replace(
         "enableIf: \"Param.F\"}",
         "enableIf: \"Param.F\", parameters: {Product: p}}",
@@ -103,7 +103,7 @@ fn a_missing_parameter_is_an_error_whatever_the_enable_if() {
 /// nothing and declines a `BY_DEFAULT` one, and a `let` binding computed
 /// only from literals is known too. An Environment's own `enableIf` is
 /// known in its `hostRequirements` scope (§7.3.2), in a Job and an
-/// Environment Template. One not known is left to job creation.
+/// Environment Template. One not known is not checked here (§7.6 rule 6).
 #[test]
 fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operands() {
     let audit_false = always_false("jobEnvironments[0]", "Audit", "every Step");

@@ -371,8 +371,8 @@ jobEnvironments:
         ),
         // A static type that can never convert is an error in a `default`
         // that a Step takes (C). A string that might parse as an INT (B) is
-        // left to job creation, and so is a `default` that every Step
-        // supplies (A; §4.5 item 2).
+        // not reported, and neither is a `default` that every Step supplies
+        // (A; §4.5 item 2).
         (
             "a single-expression default is type checked",
             decoding(

@@ -223,8 +223,8 @@ steps:
                 ),
             ),
             // The Step's entry for A has an `enableIf` that reads
-            // `Job.Name`, unknown at template validation, so A is deferred to
-            // job creation and only B's parameter is reported (§7.6 rule 5).
+            // `Job.Name`, unknown at template validation, so A is not
+            // checked and only B's parameter is reported (§7.6 rule 6).
             (
                 "a deferred environment is not listed as missing",
                 (
