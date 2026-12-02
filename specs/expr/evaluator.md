@@ -1112,11 +1112,21 @@ the AST, before translating it, and counts:
   from `regex_syntax`), 8,192 for a Unicode property class, 2 for `.`, and each item of
   a bracketed class twice (its table, 8 for an ASCII class such as `[:alpha:]`, or 1
   for a literal or range), for the union and the negation or fold after it;
-- **fold codepoints**: the codepoints the bracketed classes' items cover, counted only
-  when a flag turns on case-insensitive matching anywhere in the pattern (an `i` before
-  any `-` in a flag group: `(?-i:...)` turns it off and doesn't count), and then for
-  every bracketed class in the pattern;
-- **classes**: the bracketed classes.
+- **fold codepoints**: when a flag turns on case-insensitive matching anywhere in the
+  pattern (an `i` before any `-` in a flag group: `(?-i:...)` turns it off and doesn't
+  count), the codepoints `regex_syntax` walks to fold each bracketed class in the
+  pattern: those of the class's merged ranges that contain any codepoint with a simple
+  case mapping, each walked whole, since the fold skips a range only when no codepoint
+  in it has one. So `(?i)[^\W_]` walks the few cased ranges of `\W` and `_`, and
+  `(?i)[\s\S]`, one merged range of every codepoint, walks 1,114,112. The class's
+  ranges are merged after its range charge, from the AST: each item's ranges (a Perl
+  class's table, every codepoint for a Unicode property class, 0x00 to 0x7F for an
+  ASCII class), with negation ignored and a set operation taken as a union. A Unicode
+  property class outside brackets counts as every codepoint. The cased codepoints come
+  from the standard library's case tables, a superset of `regex_syntax`'s, and are
+  computed once per process (about 25 ms);
+- **classes**: the bracketed classes, nested ones included, and the Unicode property
+  classes, for the fold memory cap.
 
 The translation is charged `2 × (ceil(ranges / 16) + ceil(fold codepoints / 8))`
 operations at each charged parse, for the two translations of an evaluator miss
