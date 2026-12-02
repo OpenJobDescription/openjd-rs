@@ -7,10 +7,11 @@
 # scripts/public_api_diff.py diffs them between the PR's merge base and head.
 #
 # Security: this runs on pull_request_target so that it can comment on PRs
-# from forks. It checks out the base branch, so the workflow and the script
-# are the reviewed copies on the base branch, and it reads the PR's listings
-# as data with `git show`. It never checks out, builds, or runs PR code. PR
-# values reach shell steps only through environment variables.
+# from forks. GitHub takes the workflow from the default branch, and the job
+# checks out the PR's base commit, so the script is the reviewed copy there.
+# It reads the PR's listings as data with `git show`, and never checks out,
+# builds, or runs PR code. PR values reach shell steps only through
+# environment variables.
 name: Public API diff
 
 on:
