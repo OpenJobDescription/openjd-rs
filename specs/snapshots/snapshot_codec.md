@@ -63,8 +63,12 @@ All four decoders (`decode_manifest`, `decode_v2023`, `decode_v2023_as_diff`,
   which always fits in `i64`, so only crafted manifests differ.
 - `-0` is `0` in every integer member (`size`, `mtime`, `totalSize`,
   `fileChunkSizeBytes`), as in Python's `json` module. serde_json parses
-  `-0` as the float `-0.0` and does not distinguish the two, so `-0.0` is
-  `0` too; every other float, including `0.0`, is of the wrong type.
+  `-0` as the float `-0.0`, and the decoder sees only that float, so every
+  literal that parses as negative zero is `0`: `-0.0`, `-0e0`, and a
+  negative that underflows, such as `-1e-400`. This is an intentional
+  divergence from Python, whose decoder rejects all of those except `-0`;
+  Python never writes them. Every other float, including `0.0` and
+  `1e-400`, is of the wrong type.
 - When an object has a key more than once, the last value is used.
 - Unknown members are ignored.
 

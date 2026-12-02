@@ -257,6 +257,10 @@ fn v2023_entry_errors() {
             r#"{"hash":"h","mtime":1,"path":"a","size":0.5}"#,
             "path entry missing 'size'",
         ),
+        (
+            r#"{"hash":"h","mtime":1e-400,"path":"a","size":2}"#,
+            "path entry missing 'mtime'",
+        ),
         // An entry that is not an object has no fields.
         ("1", "path entry missing 'path'"),
         (r#"["a.txt"]"#, "path entry missing 'path'"),
@@ -537,7 +541,7 @@ fn negative_mtime_is_read() {
 /// serde_json parses `-0` and `-0.0` alike, so `-0.0` is read as `0` too.
 #[test]
 fn negative_zero_is_zero() {
-    for zero in ["-0", "-0.0"] {
+    for zero in ["-0", "-0.0", "-0e0", "-1e-400"] {
         let json = format!(
             r#"{{"hashAlg":"xxh128","manifestVersion":"2023-03-03","paths":[{{"hash":"h","mtime":{zero},"path":"a.txt","size":{zero}}}],"totalSize":{zero}}}"#
         );

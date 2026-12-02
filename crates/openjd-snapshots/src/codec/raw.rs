@@ -25,9 +25,10 @@
 //!
 //! One rule differs from the accessors: serde_json parses `-0` as the float
 //! `-0.0`, which `as_u64` and `as_i64` reject, but an integer slot here reads
-//! a negative zero as `0`, as Python's `json` module reads `-0`. serde_json
-//! does not tell `-0` from `-0.0`, so `-0.0` reads as `0` too; every other
-//! float is of the wrong type.
+//! a negative zero as `0`, as Python's `json` module reads `-0`. The visitor
+//! sees only the parsed `f64`, so every literal that parses as negative zero
+//! reads as `0`: `-0.0`, `-0e0`, and a negative that underflows, such as
+//! `-1e-400`. Every other float is of the wrong type.
 //!
 //! These rules hold for serde_json's default number handling, which this
 //! crate uses. Under its `arbitrary_precision` feature, numbers that do not
