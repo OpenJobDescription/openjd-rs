@@ -758,14 +758,25 @@ fn range_expr_def(
     }
 }
 
-/// Check `value` against `def` as `AsWrittenAndCanonical` does: the public
-/// check, then the canonical form's.
+/// Check `value` against `def` as `AsWrittenAndCanonical` does, through
+/// `check_range_expr_lengths`: a string as written and in canonical form, a
+/// `range_expr` in canonical form.
 fn check_range_expr_with_env_params(
     def: JobRangeExprParameterDefinition,
     value: &ExprValue,
 ) -> Result<(), String> {
-    def.check_value_constraints(value)?;
-    def.check_canonical_length(value)
+    let (written, r) = match value {
+        ExprValue::String(s) => (Some(s.as_str()), s.parse().unwrap()),
+        ExprValue::RangeExpr(r) => (None, r.clone()),
+        other => panic!("not a RANGE_EXPR value: {other:?}"),
+    };
+    crate::template::check_range_expr_lengths(
+        def.name.as_str(),
+        written,
+        &r,
+        def.min_length,
+        def.max_length,
+    )
 }
 
 #[test]

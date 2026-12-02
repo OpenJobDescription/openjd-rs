@@ -66,35 +66,16 @@ pub fn validate_structure(
 
     // Parameter definitions
     if let Some(params) = &jt.parameter_definitions {
-        let pd_path = path_field(&root, "parameterDefinitions");
-        if params.is_empty() {
-            errors.add(&pd_path, "if provided, must contain at least one element.");
-        }
-        let mut names = HashSet::new();
-        for (i, p) in params.iter().enumerate() {
-            let p_path = path_index(&pd_path, i);
-            if !names.insert(p.name().to_string()) {
-                errors.add(&p_path, format!("duplicate parameter name: '{}'", p.name()));
-            }
-            // Check type is allowed
-            if !rules.allowed_job_param_types.contains(&p.job_param_type()) {
-                errors.add(
-                    &p_path,
-                    format!("parameter type '{}' is not allowed.", p.type_name()),
-                );
-            }
-            // A RANGE_EXPR `default` is checked against its lengths, as
-            // written and in canonical form, only in a document that lists
-            // ENV_PARAMS (§2.10).
-            if let Err(param_errors) = p.validate_definition_with(
-                limits,
-                crate::template::RangeExprLengthCheck::for_job_parameter(&ctx.profile),
-            ) {
-                for e in param_errors {
-                    errors.add(&p_path, e);
-                }
-            }
-        }
+        validate_parameter_definitions(
+            params,
+            &path_field(&root, "parameterDefinitions"),
+            limits.max_param_count,
+            JobParameterDefinition::name,
+            |p, p_path, errors| {
+                validate_job_parameter_definition(p, p_path, limits, rules, ctx, errors);
+            },
+            errors,
+        );
     }
 
     // Environment name uniqueness (spec 2023-09 §1, §3):
@@ -301,14 +282,15 @@ pub fn validate_structure(
     if let Some(envs) = &jt.job_environments {
         let envs_path = path_field(&root, "jobEnvironments");
         for (i, env) in envs.iter().enumerate() {
-            let env_path = path_index(&envs_path, i);
-            validate_single_environment(env, limits, rules, &env_path, errors);
-            // ENV_PARAMS §4 item 5: checked on their own (§3.3.3). Pass 11
-            // rejects them without the extension.
-            if let Some(hr) = env.host_requirements.as_ref().filter(|_| env_params_active) {
-                let hr_path = path_field(&env_path, "hostRequirements");
-                validate_host_requirements_in_profile(hr, &hr_path, rules, ctx, errors);
-            }
+            validate_single_environment(
+                env,
+                limits,
+                rules,
+                ctx,
+                EnvPlacement::Declaring,
+                &path_index(&envs_path, i),
+                errors,
+            );
         }
     }
     for (i, step) in jt.steps.iter().enumerate() {
@@ -318,35 +300,74 @@ pub fn validate_structure(
                 "stepEnvironments",
             );
             for (j, env) in envs.iter().enumerate() {
-                validate_single_environment(env, limits, rules, &path_index(&envs_path, j), errors);
+                validate_single_environment(
+                    env,
+                    limits,
+                    rules,
+                    ctx,
+                    EnvPlacement::Step,
+                    &path_index(&envs_path, j),
+                    errors,
+                );
             }
         }
     }
 }
 
+/// The rules of §2 `<JobParameterDefinition>` for one definition `p` at
+/// `p_path`, other than its name's uniqueness: its name is at most
+/// `max_identifier_len` characters, its type is one the document's
+/// extensions allow, and the type's own rules hold
+/// ([`JobParameterDefinition::validate_definition_with`], with a RANGE_EXPR
+/// `default` checked against its lengths only in a document that lists
+/// `ENV_PARAMS`, §2.10).
+fn validate_job_parameter_definition(
+    p: &JobParameterDefinition,
+    p_path: &[PathElement],
+    limits: &super::EffectiveLimits,
+    rules: &EffectiveRules,
+    ctx: &ValidationContext,
+    errors: &mut ValidationErrors,
+) {
+    if p.name().chars().count() > limits.max_identifier_len {
+        errors.add(
+            p_path,
+            format!("name exceeds {} characters.", limits.max_identifier_len),
+        );
+    }
+    if !rules.allowed_job_param_types.contains(&p.job_param_type()) {
+        errors.add(
+            p_path,
+            format!("parameter type '{}' is not allowed.", p.type_name()),
+        );
+    }
+    if let Err(param_errors) = p.validate_definition_with(
+        limits,
+        crate::template::RangeExprLengthCheck::for_job_parameter(&ctx.profile),
+    ) {
+        for e in param_errors {
+            errors.add(p_path, e);
+        }
+    }
+}
+
+/// Pass 6 checks of one Environment at `path`. With ENV_PARAMS, an
+/// Environment at a [`EnvPlacement::Declaring`] position also has its
+/// `hostRequirements` checked, on their own (§4 item 5, §3.3.3); pass 11
+/// rejects them without the extension and on a `stepEnvironments` entry.
 pub fn validate_single_environment(
     env: &Environment,
     limits: &super::EffectiveLimits,
     rules: &EffectiveRules,
+    ctx: &ValidationContext,
+    placement: EnvPlacement,
     path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
     if env.script.is_none() && env.variables.is_none() {
         errors.add(path, "must have at least one of 'script' or 'variables'.");
     }
-    let name_path = path_field(path, "name");
-    if env.name.is_empty() {
-        errors.add(&name_path, "must not be empty.");
-    }
-    if env.name.chars().count() > limits.max_env_name_len {
-        errors.add(
-            &name_path,
-            format!("exceeds {} characters.", limits.max_env_name_len),
-        );
-    }
-    if env.name.chars().any(|c| c.is_control()) {
-        errors.add(&name_path, "contains control characters.");
-    }
+    validate_environment_name(&env.name, &path_field(path, "name"), limits, errors);
 
     if let Some(vars) = &env.variables {
         let vars_path = path_field(path, "variables");
@@ -401,6 +422,21 @@ pub fn validate_single_environment(
             }
             validate_embedded_files(files, &files_path, errors);
         }
+    }
+
+    if let Some(hr) = env.host_requirements.as_ref().filter(|_| {
+        placement == EnvPlacement::Declaring
+            && ctx
+                .profile
+                .has_extension(crate::types::ModelExtension::EnvParams)
+    }) {
+        validate_host_requirements_in_profile(
+            hr,
+            &path_field(path, "hostRequirements"),
+            rules,
+            ctx,
+            errors,
+        );
     }
 }
 

@@ -699,7 +699,9 @@ impl JobParameterDefinition {
         length_check: RangeExprLengthCheck,
     ) -> Result<(), Vec<String>> {
         match self {
-            Self::RANGE_EXPR(p) => p.validate_definition_with(length_check),
+            Self::RANGE_EXPR(p) if length_check.checks_lengths() => {
+                p.validate_definition_with(length_check)
+            }
             _ => self.validate_definition(limits),
         }
     }

@@ -458,6 +458,17 @@ fn environment_host_requirements_are_checked_as_a_steps() {
                 &["environment -> hostRequirements -> attributes[0] -> anyOf:\n\tvalue 'plan9' is not valid for attr.worker.os.family."],
             ),
         ),
+        (
+            "not on a Step Environment, where only the placement is reported",
+            decoding(
+                &jt(
+                    "steps:\n- name: S\n  stepEnvironments:\n  - {name: SE, hostRequirements: {amounts: \
+                     [{name: amount.worker.bogus, min: 1}]}, variables: {V: x}}\n  script: \
+                     {actions: {onRun: {command: x}}}\n",
+                ),
+                &["steps[0] -> stepEnvironments[0] -> hostRequirements:\n\tis not permitted on a stepEnvironments entry, whose Step has hostRequirements of its own."],
+            ),
+        ),
     ]);
 }
 
