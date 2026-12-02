@@ -1454,7 +1454,8 @@ pub fn types(data: &[u8]) {
     }
 }
 
-/// Structured `ExprValue`s: transport, coercion, comparison, serde.
+/// Structured `ExprValue`s: transport, coercion, fitting with int widening,
+/// comparison, serde.
 pub fn values(data: &[u8]) {
     let mut u = Unstructured::new(data);
     let fmt = path_format(&mut u);
@@ -1506,6 +1507,28 @@ pub fn values(data: &[u8]) {
                 "coerce to {target} accepted {a:?} but rejects its own output {c:?}: {e}"
             ),
         }
+    }
+
+    // Fitting with int widening: a value that fits keeps its nullness, is
+    // unchanged when it already satisfies the target and otherwise satisfies
+    // it once widened, and its type fits statically too.
+    if let Ok(f) = a.clone().fit_with_int_widening(&target) {
+        let unchanged = a.expr_type().satisfies(&target);
+        oracle!(
+            matches!(f, ExprValue::Null) == matches!(a, ExprValue::Null)
+                && (matches!(f, ExprValue::Null)
+                    || if unchanged {
+                        f.equals(&a)
+                    } else {
+                        f.expr_type().satisfies(&target)
+                    }),
+            "fit_with_int_widening({a:?}, {target}) returned {f:?}"
+        );
+        oracle!(
+            a.expr_type().fit_with_int_widening(&target).is_ok(),
+            "{a:?} fits {target}, but its type {} does not",
+            a.expr_type()
+        );
     }
 
     // from_str_coerce of a scalar's display form gives the scalar back.
