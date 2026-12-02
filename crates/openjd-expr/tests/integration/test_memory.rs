@@ -2157,7 +2157,7 @@ fn regex_size_limit_error_wins_over_huge_estimate() {
     );
 }
 
-/// Validation projects the AST's memory (192 bytes per pattern byte) before
+/// Validation projects the AST's memory (256 bytes per pattern byte) before
 /// parsing: 200,000 copies of `[\w\W]` (1.2 MB of pattern), whose parse and
 /// translation would take 2.7 GB of heap under the 100 MB default, are
 /// refused before the parse starts.
@@ -2169,7 +2169,7 @@ fn regex_validation_refuses_a_large_ast_before_parsing() {
         .to_string();
     assert_eq!(
         e,
-        "Expression memory usage (230400000 bytes) exceeded limit (100000000 bytes)\n\
+        "Expression memory usage (307200000 bytes) exceeded limit (100000000 bytes)\n\
          \x20 re_search('a', r'[\\w\\W]' * 200000) == null\n\
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
@@ -2187,7 +2187,7 @@ fn regex_validation_refuses_class_expansion_before_translating() {
         .to_string();
     assert_eq!(
         e,
-        "Expression memory usage (260256000 bytes) exceeded limit (100000000 bytes)\n\
+        "Expression memory usage (261024000 bytes) exceeded limit (100000000 bytes)\n\
          \x20 re_search('a', r'[\\w\\W]' * 2000) == null\n\
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
