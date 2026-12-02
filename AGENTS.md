@@ -293,8 +293,9 @@ fn empty_command() {
   when you drop one on purpose
   ([quality-criteria Q15](docs/dev/quality-criteria.md)).
 - Names say what they mean: a call site should read correctly without the
-  definition. Prefer a longer, explicit name to a short, ambiguous one, and
-  name both sides of a conversion in domain terms
+  definition. Prefer a longer, explicit name to a short, ambiguous one (short
+  and explicit is best), and name both sides of a conversion when its types
+  do not
   ([quality-criteria Q16](docs/dev/quality-criteria.md)).
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for more.
 

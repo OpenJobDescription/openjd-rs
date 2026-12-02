@@ -285,7 +285,7 @@ names, and to file and directory names.
   supplies the context, as in `Duration::from_micros` or `Path::extension`.
 - A function that converts or reads a value SHOULD name both what it takes
   and what it returns when its receiver and argument types do not:
-  `manifest_mtime_from_system_time`, not `to_micros` or `of_time` (#642), and
+  `manifest_mtime_from_system_time`, not `of_time` (#642), and
   `coerce_to_job_parameter_type`, not `coerce_to_type` (#335).
 - Use the domain's term rather than a generic one ("job parameter type", not
   "type"). Names MUST NOT rely on a vague modifier (`_as`, `_ex`, `2`), a bare
