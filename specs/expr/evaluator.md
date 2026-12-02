@@ -104,7 +104,7 @@ Every function call increments the operation counter:
 | Function/operator call | 1 |
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
-| Regex compile (cache miss, cached or not) | +64 + max(min(program units, 65,536), len(pattern)) + the translation (see [Translation Cost](#translation-cost)) |
+| Regex compile (cache miss, cached or not) | +64 + max(min(program units, 65,536), compiled pattern length) + the translation (see [Translation Cost](#translation-cost)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.
@@ -1051,16 +1051,18 @@ visits is bounded whatever the pattern. The arithmetic saturates.
 
 From the units, with crate-internal constants in `functions/regex.rs`:
 
-- **`ops`** = `REGEX_COMPILE_BASE_OPS` (64) + max(units, `len(pattern)`), where the walk
+- **`ops`** = `REGEX_COMPILE_BASE_OPS` (64) + max(units, the compiled pattern length), where the walk
   stops counting units at `MAX_REGEX_COMPILE_OPS` (65,536). The base pays for building
   even a one-byte regex. For patterns of 1,000 units or more, other than the literal
   alternations below, a unit took 0.05 to 0.7 µs to compile, against 0.2 to 0.3 µs
   per evaluator operation. The cap applies because the regex crate stops compiling at
   `REGEX_SIZE_LIMIT`, so a pattern far past the limit, such as `(?:a{65535}){65535}`,
   still fails with the size-limit error rather than the operation limit. The pattern
-  length is never capped: it pays for parsing the pattern.
+  length is never capped: it pays for parsing the pattern. The compiled pattern is the
+  one `RegexBuilder` builds, so for `re_match` it includes the `^(?:...)` wrapper (6
+  bytes).
 - **`entry_bytes`** = max(`REGEX_SIZE_LIMIT` (1 MiB), the estimated size) +
-  `len(pattern)`. The estimated size is min(units × `REGEX_BYTES_PER_COST_UNIT` (160),
+  the compiled pattern length. The estimated size is min(units × `REGEX_BYTES_PER_COST_UNIT` (160),
   `MAX_REGEX_PROGRAM_BYTES` (3 MiB)) plus a one-pass part. The per-unit figure covers
   the most program heap per unit measured (up to about 145 bytes, for a pattern with
   an inner literal, for which the regex crate also keeps a reverse program of the part
@@ -1130,8 +1132,9 @@ walks the AST, before translating it, and counts:
   negation ignored (the fold comes before it). A nested class, and each side of a set
   operation, is folded on its own first, and a nested class's negation applies before
   the class holding it sees it; since the nested class's case variants aren't computed,
-  a class that holds a nested class with cased codepoints and anything else walks every
-  codepoint it holds. A class made only of folded classes is folded already
+  a class that holds a nested class with cased codepoints (judged before the nested
+  class's negation) and anything else walks every codepoint it holds, and so does a
+  set operation's side. A class made only of folded classes is folded already
   and is not walked again (negation, union and intersection keep that), so `(?i)[[^b]]`
   walks 1. A set operation's result is taken as the union of its sides, a superset. A
   Unicode property class outside brackets counts as every codepoint. ASCII and Unicode
