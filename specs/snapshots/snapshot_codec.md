@@ -58,14 +58,13 @@ All four decoders (`decode_manifest`, `decode_v2023`, `decode_v2023_as_diff`,
   type, so a v2023 entry with `{"mtime": 9223372036854775808}` fails as
   `path entry missing 'mtime'`, and a v2025 regular file with it fails as
   `regular file must have size and mtime: <path>`.
-- `-0` is a float, not an integer, so it is of the wrong type for every
-  integer member: a v2023 entry with `{"mtime": -0}` fails as
-  `path entry missing 'mtime'`.
-
-  Both `mtime` rules are an intentional divergence from Python, whose
-  decoder accepts any integer, including `-0` (as `0`) and values outside
-  the `i64` range. Python writes `st_mtime_ns // 1000`, which is always an
-  `i64` other than `-0`, so only crafted manifests differ.
+  This is an intentional divergence from Python, whose decoder accepts
+  integers outside the `i64` range. Python writes `st_mtime_ns // 1000`,
+  which always fits in `i64`, so only crafted manifests differ.
+- `-0` is `0` in every integer member (`size`, `mtime`, `totalSize`,
+  `fileChunkSizeBytes`), as in Python's `json` module. serde_json parses
+  `-0` as the float `-0.0` and does not distinguish the two, so `-0.0` is
+  `0` too; every other float, including `0.0`, is of the wrong type.
 - When an object has a key more than once, the last value is used.
 - Unknown members are ignored.
 

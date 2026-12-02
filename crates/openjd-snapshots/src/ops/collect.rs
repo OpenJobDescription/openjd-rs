@@ -35,7 +35,7 @@ impl Default for CollectOptions {
 /// Metadata helper: get (size, mtime_micros, runnable) from the `std::fs::Metadata` of `path`.
 fn file_meta(meta: &std::fs::Metadata, path: &Path) -> crate::Result<(u64, i64, bool)> {
     let size = meta.len();
-    let mtime = crate::mtime::of_metadata(meta, path)?;
+    let mtime = crate::mtime::manifest_mtime_from_fs_metadata(meta, path)?;
     #[cfg(unix)]
     let runnable = {
         use std::os::unix::fs::PermissionsExt;

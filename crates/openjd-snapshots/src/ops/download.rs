@@ -758,7 +758,10 @@ async fn download_manifest<P: Clone + Send + Sync + 'static, K: Clone + Send + S
         let file = &mut result.files[index];
 
         // 1. Set the file's mtime to the manifest value
-        if let Some(system_time) = file.mtime.and_then(crate::mtime::from_micros) {
+        if let Some(system_time) = file
+            .mtime
+            .and_then(crate::mtime::system_time_from_manifest_mtime)
+        {
             // Opening with write(true) is required on Windows for set_modified to succeed.
             // A failure is dropped on purpose: step 2 reads the time back, so the
             // returned manifest has whatever time the file has on disk.
@@ -940,7 +943,7 @@ fn handle_symlink(file: &mut FileEntry, symlink_policy: SymlinkPolicy) -> crate:
 }
 
 fn get_mtime(path: &Path) -> crate::Result<i64> {
-    crate::mtime::of_metadata(&std::fs::metadata(path)?, path)
+    crate::mtime::manifest_mtime_from_fs_metadata(&std::fs::metadata(path)?, path)
 }
 
 fn create_copy_path(path: &Path) -> std::path::PathBuf {

@@ -248,10 +248,14 @@ fn v2023_entry_errors() {
             r#"{"hash":"h","mtime":-9223372036854775809,"path":"a","size":2}"#,
             "path entry missing 'mtime'",
         ),
-        // serde_json reads `-0` as the float `-0.0`.
+        // Floats other than a negative zero are of the wrong type.
         (
-            r#"{"hash":"h","mtime":-0,"path":"a","size":2}"#,
+            r#"{"hash":"h","mtime":0.0,"path":"a","size":2}"#,
             "path entry missing 'mtime'",
+        ),
+        (
+            r#"{"hash":"h","mtime":1,"path":"a","size":0.5}"#,
+            "path entry missing 'size'",
         ),
         // An entry that is not an object has no fields.
         ("1", "path entry missing 'path'"),
@@ -527,4 +531,38 @@ fn negative_mtime_is_read() {
         mtimes(&rel_snapshot(decode_manifest(&json).unwrap())),
         [Some(-1)]
     );
+}
+
+/// `-0` is an integer zero in every integer member, as in Python's `json`.
+/// serde_json parses `-0` and `-0.0` alike, so `-0.0` is read as `0` too.
+#[test]
+fn negative_zero_is_zero() {
+    for zero in ["-0", "-0.0"] {
+        let json = format!(
+            r#"{{"hashAlg":"xxh128","manifestVersion":"2023-03-03","paths":[{{"hash":"h","mtime":{zero},"path":"a.txt","size":{zero}}}],"totalSize":{zero}}}"#
+        );
+        let decoded = decode_v2023(&json).unwrap();
+        assert_eq!(decoded.total_size, 0, "{zero}");
+        assert_eq!(decoded.files[0].size, Some(0), "{zero}");
+        assert_eq!(decoded.files[0].mtime, Some(0), "{zero}");
+
+        let json = format!(
+            r#"{{"dirs":[],"fileChunkSizeBytes":-1,"files":[{{"hash":"h","mtime":{zero},"name":"a.txt","size":{zero}}}],"hashAlg":"xxh128","specificationVersion":"relative-manifest-snapshot-beta-2025-12","totalSize":{zero}}}"#
+        );
+        let decoded = rel_snapshot(decode_v2025(&json).unwrap());
+        assert_eq!(decoded.total_size, 0, "{zero}");
+        assert_eq!(decoded.files[0].size, Some(0), "{zero}");
+        assert_eq!(decoded.files[0].mtime, Some(0), "{zero}");
+
+        // A chunk size of 0 is invalid, whichever way it is written.
+        let json = json.replace(
+            r#""fileChunkSizeBytes":-1"#,
+            &format!(r#""fileChunkSizeBytes":{zero}"#),
+        );
+        assert_eq!(
+            err(decode_v2025(&json)),
+            "Manifest validation error: invalid fileChunkSizeBytes: got 0, must be -1 (WHOLE_FILE_CHUNK_SIZE) or a positive integer",
+            "{zero}"
+        );
+    }
 }

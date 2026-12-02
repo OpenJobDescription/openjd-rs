@@ -327,8 +327,9 @@ otherwise v2025 when it has a `specificationVersion` key, and otherwise fails.
 The decoders fail with `SnapshotError::Validation`. Text that is not valid
 JSON anywhere in the document is rejected. A member of the wrong JSON type
 is treated as absent, a repeated key takes its last value, and unknown
-members are ignored. An `mtime` outside the `i64` range, or `-0`, is of the
-wrong type; Python's decoder accepts both. Duplicate paths are rejected. See
+members are ignored. An `mtime` outside the `i64` range is of the wrong
+type, where Python's decoder accepts it. `-0` (and `-0.0`) reads as `0` in
+every integer member. Duplicate paths are rejected. See
 [snapshot_codec.md § Decoding](snapshot_codec.md#decoding) for the full
 reading rules, error order, and memory constraints.
 
