@@ -1051,27 +1051,28 @@ visits is bounded whatever the pattern. The arithmetic saturates.
 
 From the units, with crate-internal constants in `functions/regex.rs`:
 
-- **`ops`** = `REGEX_COMPILE_BASE_OPS` (64) + max(units, the compiled pattern length), where the walk
-  stops counting units at `MAX_REGEX_COMPILE_OPS` (65,536). The base pays for building
-  even a one-byte regex. For patterns of 1,000 units or more, other than the literal
-  alternations below, a unit took 0.05 to 0.7 µs to compile, against 0.2 to 0.3 µs
-  per evaluator operation. The cap applies because the regex crate stops compiling at
-  `REGEX_SIZE_LIMIT`, so a pattern far past the limit, such as `(?:a{65535}){65535}`,
-  still fails with the size-limit error rather than the operation limit. The pattern
-  length is never capped: it pays for parsing the pattern. The compiled pattern is the
-  one `RegexBuilder` builds, so for `re_match` it includes the `^(?:...)` wrapper (6
-  bytes).
-- **`entry_bytes`** = max(`REGEX_SIZE_LIMIT` (1 MiB), the estimated size) +
-  the compiled pattern length. The estimated size is min(units × `REGEX_BYTES_PER_COST_UNIT` (160),
+- **`ops`** = `REGEX_COMPILE_BASE_OPS` (64) + max(units, the compiled pattern length),
+  where the walk stops counting units at `MAX_REGEX_COMPILE_OPS` (65,536). The base
+  pays for building even a one-byte regex. For patterns of 1,000 units or more, other
+  than the literal alternations below, a unit took 0.05 to 0.7 µs to compile, against
+  0.2 to 0.3 µs per evaluator operation. The cap applies because the regex crate stops
+  compiling at `REGEX_SIZE_LIMIT`, so a pattern far past the limit, such as
+  `(?:a{65535}){65535}`, still fails with the size-limit error rather than the
+  operation limit. The compiled pattern length is never capped: it pays for parsing
+  the pattern. The compiled pattern is the one `RegexBuilder` builds, so for
+  `re_match` it includes the `^(?:...)` wrapper (5 bytes).
+- **`entry_bytes`** = max(`REGEX_SIZE_LIMIT` (1 MiB), the estimated size) + the compiled
+  pattern length. The estimated size is min(units × `REGEX_BYTES_PER_COST_UNIT` (160),
   `MAX_REGEX_PROGRAM_BYTES` (3 MiB)) plus a one-pass part. The per-unit figure covers
   the most program heap per unit measured (up to about 145 bytes, for a pattern with
   an inner literal, for which the regex crate also keeps a reverse program of the part
   before the literal). The program cap is those three programs at `REGEX_SIZE_LIMIT`
-  each. The pattern length pays for the cache key. The 1 MiB floor is there because
-  the HIR does not show everything a compiled regex keeps: a multi-literal prefilter,
-  which the regex crate builds for an alternation of literals or a case-insensitive
-  literal, can hold several times what the program does (`(?i)hello|world` held 26,736
-  bytes for 32 units), and the floor covers those up to 1 MiB.
+  each. The compiled pattern length pays for the cache key (the pattern as given, no
+  longer than the compiled one). The 1 MiB floor is there because the HIR does not show everything a compiled
+  regex keeps: a multi-literal prefilter, which the regex crate builds for an
+  alternation of literals or a case-insensitive literal, can hold several times what
+  the program does (`(?i)hello|world` held 26,736 bytes for 32 units), and the floor
+  covers those up to 1 MiB.
 - **The one-pass part** is charged when the HIR has an explicit capture group or a
   Unicode word boundary, the patterns for which the regex crate tries to build a
   one-pass DFA (it keeps none when the program isn't one-pass):
