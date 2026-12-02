@@ -44,9 +44,10 @@ pub struct Environment {
     /// satisfy, with the Step's type and constraints (§3.3), each object
     /// checked on its own. The §3.3 rules that `ENV_PARAMS` relaxes, such
     /// as an empty object meaning no requirements, are not relaxed yet, so
-    /// they hold here as for a Step. Template validation rejects the field without
-    /// `ENV_PARAMS` and on a `stepEnvironments` entry. Job creation does not
-    /// read it.
+    /// they hold here as for a Step. Template validation rejects the field
+    /// without `ENV_PARAMS` and on a `stepEnvironments` entry, and pass 8
+    /// checks its format strings in the Environment's §7.3.2 scope. Job
+    /// creation does not read it.
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub host_requirements: Option<HostRequirements>,
     /// §4 item 6 `enableIf` (`ENV_PARAMS` extension): an expression field of
@@ -54,8 +55,8 @@ pub struct Environment {
     /// Environment. Permitted on every position: a `jobEnvironments` entry,
     /// a `stepEnvironments` entry, and an Environment Template's
     /// `environment`. Template validation rejects the field without
-    /// `ENV_PARAMS`; it does not check its value. Job creation does not read
-    /// it.
+    /// `ENV_PARAMS`, and pass 8 checks it in its §7.3.2 scope with the
+    /// expression-field checker. Job creation does not read it.
     #[serde(default, deserialize_with = "super::expr_field::deserialize_enable_if")]
     pub enable_if: Option<ExprField>,
     /// §4 item 7 `exclusiveGroup` (`ENV_PARAMS` extension): a name shared
