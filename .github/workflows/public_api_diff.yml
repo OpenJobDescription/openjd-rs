@@ -1,64 +1,103 @@
-# Posts a summary of a PR's public API changes as a PR comment, so that
-# reviewers look closely at every public interface the PR adds, removes, or
-# changes (quality-criteria Q2 and Q16).
+# Stage 2 of the public API diff PR comment: summarize and comment.
 #
+# Posts a summary of a PR's public API changes as one PR comment, updated in
+# place on every push, so that reviewers look closely at every public
+# interface the PR adds, removes, or changes (quality-criteria Q2 and Q16).
 # The summary comes from the committed `specs/<crate>/public-api*.txt`
-# listings, which the `public-api` job in ci.yml keeps in step with the code.
-# scripts/public_api_diff.py diffs them between the PR's merge base and head.
+# listings, which the `public-api` job in ci.yml keeps in step with the
+# code; scripts/public_api_diff.py diffs them between the PR's merge base
+# and head.
 #
-# Security: this runs on pull_request_target so that it can comment on PRs
-# from forks. GitHub takes the workflow from the default branch, and the job
-# checks out the PR's base commit, so the script is the reviewed copy there.
-# It reads the PR's listings as data with `git show`, and never checks out,
-# builds, or runs PR code. PR values reach shell steps only through
-# environment variables.
+# Security. workflow_run runs from the default branch with a token that can
+# write PR comments, so this job treats the PR as data:
+# - The PR is found from the event's head SHA and head repository, checked
+#   against the GitHub API. Nothing from stage 1 is trusted or downloaded.
+# - It checks out the default branch, so the script is the reviewed copy,
+#   and reads the PR's listings with `git show`. It never checks out,
+#   builds, or runs PR code.
+# - The script accepts only listing lines shaped like Rust items and keeps
+#   every PR-supplied string in a code span, so a listing cannot add
+#   mentions, links, or markup to the comment.
+# - PR values reach shell steps only through environment variables; no
+#   secrets, no caches, and credentials are not persisted.
 name: Public API diff
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  # This job never runs PR code; see "Security" above.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: ["Public API diff (trigger)"]
+    types: [completed]
 
+# One run per PR branch at a time, so that two runs cannot both create the
+# comment; a newer push cancels an older run.
 concurrency:
-  group: public-api-diff-${{ github.event.pull_request.number }}
+  group: public-api-diff-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
-# Workflow-root default: deny everything.
 permissions: {}
 
 jobs:
   comment:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Summarize public API changes
+      - name: Find the pull request
+        id: pr
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          # workflow_run lists no pull requests for a fork's PR, so match the
+          # head commit against the open PRs instead.
+          numbers="$(gh api --paginate "repos/${REPO}/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.head.sha == env.HEAD_SHA and .head.repo.full_name == env.HEAD_REPO) | .number')"
+          if [ "$(printf '%s\n' "$numbers" | grep -c .)" != 1 ]; then
+            echo "No single open PR has head ${HEAD_SHA} (found: ${numbers:-none}); it was updated or closed."
+            exit 0
+          fi
+          base_sha="$(gh api "repos/${REPO}/pulls/${numbers}" --jq .base.sha)"
+          echo "number=${numbers}" >> "$GITHUB_OUTPUT"
+          echo "base_sha=${base_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Summarize public API changes
+        if: steps.pr.outputs.number != ''
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
-          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          if [ "$(git rev-parse FETCH_HEAD)" != "$HEAD_SHA" ]; then
+            echo "PR #${PR_NUMBER} moved past ${HEAD_SHA}; its newer run will comment."
+            exit 0
+          fi
+          git fetch --no-tags origin "$BASE_SHA"
           merge_base="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
           python3 scripts/public_api_diff.py "$merge_base" "$HEAD_SHA" > "$RUNNER_TEMP/summary.md"
           cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post or update the comment
+        if: steps.pr.outputs.number != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
         run: |
-          marker='<!-- public-api-diff -->'
-          existing="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${marker}\"))) | .id" | head -n 1)"
+          [ -f "$RUNNER_TEMP/summary.md" ] || exit 0
+          # The one comment this workflow owns: the bot's, starting with the
+          # marker. It is edited on every push rather than added to.
+          existing="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- public-api-diff -->"))) | .id' | head -n 1)"
           if [ -z "$existing" ] && grep -q '^No public API changes' "$RUNNER_TEMP/summary.md"; then
             exit 0  # nothing to say, and no earlier comment to correct
           fi

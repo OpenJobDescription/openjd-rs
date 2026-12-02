@@ -39,6 +39,23 @@ jobs:
       - name: Run helper cargo fmt
         run: cargo fmt --manifest-path crates/openjd-sessions/src/helper/Cargo.toml --all -- --check
 
+  public-api-diff:
+    name: Public API diff (script tests, workflow lint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test scripts/public_api_diff.py
+        run: python3 -m unittest discover -s scripts -p 'test_public_api_diff.py'
+      # The comment workflows have write access to PRs, so they must stay
+      # free of zizmor findings. The other workflows are not checked yet.
+      - name: Lint the PR comment workflows with zizmor
+        run: >-
+          pipx run zizmor==1.33.1 --offline
+          .github/workflows/public_api_diff.yml
+          .github/workflows/public_api_diff_trigger.yml
+
   cargo-deny:
     name: cargo-deny (licenses, advisories, bans, sources)
     runs-on: ubuntu-latest

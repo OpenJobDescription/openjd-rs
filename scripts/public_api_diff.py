@@ -13,6 +13,12 @@ grouped by the type they belong to, and type paths are shortened so that
 signatures read like source.
 
 It only reads files from git; it never builds or runs the code under review.
+The listings come from the change under review, so they are untrusted: only
+lines of printable ASCII without a backtick or `@` are read, which is every
+line cargo-public-api writes, and every string taken from them is printed
+inside a code span. A listing therefore cannot add mentions, links, or markup
+to the comment, and a listing path names a crate only in lowercase letters,
+digits, `-` and `_`.
 
 Usage:
     scripts/public_api_diff.py BASE HEAD     # BASE and HEAD are git revisions
@@ -31,6 +37,13 @@ MARKER = "<!-- public-api-diff -->"
 
 # A crate section with more bullets than this is folded.
 FOLD_AFTER = 15
+
+# GitHub rejects a comment longer than 65,536 characters.
+MAX_COMMENT_CHARS = 60_000
+
+# A listing line as cargo-public-api writes it: printable ASCII with no
+# backtick (which would end a code span) and no `@` (a mention).
+SAFE_LINE = re.compile(r"[\x20-\x3f\x41-\x5f\x61-\x7e]{1,2000}")
 
 CRITERIA = "https://github.com/OpenJobDescription/openjd-rs/blob/main/docs/dev/quality-criteria.md"
 
@@ -70,14 +83,18 @@ def git(*args: str) -> str:
 def listing_files(rev: str) -> list[str]:
     out = git("ls-tree", "-r", "--name-only", rev, "--", "specs")
     return [p for p in out.splitlines()
-            if re.fullmatch(r"specs/[^/]+/public-api(\.\w+)?\.txt", p)]
+            if re.fullmatch(r"specs/[a-z0-9_-]+/public-api(\.[a-z0-9]+)?\.txt", p)]
 
 
-def read(rev: str, path: str) -> list[str]:
+def read(rev: str, path: str) -> tuple[list[str], int]:
+    """The listing's lines that look like API items (`SAFE_LINE`), and how
+    many lines were left out for not looking like one."""
     try:
-        return git("show", f"{rev}:{path}").splitlines()
+        lines = git("show", f"{rev}:{path}").splitlines()
     except subprocess.CalledProcessError:
-        return []  # the listing does not exist at this revision
+        return [], 0  # the listing does not exist at this revision
+    kept = [line for line in lines if not line.strip() or SAFE_LINE.fullmatch(line)]
+    return kept, len(lines) - len(kept)
 
 
 def strip_generics(s: str) -> str:
@@ -432,11 +449,16 @@ def summarize(base_rev: str, head_rev: str) -> str:
     files = sorted(set(listing_files(base_rev)) | set(listing_files(head_rev)),
                    key=lambda p: (p.split("/")[1], p.count(".")))
     sections: list[str] = []
+    notes: list[str] = []
     reported: dict[str, set[tuple]] = {}
     for path in files:
         crate_dir = path.split("/")[1]
         crate, name = "openjd_" + crate_dir, "openjd-" + crate_dir
-        base, head = Api.of(read(base_rev, path)), Api.of(read(head_rev, path))
+        (base_lines, base_bad), (head_lines, head_bad) = read(base_rev, path), read(head_rev, path)
+        base, head = Api.of(base_lines), Api.of(head_lines)
+        if base_bad or head_bad:
+            notes.append(f"`{path}` has {head_bad or base_bad} line(s) that do not look like "
+                         f"API items; they are not shown.")
         os_name = re.search(r"public-api\.(\w+)\.txt$", path)
         if os_name:
             # An OS-specific listing: report only what the crate's default
@@ -451,6 +473,7 @@ def summarize(base_rev: str, head_rev: str) -> str:
         sections += render_crate(name, crate, base, head, skip)
 
     out = [MARKER, "### Public API changes", ""]
+    out += [f"> {n}" for n in notes] + ([""] if notes else [])
     if not sections:
         out.append("No public API changes in the library crates.")
     else:
@@ -459,7 +482,26 @@ def summarize(base_rev: str, head_rev: str) -> str:
                 f"Paths are relative to the crate root, and types are shortened "
                 f"to their last segment.", ""]
         out += sections
-    return "\n".join(out).rstrip() + "\n"
+    return cap("\n".join(out).rstrip() + "\n")
+
+
+def cap(text: str) -> str:
+    """`text` cut at a line to fit in a comment, with any open `<details>`
+    closed and a note saying how to see the rest."""
+    if len(text) <= MAX_COMMENT_CHARS:
+        return text
+    note = ("\n_The summary is too long for a comment and was cut here. Run "
+            "`python3 scripts/public_api_diff.py <base> <head>` for all of it._\n")
+    kept, size = [], 0
+    for line in text.splitlines(keepends=True):
+        if size + len(line) > MAX_COMMENT_CHARS - len(note) - 20:
+            break
+        kept.append(line)
+        size += len(line)
+    body = "".join(kept)
+    if body.count("<details>") > body.count("</details>"):
+        body += "\n</details>\n"
+    return body + note
 
 
 def main() -> int:
