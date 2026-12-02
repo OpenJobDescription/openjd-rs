@@ -4,6 +4,17 @@ All notable changes to this crate are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.18.1](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-expr-v0.18.0...openjd-expr-v0.18.1) - 2026-12-02
+
+### Bug fixes
+
+- List Job.parameters in definition order, and refuse PATH parameter values that are not paths ([#639](https://github.com/OpenJobDescription/openjd-rs/pull/639)) ([#639](https://github.com/OpenJobDescription/openjd-rs/pull/639))
+
+- Bound regex cache and charge to memory budget ([#368](https://github.com/OpenJobDescription/openjd-rs/pull/368)) ([#368](https://github.com/OpenJobDescription/openjd-rs/pull/368))
+
+- Check a subscript's receiver by its type, so validation refuses what a run refuses ([#626](https://github.com/OpenJobDescription/openjd-rs/pull/626)) ([#626](https://github.com/OpenJobDescription/openjd-rs/pull/626))
+
+
 ## [0.18.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-expr-v0.17.0...openjd-expr-v0.18.0) - 2026-12-01
 
 ### Bug fixes
