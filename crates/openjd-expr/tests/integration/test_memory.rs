@@ -1950,9 +1950,10 @@ fn slice_with_unresolved_bound_releases_sliced_value() {
 // Regex cache — entry cap, memory charge, and budget fallback
 // ══════════════════════════════════════════════════════════════
 
-/// One cache entry charges `REGEX_SIZE_LIMIT + pattern.len()` (just over
-/// 1 MiB).
-const ONE_REGEX_ENTRY: usize = 1 << 20;
+/// The fixed part of every cache entry's charge (`REGEX_ENTRY_BASE_BYTES`,
+/// 16 KiB). An entry charges this plus 192 bytes per unit of estimated
+/// program size plus the pattern's length, so every entry charges more.
+const ONE_REGEX_ENTRY: usize = 16 * 1024;
 
 /// When a cache entry's charge does not fit the memory budget, the regex is
 /// compiled, used, and dropped uncached and uncharged, so small memory
@@ -1961,7 +1962,7 @@ const ONE_REGEX_ENTRY: usize = 1 << 20;
 fn regex_cache_falls_back_uncached_when_charge_exceeds_budget() {
     let r = eval_bounded(
         "[len(re_findall('x' * (i + 1), 'x+')) for i in range(3)]",
-        500_000, // well below one 1 MiB entry
+        10_000, // below one 16 KiB entry
     )
     .unwrap_or_else(|e| panic!("uncached fallback must not fail: {e}"));
     assert_eq!(r.value.to_display_string(), "[1, 1, 1]");
@@ -1978,7 +1979,7 @@ fn regex_cache_falls_back_uncached_when_charge_exceeds_budget() {
 fn regex_cache_fallback_distinct_patterns_correct_results() {
     let r = eval_bounded(
         "[re_findall('a' + string(i), 'a' + string(i)) for i in range(3)]",
-        500_000,
+        10_000,
     )
     .unwrap_or_else(|e| panic!("uncached fallback must not fail: {e}"));
     assert_eq!(r.value.to_display_string(), r#"[["a0"], ["a1"], ["a2"]]"#);
@@ -1992,19 +1993,16 @@ fn regex_cache_fallback_distinct_patterns_correct_results() {
 fn regex_cache_hit_not_recharged() {
     // 100 iterations, same pattern 'x' every time → 1 compile, 1 charge.
     // re_findall(haystack, pattern) — haystack varies, pattern is constant.
-    let r = eval_bounded(
-        "[re_findall(string(i), 'x') for i in range(100)]",
-        2_000_000,
-    )
-    .unwrap();
-    // The comprehension should succeed.  One cached compile charges ~1 MiB;
-    // 100 iterations reuse the cache hit with no re-charge, so peak stays
-    // well under 2 MiB.
-    assert!(r.peak_memory < 2_000_000, "peak {}", r.peak_memory);
+    let peak_100 = eval_peak("[re_findall(string(i), 'x') for i in range(100)]");
+    let peak_1 = eval_peak("[re_findall(string(i), 'x') for i in range(1)]");
     assert!(
-        r.peak_memory > ONE_REGEX_ENTRY,
-        "the one cached entry must be charged: peak {}",
-        r.peak_memory
+        peak_1 > ONE_REGEX_ENTRY,
+        "the one cached entry must be charged: peak {peak_1}"
+    );
+    // The 99 cache hits add only their results, not another entry.
+    assert!(
+        peak_100 - peak_1 < ONE_REGEX_ENTRY,
+        "cache hits must not be charged again: 1 = {peak_1}, 100 = {peak_100}"
     );
 }
 
@@ -2016,7 +2014,6 @@ fn regex_cache_hit_not_recharged() {
 fn regex_cache_cap_bounds_memory() {
     // 50 distinct patterns — the first 32 are cached and charged to the
     // memory budget; the remaining 18 compile-and-discard without charge.
-    // Peak memory should be bounded by ~32 × REGEX_SIZE_LIMIT, NOT 50 ×.
     let peak = eval_peak("[re_findall('x', string(i)) for i in range(50)]");
     let peak_at_cap = eval_peak("[re_findall('x', string(i)) for i in range(32)]");
     // 50 patterns should cost roughly the same as 32 (the cap), not 50/32 more.
@@ -2054,10 +2051,44 @@ fn regex_cache_peak_memory_proportional_to_distinct_patterns() {
         peak_20 > peak_1 * 10,
         "peak_memory should scale with distinct regex patterns: 1 pattern = {peak_1}, 20 patterns = {peak_20}"
     );
-    // The 19 extra entries each charge at least REGEX_SIZE_LIMIT.
+    // The 19 extra entries each charge at least the fixed part.
     assert!(
         peak_20 - peak_1 >= 19 * ONE_REGEX_ENTRY,
         "each extra pattern must charge a full entry: 1 = {peak_1}, 20 = {peak_20}"
+    );
+}
+
+/// A cache entry's memory charge follows the compiled program the pattern
+/// describes, not the pattern's length: `(?:a{100}){100}` is 15 characters
+/// but 10,101 units of program (the regex crate's program for it holds
+/// about 0.8 MB after a search), so its entry charges
+/// 16,384 + 10,101 × 192 + 15 = 1,955,791 bytes, where `b{15}`, 5
+/// characters and 16 units, charges 16,384 + 16 × 192 + 5.
+#[test]
+fn regex_cache_charge_follows_program_size() {
+    let small = eval_peak("re_search('a', 'b{15}')");
+    let counted = eval_peak("re_search('a', '(?:a{100}){100}')");
+    assert!(
+        (1_955_791..1_955_791 + ONE_REGEX_ENTRY).contains(&counted),
+        "counted repetition must charge its program size: peak {counted}"
+    );
+    assert!(
+        (16_384 + 16 * 192 + 5..2 * ONE_REGEX_ENTRY).contains(&small),
+        "a small pattern must charge little: peak {small}"
+    );
+}
+
+/// The size part of an entry's charge is capped at 8 MiB, which a pattern
+/// that compiles can't exceed: `.{1000}` is 28,001 units, whose
+/// 28,001 × 192 = 5,376,192 bytes stay under the cap, and is charged in
+/// full.
+#[test]
+fn regex_cache_charge_for_large_class_program() {
+    let peak = eval_peak("re_search('a', '.{1000}')");
+    let expected = 16_384 + 28_001 * 192 + 7;
+    assert!(
+        (expected..expected + ONE_REGEX_ENTRY).contains(&peak),
+        "peak {peak}, expected about {expected}"
     );
 }
 
@@ -2076,8 +2107,25 @@ fn regex_size_limit_rejects_large_nfa() {
     );
 }
 
-/// Each cached regex charges `REGEX_SIZE_LIMIT + pattern.len()`; two
-/// cached entries are live at once, so the peak is at least this.
+/// A pattern whose estimated program is far past the size limit is charged
+/// at most `MAX_REGEX_COMPILE_OPS` (65,536) operations for its size, because
+/// the regex crate stops compiling at the limit. So it still fails with the
+/// size-limit error under the default operation limit, rather than the
+/// operation limit its 4,294,901,761-unit estimate would reach.
+#[test]
+fn regex_size_limit_error_wins_over_huge_estimate() {
+    let e = ParsedExpression::new("re_findall('a', '(?:a{65535}){65535}')")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("Invalid regex:") && e.contains("size limit"),
+        "expected regex size-limit error, got:\n{e}"
+    );
+}
+
+/// Each cached regex charges more than `ONE_REGEX_ENTRY`; two cached
+/// entries are live at once, so the peak is more than this.
 const TWO_REGEX_ENTRIES: usize = 2 * ONE_REGEX_ENTRY;
 
 fn unresolved_flag() -> SymbolTable {

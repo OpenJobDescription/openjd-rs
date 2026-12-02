@@ -88,8 +88,9 @@ implementation, and tracks the output value. This keeps function implementations
 (values in, value out) with memory tracking handled by the evaluator.
 
 Compiled regex patterns cached by the evaluator are also charged to the memory
-budget.  Each cached entry charges `REGEX_SIZE_LIMIT` (1 MiB) plus the pattern
-string length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
+budget.  Each cached entry charges an estimate of the compiled regex's heap,
+from the size of the program its pattern compiles to, plus the pattern string
+length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
 patterns compiled after the cap is reached, or whose charge would not fit the
 memory budget, are used once and discarded without a persistent memory charge.
 See the [Regex Cache](#regex-cache) section below.
@@ -103,14 +104,17 @@ Every function call increments the operation counter:
 | Function/operator call | 1 |
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
-| Regex compile (cache miss, cached or not) | +max(len(pattern), 1) |
+| Regex compile (cache miss, cached or not) | +64 + max(min(program units, 65,536), len(pattern)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.
 
-Each regex cache miss charges `max(len(pattern), 1)` operations before compiling,
+Each regex cache miss charges the compile's estimated cost before compiling,
 including compiles that are not retained (past the entry cap or the memory budget);
-cache hits charge nothing for the compile. See [Regex Cache](#regex-cache).
+cache hits charge nothing for the compile. The estimate counts the program the
+pattern compiles to, so counted repetition is charged for every copy it compiles:
+`(?:a{100}){100}` is 15 characters and charges 64 + 10,101 operations. See
+[Compile Cost](#compile-cost).
 
 The operation counter and the projected memory of `check_memory` saturate at `usize::MAX`
 rather than wrap, so a value there may stand for a larger true count, and it is treated as
@@ -923,33 +927,80 @@ are available in subsequent iterations without recompilation.
 The cache is bounded by two crate-internal constants in `eval/evaluator.rs`, which are
 not part of the public API: `REGEX_SIZE_LIMIT` (1 MiB), the per-regex compiled-program
 size limit passed to `RegexBuilder::size_limit` to reject adversarial NFA patterns, and
-`MAX_REGEX_CACHE_ENTRIES` (32), the per-evaluation entry cap. They bound the cache in
-two ways:
+`MAX_REGEX_CACHE_ENTRIES` (32), the per-evaluation entry cap. With the compile cost
+estimate below, they bound the cache and its compiles in four ways:
 
 1. **Entry count cap** — at most `MAX_REGEX_CACHE_ENTRIES` (32) patterns are retained.
    When the cap is reached, new patterns compile normally but are not inserted into
    the cache. They work correctly for the current call but pay the compile cost on
    every subsequent call.
 
-2. **Memory charging** — each cached entry charges `REGEX_SIZE_LIMIT + pattern.len()`
-   bytes to the evaluator's memory budget (the same budget tracked by `current_memory`
-   and bounded by `memory_limit`). Patterns compiled past the cap are *not* charged,
-   since they are not retained. This ensures that expressions with many distinct
-   patterns stay within the memory limit rather than silently consuming unbounded
-   memory.
+2. **Memory charging** — each cached entry charges its estimated `entry_bytes` (see
+   [Compile Cost](#compile-cost)) to the evaluator's memory budget (the same budget
+   tracked by `current_memory` and bounded by `memory_limit`). Patterns compiled past
+   the cap are *not* charged, since they are not retained. This ensures that
+   expressions with many distinct patterns stay within the memory limit rather than
+   silently consuming unbounded memory.
 
 3. **Uncached fallback** — when the cache has room but an entry's charge would not fit
-   the memory budget (`current_memory + REGEX_SIZE_LIMIT + pattern.len()` over
-   `memory_limit`), the regex is not cached and not charged: it is compiled, used for
-   the current call, and dropped, exactly as past the entry cap. The charge is only
-   projected (`check_memory`), so neither `current_memory` nor `peak_memory` includes
-   it. A regex that is not retained adds no persistent memory, so the footprint stays
-   bounded, and evaluations with a `memory_limit` below one entry (about 1 MiB) run
-   regex functions as before, paying the compile on every call.
+   the memory budget (`current_memory + entry_bytes` over `memory_limit`), the regex
+   is not cached and not charged: it is compiled, used for the current call, and
+   dropped, exactly as past the entry cap. The charge is only projected
+   (`check_memory`), so neither `current_memory` nor `peak_memory` includes it. A
+   regex that is not retained adds no persistent memory, so the footprint stays
+   bounded, and evaluations with a `memory_limit` below one entry (at least 16 KiB)
+   run regex functions as before, paying the compile on every call.
 
-Every cache miss, including the uncached compiles of (1) and (3), charges
-`max(len(pattern), 1)` operations before compiling, so repeated uncached compiles are
-bounded by the operation budget.
+4. **Operation charging** — every cache miss, including the uncached compiles of (1)
+   and (3), charges the compile's estimated `ops` before compiling, so the operation
+   budget bounds the number of compiles: each charges at least 65 operations, so at
+   most 153,846 run under the default limit of 10,000,000.
+
+### Compile Cost
+
+`functions::regex::regex_compile_cost` estimates what compiling a pattern costs from
+its `regex_syntax` HIR, parsed with the same defaults `RegexBuilder` uses. Every
+`get_or_compile_regex`, the evaluator's and the `EvalContext` default, compiles through
+`functions::regex::compile_regex`, which charges the estimate's `ops` to `count_ops`
+before building the regex, so a compile the operation budget can't pay for never
+starts.
+
+The estimate is in *program units*, roughly one compiled automaton state each:
+
+| HIR node | Units |
+|----------|-------|
+| Empty, look-around assertion | 1 |
+| Literal | its length in UTF-8 bytes |
+| Unicode class | the UTF-8 bytes of every byte sequence its ranges expand to |
+| Byte class | its number of ranges, at least 1 (an empty class such as `[^\s\S]` is a byte class) |
+| Capture group | body + 2 |
+| Concatenation, alternation | number of children + their units |
+| Repetition `{min,max}` | body × `max` + 1 |
+| Repetition `{min,}` (including `*`, `+`) | body × (`min` + 1) + 1 |
+
+The arithmetic saturates. A bounded repetition compiles a copy of its body for each
+count up to `max`, so `(?:a{100}){100}` is 100 × (100 + 1) + 1 = 10,101 units. A
+pattern that doesn't parse is one unit: its compile fails at once and reports the error.
+
+From the units, with crate-internal constants in `functions/regex.rs`:
+
+- **`ops`** = `REGEX_COMPILE_BASE_OPS` (64) + max(min(units, `MAX_REGEX_COMPILE_OPS`
+  (65,536)), `len(pattern)`). The base pays for building even a one-byte regex. A unit
+  costs about as much compile time as an operation costs evaluation time. The cap
+  applies because the regex crate stops compiling at `REGEX_SIZE_LIMIT`, so a pattern
+  far past the limit, such as `(?:a{65535}){65535}`, still fails with the size-limit
+  error rather than the operation limit. The pattern length is never capped: it pays
+  for parsing the pattern.
+- **`entry_bytes`** = `REGEX_ENTRY_BASE_BYTES` (16 KiB) + min(units ×
+  `REGEX_BYTES_PER_COST_UNIT` (192), `MAX_REGEX_ENTRY_BYTES` (8 MiB)) + `len(pattern)`.
+  The base covers what a compiled regex holds for a one-byte pattern, the per-unit
+  figure covers the most heap per unit measured after searches (where the regex
+  crate's lazy-DFA caches have grown), and the cap is two programs at
+  `REGEX_SIZE_LIMIT` plus the two lazy-DFA caches at the regex crate's default
+  capacity of 2 MiB each, rounded up. The pattern length pays for the cache key.
+
+`regex::Regex` does not report its heap size, so `entry_bytes` is an estimate, not a
+measurement. The constants' doc comments give the measurements they come from.
 
 The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
 together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,

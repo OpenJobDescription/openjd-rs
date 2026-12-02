@@ -853,3 +853,73 @@ fn host_context_libraries_do_not_change_the_template_library() {
         .unwrap();
     assert_eq!(value, ExprValue::String("b".into()));
 }
+
+// ── Default get_or_compile_regex ──
+
+/// A context that records the operations charged to it and refuses them
+/// past `limit`.
+struct CountingCtx {
+    ops: usize,
+    limit: usize,
+}
+impl EvalContext for CountingCtx {
+    fn path_format(&self) -> PathFormat {
+        PathFormat::Posix
+    }
+    fn count_op(&mut self) -> Result<(), ExpressionError> {
+        self.count_ops(1)
+    }
+    fn count_ops(&mut self, n: usize) -> Result<(), ExpressionError> {
+        self.ops += n;
+        if self.ops > self.limit {
+            Err(ExpressionError::new("over the test limit"))
+        } else {
+            Ok(())
+        }
+    }
+    fn count_string_ops(&mut self, len: usize) -> Result<(), ExpressionError> {
+        self.count_ops(len.div_ceil(256))
+    }
+    fn check_memory(&self, _bytes: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+}
+
+/// The default `get_or_compile_regex` charges the compile's estimated cost:
+/// 64 plus 10,101 program units for `(?:a{100}){100}`, every call, since it
+/// doesn't cache.
+#[test]
+fn default_get_or_compile_regex_charges_compile_cost() {
+    let mut ctx = CountingCtx {
+        ops: 0,
+        limit: usize::MAX,
+    };
+    let re = ctx.get_or_compile_regex("(?:a{100}){100}").unwrap();
+    assert!(!re.is_match("b"));
+    assert_eq!(ctx.ops, 10_165);
+    ctx.get_or_compile_regex("(?:a{100}){100}").unwrap();
+    assert_eq!(ctx.ops, 2 * 10_165);
+}
+
+/// The charge comes before the compile, so a context that refuses it gets
+/// its own error back, and an invalid pattern is charged one unit and
+/// reported by the compile.
+#[test]
+fn default_get_or_compile_regex_charges_before_compiling() {
+    let mut ctx = CountingCtx {
+        ops: 0,
+        limit: 10_000,
+    };
+    let e = ctx.get_or_compile_regex("(?:a{100}){100}").unwrap_err();
+    assert_eq!(e.to_string(), "over the test limit");
+    let mut ctx = CountingCtx {
+        ops: 0,
+        limit: usize::MAX,
+    };
+    let e = ctx.get_or_compile_regex("(").unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "Invalid regex: regex parse error:\n    (\n    ^\nerror: unclosed group"
+    );
+    assert_eq!(ctx.ops, 65);
+}

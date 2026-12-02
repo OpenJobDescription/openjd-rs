@@ -214,15 +214,16 @@ pub const DEFAULT_OPERATION_LIMIT: usize = 10_000_000;
 /// When the cap is reached, new patterns are compiled but not cached — they
 /// still work, they just pay the compile cost each time.  Thirty-two entries
 /// is generous for any legitimate template (most use 1–3 distinct patterns)
-/// while bounding cache memory to at most 32 × `REGEX_SIZE_LIMIT` (32 MiB
-/// at the current 1 MiB limit).
+/// while bounding the number of compiled regexes an evaluation holds; their
+/// memory is charged to the memory budget (see
+/// `functions::regex::regex_compile_cost`).
 const MAX_REGEX_CACHE_ENTRIES: usize = 32;
 
 /// Per-regex compiled-program size limit passed to `RegexBuilder::size_limit`.
 /// Set to 1 MiB — the same default the `regex` crate uses.  The memory
 /// budget (not the per-regex limit) is the primary defense against cache
-/// growth; this limit exists only to reject adversarial NFA patterns that
-/// would consume excessive compile time.
+/// growth; this limit rejects adversarial NFA patterns, and stops their
+/// compile, before they consume excessive compile time and memory.
 pub(crate) const REGEX_SIZE_LIMIT: usize = 1 << 20; // 1 MiB
 
 /// Result of expression evaluation.
@@ -2514,35 +2515,25 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
             return Ok(re.clone());
         }
 
-        // Charge operations proportional to pattern length before compiling.
-        // Regex compilation is orders of magnitude more expensive per op than
-        // a cheap AST step; charging len(pattern) operations brings the cost
-        // into line with the operation budget's intent.
-        self.count_ops(pattern.len().max(1))?;
-
-        let re = regex::RegexBuilder::new(pattern)
-            .size_limit(REGEX_SIZE_LIMIT)
-            .build()
-            .map_err(|e| ExpressionError::new(format!("Invalid regex: {e}")))?;
+        // `compile_regex` charges the compile's estimated operations before
+        // compiling, on every miss, so the operation budget bounds the number
+        // of compiles whether or not the result is cached.
+        let (re, cost) = crate::functions::regex::compile_regex(self, pattern)?;
 
         // Only charge the memory budget when the regex will actually be
         // retained in the cache.  Past the cap, the regex is compiled,
         // used for this call, and dropped — no persistent memory cost, so
         // charging it would make `current_memory` diverge from real memory.
-        // The transient compile cost is already bounded by the op charge.
         //
-        // `regex::Regex` does not expose its compiled size, so use the
-        // configured `REGEX_SIZE_LIMIT` as the conservative per-entry charge
-        // — the same "deliberately broad ceiling" pattern used by the
-        // `repr_*` preflight (`MAX_ESCAPE_EXPANSION`).  This bounds total
-        // cache memory to at most MAX_REGEX_CACHE_ENTRIES × REGEX_SIZE_LIMIT.
+        // `regex::Regex` does not expose its heap size, so the charge is
+        // the estimate from `regex_compile_cost`, which grows with the
+        // compiled program the pattern's HIR describes.
         //
         // When the entry's charge would not fit the memory budget, fall
         // back to the same uncached path: the regex is not retained, so
-        // memory stays bounded, and evaluations with a memory limit below
-        // one entry keep working. `check_memory` only projects the charge,
+        // memory stays bounded. `check_memory` only projects the charge,
         // so nothing is charged (current or peak) on the fallback.
-        let entry_cost = REGEX_SIZE_LIMIT.saturating_add(pattern.len());
+        let entry_cost = cost.entry_bytes;
         if self.regex_cache.len() < MAX_REGEX_CACHE_ENTRIES && self.check_memory(entry_cost).is_ok()
         {
             self.current_memory = self.current_memory.saturating_add(entry_cost);
