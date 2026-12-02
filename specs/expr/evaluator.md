@@ -1032,11 +1032,11 @@ From the units, with crate-internal constants in `functions/regex.rs`:
   an inner literal, for which the regex crate also keeps a reverse program of the part
   before the literal). The program cap is those three programs at `REGEX_SIZE_LIMIT`
   each. The compiled pattern length pays for the cache key (the pattern as given, no
-  longer than the compiled one). The 1 MiB floor is there because the HIR does not show everything a compiled
-  regex keeps: a multi-literal prefilter, which the regex crate builds for an
-  alternation of literals or a case-insensitive literal, can hold several times what
-  the program does (`(?i)hello|world` held 26,736 bytes for 32 units), and the floor
-  covers those up to 1 MiB.
+  longer than the compiled one). The 1 MiB floor is there because the HIR does not
+  show everything a compiled regex keeps: a multi-literal prefilter, which the regex
+  crate builds for an alternation of literals or a case-insensitive literal, can hold
+  several times what the program does (`(?i)hello|world` held 26,736 bytes for 32
+  units), and the floor covers those up to 1 MiB.
 - **The one-pass part** is charged when the HIR has an explicit capture group or a
   Unicode word boundary, the patterns for which the regex crate tries to build a
   one-pass DFA (it keeps none when the program isn't one-pass):
