@@ -390,8 +390,9 @@ Tell the user:
   of the commit the local results are for;
 - the number of audit rounds, findings fixed, findings deferred (with
   reasons), and findings withdrawn;
-- the mutants and stress probes that a time budget left untested, and any
-  design note from a repeated class of high;
+- the mutants, hand mutations and stress probes still untested when the
+  loop ended (§6 "Mutation testing"), and any design note from a repeated
+  class of high;
 - any out-of-scope findings that need a decision.
 
 Push and open a PR only when the user asks. Write it as "The pull request"
@@ -407,7 +408,7 @@ before step 3 if you are not already on one.
 | Stage | When | Subject | Body |
 |-------|------|---------|------|
 | **Implement** | After the first step 4 passes | A conventional-commit summary of the change itself, e.g. `fix(expr): ...` | The scope statement; the observable changes and what downstream needs (see "The pull request"); report items resolved; the gate commands and their results |
-| **Fix** | After step 6 and the rerun of step 4, for any round that changed files | `<type>(<scope>): address audit round <N> findings` | The audit round's inputs (commit range, audit tier, angles) and verdict; then one line per finding, giving its label, severity, criterion, and a summary (and for a high, its root-cause class, step 7), followed by what was done: fixed (how), deferred (why), withdrawn (the evidence), or listed for the user as out of scope; then the gate results |
+| **Fix** | After step 6 and the rerun of step 4, for any round that changed files | `<type>(<scope>): address audit round <N> findings` | The audit round's inputs (commit range, audit tier, angles) and verdict; then one line per finding, giving its label, severity, criterion, and a summary (and for a high, its root-cause class, step 7), followed by what was done: fixed (how), deferred (why), withdrawn (the evidence), or listed for the user as out of scope; then each mutation run's command, summary and `MISSED` lines, and what it left untested; then the gate results |
 
 Audits change no files, so they get no commit of their own. A round's
 findings are recorded in the fix commit that addresses them. A clean round

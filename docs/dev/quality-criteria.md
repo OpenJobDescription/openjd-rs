@@ -475,21 +475,22 @@ working tree:
   each copy holds the tree and its job's build output. Where `/tmp` is a
   RAM-backed tmpfs, export `TMPDIR` as a new directory on disk outside the
   repository, given as an absolute path, such as
-  `export TMPDIR=$(mktemp -d "$(realpath ..)/mutants-tmp-<id>.XXXXXX")` run
-  in the worktree, and remove it when the run ends. Without `export`, a
-  `TMPDIR=...` line on its own sets a shell variable that cargo-mutants does
-  not see, and the copies go to `/tmp`. A relative `TMPDIR` fails the
-  baseline, because doctests and other tests resolve it from inside the
-  copy. The repository's
-  `.cargo/mutants.toml` sets `gitignore = true`, so the copies leave out what
-  the `.gitignore` files ignore, such as `fuzz/target`. That holds in a
-  `git worktree` and with `-d <worktree>`; with `--no-config`, cargo-mutants
-  27.1.0 copies every ignored file except the top-level `target/`, so don't
-  pass it. A `MISSED` mutant is the evidence for "this is untested". Quote its
-  line from the output. If `cargo mutants --version` fails, say so in the
-  output and fall back to hand mutations. A verifier reports, for each run,
-  the command, the commit range of its diff, the output directory, the
-  summary line, and every `MISSED` line, so that a later round can cite them.
+  `export TMPDIR=$(mktemp -d "$(realpath ..)/mutants-tmp-<id>.XXXXXX")` run in
+  the worktree. When the run ends, remove the directory and unset `TMPDIR`,
+  since later commands in that shell would use the missing directory. Without
+  `export`, a `TMPDIR=...` line on its own sets a shell variable that
+  cargo-mutants does not see, and the copies go to `/tmp`. A relative `TMPDIR`
+  fails the baseline, because doctests and other tests resolve it from inside
+  the copy. The repository's `.cargo/mutants.toml` sets `gitignore = true`, so
+  the copies leave out what the `.gitignore` files ignore, such as
+  `fuzz/target`. That holds in a `git worktree` and with `-d <worktree>`; with
+  `--no-config`, cargo-mutants 27.1.0 copies every ignored file except the
+  top-level `target/`, so don't pass it. A `MISSED` mutant is the evidence for
+  "this is untested". Quote its line from the output. If
+  `cargo mutants --version` fails, say so in the output and fall back to hand
+  mutations. A verifier reports, for each run, the command, the commit range
+  of its diff, the output directory, the summary line, and every `MISSED`
+  line, so that a later round can cite them.
 - A run that stops early, from `timeout` or Ctrl-C, keeps the outcomes of the
   mutants it finished, and those outcomes are evidence like any other run's.
   `<output>/mutants.out/caught.txt`, `missed.txt`, `timeout.txt` and
@@ -554,30 +555,35 @@ working tree:
     would rerun the whole change.
 - From the second round on, a round's mutation and stress checks together
   have 30 minutes of wall-clock time: its cargo-mutants runs, its hand
-  mutations, and its probes that generate many inputs or large ones. Stress
-  probes, like the mutation run, cover the fix diff and the earlier findings
-  the fix claims to fix, including the hostile inputs of any input boundary
-  (`implement-change` step 1) that the fix diff touches. The first round
-  probes every named boundary. Spend the time in this order:
+  mutations, and its probes that generate many inputs or large ones. The
+  first round probes every input boundary the scope statement names
+  (`implement-change` step 1). A later round's stress probes cover what its
+  mutation run covers: the fix diff, the earlier findings the fix claims to
+  fix, and the hostile inputs of each named boundary that the fix diff
+  touches; or every named boundary, when one of the conditions above
+  requires the whole change's diff. Spend the time in this order:
   1. rerun by name the earlier `MISSED` mutants the fix claims to cover, and
      the mutants an earlier round left untested, with one `--re` per mutant
      (cargo-mutants tests every mutant that any of them matches), each the
      mutation's text with its regex characters escaped and `$` at the end,
      checked with `--list` as above;
   2. run the diff this round needs, the fix diff or the whole change's diff,
-     under `timeout` for the time that is left, such as
-     `timeout 1500 cargo mutants --in-diff ../fix-<id>.diff ...`;
-  3. run the stress probes, each under `timeout` too.
+     under `timeout`, keeping about a third of the 30 minutes for step 3, such
+     as `timeout 900 cargo mutants --in-diff ../fix-<id>.diff ...`;
+  3. make the hand mutations that the diff's string literals, constants and
+     single statements need (see below), then run the stress probes, each
+     under `timeout` too.
 
   When the time runs out, stop. The stopped run is a partial result, read as
   the bullet on early stops says, and it is not discarded or rerun with a
-  longer limit. Report its outcomes, its untested list, and the stress probes
-  that did not run. The next round starts with that untested list. If no
-  round follows, the final report and the PR description list the untested
-  mutants and probes. When the run that stopped was a whole-change rerun
-  that a condition above required, its untested mutants are untested: the
-  earlier outcomes that the condition made unreliable do not stand in for
-  them. The implementer's run and the first round are not time-boxed.
+  longer limit. Report its outcomes, its untested list, and the hand mutations
+  and stress probes that were not made or did not run. The next round starts
+  with what was untested. If no round follows, the final report and the PR
+  description list what is still untested. When the run that stopped was a
+  whole-change rerun that a condition above required, its untested mutants are
+  untested: the earlier outcomes that the condition made unreliable do not
+  stand in for them. The implementer's run and the first round are not
+  time-boxed.
 - cargo-mutants' `--iterate` is not used for the fix-diff runs. It skips every
   mutant that an earlier run in the same output directory caught, matched by
   file, line, column and text, without checking that the tests that caught it

@@ -13,7 +13,7 @@ Fixes: *<insert link to GitHub issue here>*
 
 ### Audit findings and fixes
 
-List what each `implement-change` audit round found and how you resolved each finding: fixed (how), deferred (why), withdrawn (the evidence), or left out of scope. Then name the round that came back clean, or list the outstanding findings that were accepted when the loop stopped at its round limit. List any mutants or stress probes that a round's time budget left untested. If no audit applies, say which of the skill's exemptions covers this PR. An empty section means the audit loop did not run.
+List what each `implement-change` audit round found and how you resolved each finding: fixed (how), deferred (why), withdrawn (the evidence), or left out of scope. Then name the round that came back clean, or list the outstanding findings that were accepted when the loop stopped at its round limit. List any mutants, hand mutations or stress probes still untested when the loop ended (quality-criteria §6 "Mutation testing"). If no audit applies, say which of the skill's exemptions covers this PR. An empty section means the audit loop did not run.
 
 Keep the branch's per-stage commits (the implement commit, then a fix commit for each audit round that changed files) so reviewers can follow the loop. Don't squash them before opening the PR; GitHub squashes the PR into one commit when it merges.
 
