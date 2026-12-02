@@ -538,7 +538,8 @@ fn negative_mtime_is_read() {
 }
 
 /// `-0` is an integer zero in every integer member, as in Python's `json`.
-/// serde_json parses `-0` and `-0.0` alike, so `-0.0` is read as `0` too.
+/// The decoder sees only the parsed float, so every literal that parses as
+/// negative zero (`-0.0`, `-0e0`, the underflowing `-1e-400`) is `0` too.
 #[test]
 fn negative_zero_is_zero() {
     for zero in ["-0", "-0.0", "-0e0", "-1e-400"] {

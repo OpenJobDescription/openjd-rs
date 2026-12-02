@@ -330,7 +330,8 @@ is treated as absent, a repeated key takes its last value, and unknown
 members are ignored. An `mtime` outside the `i64` range is of the wrong
 type, where Python's decoder accepts it. `-0` reads as `0` in every integer
 member, and so does any float literal that parses as negative zero
-(`-0.0`, `-1e-400`), where Python's decoder rejects those. Duplicate paths are rejected. See
+(`-0.0`, `-1e-400`), where Python's v2023 decoder rejects those. Duplicate
+paths are rejected. See
 [snapshot_codec.md § Decoding](snapshot_codec.md#decoding) for the full
 reading rules, error order, and memory constraints.
 

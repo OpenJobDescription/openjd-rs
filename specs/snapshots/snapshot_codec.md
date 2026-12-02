@@ -66,8 +66,8 @@ All four decoders (`decode_manifest`, `decode_v2023`, `decode_v2023_as_diff`,
   `-0` as the float `-0.0`, and the decoder sees only that float, so every
   literal that parses as negative zero is `0`: `-0.0`, `-0e0`, and a
   negative that underflows, such as `-1e-400`. This is an intentional
-  divergence from Python, whose decoder rejects all of those except `-0`;
-  Python never writes them. Every other float, including `0.0` and
+  divergence from Python's v2023 decoder, which rejects all of those
+  except `-0` (Python has no v2025 decoder); Python never writes them. Every other float, including `0.0` and
   `1e-400`, is of the wrong type.
 - When an object has a key more than once, the last value is used.
 - Unknown members are ignored.
