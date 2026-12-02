@@ -102,7 +102,9 @@ pub(crate) struct RegexCompileCost {
 }
 
 /// Estimate what compiling a pattern of `pattern_len` bytes costs, from its
-/// `regex_syntax` HIR (`None` for a pattern that does not parse).
+/// `regex_syntax` HIR (`None` for a pattern that does not parse). Callers
+/// pass the compiled pattern's length, which for `re_match` includes its
+/// `^(?:...)` wrapper.
 ///
 /// The estimate is in units of compiled program size, counted by
 /// [`CostWalk`] up to [`MAX_REGEX_COMPILE_OPS`]: it multiplies out counted
@@ -110,10 +112,10 @@ pub(crate) struct RegexCompileCost {
 /// characters long.
 ///
 /// - The operation charge is [`REGEX_COMPILE_BASE_OPS`] plus the units, but
-///   never less than that base plus the pattern's length, which pays for
-///   parsing it.
+///   never less than that base plus `pattern_len`, which pays for parsing
+///   the pattern.
 /// - The memory charge is the larger of `REGEX_SIZE_LIMIT` (1 MiB) and the
-///   estimated size, plus the pattern's length. The estimated size is
+///   estimated size, plus `pattern_len`. The estimated size is
 ///   [`REGEX_BYTES_PER_COST_UNIT`] per unit up to [`MAX_REGEX_PROGRAM_BYTES`],
 ///   plus, when the HIR has an explicit capture group or a Unicode word
 ///   boundary, [`REGEX_ONEPASS_BYTES_PER_UNIT_CLASS`] per unit per estimated
@@ -1874,6 +1876,13 @@ mod tests {
         assert_eq!(
             walk(r"(?i)[[\x{1E944}-\x{10FFFF}[\x{1E921}]]]"),
             1 + outer + 1
+        );
+        // Whether a nested class is cased is judged before its negation:
+        // `[^\x{0}-\x{1F000}]` holds no cased codepoint once negated but
+        // does before, so it bridges, and the outer class walks all it holds.
+        assert_eq!(
+            walk(r"(?i)[\x{1E944}-\x{1EFFF}[^\x{0}-\x{1F000}]]"),
+            1_115_836
         );
         // An uncased nested class doesn't.
         assert_eq!(walk(r"(?i)[\x{1F000}-\x{10FFFF}[0]]"), 0);
