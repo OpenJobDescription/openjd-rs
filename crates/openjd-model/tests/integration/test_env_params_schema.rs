@@ -1262,12 +1262,8 @@ fn user_interface_object_type_and_data_flow_are_permitted() {
     );
 }
 
-/// §4.5 item 2: a definition's own constraints, and a literal
-/// `default` against its type and constraints, are checked as for a Job
-/// Parameter; a list literal's elements are literals, and no type has an
-/// object or a null value. A PATH value is used as given and need not be
-/// absolute (§4.5 item 3), so a relative literal `default` is no error at
-/// any stage.
+/// §4.5 item 3: a PATH value is used as given and need not be absolute,
+/// so template validation accepts a relative literal `default`.
 #[test]
 fn definitions_and_literal_defaults() {
     decode_table(&[(

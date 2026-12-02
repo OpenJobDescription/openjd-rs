@@ -223,7 +223,7 @@ scope with POSIX paths (§7.6, the paragraph after its rules). It is used at two
 
 - **Template validation** (rules 1, 2 and 4). A scalar must fit the target type, and a `null`
   is an error. An expression must parse, its names must be in the scope, and its static type
-  must fit. Fit is openjd-expr's `ExprType::fit_with_int_widening`
+  must fit; a static type of `any`, which a failed `let` binding has, is not checked. Fit is openjd-expr's `ExprType::fit_with_int_widening`
   ([type-system.md](../expr/type-system.md#fitting-with-int-widening)), so an optional type
   `T?` fits a target `T` and only `int` widens to `float`. The messages, as for an
   `enableIf`:

@@ -8,8 +8,8 @@
 //! without `{{ }}`, or a boolean, integer, or float scalar used as written.
 //! [`ExprField`] is the value as a template writes it. The crate-private
 //! functions below check it against the field's **target type**: at
-//! template validation ([`validate`]) and when it is evaluated ([`resolve`]).
-//! Each field that uses the type supplies its own target type, scope, and
+//! template validation ([`validate`]), and before its stage, where it may be
+//! known ([`known_value`]). Each field that uses the type supplies its own target type, scope, and
 //! stage, so later fields reuse the checker unchanged.
 
 use openjd_expr::{
@@ -307,20 +307,19 @@ pub(crate) fn validate(
     let value = ev
         .evaluate(&parsed, symtab)
         .map_err(|e| format!("Invalid expression: {e}"))?;
-    value
-        .expr_type()
-        .fit_with_int_widening(target)
-        .map_err(|e| match e {
-            TypeFitError::NullType => {
-                format!(
-                    "has type nulltype, which does not fit type {target} (Template Schemas §7.6)."
-                )
-            }
-            TypeFitError::Mismatch(t) => format!(
-                "has type {t}, which does not fit type {target}; an expression field converts no \
+    match value.expr_type().fit_with_int_widening(target) {
+        Ok(()) => Ok(()),
+        // A static type of `any` gives no type to check: a `let` binding
+        // that failed, which pass 8 reports itself, is bound so.
+        Err(TypeFitError::Mismatch(t)) if t.code() == openjd_expr::TypeCode::Any => Ok(()),
+        Err(TypeFitError::NullType) => Err(format!(
+            "has type nulltype, which does not fit type {target} (Template Schemas §7.6)."
+        )),
+        Err(TypeFitError::Mismatch(t)) => Err(format!(
+            "has type {t}, which does not fit type {target}; an expression field converts no \
              type except int to float (Template Schemas §7.6)."
-            ),
-        })
+        )),
+    }
 }
 
 /// The symbols an expression field reads, or `None` for a scalar, a

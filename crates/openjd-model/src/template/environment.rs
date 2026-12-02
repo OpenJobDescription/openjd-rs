@@ -199,11 +199,11 @@ impl KnownEntry {
 pub enum EnvironmentActivation {
     /// `ALWAYS`: every Session of the Job enters the Environment, in its
     /// position in the Job's Environment order, and it cannot be disabled
-    /// or declined: its `enableIf` being `false` for a Step is an error
-    /// (§4 item 4, §3.2.2 item 6), and so is a Step's disabled
-    /// `environment:` entry for it (§3.2 item 3.2). Template validation
-    /// reports an Environment's own `enableIf` known then to be `false`
-    /// (§7.6 rule 5), such as the scalar or `"false"`. An
+    /// or declined: the specification makes its `enableIf` being `false`
+    /// for a Step an error (§4 item 4, §3.2.2 item 6), and a Step's
+    /// disabled `environment:` entry for it too (§3.2 item 3.2). Of these,
+    /// template validation reports an Environment's own `enableIf` known
+    /// then to be `false` (§7.6 rule 5), such as the scalar or `"false"`. An
     /// Environment from a document that does not list `ENV_PARAMS` behaves
     /// as `ALWAYS`, but a disabled entry for it has no effect and is not an
     /// error (see [`Environment::activation`]).

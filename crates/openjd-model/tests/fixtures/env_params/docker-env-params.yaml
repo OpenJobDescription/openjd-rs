@@ -38,9 +38,9 @@
 #       parameters:
 #         Image: "docker.io/colmap/colmap:latest"
 #         Mounts: "{{ [RawParam.WorkDir] }}"
-#         Gpus: "all"
 #
-# See job_templates/video-sfm-composite.yaml.
+# A Step whose software uses GPUs also sets, for example, Gpus: "all". See
+# job_templates/video-sfm-composite.yaml.
 #
 # ----
 # Requirements
@@ -133,7 +133,8 @@ environment:
         - "{{WrappedAction.Args}}"
       onExit:
         command: bash
-        args: ["-c", 'docker container stop -t 30 "$DOCKER_CONTAINER_ID"']
+        # onExit also runs when onEnter failed before it started a container.
+        args: ["-c", 'if [ -n "${DOCKER_CONTAINER_ID:-}" ]; then docker container stop -t 30 "$DOCKER_CONTAINER_ID"; fi']
     embeddedFiles:
     - name: Enter
       type: TEXT
@@ -146,7 +147,12 @@ environment:
         shift 2
 
         SESSION_DIR={{ repr_sh(Session.WorkingDirectory) }}
-        RUN_ARGS=(--rm --detach --workdir "$SESSION_DIR" --entrypoint sleep)
+        # --init runs a minimal init as PID 1, so that the container stops as
+        # soon as onExit asks it to. A bare sleep as PID 1 ignores SIGTERM, and
+        # every stop would wait out its timeout.
+        # --user runs the container as the job user, so that files the Step
+        # writes to mounted paths belong to that user, not root.
+        RUN_ARGS=(--rm --detach --init --user "$(id -u):$(id -g)" --workdir "$SESSION_DIR" --entrypoint sleep)
         if [ -n "$GPUS" ]; then
             RUN_ARGS+=(--gpus "$GPUS")
         fi

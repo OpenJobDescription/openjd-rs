@@ -41,7 +41,7 @@
 //! `environment`) is checked with the other dependency rules in pass 6.
 //! Format-string values, `default`s, and `enableIf` expressions are checked
 //! against their scopes in pass 8, which reads the [`JobEnvs`] index this
-//! module builds. §3.2 constraints 2 to 9 and literal values are not
+//! module builds. §3.2 constraints 2 to 8 and literal values are not
 //! checked.
 
 use super::helpers::{validate_environment_name, validate_parameter_definitions, EnvPlacement};

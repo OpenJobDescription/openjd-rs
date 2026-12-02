@@ -565,11 +565,84 @@ fn a_step_environment_known_disabled_is_not_a_layer() {
          - {{name: B, exclusiveGroup: G, {wrap}}}\nsteps:\n- name: S\n  {RUN}\n"
     );
     doc_expect(&grouped, &[]);
+    // A Step Environment whose `enableIf` is not known is not counted either.
+    let unknown = format!(
+        "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, WRAP_ACTIONS]\n\
+         name: J\nparameterDefinitions: [{{name: Mode, type: STRING, default: a}}]\n\
+         jobEnvironments:\n- {{name: A, activation: ALWAYS, {wrap}}}\nsteps:\n- name: S\n  \
+         stepEnvironments:\n  - {{name: B, enableIf: \"Param.Mode == 'x'\", {wrap}}}\n  {RUN}\n"
+    );
+    doc_expect(&unknown, &[]);
     doc_expect(
         &format!(
             "{ENV_HEAD}environment: {{name: E, activation: ALWAYS, enableIf: \"true\", \
              variables: {{V: x}}}}\n"
         ),
         &[],
+    );
+}
+
+/// What is known of each `environment:` entry is read at its own index in
+/// `dependencies`: a `dependsOn` entry before it does not shift it, and a
+/// second entry does not read the first's `enableIf` (§7.6 rule 5).
+#[test]
+fn each_entry_reads_its_own_enable_if() {
+    let lic = "- name: Lic\n  envParameterDefinitions: [{name: N, type: INT, default: 1}]\n  \
+               variables: {V: x}\n- name: Lic2\n  activation: ON_REQUEST\n  variables: {V: x}\n";
+    let n = "{N: \"{{ 1 // 0 }}\"}";
+    let rows: Vec<(&str, (String, Vec<String>))> = vec![
+        (
+            "a dependsOn entry before a disabled one",
+            (
+                jt_envs_steps(
+                    lic,
+                    &format!(
+                        "- name: S0\n  {RUN}\n- name: S\n  dependencies:\n  - {{dependsOn: S0}}\n  \
+                         - {{environment: Lic, enableIf: false, parameters: {n}}}\n  {RUN}\n"
+                    ),
+                ),
+                vec![],
+            ),
+        ),
+        (
+            "a second entry after a disabled one",
+            (
+                jt_envs_steps(
+                    lic,
+                    &format!(
+                        "- name: S\n  dependencies:\n  - {{environment: Lic2, enableIf: false}}\n  \
+                         - {{environment: Lic, parameters: {n}}}\n  {RUN}\n"
+                    ),
+                ),
+                vec![fs_err(
+                    "steps[0] -> dependencies[1] -> parameters -> N",
+                    12,
+                    "Division by zero",
+                )],
+            ),
+        ),
+    ];
+    table(&rows, |(doc, expected)| doc_expect(doc, expected));
+}
+
+/// A Step with no entry takes a `default`, even when another Step's entry
+/// for the Environment leaves it unknown (§4.5 item 2).
+#[test]
+fn a_step_without_an_entry_takes_the_default() {
+    let doc = jt_envs_steps(
+        "- name: Lic\n  envParameterDefinitions: [{name: N, type: INT, default: \"{{ 1 // 0 }}\"}]\n  \
+         variables: {V: x}\n",
+        &format!(
+            "- name: S1\n  dependencies: [{{environment: Lic, enableIf: \"Job.Name == 'J'\"}}]\n  \
+             {RUN}\n- name: S2\n  {RUN}\n"
+        ),
+    );
+    doc_expect(
+        &doc,
+        &[fs_err(
+            "jobEnvironments[0] -> envParameterDefinitions[0] -> default",
+            12,
+            "Division by zero",
+        )],
     );
 }

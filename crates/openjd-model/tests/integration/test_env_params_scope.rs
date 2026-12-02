@@ -680,3 +680,23 @@ fn a_step_environment_enable_if_is_checked() {
     ];
     table(&rows, |(doc, expected)| doc_expect(doc, expected));
 }
+
+/// An `enableIf` that reads a failed `let` binding gets only the binding's
+/// error: the binding has type `any`, which is not checked (§7.6 rule 2).
+#[test]
+fn an_enable_if_reading_a_failed_let_binding_gets_no_type_error() {
+    let let_err =
+        "steps[0] -> let[0]:\n\tInvalid expression in let binding 'bad': Undefined variable: 'nosuch'.";
+    for field in [
+        "dependencies: [{environment: E, enableIf: bad}]",
+        "stepEnvironments: [{name: SE, enableIf: bad, variables: {V: v}}]",
+    ] {
+        doc_expect(
+            &format!(
+                "{HEAD}jobEnvironments: [{{name: E, activation: ON_REQUEST, variables: {{V: v}}}}]\n\
+                 steps:\n- name: S\n  let: [\"bad = nosuch\"]\n  {field}\n  {RUN}\n"
+            ),
+            &[let_err.to_string()],
+        );
+    }
+}
