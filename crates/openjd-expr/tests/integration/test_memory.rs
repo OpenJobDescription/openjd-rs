@@ -1951,7 +1951,7 @@ fn slice_with_unresolved_bound_releases_sliced_value() {
 // ══════════════════════════════════════════════════════════════
 
 /// The fixed part of every cache entry's charge (`REGEX_ENTRY_BASE_BYTES`,
-/// 16 KiB). An entry charges this plus 192 bytes per unit of estimated
+/// 16 KiB). An entry charges this plus 128 bytes per unit of estimated
 /// program size plus the pattern's length, so every entry charges more.
 const ONE_REGEX_ENTRY: usize = 16 * 1024;
 
@@ -2060,32 +2060,43 @@ fn regex_cache_peak_memory_proportional_to_distinct_patterns() {
 
 /// A cache entry's memory charge follows the compiled program the pattern
 /// describes, not the pattern's length: `(?:a{100}){100}` is 15 characters
-/// but 10,101 units of program (the regex crate's program for it holds
-/// about 0.8 MB after a search), so its entry charges
-/// 16,384 + 10,101 × 192 + 15 = 1,955,791 bytes, where `b{15}`, 5
-/// characters and 16 units, charges 16,384 + 16 × 192 + 5.
+/// but 10,101 units of program (the regex crate's compiled regex for it
+/// holds about 0.49 MB), so its entry charges
+/// 16,384 + 10,101 × 128 + 15 = 1,309,327 bytes, where `b{15}`, 5
+/// characters and 16 units, charges 16,384 + 16 × 128 + 5.
 #[test]
 fn regex_cache_charge_follows_program_size() {
     let small = eval_peak("re_search('a', 'b{15}')");
     let counted = eval_peak("re_search('a', '(?:a{100}){100}')");
     assert!(
-        (1_955_791..1_955_791 + ONE_REGEX_ENTRY).contains(&counted),
+        (1_309_327..1_309_327 + ONE_REGEX_ENTRY).contains(&counted),
         "counted repetition must charge its program size: peak {counted}"
     );
     assert!(
-        (16_384 + 16 * 192 + 5..2 * ONE_REGEX_ENTRY).contains(&small),
+        (16_384 + 16 * 128 + 5..2 * ONE_REGEX_ENTRY).contains(&small),
         "a small pattern must charge little: peak {small}"
     );
 }
 
-/// The size part of an entry's charge is capped at 8 MiB, which a pattern
-/// that compiles can't exceed: `.{1000}` is 28,001 units, whose
-/// 28,001 × 192 = 5,376,192 bytes stay under the cap, and is charged in
-/// full.
+/// `.{1000}` is 28,001 units, whose 28,001 × 128 = 3,584,128 bytes stay
+/// under the 4 MiB cap on the size part, so it is charged in full.
 #[test]
 fn regex_cache_charge_for_large_class_program() {
     let peak = eval_peak("re_search('a', '.{1000}')");
-    let expected = 16_384 + 28_001 * 192 + 7;
+    let expected = 16_384 + 28_001 * 128 + 7;
+    assert!(
+        (expected..expected + ONE_REGEX_ENTRY).contains(&peak),
+        "peak {peak}, expected about {expected}"
+    );
+}
+
+/// `\w{20}` compiles (to about 1.1 MB) but is 67,761 units, past the
+/// 4 MiB cap on the size part of an entry's charge, so its entry charges
+/// 16,384 + 4,194,304 + 6 bytes.
+#[test]
+fn regex_cache_charge_size_part_is_capped() {
+    let peak = eval_peak(r"re_search('a', r'\w{20}')");
+    let expected = 16_384 + 4_194_304 + 6;
     assert!(
         (expected..expected + ONE_REGEX_ENTRY).contains(&peak),
         "peak {peak}, expected about {expected}"
@@ -2111,7 +2122,7 @@ fn regex_size_limit_rejects_large_nfa() {
 /// at most `MAX_REGEX_COMPILE_OPS` (65,536) operations for its size, because
 /// the regex crate stops compiling at the limit. So it still fails with the
 /// size-limit error under the default operation limit, rather than the
-/// operation limit its 4,294,901,761-unit estimate would reach.
+/// operation limit its estimate of about 4.3 billion units would reach.
 #[test]
 fn regex_size_limit_error_wins_over_huge_estimate() {
     let e = ParsedExpression::new("re_findall('a', '(?:a{65535}){65535}')")

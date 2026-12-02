@@ -365,20 +365,31 @@ fn exact_regex_cache_hit_charges_no_compile() {
     assert_eq!(ten.operation_count, 11 + 10 + 40 + 65);
 }
 #[test]
+fn exact_regex_compile_ops_are_capped() {
+    // \w{20} compiles, and is 67,761 units, so the compile charges the
+    // capped 64 + 65,536. dispatch(1) + count_string_ops(1)=1 + 65,600.
+    let r = eval_bounded("re_search('a', r'\\w{20}')", 100_000_000, 10_000_000).unwrap();
+    assert_eq!(r.operation_count, 65_602);
+}
+#[test]
 fn regex_compile_bomb_refused_by_operation_budget() {
     // Distinct counted-repetition patterns, most of them past the 32-entry
     // cache cap, each charge 64 + 10,103 + len(string(i)) operations to
-    // compile, so the operation budget stops the comprehension after 99
-    // compiles instead of letting all 2,000 run.
-    assert_op_limit_err(
+    // compile, so the operation budget lets 98 compiles run and refuses the
+    // 99th before it compiles, instead of letting all 2,000 run. The count
+    // in the message includes the refused compile's charge.
+    let e = eval_bounded(
         "[re_search('a', '(?:a{100}){100}' + string(i)) == null for i in range(2000)]",
         100_000_000,
         1_000_000,
-        &[
-            "Expression operation count (1009324) exceeded limit (1000000)\n",
-            "  [re_search('a', '(?:a{100}){100}' + string(i)) == null for i in range(2000)]\n",
-            "   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
-        ],
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        e,
+        "Expression operation count (1009513) exceeded limit (1000000)\n  \
+         [re_search('a', '(?:a{100}){100}' + string(i)) == null for i in range(2000)]\n   \
+         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
 }
 #[test]

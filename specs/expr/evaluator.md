@@ -985,7 +985,7 @@ estimate below, they bound the cache and its compiles in four ways:
    (`check_memory`), so neither `current_memory` nor `peak_memory` includes it. A
    regex that is not retained adds no persistent memory, so the footprint stays
    bounded, and evaluations with a `memory_limit` below one entry (at least 16 KiB)
-   run regex functions as before, paying the compile on every call.
+   still run regex functions, paying the compile on every call.
 
 4. **Operation charging** — every cache miss, including the uncached compiles of (1)
    and (3), charges the compile's estimated `ops` before compiling, so the operation
@@ -999,7 +999,9 @@ its `regex_syntax` HIR, parsed with the same defaults `RegexBuilder` uses. Every
 `get_or_compile_regex`, the evaluator's and the `EvalContext` default, compiles through
 `functions::regex::compile_regex`, which charges the estimate's `ops` to `count_ops`
 before building the regex, so a compile the operation budget can't pay for never
-starts.
+starts. It charges in two parts: 64 plus the pattern's length first, so a pattern the
+budget can't pay to parse is refused before the estimate parses it, then the rest
+after the estimate.
 
 The estimate is in *program units*, roughly one compiled automaton state each:
 
@@ -1014,29 +1016,43 @@ The estimate is in *program units*, roughly one compiled automaton state each:
 | Repetition `{min,max}` | body × `max` + 1 |
 | Repetition `{min,}` (including `*`, `+`) | body × (`min` + 1) + 1 |
 
-The arithmetic saturates. A bounded repetition compiles a copy of its body for each
-count up to `max`, so `(?:a{100}){100}` is 100 × (100 + 1) + 1 = 10,101 units. A
-pattern that doesn't parse is one unit: its compile fails at once and reports the error.
+A bounded repetition compiles a copy of its body for each count up to `max`, so
+`(?:a{100}){100}` is 100 × (100 + 1) + 1 = 10,101 units. A pattern that doesn't parse
+is one unit: its compile fails at once and reports the error. The walk stops counting
+at 65,536 units, past which neither charge below changes, so the part of the HIR it
+visits is bounded whatever the pattern. The arithmetic saturates.
 
 From the units, with crate-internal constants in `functions/regex.rs`:
 
 - **`ops`** = `REGEX_COMPILE_BASE_OPS` (64) + max(min(units, `MAX_REGEX_COMPILE_OPS`
   (65,536)), `len(pattern)`). The base pays for building even a one-byte regex. A unit
-  costs about as much compile time as an operation costs evaluation time. The cap
-  applies because the regex crate stops compiling at `REGEX_SIZE_LIMIT`, so a pattern
-  far past the limit, such as `(?:a{65535}){65535}`, still fails with the size-limit
-  error rather than the operation limit. The pattern length is never capped: it pays
-  for parsing the pattern.
+  costs no more compile time than an operation costs evaluation time. The cap applies
+  because the regex crate stops compiling at `REGEX_SIZE_LIMIT`, so a pattern far past
+  the limit, such as `(?:a{65535}){65535}`, still fails with the size-limit error
+  rather than the operation limit. The pattern length is never capped: it pays for
+  parsing the pattern.
 - **`entry_bytes`** = `REGEX_ENTRY_BASE_BYTES` (16 KiB) + min(units ×
-  `REGEX_BYTES_PER_COST_UNIT` (192), `MAX_REGEX_ENTRY_BYTES` (8 MiB)) + `len(pattern)`.
-  The base covers what a compiled regex holds for a one-byte pattern, the per-unit
-  figure covers the most heap per unit measured after searches (where the regex
-  crate's lazy-DFA caches have grown), and the cap is two programs at
-  `REGEX_SIZE_LIMIT` plus the two lazy-DFA caches at the regex crate's default
-  capacity of 2 MiB each, rounded up. The pattern length pays for the cache key.
+  `REGEX_BYTES_PER_COST_UNIT` (128), `MAX_REGEX_ENTRY_BYTES` (4 MiB)) + `len(pattern)`.
+  The base covers what a compiled regex holds for a short pattern, and the per-unit
+  figure the most heap per unit measured. The cap is the regex crate's limits on the
+  three largest parts a compiled regex keeps: the forward and reverse programs at
+  `REGEX_SIZE_LIMIT` and the one-pass DFA at its default of 1 MiB. The pattern length
+  pays for the cache key.
+
+What an entry holds is the compiled regex as built: the cache keeps a clone, and a
+clone of a `regex::Regex` starts with empty search caches. The search caches a call
+grows (the lazy DFAs, up to 2 MiB each by default) belong to that call's clone and are
+dropped with it; they are not charged.
 
 `regex::Regex` does not report its heap size, so `entry_bytes` is an estimate, not a
 measurement. The constants' doc comments give the measurements they come from.
+
+Translating the pattern to HIR is charged only through `len(pattern)`. Its cost
+depends on more than the length: a Perl class such as `\W` builds a Unicode table of
+about 770 ranges, and case-insensitive matching folds each codepoint of a class's
+ranges, so `(?i:[\s\S])` takes milliseconds to translate. The pattern is translated
+by `validate_regex_pattern` on every call, cache hit or not, then by the estimate and
+by `RegexBuilder` on a miss.
 
 The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
 together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,

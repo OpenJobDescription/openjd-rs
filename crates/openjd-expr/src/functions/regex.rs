@@ -37,39 +37,56 @@ fn get_two_strings(a: &[ExprValue], name: &str) -> Result<(String, String), Expr
 ///
 /// The regex crate stops compiling once the program passes
 /// `REGEX_SIZE_LIMIT`, so the compile work a pattern can cause is bounded
-/// however large its estimate is. On a 2026 x86-64 host, compiles that hit
-/// the limit took 0.7 to 13 ms, and the evaluator spent 0.2 to 0.3 µs per
-/// operation, so a compile at the limit is worth about 65,536 operations.
-/// The ceiling keeps a pattern far over the limit, such as
-/// `(?:a{1000}){1000}`, failing with the size-limit error instead of the
+/// however large its estimate is. On the x86-64 host these constants were
+/// measured on, compiles that hit the limit took 0.7 to 13 ms, and the
+/// evaluator spent 0.2 to 0.3 µs per operation, so a compile at the limit
+/// is worth about 65,536 operations. The ceiling keeps a pattern whose
+/// estimate is far past the limit, such as `(?:a{65535}){65535}` (about
+/// 4.3 billion units), failing with the size-limit error instead of the
 /// operation limit.
 pub(crate) const MAX_REGEX_COMPILE_OPS: usize = 1 << 16;
 
 /// Operations every compile charges whatever the pattern's size: building
-/// a regex for even a one-byte pattern took 2 to 30 µs (the high end for
-/// patterns that need a case-folded or class prefilter, such as `(?i)abc`
-/// and `[a-z]+`), about 10 to 120 operations' worth. This bounds the number
-/// of compiles an evaluation can run, cached or not, by the operation
-/// budget: with at least 65 operations each, at most 153,846 under the
-/// default limit of 10,000,000.
+/// a regex for a pattern of at most 12 bytes took 2 to 33 µs (`b`,
+/// `abcdefghijkl`, `^(?:x)`, `[a-z]+`, and `(?i)abc` at the high end),
+/// about 8 to 130 operations' worth. This bounds the number of compiles an
+/// evaluation can run, cached or not, by the operation budget: with at
+/// least 65 operations each, at most 153,846 under the default limit of
+/// 10,000,000.
 pub(crate) const REGEX_COMPILE_BASE_OPS: usize = 64;
 
-/// Fixed part of a cached regex's memory charge: the heap a compiled
-/// `regex::Regex` holds for even a one-byte pattern (2.7 to 7.9 KiB measured
-/// for `b`, `(?i)abc`, `[a-z]+` and `^(?:x)` after a search), rounded up.
+/// Fixed part of a cached regex's memory charge. A compiled `regex::Regex`
+/// for a pattern of under 50 units held 2,648 to 8,208 bytes of heap
+/// (`b`, `(?i)abc`, `[a-z]+`, `^(?:x)`, `[ab]*a[ab]{15}`); 16 KiB covers
+/// that with room to spare.
 pub(crate) const REGEX_ENTRY_BASE_BYTES: usize = 16 * 1024;
 
-/// Heap bytes charged per unit of estimated program size. The heap a
-/// compiled regex held after searches of a mixed-script haystack was 19 to
-/// 161 bytes per unit, the high end for `.` and optional repetition, whose
-/// lazy-DFA caches grow most.
-pub(crate) const REGEX_BYTES_PER_COST_UNIT: usize = 192;
+/// Heap bytes charged per unit of estimated program size. A compiled regex
+/// for a pattern of 1,000 units or more held 1.9 to 96.7 bytes of heap per
+/// unit, the high end for optional repetition such as `a{0,10000}`, which
+/// compiles two states per copy.
+///
+/// The cache keeps a clone of the compiled regex, and a clone starts with
+/// empty search caches, so what an entry holds is the heap measured right
+/// after the build. The lazy-DFA and other search caches a call grows are
+/// dropped when the call's clone is.
+pub(crate) const REGEX_BYTES_PER_COST_UNIT: usize = 128;
 
-/// Ceiling on the size part of a cached regex's memory charge: two programs
-/// (forward and reverse) of at most `REGEX_SIZE_LIMIT` (1 MiB) each, plus
-/// the two lazy-DFA caches, which the regex crate caps at 2 MiB each by
-/// default, rounded up to 8 MiB.
-pub(crate) const MAX_REGEX_ENTRY_BYTES: usize = 8 << 20;
+/// Ceiling on the size part of a cached regex's memory charge. What a
+/// compiled regex keeps is bounded by the regex crate's limits on its three
+/// largest parts: the forward and reverse programs (`REGEX_SIZE_LIMIT`,
+/// 1 MiB each) and the one-pass DFA (1 MiB by default). The most measured
+/// was 1,127,040 bytes, for `\w{20}`.
+pub(crate) const MAX_REGEX_ENTRY_BYTES: usize = 4 << 20;
+
+/// The most program units [`hir_cost_units`] counts: past the operation
+/// ceiling, and so past the size ceiling too, the exact count changes no
+/// charge, so the walk stops there.
+const MAX_COUNTED_UNITS: usize = MAX_REGEX_COMPILE_OPS;
+const _: () = assert!(
+    MAX_REGEX_ENTRY_BYTES.div_ceil(REGEX_BYTES_PER_COST_UNIT) <= MAX_COUNTED_UNITS,
+    "the walk must count far enough to reach the size ceiling"
+);
 
 /// What compiling a regex pattern costs the evaluation budgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +116,7 @@ pub(crate) struct RegexCompileCost {
 pub(crate) fn regex_compile_cost(pattern: &str) -> RegexCompileCost {
     let units = regex_syntax::Parser::new()
         .parse(pattern)
-        .map_or(1, |hir| hir_cost_units(&hir));
+        .map_or(1, |hir| hir_cost_units(&hir, MAX_COUNTED_UNITS));
     let ops =
         REGEX_COMPILE_BASE_OPS.saturating_add(units.min(MAX_REGEX_COMPILE_OPS).max(pattern.len()));
     let size_bytes = units
@@ -112,28 +129,40 @@ pub(crate) fn regex_compile_cost(pattern: &str) -> RegexCompileCost {
 }
 
 /// The size of the program `hir` compiles to, in units of roughly one
-/// automaton state: one per literal byte, one per UTF-8 byte of each
-/// sequence a Unicode class expands to, and one per node for grouping,
-/// alternation, repetition, assertions and an empty class. A repetition
-/// with an upper bound compiles a copy of its body for each count up to
-/// that bound, and an unbounded one a copy per required count plus one for
-/// the loop, so the body's units are multiplied by that copy count. The
-/// arithmetic saturates.
+/// automaton state, or `limit` if that is smaller: one per literal byte,
+/// one per UTF-8 byte of each sequence a Unicode class expands to, and one
+/// per node for grouping, alternation, repetition, assertions and an empty
+/// class. A repetition with an upper bound compiles a copy of its body for
+/// each count up to that bound, and an unbounded one a copy per required
+/// count plus one for the loop, so the body's units are multiplied by that
+/// copy count. A node stops counting once it has `limit` units, so the walk
+/// enumerates and visits a part of the HIR bounded by `limit` whatever the
+/// pattern. The arithmetic saturates: on a 32-bit target, a body of
+/// `limit` units times a count of up to `u32::MAX` overflows `usize`.
 ///
 /// Measured against the regex crate's compiles of patterns of 1,000 units
 /// or more, a unit took 0.02 to 0.3 µs to compile, no more than one
 /// evaluator operation takes (0.2 to 0.3 µs), so the units are charged as
 /// operations one for one.
-fn hir_cost_units(hir: &regex_syntax::hir::Hir) -> usize {
+fn hir_cost_units(hir: &regex_syntax::hir::Hir, limit: usize) -> usize {
     use regex_syntax::hir::{Class, HirKind};
-    match hir.kind() {
+    let units = match hir.kind() {
         HirKind::Empty | HirKind::Look(_) => 1,
         HirKind::Literal(lit) => lit.0.len(),
-        HirKind::Class(Class::Unicode(class)) => class
-            .ranges()
-            .iter()
-            .flat_map(|r| regex_syntax::utf8::Utf8Sequences::new(r.start(), r.end()))
-            .fold(0usize, |acc, seq| acc.saturating_add(seq.len())),
+        HirKind::Class(Class::Unicode(class)) => {
+            let mut units = 0usize;
+            let sequences = class
+                .ranges()
+                .iter()
+                .flat_map(|r| regex_syntax::utf8::Utf8Sequences::new(r.start(), r.end()));
+            for seq in sequences {
+                units = units.saturating_add(seq.len());
+                if units >= limit {
+                    break;
+                }
+            }
+            units
+        }
         // An empty class (`Hir::fail()`, such as `[^\s\S]`) is a byte class.
         HirKind::Class(Class::Bytes(class)) => class.ranges().len().max(1),
         HirKind::Repetition(rep) => {
@@ -142,29 +171,42 @@ fn hir_cost_units(hir: &regex_syntax::hir::Hir) -> usize {
                 Some(max) => count(max),
                 None => count(rep.min).saturating_add(1),
             };
-            hir_cost_units(&rep.sub)
+            hir_cost_units(&rep.sub, limit)
                 .saturating_mul(copies)
                 .saturating_add(1)
         }
-        HirKind::Capture(cap) => hir_cost_units(&cap.sub).saturating_add(2),
+        HirKind::Capture(cap) => hir_cost_units(&cap.sub, limit).saturating_add(2),
         HirKind::Concat(subs) | HirKind::Alternation(subs) => {
-            subs.iter().fold(subs.len(), |acc, sub| {
-                acc.saturating_add(hir_cost_units(sub))
-            })
+            let mut units = subs.len();
+            for sub in subs {
+                if units >= limit {
+                    break;
+                }
+                units = units.saturating_add(hir_cost_units(sub, limit));
+            }
+            units
         }
-    }
+    };
+    units.min(limit)
 }
 
 /// Compile `pattern` with the per-regex `REGEX_SIZE_LIMIT`, charging the
 /// operations [`regex_compile_cost`] estimates to `ctx` first, so a
 /// compile the operation budget can't pay for never starts. Every
 /// `get_or_compile_regex` compiles through here.
+///
+/// The charge comes in two parts: [`REGEX_COMPILE_BASE_OPS`] plus the
+/// pattern's length before the estimate parses the pattern, so a pattern
+/// the budget can't even pay to parse is refused unparsed, and the rest of
+/// the estimate after.
 pub(crate) fn compile_regex<C: EvalContext + ?Sized>(
     ctx: &mut C,
     pattern: &str,
 ) -> Result<(regex::Regex, RegexCompileCost), ExpressionError> {
+    let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len());
+    ctx.count_ops(length_ops)?;
     let cost = regex_compile_cost(pattern);
-    ctx.count_ops(cost.ops)?;
+    ctx.count_ops(cost.ops.saturating_sub(length_ops))?;
     let re = regex::RegexBuilder::new(pattern)
         .size_limit(crate::eval::evaluator::REGEX_SIZE_LIMIT)
         .build()
@@ -948,45 +990,50 @@ mod tests {
     fn compile_cost_charges_at_least_the_pattern_length() {
         // Verbose-mode comments add length but no program.
         let pattern = format!("(?x)a#{}", "c".repeat(1000));
-        assert_eq!(
-            cost(&pattern),
-            (REGEX_COMPILE_BASE_OPS + 1006, bytes(1, 1006))
-        );
+        assert_eq!(cost(&pattern), (64 + 1006, bytes(1, 1006)));
+        // The length is not capped with the program size.
+        let pattern = format!("(?x)a#{}", "c".repeat(70_000));
+        assert_eq!(cost(&pattern).0, 64 + 70_006);
     }
 
     #[test]
     fn compile_cost_caps_huge_estimates() {
+        // The constants, pinned by value.
+        assert_eq!(REGEX_COMPILE_BASE_OPS, 64);
+        assert_eq!(MAX_REGEX_COMPILE_OPS, 65_536);
+        assert_eq!(REGEX_ENTRY_BASE_BYTES, 16_384);
+        assert_eq!(REGEX_BYTES_PER_COST_UNIT, 128);
+        assert_eq!(MAX_REGEX_ENTRY_BYTES, 4_194_304);
         // 65,536 × 65,535 + 1 units: the operation part is capped at
-        // MAX_REGEX_COMPILE_OPS and the size part at MAX_REGEX_ENTRY_BYTES.
+        // 65,536 and the size part at 4 MiB.
         assert_eq!(
             cost("(?:a{65535}){65535}"),
-            (
-                REGEX_COMPILE_BASE_OPS + MAX_REGEX_COMPILE_OPS,
-                REGEX_ENTRY_BASE_BYTES + MAX_REGEX_ENTRY_BYTES + 19
-            )
+            (64 + 65_536, 16_384 + 4_194_304 + 19)
         );
-        // Nesting past usize::MAX saturates rather than wrapping.
+        // Nesting far past usize::MAX is capped the same way.
         assert_eq!(
             cost("(?:(?:(?:(?:a{65535}){65535}){65535}){65535}){65535}"),
-            (
-                REGEX_COMPILE_BASE_OPS + MAX_REGEX_COMPILE_OPS,
-                REGEX_ENTRY_BASE_BYTES + MAX_REGEX_ENTRY_BYTES + 52
-            )
+            (64 + 65_536, 16_384 + 4_194_304 + 52)
         );
-        // 2^32 units of body times 2^32 copies is 2^64: it saturates
-        // instead of wrapping to 0.
-        assert_eq!(
-            cost("(?:a{4294967292}b){4294967295,}"),
-            (
-                REGEX_COMPILE_BASE_OPS + MAX_REGEX_COMPILE_OPS,
-                REGEX_ENTRY_BASE_BYTES + MAX_REGEX_ENTRY_BYTES + 31
-            )
-        );
-        // Just under the caps, both parts are charged in full.
-        assert_eq!(
-            cost("a{43689}"),
-            (REGEX_COMPILE_BASE_OPS + 43_690, bytes(43_690, 8))
-        );
+        // Just under each cap, that part is charged in full.
+        assert_eq!(cost("a{32766}"), (64 + 32_767, 16_384 + 32_767 * 128 + 8));
+        assert_eq!(cost("a{65534}"), (64 + 65_535, 16_384 + 4_194_304 + 8));
+    }
+
+    #[test]
+    fn cost_walk_stops_at_its_limit() {
+        let units = |pattern: &str, limit: usize| {
+            hir_cost_units(&regex_syntax::Parser::new().parse(pattern).unwrap(), limit)
+        };
+        // Below the limit the count is exact, at or past it the limit.
+        assert_eq!(units(r"\w", 1_000_000), 3_388);
+        assert_eq!(units(r"\w", 100), 100);
+        assert_eq!(units(&r"\w".repeat(1000), 10_000), 10_000);
+        assert_eq!(units("abc|def", 5), 5);
+        assert_eq!(units("abc|def", 8), 8);
+        assert_eq!(units("abc|def", 9), 8);
+        assert_eq!(units("(?:a{100}){100}", 500), 500);
+        assert_eq!(units("(a{100})", 50), 50);
     }
 
     #[test]
