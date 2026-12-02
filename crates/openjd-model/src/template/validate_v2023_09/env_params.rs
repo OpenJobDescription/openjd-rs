@@ -144,7 +144,8 @@ impl JobEnvIndex<'_> {
     /// resolves, where `entry` is what is known of the Step's
     /// `environment:` entry for it. Pass 8 checks those values in full and
     /// the others only for names that resolve nowhere and exceeded budgets
-    /// (§7.4.2), since a check before job creation reports only a violation
+    /// (Template Schemas §7.4.2, as the RFC 0011 change to the
+    /// specification proposes it), since a check before job creation reports only a violation
     /// that holds whatever the values unknown then turn out to be (the
     /// checked-at paragraph of §3.2; §7.6 rule 5).
     ///
@@ -172,8 +173,8 @@ impl JobEnvIndex<'_> {
 
 /// For each `jobEnvironments` entry, the names of its parameters whose
 /// `default` some Step is known to take (§4.5 item 2): a Step whose first
-/// `environment:` entry naming the Environment (a second is a constraint 3
-/// error) does not supply the parameter, or that has no such entry, and
+/// `environment:` entry naming the Environment (§3.2 constraint 3 forbids
+/// a second) does not supply the parameter, or that has no such entry, and
 /// for which job creation [certainly resolves](JobEnvIndex::resolved_values)
 /// the value. Empty for an entry that is not the one its name resolves to
 /// (a duplicated name, reported elsewhere), which no Step's entry reaches.
@@ -479,7 +480,8 @@ fn check_definition(
     //
     // §4.5 item 2: the definition's own constraints, as for the Job
     // Parameter of the same type. Decode keeps the `default` out of
-    // `definition`; it is checked below.
+    // `definition`; pass 8 checks a format-string one, and a literal one
+    // is not checked.
     if let Err(msgs) = def.definition.validate_definition(limits) {
         for m in msgs {
             errors.add(def_path, m);

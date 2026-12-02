@@ -356,18 +356,18 @@ checks below, as for any Environment that may be disabled for the Step.
 checked with the parameter's expression type as its target type (§3.2, §4.5 item 1), so where
 it is checked in full, a static type that cannot convert (`{{ [1] }}` for an INT) is an error,
 as is a constant that cannot (`{{ 'abc' }}` for an INT), since static evaluation folds constants
-as it does for any EXPR-typed field. A value check that depends on what the expression reads is left to job
-creation. A `default` has its target type, and so does an entry value for a Job
+as it does for any EXPR-typed field. A value check that depends on what the expression reads is not
+made. A `default` has its target type, and so does an entry value for a Job
 Environment's parameter. An entry value for an external Environment has none, since that
 Environment's definitions are not known before the Job is created.
 
-**A value that may not be evaluated.** Job creation may never evaluate a value, or may not
+**A value that may not be evaluated** (Template Schemas §7.4.2, as the RFC 0011 change to the
+specification proposes it). Job creation may never evaluate a value, or may not
 report its failures, and a check before then reports an error only when it holds whatever
 the unknown values are (§7.6 rule 5). Such a value is checked as the Expression Language
 checks a part of an expression that a run may skip: only a name that resolves nowhere and an
 exceeded budget are reported (`ExpressionError::is_reported_in_skippable_part`), along with
-the parse errors that decode reports for every format string and an expression nested deeper
-than the parser allows. That is:
+the parse errors that decode reports for every format string. That is:
 
 - an entry value, unless job creation certainly resolves it: the entry names a Job
   Environment that the Step certainly enters with the entry's values (the entry is absent or
@@ -410,7 +410,8 @@ whose own `enableIf` is known to be `false`, on a Job Environment or an Environm
 at its `enableIf`: "Environment 'Lic' has activation ALWAYS, so it cannot be disabled, but its
 enableIf is false for every Step (Template Schemas §4 item 4)." An `enableIf` that is not
 known is not reported. Every check that depends on
-whether a Step enters an `ALWAYS` Environment treats it as entered (§4 item 4).
+whether a Step enters an `ALWAYS` Environment treats it as entered (§4 item 4;
+`EnvironmentActivation::applies`, `Environment::certainly_entered`).
 
 ### Step Scripts and SimpleActions
 

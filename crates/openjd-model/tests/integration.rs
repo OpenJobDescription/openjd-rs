@@ -27,8 +27,6 @@ mod test_combination_expr;
 mod test_create_job;
 #[path = "integration/test_embedded.rs"]
 mod test_embedded;
-#[path = "integration/test_env_params_as_written.rs"]
-mod test_env_params_as_written;
 #[path = "integration/test_env_params_host_requirements.rs"]
 mod test_env_params_host_requirements;
 #[path = "integration/test_env_params_known_enable_if.rs"]

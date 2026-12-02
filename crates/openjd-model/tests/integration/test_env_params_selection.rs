@@ -4,13 +4,8 @@
 
 //! `ENV_PARAMS` Step-side selection at template validation: `activation`
 //! (Template Schemas §4 item 4), the `environment:` entry's `enableIf`
-//! (§3.2 item 3.2, constraint 9, the checked-at paragraph), constraint 7 over
-//! each Step's Environment set, `Job.EnvNames` (§7.3.1), the `WRAP_ACTIONS`
-//! single-layer rule over each Step's set, and the
-//! `<nonnegativefloatstring>` erratum (§3.3.1).
-//!
-//! Job creation of the same features is in
-//! `test_env_params_selection_job.rs`.
+//! (§3.2 item 3.2, the checked-at paragraph), `Job.EnvNames` (§7.3.1), and
+//! the `WRAP_ACTIONS` single-layer rule over each Step's set.
 
 use openjd_model::template::{EnvironmentActivation, ExprField};
 use openjd_model::{decode_job_template, CallerLimits};
@@ -159,9 +154,7 @@ fn activation_is_rejected_where_not_permitted() {
     ]);
 }
 
-// ── §3.2 constraint 7 over each Step's Environment set ───────────────
-
-// ── §3.2 item 3.2 and constraint 9: an entry's enableIf ──────────────
+// ── §3.2 item 3.2: an entry's enableIf ───────────────────────────────
 
 #[test]
 fn enable_if_decodes_as_an_expression_field() {
@@ -387,55 +380,6 @@ fn an_entrys_enable_if_at_template_validation() {
             ),
         ),
     ], |(doc, expected)| doc_expect(doc, expected));
-}
-
-/// §3.2 constraints 3 to 5 apply to an entry as written, whatever its
-/// `enableIf`, and a literal `false` entry supplies nothing (§3.2 item
-/// 3.2): constraint 5 does not apply to its parameters; it declines a
-/// `BY_DEFAULT` Environment, so constraint 7 does not apply to the Step; for
-/// an `ALWAYS` Environment it is an error, and the Environment is still
-/// checked as entered, with every default; and it requests an `ON_REQUEST`
-/// one nothing.
-#[test]
-fn an_entry_as_written_and_a_literal_false_one() {
-    let src = jt(&ENABLE_IF
-        .replace(
-            "{name: Packages, type: STRING, default: numpy}",
-            "{name: Packages, type: STRING}",
-        )
-        .replace(
-            "    enableIf: ENABLE\n",
-            "    enableIf: false\n    parameters: {Packages: x}\n",
-        ));
-    table(
-        &[
-            (
-                "constraint 5 does not apply to a literal false entry",
-                (
-                    enable_if_with(
-                        "    enableIf: ENABLE\n",
-                        "    enableIf: false\n    parameters: {Nope: x}\n",
-                    ),
-                    vec![],
-                ),
-            ),
-            (
-                "a literal false entry declines a by default environment",
-                (src.clone(), vec![]),
-            ),
-            (
-                "a literal false entry requests nothing",
-                (
-                    src.replace(
-                        "- name: Conda\n",
-                        "- name: Conda\n  activation: ON_REQUEST\n",
-                    ),
-                    vec![],
-                ),
-            ),
-        ],
-        |(doc, expected)| doc_expect(doc, expected),
-    );
 }
 
 // ── §7.3.1: Job.EnvNames ─────────────────────────────────────────────

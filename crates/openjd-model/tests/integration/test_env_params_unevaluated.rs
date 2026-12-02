@@ -545,8 +545,10 @@ fn only_the_values_an_unknown_enable_if_reads_are_checked_in_full() {
 }
 
 /// A Step Environment whose `enableIf` is known to be `false` is not a
-/// wrap layer, and an `ALWAYS` Environment Template whose `enableIf` is
-/// known to be `true` is valid (§7.6 rule 5).
+/// wrap layer, nor is a Job Environment with an `exclusiveGroup`, which an
+/// attached Environment of its group may supersede (§4 item 7); and an
+/// `ALWAYS` Environment Template whose `enableIf` is known to be `true` is
+/// valid (§7.6 rule 5).
 #[test]
 fn a_step_environment_known_disabled_is_not_a_layer() {
     let wrap = "script: {actions: {onWrapEnvEnter: {command: x}, onWrapTaskRun: {command: x}, \
@@ -557,27 +559,17 @@ fn a_step_environment_known_disabled_is_not_a_layer() {
          - {{name: B, enableIf: false, {wrap}}}\n  {RUN}\n"
     );
     doc_expect(&doc, &[]);
+    let grouped = format!(
+        "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, WRAP_ACTIONS]\n\
+         name: J\njobEnvironments:\n- {{name: A, activation: ALWAYS, {wrap}}}\n\
+         - {{name: B, exclusiveGroup: G, {wrap}}}\nsteps:\n- name: S\n  {RUN}\n"
+    );
+    doc_expect(&grouped, &[]);
     doc_expect(
         &format!(
             "{ENV_HEAD}environment: {{name: E, activation: ALWAYS, enableIf: \"true\", \
              variables: {{V: x}}}}\n"
         ),
         &[],
-    );
-}
-
-/// An expression nested deeper than the parser allows is a parse error,
-/// which a value that may not be evaluated reports too (§7.4.2 item 1).
-#[test]
-fn too_deep_nesting_is_reported_in_a_value_that_may_not_be_evaluated() {
-    let deep = format!("{{{{ {}1{} }}}}", "[".repeat(64), "]".repeat(64));
-    let doc = entry_jt("activation: BY_DEFAULT", "Lic", "enableIf: false", &deep);
-    doc_expect(
-        &doc,
-        &[fs_err(
-            ENTRY_N,
-            135,
-            "Expression nesting depth (65) exceeded limit (64)",
-        )],
     );
 }

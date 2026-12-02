@@ -149,8 +149,8 @@ pub(crate) fn deserialize_enable_if<'de, D: Deserializer<'de>>(
 /// What an expression field is evaluated with: the profile it parses
 /// under, the function library, and the caller's evaluation budgets. The
 /// scope (the symbol table) is passed per call. Paths are always POSIX:
-/// both expression fields today (the two `enableIf`s) are evaluated in
-/// template scope, not a host context (Template Schemas §7.6, the paragraph
+/// the expression fields (the two `enableIf`s) are evaluated in template
+/// scope, not a host context (Template Schemas §7.6, the paragraph
 /// after its rules).
 pub(crate) struct ExprFieldEval {
     profile: ExprProfile,
@@ -160,8 +160,8 @@ pub(crate) struct ExprFieldEval {
 }
 
 impl ExprFieldEval {
-    /// The evaluator for an expression field of a document validated or
-    /// instantiated with `ctx`: its profile in template scope and the
+    /// The evaluator for an expression field of a document validated with
+    /// `ctx`: its profile in template scope and the
     /// caller's budgets.
     pub(crate) fn template_scope(ctx: &ValidationContext) -> Self {
         let profile = ctx.profile.to_expr_profile(openjd_expr::HostContext::None);
@@ -196,9 +196,7 @@ impl ExprFieldEval {
             .with_library(&self.library)
             // Both expression fields (the two `enableIf`s) are evaluated
             // in template scope, not a host context: POSIX paths always
-            // (Template Schemas §7.6, after its rules). A
-            // later expression field in a host context would need a path
-            // format here.
+            // (Template Schemas §7.6, after its rules).
             .with_path_format(PathFormat::Posix);
         if let Some(m) = self.memory_limit {
             builder = builder.with_memory_limit(m);

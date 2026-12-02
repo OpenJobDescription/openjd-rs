@@ -87,8 +87,7 @@ fn where_an_environments_host_requirements_are_permitted() {
 // ── §3.3: the per-source checks at template validation ───────────────
 
 /// §3.3: an Environment's requirements get a Step's checks at template
-/// validation, except constraint 1, which does not apply with
-/// `ENV_PARAMS` (so `{}` is valid, ET-46), and names and values use the
+/// validation, constraint 1 included, and names and values use the
 /// standard capability tables.
 #[test]
 fn an_environments_requirements_get_the_per_source_checks() {

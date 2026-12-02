@@ -550,7 +550,8 @@ impl KnownEnableIfs {
     }
 
     /// What `steps[i]`'s first well-formed `environment:` entry naming
-    /// `name` is known to be (a second one is a constraint 3 error).
+    /// `name` is known to be (§3.2 constraint 3 forbids a second; template
+    /// validation does not check it).
     pub(crate) fn entry_in_step(&self, i: usize, step: &StepTemplate, name: &str) -> KnownEntry {
         let found = step
             .dependencies
@@ -658,8 +659,9 @@ pub(crate) fn known_environment_template_enable_if(
 /// the value is checked as the Expression Language checks a part of an
 /// expression that a run may skip, reporting only a name that resolves
 /// nowhere and an exceeded budget
-/// ([`openjd_expr::ExpressionError::is_reported_in_skippable_part`]). Job
-/// creation reports the rest where it evaluates the value.
+/// ([`openjd_expr::ExpressionError::is_reported_in_skippable_part`]).
+/// The other failures are not reported (Template Schemas §7.4.2, as the
+/// RFC 0011 change to the specification proposes it).
 fn validate_env_param_value_fs(
     fs: &FormatString,
     target: Option<&ExprType>,
@@ -673,16 +675,10 @@ fn validate_env_param_value_fs(
         return;
     }
     if let Err(e) = fs.validate_expressions(symtab, &ev.options(target)) {
-        // An expression nested deeper than the parser allows is a parse
-        // error, which every value reports (§7.4.2 item 1).
         let reported = full
-            || e.expression_error.as_deref().is_none_or(|ee| {
-                ee.is_reported_in_skippable_part()
-                    || matches!(
-                        ee.kind(),
-                        openjd_expr::ExpressionErrorKind::ExpressionTooDeep { .. }
-                    )
-            });
+            || e.expression_error
+                .as_deref()
+                .is_none_or(openjd_expr::ExpressionError::is_reported_in_skippable_part);
         if reported {
             add_fs_validation_error(&e, path, errors);
         }

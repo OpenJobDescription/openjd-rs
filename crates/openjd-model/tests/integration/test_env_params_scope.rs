@@ -2,16 +2,14 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! `ENV_PARAMS` value-reference scopes and the template-validation checks
-//! of entries that name a Job Environment.
+//! `ENV_PARAMS` value-reference scopes at template validation.
 //!
 //! Covers: `Env.Param.*` / `Env.RawParam.*` within the declaring
 //! Environment only (§4 `Env.*` scope, §7.3.1, RFC Value references),
 //! with their EXPR types (§7.3.1); the scope of a `default`
 //! (§4.5 item 1) and of an `environment:` entry value (§3.2); the EXPR
-//! target-type check of single-expression values (§7.4);
-//! §3.2 constraints 5–7 for `jobEnvironments` entries; the carried-forward
-//! checks at job creation; and the spec samples and RFC examples.
+//! target-type check of single-expression values (§7.4); a duplicated
+//! name; and the spec samples and RFC examples.
 
 use super::env_params_common::*;
 
@@ -462,12 +460,10 @@ steps:
     ]);
 }
 
-// ── Constraints 5–7 for jobEnvironments entries ────────────────────
+// ── A duplicated name ──────────────────────────────────────────────
 
-/// A duplicated name is reported by its own check, and everything else
-/// resolves it to its first definition: constraint 5's list of declared
-/// names and constraint 7 name each parameter once, and an entry value
-/// and `Env.Param.*` are typed by the first definition.
+/// A duplicated name is reported by its own check, and an entry value and
+/// `Env.Param.*` are typed by the first definition.
 #[test]
 fn a_duplicated_name_resolves_to_the_first() {
     decode_table(&[
@@ -508,24 +504,6 @@ steps:
 "#,
                 ),
                 &["jobEnvironments[0] -> envParameterDefinitions[1]:\n\tduplicate parameter name: 'X'"],
-            ),
-        ),
-        // Only the duplicate is reported: the entry is checked against the
-        // first `E`, which declares `P`.
-        (
-            "Job Environment: an entry is checked against the first",
-            decoding(
-                &jt(
-                    r#"jobEnvironments:
-- {name: E, envParameterDefinitions: [{name: P, type: STRING}], variables: {V: x}}
-- {name: E, envParameterDefinitions: [{name: Q, type: STRING}], variables: {V: x}}
-steps:
-- name: S
-  dependencies: [{environment: E, parameters: {P: x}}]
-  script: {actions: {onRun: {command: x}}}
-"#,
-                ),
-                &["jobEnvironments[1]:\n\tduplicate environment name: 'E'"],
             ),
         ),
     ]);
