@@ -4,6 +4,24 @@ All notable changes to this crate are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.18.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-model-v0.17.0...openjd-model-v0.18.0) - 2026-12-02
+
+### Bug fixes
+
+- List Job.parameters in definition order, and refuse PATH parameter values that are not paths ([#639](https://github.com/OpenJobDescription/openjd-rs/pull/639)) ([#639](https://github.com/OpenJobDescription/openjd-rs/pull/639))
+
+- Type Task.Param and Task.RawParam from one mapping ([#638](https://github.com/OpenJobDescription/openjd-rs/pull/638)) ([#638](https://github.com/OpenJobDescription/openjd-rs/pull/638))
+
+- Check a subscript's receiver by its type, so validation refuses what a run refuses ([#626](https://github.com/OpenJobDescription/openjd-rs/pull/626)) ([#626](https://github.com/OpenJobDescription/openjd-rs/pull/626))
+
+
+### Features
+
+- [**breaking**] Decode the ENV_PARAMS template fields ([#641](https://github.com/OpenJobDescription/openjd-rs/pull/641)) ([#641](https://github.com/OpenJobDescription/openjd-rs/pull/641))
+
+- [**breaking**] Clearer template validation errors ([#634](https://github.com/OpenJobDescription/openjd-rs/pull/634)) ([#634](https://github.com/OpenJobDescription/openjd-rs/pull/634))
+
+
 ## [0.17.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-model-v0.16.2...openjd-model-v0.17.0) - 2026-12-01
 
 ### Bug fixes
