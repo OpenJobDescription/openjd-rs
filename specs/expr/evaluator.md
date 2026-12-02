@@ -1003,32 +1003,27 @@ estimate below, they bound the cache and its compiles in four ways:
 ### Compile Cost
 
 `functions::regex::regex_compile_cost` estimates what compiling a pattern costs from
-its `regex_syntax` HIR, parsed with the same defaults `RegexBuilder` uses. Every
-The evaluator's `get_or_compile_regex` and the `EvalContext` default compile through
-`functions::regex::compile_regex`. The
-evaluator's `get_or_compile_portable_regex` compiles through
-`functions::regex::compile_portable_regex`, which validates the pattern and uses
-validation's parse for the estimate; the `EvalContext` default validates
-(`validate_regex_pattern`) and then calls `get_or_compile_regex`, so it parses and
-charges the pattern once more. Both charge
-before each expensive step, so a step the budgets can't pay for never starts:
+its `regex_syntax` HIR, parsed with the same defaults `RegexBuilder` uses. The
+evaluator's `get_or_compile_regex` and the `EvalContext` default compile through
+`functions::regex::compile_regex`. The evaluator's `get_or_compile_portable_regex`
+compiles through `functions::regex::compile_portable_regex`, which validates the
+pattern and uses validation's parse for the estimate; the `EvalContext` default
+validates (`validate_regex_pattern`) and then calls `get_or_compile_regex`, so it
+parses and charges the pattern once more. Both charge before each expensive step, so
+a step the budgets can't pay for never starts:
 
 1. 64 plus the compiled pattern's length (in the `EvalContext` default, the pattern's
    own length for validation, then the compiled length for `get_or_compile_regex`), to
-   `count_ops`, before parsing. For a
-   built-in function, validation's source checks (empty pattern, the `\z` and brace
-   escapes) come first.
+   `count_ops`, before parsing. For a built-in function, validation's source checks
+   (empty pattern, the `\z` and brace escapes) come first.
 2. The AST's memory, 256 bytes per pattern byte, projected with `check_memory` before
    parsing.
 3. The translation to HIR, estimated from the AST (see
-   [Translation Cost](#translation-cost)), to `count_ops` and then projected with
-   `check_memory`, before translating.
+   [Translation Cost](#translation-cost)): its ranges and class unions to `count_ops`,
+   then its memory without the fold walk projected with `check_memory`, then (under
+   case-insensitive matching) the fold walk, computed from the AST, to `count_ops`,
+   then its memory with the fold walk projected, before translating.
 4. The rest of the compile's `ops`, from the HIR, before building the regex.
-
-For a built-in function, the dialect checks on the AST come right after parsing,
-before step 3, and those on the HIR right after translating, so a pattern the dialect
-excludes is reported as such unless steps 1 and 2 exceed a budget. `re_sub` compiles
-its pattern before checking its replacement.
 
 The estimate is in *program units*, roughly one compiled automaton state each:
 
@@ -1103,47 +1098,53 @@ The estimate does not cover these costs:
 ### Translation Cost
 
 Translating a pattern's AST to HIR can cost far more than its length suggests: a Perl
-class such as `\W` builds a Unicode table of 797 ranges (8 µs, 25 KB), and
-case-insensitive matching folds a bracketed class one codepoint at a time, so
+class such as `\W` builds a Unicode table of 797 ranges (8 µs, 25 KB), each table item
+of a bracketed class is unioned into the class built so far, which sorts it again, and
+case-insensitive matching folds a class's cased ranges one codepoint at a time, so
 `(?i:[\s\S])` takes about 4 ms. Unmetered, 200,000 copies of `[\w\W]` (a 1.2 MB pattern)
-would take 2.7 GB of heap under the 100 MB default. `functions::regex::TranslationCost` walks
-the AST, before translating it, and counts:
+would take 2.7 GB of heap under the 100 MB default. `functions::regex::TranslationCost`
+walks the AST, before translating it, and counts:
 
 - **ranges**: each Perl class's table (`\d`, `\s`, `\w` and their negations, read once
   from `regex_syntax`), 8,192 for a Unicode property class, 2 for `.`, and each item of
-  a bracketed class twice (its table, 8 for an ASCII class such as `[:alpha:]`, or 1
-  for a literal or range), for the union and the negation or fold after it;
+  a bracketed class (its table, 8 for an ASCII class such as `[:alpha:]`, or 1 for a
+  literal or range) twice, for the union and the negation or fold after it, at each
+  level of class nesting or set operation it is inside, since each level builds its
+  class again;
+- **union ranges**: for each bracketed class, its table items (Perl, ASCII and Unicode
+  property classes, and nested classes) after the first, times the ranges it holds;
 - **fold codepoints**: when a flag turns on case-insensitive matching anywhere in the
   pattern (an `i` before any `-` in a flag group: `(?-i:...)` turns it off and doesn't
-  count), the codepoints `regex_syntax` walks to fold each bracketed class in the
-  pattern: those of the class's merged ranges that contain any codepoint with a simple
-  case mapping, each walked whole, since the fold skips a range only when no codepoint
-  in it has one. So `(?i)[^\W_]` walks the few cased ranges of `\W` and `_`, and
-  `(?i)[\s\S]`, one merged range of every codepoint, walks 1,114,112. The class's
-  ranges are merged after its range charge, from the AST: each item's ranges (a Perl
-  class's table, every codepoint for a Unicode property class, 0x00 to 0x7F for an
-  ASCII class), with the class's own negation ignored (the fold comes before it). A
-  nested class, and each side of a set operation, is folded on its own first, so its
-  walk is added, and a nested class's negation applies before the outer fold; a set
-  operation's result is taken as the union of its sides. The ranges are gathered and
-  sorted once per class. A Unicode property class outside brackets counts as every
-  codepoint. The cased codepoints come from the standard library's case tables, a
-  superset of `regex_syntax`'s, and are computed once per process (about 25 ms);
+  count), the codepoints `regex_syntax` walks to fold the pattern's classes: those of
+  each class's merged ranges that contain any codepoint with a simple case mapping,
+  each walked whole, since the fold skips a range only when no codepoint in it has
+  one. So `(?i)[^\W_]` walks the few cased ranges of `\W` and `_`, and `(?i)[\s\S]`, one
+  merged range of every codepoint, walks 1,114,112, as does `(?i)[^\S\n]`. The ranges
+  are merged from the AST: each item's ranges (a Perl class's table, every codepoint
+  for a Unicode property class, 0x00 to 0x7F for an ASCII class), with the class's own
+  negation ignored (the fold comes before it). A nested class, and each side of a set
+  operation, is folded on its own first, and a nested class's negation applies before
+  the class holding it sees it. A class made only of folded classes is folded already
+  and is not walked again (negation, union and intersection keep that), so `(?i)[[^b]]`
+  walks 1. A set operation's result is taken as the union of its sides, a superset. A
+  Unicode property class outside brackets counts as every codepoint. ASCII and Unicode
+  property items are also folded on their own; the range charge covers that. The cased
+  codepoints come from the standard library's case tables, a superset of
+  `regex_syntax`'s, computed once per process (about 25 ms);
 - **classes**: the bracketed classes, nested ones included, and the Unicode property
   classes outside brackets, for the fold memory cap.
 
-The translation is charged `2 × (ceil(ranges / 16) + ceil(fold codepoints / 8))`
-operations at each charged parse, for the two translations of an evaluator miss
-(validation, and `RegexBuilder`); the `EvalContext` default parses three times and
-charges twice. Each charged parse also projects `len × (256 + 256)` bytes for the AST
-and HIR, plus 40 per range, plus 16 per fold codepoint, at most 4,096 times the number
-of classes. A charged parse projects 256 bytes per pattern byte before parsing and at
-least 512 before translating, so under the default 100 MB limit no pattern over about 390 KB is
-parsed, and none over about 195 KB is translated, whatever it contains.
-The constants'
-measurements are on `REGEX_CLASS_RANGES_PER_OP` and the constants beside it. So
-200,000 copies of `[\w\W]` are refused before parsing (an AST projection of 307 MB), and
-2,000 copies before translating (261 MB).
+The translation is charged `2 × (ceil((ranges + union ranges) / 16) + ceil(fold
+codepoints / 8))` operations at each charged parse, for the two translations of an
+evaluator miss (validation, and `RegexBuilder`); the `EvalContext` default parses three
+times and charges twice. Each charged parse also projects `len × (256 + 256)` bytes for
+the AST and HIR, plus 40 per range, plus 16 per fold codepoint, at most 4,096 times the
+number of classes. A charged parse projects 256 bytes per pattern byte before parsing
+and at least 512 before translating, so under the default 100 MB limit no pattern over
+about 390 KB is parsed, and none over about 195 KB is translated, whatever it contains.
+The constants' measurements are on `REGEX_CLASS_RANGES_PER_OP` and the constants beside
+it. So 200,000 copies of `[\w\W]` are refused before parsing (an AST projection of
+307 MB), and 2,000 copies before translating (261 MB).
 
 The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
 together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,

@@ -1012,7 +1012,7 @@ fn regex_case_fold_refused_by_operation_budget() {
     .to_string();
     assert_eq!(
         e,
-        "Expression operation count (55708927) exceeded limit (10000000)\n\
+        "Expression operation count (55709453) exceeded limit (10000000)\n\
          \x20 re_search('a', r'(?i:[\\s\\S])' * 200) == null\n\
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
@@ -1104,7 +1104,7 @@ fn regex_translation_ops_are_charged_before_its_memory() {
     .to_string();
     assert_eq!(
         e,
-        "Expression operation count (557078667) exceeded limit (10000000)\n\
+        "Expression operation count (557083917) exceeded limit (10000000)\n\
          \x20 re_search('a', '(?i)' + r'[\\s\\S]' * 2000) == null\n\
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
@@ -1124,8 +1124,8 @@ fn re_sub_compiles_its_pattern_before_checking_the_replacement() {
 #[test]
 fn regex_case_fold_turned_off_is_not_charged_as_one() {
     // `(?-i:...)` turns case-insensitive matching off, so its classes are
-    // charged for their ranges, not for folding: 6,729 operations, where
-    // folding them would cost 55,708,927.
+    // charged for their ranges and unions, not for folding: 7,255
+    // operations, where folding them would cost 55,709,453.
     let r = eval_bounded(
         r"re_search('a', r'(?-i:[\s\S])' * 200) == null",
         100_000_000,
@@ -1133,7 +1133,7 @@ fn regex_case_fold_turned_off_is_not_charged_as_one() {
     )
     .unwrap();
     assert_eq!(r.value, ExprValue::Bool(true));
-    assert_eq!(r.operation_count, 6_729);
+    assert_eq!(r.operation_count, 7_255);
 }
 #[test]
 fn regex_case_fold_charges_only_cased_ranges() {

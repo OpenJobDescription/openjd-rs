@@ -2339,7 +2339,7 @@ fn regex_range_charge_refuses_before_the_fold_walk() {
         .to_string();
     assert_eq!(
         e,
-        "Expression operation count (10511793) exceeded limit (10000000)\n\
+        "Expression operation count (15689043) exceeded limit (10000000)\n\
          \x20 re_search('a', '(?i)' + r'[\\w\\W]' * 26000) == null\n\
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
