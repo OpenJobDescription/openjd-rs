@@ -74,6 +74,11 @@ pub trait EvalContext {
     /// limit. Call before large allocations to avoid temporarily exceeding
     /// the limit.
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+        // Default: check only; the evaluator keeps the charge until the
+        // running function returns
+        self.check_memory(bytes)
+    }
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
         // Default: charge the compile's estimated cost, then compile
         // without caching
@@ -97,7 +102,9 @@ for the parse (see [Translation Cost](regex.md#translation-cost)), then `count_o
 of the compile's cost from the pattern's HIR: 64 plus the size of the program the
 pattern compiles to (capped at 65,536, and never less than the compiled pattern's length), so
 counted repetition such as `(?:a{100}){100}` costs far more than its length. It then
-projects the compiled regex's estimated size (at least 1 MiB) with `check_memory`. The
+projects the compiled regex's estimated size (at least 1 MiB) with `check_memory`. After
+building it, it holds that size with `hold_call_memory` for the rest of the running
+function. The
 evaluator overrides it with a caching version that charges the same operations on every
 cache miss, charges every live compiled regex's estimated size (at least 1 MiB) to the
 memory budget, cached or not, evicts what it can release under pressure, and caps the cache at 32 entries — see [regex.md](regex.md) for the full bounding design

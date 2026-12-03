@@ -400,6 +400,26 @@ fn regex_cache_and_search_heap() {
         "{peak} bytes under a 30 MB limit"
     );
 
+    // `re_sub` reserves only the capacity it charges: building a 20 MB
+    // result holds no more heap than the charged peak, the call's two
+    // uncharged copies of its 5 MB haystack argument, and the lazy-DFA
+    // caches.
+    let base = CUR.load(Relaxed);
+    PEAK.store(base, Relaxed);
+    let r = ParsedExpression::new("len(re_sub('a' * 5000000, 'a', 'bbbb'))")
+        .unwrap()
+        .with_memory_limit(usize::MAX)
+        .with_operation_limit(usize::MAX)
+        .evaluate_with_metrics(&[&st])
+        .unwrap();
+    assert_eq!(r.value, ExprValue::Int(20_000_000));
+    let peak = PEAK.load(Relaxed) - base;
+    assert!(
+        peak <= r.peak_memory + 2 * 5_000_000 + LAZY_DFA_CACHES,
+        "re_sub held {peak} bytes, charged {}",
+        r.peak_memory
+    );
+
     // Generated capture patterns: each built-in search's heap stays within
     // its projection plus the lazy-DFA caches.
     let lib = FunctionLibrary::for_profile(&ExprProfile::current());

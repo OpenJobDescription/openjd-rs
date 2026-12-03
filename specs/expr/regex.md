@@ -75,6 +75,15 @@ estimate below, they bound the cache and its compiles in four ways:
      returns. A clone a host function stores beyond its own call is the host's memory,
      like anything else it allocates.
 
+   A regex a host function compiles through the public `compile_regex` or
+   `PortableRegex::compile` is charged with `EvalContext::hold_call_memory` until that
+   function returns; a regex it keeps after returning is the host's memory.
+
+   These charges are made beside what the evaluator has charged for the expression's
+   values. Inside a comprehension, that footprint doesn't include the list the
+   comprehension has built so far, so a check in its body, a regex's included, doesn't
+   see that list (an evaluator-wide gap, not specific to regexes).
+
    Because a live regex is charged the same whether or not it is cached, and only what
    can be freed is released, whether an evaluation fits its memory limit does not
    depend on what it cached, and raising the limit never turns a success into a memory
@@ -271,10 +280,11 @@ The bound rests on four lemmas about regex-automata 0.4.19.
    (`meta/strategy.rs`). One-pass DFA and lazy-DFA searches copy at most s
    slots per position. Iteration runs one search per match from the previous match's
    end, each up to the haystack's end, which the per-search charge covers
-   (`capture_search_iterations_are_charged_per_search`). An empty match that would
-   split a codepoint makes the engine search again (`util/empty.rs`,
-   `skip_splits_fwd`) from inside the codepoint, where the UTF-8 automaton's threads
-   die within 3 bytes, so those searches add a constant per match.
+   (`capture_search_iterations_are_charged_per_search`). The engine's loop that searches
+   again after an empty match inside a codepoint (`util/empty.rs`, `skip_splits_fwd`)
+   never runs for a pattern the dialect admits: no admitted pattern matches empty
+   inside a codepoint, since `-u` is rejected and the Unicode word boundaries are false
+   on an undecodable side.
 4. **Engine coverage.** With the backtracker disabled, a meta cache (`meta/strategy.rs`,
    `Core::create_cache`) holds `capmatches`, the PikeVM cache, the one-pass cache, and
    the forward, reverse and reverse-inner lazy-DFA caches. Each lazy-DFA cache is

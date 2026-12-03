@@ -67,6 +67,18 @@ pub trait EvalContext {
     /// Pre-check that an allocation of `bytes` would not exceed the memory limit.
     /// Call before large allocations to avoid temporarily exceeding the limit.
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
+    /// Charge `bytes` to the memory budget until the function now running
+    /// returns, failing as [`Self::check_memory`] does when they don't fit.
+    /// [`compile_regex`] and [`PortableRegex::compile`] call it with the
+    /// compiled regex's estimated size, so a regex a function compiles is
+    /// charged while the function can hold it. The evaluator keeps the
+    /// charge and releases it when the function returns; the default only
+    /// checks. A custom context that accounts memory implements it to keep
+    /// the charge. It doesn't track memory a host function keeps after it
+    /// returns, such as a regex it stores, which is the host's own.
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+        self.check_memory(bytes)
+    }
     /// Compile `pattern` for a host function, unvalidated. The default
     /// compiles on every call through [`compile_regex`], which charges
     /// [`Self::count_ops`] an estimate of the parse's and the compile's
@@ -135,6 +147,9 @@ pub trait EvalContext {
 /// memory and then the compiled regex's estimated size (at least 1 MiB), so
 /// a compile the budgets can't pay for never starts.
 ///
+/// After the compile, it holds the regex's estimated size with
+/// [`EvalContext::hold_call_memory`] for the rest of the running function.
+///
 /// This is the default [`EvalContext::get_or_compile_regex`]. An override
 /// that caches compiled regexes calls it on each cache miss, so a miss is
 /// charged as the default charges every call;
@@ -149,7 +164,9 @@ pub fn compile_regex<C: EvalContext + ?Sized>(
     ctx: &mut C,
     pattern: &str,
 ) -> Result<regex::Regex, ExpressionError> {
-    crate::functions::regex::compile_regex(ctx, pattern).map(|(re, _, _)| re)
+    let (re, cost, _) = crate::functions::regex::compile_regex(ctx, pattern)?;
+    ctx.hold_call_memory(cost.entry_bytes)?;
+    Ok(re)
 }
 
 /// A compiled regex for the built-in regex functions: a pattern validated
@@ -173,9 +190,10 @@ impl PortableRegex {
     /// compile's estimated operations, the compiled regex's
     /// [`Self::estimated_entry_bytes`] to `check_memory`, and, for a pattern
     /// with a capture group, the program units of the automaton its search
-    /// cost is read from. A cache in
-    /// [`EvalContext::get_or_compile_portable_regex`] calls this on each
-    /// miss.
+    /// cost is read from; then it holds [`Self::estimated_entry_bytes`]
+    /// with [`EvalContext::hold_call_memory`] for the rest of the running
+    /// function. A cache in [`EvalContext::get_or_compile_portable_regex`]
+    /// calls this on each miss.
     ///
     /// # Errors
     ///
@@ -185,7 +203,9 @@ impl PortableRegex {
         pattern: &str,
         anchored: bool,
     ) -> Result<PortableRegex, ExpressionError> {
-        crate::functions::regex::compile_portable_regex(ctx, pattern, anchored).map(|(re, _)| re)
+        let (re, cost) = crate::functions::regex::compile_portable_regex(ctx, pattern, anchored)?;
+        ctx.hold_call_memory(cost.entry_bytes)?;
+        Ok(re)
     }
 
     /// The pattern the regex was compiled from: the validated pattern, or

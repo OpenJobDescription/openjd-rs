@@ -232,6 +232,7 @@ pub fn openjd_expr::function_library::EvalContext::count_ops(&mut self, usize) -
 pub fn openjd_expr::function_library::EvalContext::count_string_ops(&mut self, usize) -> core::result::Result<(), openjd_expr::error::ExpressionError>
 pub fn openjd_expr::function_library::EvalContext::get_or_compile_portable_regex(&mut self, &str, bool) -> core::result::Result<openjd_expr::function_library::PortableRegex, openjd_expr::error::ExpressionError>
 pub fn openjd_expr::function_library::EvalContext::get_or_compile_regex(&mut self, &str) -> core::result::Result<regex::regex::string::Regex, openjd_expr::error::ExpressionError>
+pub fn openjd_expr::function_library::EvalContext::hold_call_memory(&mut self, usize) -> core::result::Result<(), openjd_expr::error::ExpressionError>
 pub fn openjd_expr::function_library::EvalContext::path_format(&self) -> openjd_expr::path_mapping::PathFormat
 pub fn openjd_expr::function_library::compile_regex<C: openjd_expr::function_library::EvalContext + ?core::marker::Sized>(&mut C, &str) -> core::result::Result<regex::regex::string::Regex, openjd_expr::error::ExpressionError>
 pub type openjd_expr::function_library::FunctionImpl = alloc::sync::Arc<(dyn core::ops::function::Fn(&mut dyn openjd_expr::function_library::EvalContext, &[openjd_expr::value::ExprValue]) -> core::result::Result<openjd_expr::value::ExprValue, openjd_expr::error::ExpressionError> + core::marker::Send + core::marker::Sync)>
@@ -1532,5 +1533,6 @@ pub fn openjd_expr::EvalContext::count_ops(&mut self, usize) -> core::result::Re
 pub fn openjd_expr::EvalContext::count_string_ops(&mut self, usize) -> core::result::Result<(), openjd_expr::error::ExpressionError>
 pub fn openjd_expr::EvalContext::get_or_compile_portable_regex(&mut self, &str, bool) -> core::result::Result<openjd_expr::function_library::PortableRegex, openjd_expr::error::ExpressionError>
 pub fn openjd_expr::EvalContext::get_or_compile_regex(&mut self, &str) -> core::result::Result<regex::regex::string::Regex, openjd_expr::error::ExpressionError>
+pub fn openjd_expr::EvalContext::hold_call_memory(&mut self, usize) -> core::result::Result<(), openjd_expr::error::ExpressionError>
 pub fn openjd_expr::EvalContext::path_format(&self) -> openjd_expr::path_mapping::PathFormat
 pub fn openjd_expr::escape_format_string(&str) -> alloc::string::String
