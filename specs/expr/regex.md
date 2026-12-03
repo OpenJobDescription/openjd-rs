@@ -261,7 +261,7 @@ keeps about 100 literals of up to 100 bytes and took 40 ms, is charged 794,328
 operations; `[a-j]{2}` repeated 300 times about 322,000 for 9.4 ms; `(?i)kkkkkkkkkk`
 about 3,200 for 168 µs. The bound is conservative where the extractor
 deduplicates literals or stops at a limit the HIR alone doesn't show: `\.(exr|png)$` is
-charged 386 operations against 100 before, for a 72 µs compile.
+charged 390 operations against 104 before, for a 72 µs compile.
 
 ### Capture Search
 
