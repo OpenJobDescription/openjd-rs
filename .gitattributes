@@ -8,3 +8,6 @@ Cargo.lock text eol=lf
 # The public API listings are compared byte-for-byte with cargo-public-api's
 # LF output by scripts/check_public_api.sh, on Windows as well.
 specs/*/public-api*.txt text eol=lf
+
+# The ENV_PARAMS fixtures are matched as LF text by the model's tests, on Windows as well.
+crates/openjd-model/tests/fixtures/env_params/*.yaml text eol=lf

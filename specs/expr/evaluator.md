@@ -568,9 +568,13 @@ is bool-compatible, then evaluates only the selected branch with the
 parent target type. When the condition is unresolved, both branches are
 evaluated speculatively (see above). When the condition has type `bool` and
 both give the same known value (the same type, equal, and for a float the
-same text, element by element in a list), that value is the result, since a run gives it whichever branch it
-takes (2026-02 Expression Language, Static Type Checking via Unresolved
-Values: `c if U else c` is `c`), and the other branch's value is released.
+same text, element by element in a list), that value is the result, and the
+other branch's value is released (2026-02 Expression Language, Static Type
+Checking via Unresolved Values: `c if U else c` is `c`). The result means `c`,
+if the run gives a value: every run either gives `c`, whichever branch it
+takes, or fails in the condition, just as `C and fail(x)` alone is
+`unresolved[bool]` and not an error. So `1 if (C and fail(x)) else 1` is `1`
+before the run, and the run with `C` true fails.
 Otherwise the result is an `Unresolved` carrying only a type: the union of
 both branch types when both succeed; the other branch's type when exactly
 one fails with a value error (a runtime with the condition resolved may
