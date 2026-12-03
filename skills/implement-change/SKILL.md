@@ -202,11 +202,12 @@ platform and fail on another:
 
 The local gate lets steps 5 to 7 and their commits go ahead. CI runs only
 after a push, so the change is not done, and the PR is not ready for review,
-until every CI job at the branch head that runs on a platform other than the
-host is green: `Build & Test`, `Conformance` and `Public API listings`, and
-`Cross-User Tests (Windows)` when it applies. Until then, write "local gates
-pass; CI pending" rather than "the CI gates pass", in the commit body and in
-the PR description, and give the hash of the commit the local results are for.
+until every CI job at the branch head is green (Q9). The jobs that run on
+other platforms than the host matter most, since no local run covers them. On
+a Linux host those are `Build & Test`, `Conformance`, `Public API listings`
+and `Cross-User Tests (Windows)`. Until then, write "local gates pass; CI
+pending" rather than "the CI gates pass", in the commit body and in the PR
+description, and give the hash of the commit the local results are for.
 
 **The Python reference and bindings.** For a change to validation, evaluation,
 or rendered values, run its new template inputs through the Python reference
@@ -229,9 +230,9 @@ against the branch: uncomment the `[patch.crates-io]` block of that repo's
 root `Cargo.toml`, point it at this checkout's `crates/`, and run
 `cargo build -p openjd-python`. Cargo ignores a patch whose crate version does
 not meet the bindings' requirement and warns "patch ... was not used", so
-check for that warning and that `cargo tree -i openjd-expr` shows the path. hatch builds the
-Python extension only when it creates its environment, so rebuild it before
-`hatch run test`:
+check for that warning and that `cargo tree -i openjd-expr` shows the path.
+hatch builds the Python extension only when it creates its environment, so
+rebuild it before `hatch run test`:
 
 ```bash
 hatch run python scripts/maturin_build.py develop --manifest-path rust-bindings/Cargo.toml
