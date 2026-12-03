@@ -1328,23 +1328,24 @@ fn a_custom_cache_can_charge_its_entries_estimated_size() {
 
 /// A host function's regexes compiled through the public compiles are held
 /// for the rest of its call, so it can hold only what fits: one
-/// 1,616,817-byte regex under a 3 MB limit, not two. The charge is released
+/// 1,616,817-byte regex under a 4.5 MB limit (its build is projected at
+/// 3.64 MB), not two. The charge is released
 /// when it returns.
 #[test]
 fn regexes_a_host_function_compiles_are_held_until_it_returns() {
     let lib = host_regex_library();
     for f in ["hdirect", "pdirect"] {
         assert_eq!(
-            host_eval(&lib, &format!("{f}(1)"), 3_000_000).unwrap(),
+            host_eval(&lib, &format!("{f}(1)"), 4_500_000).unwrap(),
             ExprValue::Int(1)
         );
-        let e = host_eval(&lib, &format!("{f}(2)"), 3_000_000).unwrap_err();
+        let e = host_eval(&lib, &format!("{f}(2)"), 4_500_000).unwrap_err();
         assert!(
             e.to_string().starts_with("Expression memory usage ("),
             "{f}: {e}"
         );
         // Released after each call: calls one after another each fit.
-        let v = host_eval(&lib, &format!("[{f}(1), {f}(1), {f}(1)]"), 3_000_000).unwrap();
+        let v = host_eval(&lib, &format!("[{f}(1), {f}(1), {f}(1)]"), 4_500_000).unwrap();
         assert_eq!(v.to_display_string(), "[1, 1, 1]", "{f}");
     }
 }
@@ -1480,4 +1481,41 @@ fn a_custom_cache_taking_over_the_hold_needs_no_more_memory() {
         };
         assert_eq!(first(true), first(false), "{pattern}");
     }
+}
+
+/// A host function's own `hold_call_memory` call is checked like
+/// `check_memory`, counted in the peak, and released when it returns.
+#[test]
+fn a_host_functions_held_memory_is_charged_for_its_call() {
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    lib.register_sig("hold", "(int) -> int", |ctx, a| {
+        let ExprValue::Int(n) = a[0] else { panic!() };
+        ctx.hold_call_memory(usize::try_from(n).unwrap())?;
+        ctx.check_memory(1)?;
+        Ok(ExprValue::Int(1))
+    })
+    .unwrap();
+    let run = |expr: &str, mem: usize| {
+        ParsedExpression::new(expr).and_then(|p| {
+            p.with_library(&lib)
+                .with_memory_limit(mem)
+                .evaluate_with_metrics(&[&SymbolTable::new()])
+        })
+    };
+    let e = run("hold(200000000)", 100_000_000).unwrap_err();
+    assert_eq!(
+        e.to_string().lines().next().unwrap(),
+        "Expression memory usage (200000000 bytes) exceeded limit (100000000 bytes)"
+    );
+    // The held bytes are in the peak, and a later check in the call sees them.
+    let r = run("hold(50000000)", 100_000_000).unwrap();
+    assert_eq!(r.peak_memory, 50_000_000);
+    let e = run("hold(100000000)", 100_000_000).unwrap_err();
+    assert_eq!(
+        e.to_string().lines().next().unwrap(),
+        "Expression memory usage (100000001 bytes) exceeded limit (100000000 bytes)"
+    );
+    // Released when the function returns: two in turn fit.
+    let r = run("[hold(60000000), hold(60000000)]", 100_000_000).unwrap();
+    assert_eq!(r.value.to_display_string(), "[1, 1]");
 }

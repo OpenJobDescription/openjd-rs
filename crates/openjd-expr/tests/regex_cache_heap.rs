@@ -420,6 +420,46 @@ fn regex_cache_and_search_heap() {
         r.peak_memory
     );
 
+    // At each expression's first passing limit, the real heap stays within
+    // the limit: a compile's build (projected before it runs), and nested
+    // lists of strings (charged for their buffers).
+    for (expr, slack) in [
+        ("re_search('x', '[ab]{0,8193}') == null", 0),
+        ("re_search('x', '([ab]{0,8193})') == null", 0),
+        ("len([['a' for i in range(20000)] for j in range(30)])", 0),
+        (
+            "len([re_split('ab' * 20000, 'b') for i in range(30)])",
+            LAZY_DFA_CACHES,
+        ),
+    ] {
+        let parsed = ParsedExpression::new(expr).unwrap();
+        let run = |mem: usize| {
+            parsed
+                .with_memory_limit(mem)
+                .with_operation_limit(usize::MAX)
+                .evaluate_with_metrics(&[&st])
+        };
+        let (mut lo, mut hi) = (1usize << 16, 1usize << 30);
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if run(mid).is_ok() {
+                hi = mid
+            } else {
+                lo = mid
+            }
+        }
+        let base = CUR.load(Relaxed);
+        PEAK.store(base, Relaxed);
+        run(hi).unwrap();
+        let peak = PEAK.load(Relaxed) - base;
+        // 4 KiB for allocations no charge sees, such as the evaluator's
+        // own bookkeeping.
+        assert!(
+            peak <= hi + slack + 4096,
+            "{expr}: {peak} bytes of heap at its first passing limit {hi}"
+        );
+    }
+
     // Generated capture patterns: each built-in search's heap stays within
     // its projection plus the lazy-DFA caches.
     let lib = FunctionLibrary::for_profile(&ExprProfile::current());

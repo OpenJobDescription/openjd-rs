@@ -446,6 +446,10 @@ impl PortableRegex {
     /// The operations `compile` charged; every lookup that returns this
     /// regex is charged them, so a custom cache charges them on a hit.
     pub fn compile_ops(&self) -> usize;
+    /// The largest memory check `compile` made; a custom cache checks
+    /// `compile_memory() - estimated_entry_bytes()` on a hit, beside its
+    /// charged entry, so whether a lookup fits doesn't depend on caching.
+    pub fn compile_memory(&self) -> usize;
 }
 
 /// Arc-boxed function implementation. `Arc` (rather than `Box`) keeps

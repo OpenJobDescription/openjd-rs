@@ -85,7 +85,10 @@ estimate below, they bound the cache and its compiles in four ways:
    Because a live regex is charged the same whether or not it is cached, and only what
    can be freed is released, whether an evaluation fits its memory limit does not
    depend on what it cached, and raising the limit never turns a success into a memory
-   failure.
+   failure (`regex_cache_admission_keeps_success_monotonic_in_the_memory_limit`,
+   `host_regexes_keep_success_monotonic_in_the_memory_limit`). A cache hit makes the
+   compile's charges again: its operations, and its largest memory check less the
+   entry's own charge, which the cache already holds (`regex_cache_hits_are_checked_like_misses`).
 
 4. **Operation charging** — every lookup, hit or miss, is charged the operations its
    compile was charged: a miss as it compiles, a hit from the entry, which records
@@ -116,8 +119,11 @@ the budgets can't pay for never starts:
    then its memory without the fold walk projected with `check_memory`, then (under
    case-insensitive matching) the fold walk, computed from the AST, to `count_ops`,
    then its memory with the fold walk projected, before translating.
-4. The rest of the compile's `ops`, from the HIR, then its `entry_bytes` projected with
-   `check_memory`, before building the regex.
+4. The rest of the compile's `ops`, from the HIR, then the build's memory projected with
+   `check_memory` (`build_bytes`: `entry_bytes` plus `REGEX_BUILD_BYTES_PER_COST_UNIT`,
+   200, per unit, for the compiler's working state beside the finished programs;
+   `[ab]{0,8193}` peaked at 2,812,869 bytes in its build for a 1,311,052-byte entry),
+   before building the regex.
 5. For a built-in function's pattern with an explicit capture group, its program units
    again, to `count_ops`, before building the NFA its search cost is read from (see
    [Capture Search](#capture-search)).
@@ -282,10 +288,12 @@ The bound rests on four lemmas about regex-automata 0.4.19.
    (`capture_search_iterations_are_charged_per_search`). After an empty match, the next search
    starts one byte later (`util/iter.rs`), which can be inside a codepoint; when the
    PikeVM finds an empty match there, `skip_splits_fwd` (`util/empty.rs`) searches again
-   from each next byte, up to the next codepoint boundary, at most 3 more times. Every
-   thread a re-search starts inside a codepoint dies at its first byte, since a UTF-8
-   automaton can't consume a continuation byte there, so each re-search is one
-   position, within the h − p + 1 the search is charged.
+   from each next byte, up to the next codepoint boundary, at most 3 more times. A
+   re-search finds the empty match at its start: every thread that could make a longer
+   match must consume the continuation byte there, which no admitted pattern's UTF-8
+   automaton can (`-u` is rejected), and the unanchored prefix's lower-priority threads
+   are cut by the match. So each re-search is one position, within the h − p + 1 the
+   search is charged.
 4. **Engine coverage.** With the backtracker disabled, a meta cache (`meta/strategy.rs`,
    `Core::create_cache`) holds `capmatches`, the PikeVM cache, the one-pass cache, and
    the forward, reverse and reverse-inner lazy-DFA caches. Each lazy-DFA cache is

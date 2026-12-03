@@ -134,7 +134,8 @@ memory budget, since no estimate of a host regex's size is public. One that cach
 built-in functions' regexes overrides `get_or_compile_portable_regex`, keys its entries
 by both the pattern and `anchored` (which compile different regexes), compiles each miss
 with `PortableRegex::compile`, and returns a clone of the cached `PortableRegex` on a
-hit, charging its `PortableRegex::compile_ops` with `count_ops`, so every lookup is
+hit, charging its `PortableRegex::compile_ops` with `count_ops` and checking
+`compile_memory() - estimated_entry_bytes()` with `check_memory`, so every lookup is
 charged the same, hit or miss, and a miss once. To keep its entries within the memory limit, it charges each entry's
 `PortableRegex::estimated_entry_bytes` while it keeps the entry, admits an entry only
 when that fits, and releases the charge when it drops one, only between function
