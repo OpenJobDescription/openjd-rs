@@ -199,6 +199,9 @@ pub(crate) struct PortableEntry {
     /// The memory a cache holding the entry is charged for it
     /// ([`RegexCompileCost::entry_bytes`]).
     pub(crate) entry_bytes: usize,
+    /// The operations its compile was charged, which each lookup that
+    /// returns it is charged.
+    pub(crate) compile_ops: usize,
 }
 
 /// The searches of one built-in function call over `haystack`, each
@@ -276,6 +279,42 @@ impl<'r, 'h> Searches<'r, 'h> {
         // The regex has no search limits that could stop a search, so this
         // error is not expected; it is reported rather than dropped.
         found.map_err(|e| ExpressionError::new(format!("Regex search failed: {e}")))
+    }
+}
+
+/// A context that adds `held` bytes, the state a call's searches keep
+/// alive, to every memory check it forwards, so the call's output is
+/// charged beside that state for as long as the call runs.
+struct Holding<'a> {
+    ctx: &'a mut dyn EvalContext,
+    held: usize,
+}
+
+impl EvalContext for Holding<'_> {
+    fn path_format(&self) -> crate::path_mapping::PathFormat {
+        self.ctx.path_format()
+    }
+    fn count_op(&mut self) -> Result<(), ExpressionError> {
+        self.ctx.count_op()
+    }
+    fn count_ops(&mut self, n: usize) -> Result<(), ExpressionError> {
+        self.ctx.count_ops(n)
+    }
+    fn count_string_ops(&mut self, len: usize) -> Result<(), ExpressionError> {
+        self.ctx.count_string_ops(len)
+    }
+    fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
+        self.ctx.check_memory(bytes.saturating_add(self.held))
+    }
+    fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
+        self.ctx.get_or_compile_regex(pattern)
+    }
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<PortableRegex, ExpressionError> {
+        self.ctx.get_or_compile_portable_regex(pattern, anchored)
     }
 }
 
@@ -1170,12 +1209,39 @@ fn build_portable(compiled: &str) -> Result<regex_automata::meta::Regex, Express
 pub(crate) fn compile_regex<C: EvalContext + ?Sized>(
     ctx: &mut C,
     pattern: &str,
-) -> Result<(regex::Regex, RegexCompileCost), ExpressionError> {
+) -> Result<(regex::Regex, RegexCompileCost, usize), ExpressionError> {
+    let mut ctx = OpTally { ctx, ops: 0 };
     let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len());
     ctx.count_ops(length_ops)?;
-    let hir = parse_charged(ctx, pattern, false)?;
-    let (cost, _) = charge_compile(ctx, pattern, hir, length_ops, false)?;
-    Ok((build_regex(pattern)?, cost))
+    let hir = parse_charged(&mut ctx, pattern, false)?;
+    let (cost, _) = charge_compile(&mut ctx, pattern, hir, length_ops, false)?;
+    Ok((build_regex(pattern)?, cost, ctx.ops))
+}
+
+/// An `EvalContext` that forwards to `ctx` and sums the operations it is
+/// charged: a compile's total, which a cache lookup is charged again.
+struct OpTally<'a, C: EvalContext + ?Sized> {
+    ctx: &'a mut C,
+    ops: usize,
+}
+
+impl<C: EvalContext + ?Sized> EvalContext for OpTally<'_, C> {
+    fn path_format(&self) -> crate::path_mapping::PathFormat {
+        self.ctx.path_format()
+    }
+    fn count_op(&mut self) -> Result<(), ExpressionError> {
+        self.count_ops(1)
+    }
+    fn count_ops(&mut self, n: usize) -> Result<(), ExpressionError> {
+        self.ops = self.ops.saturating_add(n);
+        self.ctx.count_ops(n)
+    }
+    fn count_string_ops(&mut self, len: usize) -> Result<(), ExpressionError> {
+        self.count_ops(len.div_ceil(256))
+    }
+    fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
+        self.ctx.check_memory(bytes)
+    }
 }
 
 /// The pattern a regex function compiles for `pattern`: with `anchored`
@@ -1208,7 +1274,8 @@ fn compiled_hir(
 /// rest of [`regex_compile_cost`]'s estimate, then the search cost's
 /// automaton ([`regex_search_cost`]), then the compile. The evaluator's
 /// `get_or_compile_portable_regex` compiles through here only on a cache
-/// miss, so a hit is neither validated nor charged again; the public
+/// miss, so a hit is neither validated nor compiled again (it is charged
+/// the miss's operations, as each lookup is); the public
 /// [`crate::function_library::PortableRegex::compile`] is this.
 ///
 /// Returns the regex for [`compiled_pattern`]`(pattern, anchored)`, its
@@ -1218,13 +1285,20 @@ pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
     pattern: &str,
     anchored: bool,
 ) -> Result<(PortableRegex, RegexCompileCost), ExpressionError> {
+    let mut ctx = OpTally { ctx, ops: 0 };
     let compiled = compiled_pattern(pattern, anchored);
     let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(compiled.len());
-    let hir = compiled_hir(validated_hir(ctx, pattern, length_ops)?, anchored);
-    let (cost, search) = charge_compile(ctx, &compiled, hir, length_ops, true)?;
+    let hir = compiled_hir(validated_hir(&mut ctx, pattern, length_ops)?, anchored);
+    let (cost, search) = charge_compile(&mut ctx, &compiled, hir, length_ops, true)?;
     let regex = build_portable(&compiled)?;
     Ok((
-        PortableRegex::new(compiled.into_owned(), regex, search, cost.entry_bytes),
+        PortableRegex::new(
+            compiled.into_owned(),
+            regex,
+            search,
+            cost.entry_bytes,
+            ctx.ops,
+        ),
         cost,
     ))
 }
@@ -1769,6 +1843,10 @@ pub fn re_match_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     ctx.count_string_ops(s.len())?;
     let portable = ctx.get_or_compile_portable_regex(&pat, true)?;
     let mut searches = Searches::new(ctx, &portable, &s)?;
+    let ctx = &mut Holding {
+        ctx,
+        held: portable.entry().search.slot_table_bytes,
+    };
     match searches.next_captures(ctx)? {
         None => Ok(ExprValue::Null),
         Some(caps) => {
@@ -1787,6 +1865,10 @@ pub fn re_search_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     ctx.count_string_ops(s.len())?;
     let portable = ctx.get_or_compile_portable_regex(&pat, false)?;
     let mut searches = Searches::new(ctx, &portable, &s)?;
+    let ctx = &mut Holding {
+        ctx,
+        held: portable.entry().search.slot_table_bytes,
+    };
     match searches.next_captures(ctx)? {
         None => Ok(ExprValue::Null),
         Some(caps) => {
@@ -1805,6 +1887,10 @@ pub fn re_findall_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     ctx.count_string_ops(s.len())?;
     let portable = ctx.get_or_compile_portable_regex(&pat, false)?;
     let mut searches = Searches::new(ctx, &portable, &s)?;
+    let ctx = &mut Holding {
+        ctx,
+        held: portable.entry().search.slot_table_bytes,
+    };
     let num_groups = portable.entry().regex.captures_len() - 1;
     // Each match, or row of groups, is charged before it is copied.
     let mut matches = crate::budgeted_vec::BudgetedVec::new();
@@ -1828,7 +1914,9 @@ pub fn re_findall_fn(ctx: Ctx, a: &[ExprValue]) -> R {
         )?)
     } else {
         while let Some(caps) = searches.next_captures(ctx)? {
-            let bytes = group_bytes(caps, 1..num_groups + 1);
+            // The row's slot in `matches`, its group slots and strings.
+            let bytes = group_bytes(caps, 1..num_groups + 1)
+                .saturating_add(std::mem::size_of::<ExprValue>());
             matches.check_push(ctx, bytes)?;
             let groups = group_strings(ctx, &s, caps, 1..num_groups + 1)?;
             let row = ExprValue::make_list(groups, ExprType::STRING)?;
@@ -1870,6 +1958,10 @@ pub fn re_replace_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     // `replacen(haystack, 0, ..)`: the text between matches, with `repl`
     // for each match (regex 1.13 `Regex::replacen`).
     let mut searches = Searches::new(ctx, &portable, &s)?;
+    let ctx = &mut Holding {
+        ctx,
+        held: portable.entry().search.slot_table_bytes,
+    };
     let mut result = String::new();
     let mut last_match = 0;
     while let Some(m) = searches.next_match(ctx)? {
@@ -1881,16 +1973,6 @@ pub fn re_replace_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     Ok(ExprValue::String(result))
 }
 
-/// Reject what `re_sub` doesn't support in a replacement (Expression
-/// Language §2.2.5): a group reference (`\1`, `\g<...>`, `$1`, `${...}`),
-/// and then a control character.
-///
-/// A control character is one in Unicode general category `Cc` (U+0000 to
-/// U+001F and U+007F to U+009F) other than tab, newline and carriage return.
-/// The point is a group reference written in a non-raw string: `'\1'`
-/// decodes to U+0001 before it gets here, so the group-reference scan
-/// can't see it (#311). Tab, newline and carriage return are allowed because
-/// replacements commonly need them.
 /// Append `add` to `out`, charging `check_memory` first for the capacity
 /// `out` grows to: when it must grow, the larger of what it needs and twice
 /// its capacity, as `String` grows, reserved exactly.
@@ -1905,6 +1987,16 @@ fn push_charged(ctx: Ctx, out: &mut String, add: &str) -> Result<(), ExpressionE
     Ok(())
 }
 
+/// Reject what `re_sub` doesn't support in a replacement (Expression
+/// Language §2.2.5): a group reference (`\1`, `\g<...>`, `$1`, `${...}`),
+/// and then a control character.
+///
+/// A control character is one in Unicode general category `Cc` (U+0000 to
+/// U+001F and U+007F to U+009F) other than tab, newline and carriage return.
+/// The point is a group reference written in a non-raw string: `'\1'`
+/// decodes to U+0001 before it gets here, so the group-reference scan
+/// can't see it (#311). Tab, newline and carriage return are allowed because
+/// replacements commonly need them.
 fn validate_regex_replacement(repl: &str) -> Result<(), ExpressionError> {
     let bytes = repl.as_bytes();
     for i in 0..bytes.len() {
@@ -1976,6 +2068,10 @@ pub fn re_split_fn(ctx: Ctx, a: &[ExprValue]) -> R {
         _ => None,
     };
     let mut searches = Searches::new(ctx, &portable, &s)?;
+    let ctx = &mut Holding {
+        ctx,
+        held: portable.entry().search.slot_table_bytes,
+    };
     let mut parts = crate::budgeted_vec::BudgetedVec::new();
     let mut last = 0;
     loop {

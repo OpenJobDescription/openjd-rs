@@ -2447,7 +2447,7 @@ fn regex_cache_admission_keeps_success_monotonic_in_the_memory_limit() {
         // Result growth after the cache filled.
         (
             "len(re_findall('ab' * 20000, '(a)b'))".to_string(),
-            2_360_000,
+            3_180_000,
         ),
     ] {
         let at = first_success_is_monotonic(&expr, (100_000..=4_000_000).step_by(20_000));
@@ -2582,40 +2582,65 @@ fn capture_search_default_budget_boundary() {
 }
 
 /// Past the 32-entry cap, a new pattern evicts the releasable entry cached
-/// first, so a pattern used over and over after 32 others is cached and its
-/// hits are free, at every memory limit.
+/// first, and every lookup is charged its compile's operations, so the
+/// operation count is the same at every memory limit and whatever was
+/// cached or evicted.
 #[test]
-fn a_full_cache_makes_room_for_a_reused_pattern() {
-    let expr = "[len([re_search('x', 'y' + string(i)) == null for i in range(32)]), \
-                len([re_search('x', '(?:a{100}){100}') == null for j in range(1000)])]";
-    let ops: Vec<usize> = [20_000_000, 100_000_000]
-        .into_iter()
-        .map(|mem| eval_bounded(expr, mem).unwrap().operation_count)
-        .collect();
-    assert_eq!(ops[0], ops[1]);
+fn regex_operation_counts_do_not_depend_on_the_cache() {
+    for (expr, limits) in [
+        (
+            "[len([re_search('x', 'y' + string(i)) == null for i in range(32)]), \
+             len([re_search('x', '(?:a{100}){100}') == null for j in range(100)])]",
+            vec![20_000_000, 40_000_000, 100_000_000],
+        ),
+        (
+            "[re_search('x', p) == null for p in ['y3', 'y2', 'y0', 'y1', 'y0']]",
+            vec![2_300_000, 3_400_000, 100_000_000],
+        ),
+        (
+            "[re_findall('ab' * i, '(a)' + string(i % 3)) for i in range(40)]",
+            vec![1_500_000, 2_500_000, 3_500_000, 100_000_000],
+        ),
+    ] {
+        let ops: Vec<usize> = limits
+            .iter()
+            .map(|&mem| eval_bounded(expr, mem).unwrap().operation_count)
+            .collect();
+        assert!(ops.windows(2).all(|w| w[0] == w[1]), "{expr}: {ops:?}");
+    }
 }
 
-/// The built-in regex functions charge their output before building it:
-/// each copied piece, match or group, and each replacement appended.
+/// Each match's slot in the result list is charged with its string, so many
+/// short matches are refused before their list outgrows the limit.
 #[test]
-fn regex_function_output_is_charged_before_it_is_built() {
-    let nested = format!("{}a*{}", "(".repeat(50), ")".repeat(50));
+fn many_short_matches_are_charged_their_list_slots() {
     for (expr, used) in [
-        (
-            "re_sub('a' * 5000, 'x?', 'y' * 5000)".to_string(),
-            6_168_578,
-        ),
-        ("re_findall('a' * 400000, 'x?')".to_string(), 5_242_818),
-        ("re_split('a' * 400000, 'x?')".to_string(), 5_308_354),
-        (format!("re_search('a' * 100000, '{nested}')"), 6_151_942),
-        (format!("re_match('a' * 100000, '{nested}')"), 6_151_947),
-        (format!("re_findall('a' * 100000, '{nested}')"), 6_052_070),
+        ("len(re_findall('b' * 1500000, 'x*'))", 135_266_306),
+        ("len(re_split('b' * 1500000, 'x*'))", 136_314_882),
     ] {
-        let e = eval_bounded(&expr, 4_000_000).unwrap_err();
+        let e = eval_bounded(expr, openjd_expr::DEFAULT_MEMORY_LIMIT).unwrap_err();
         assert_eq!(
             e.to_string().lines().next().unwrap(),
-            format!("Expression memory usage ({used} bytes) exceeded limit (4000000 bytes)"),
+            format!("Expression memory usage ({used} bytes) exceeded limit (100000000 bytes)"),
             "{expr}"
         );
     }
+}
+
+/// `re_sub` reserves its result only when it must grow: appending an empty
+/// replacement to a full result reserves nothing.
+#[test]
+fn re_sub_reserves_its_result_only_to_grow() {
+    // The regex's 1 MiB entry, the haystack and the copied result: the
+    // first limit that runs is 2,048,577 bytes, which reserving twice the
+    // result's capacity for the empty append would raise by 1,000,000.
+    let expr = "len(re_sub('x' * 1000000, '$', ''))";
+    assert!(eval_bounded(expr, 2_048_576).is_err());
+    assert_eq!(
+        eval_bounded(expr, 2_048_577)
+            .unwrap()
+            .value
+            .to_display_string(),
+        "1000000"
+    );
 }

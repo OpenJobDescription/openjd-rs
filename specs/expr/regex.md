@@ -15,7 +15,8 @@ with the memory charged for its entries) that caches compiled regex patterns acr
 function calls within a single evaluation. The built-in regex functions (`re_match`,
 `re_search`, `re_findall`, `re_sub`, `re_split`) call
 `EvalContext::get_or_compile_portable_regex`, which checks the cache before validating
-or compiling: a hit is neither validated nor charged again. It returns a
+or compiling: a hit is neither validated nor compiled again, but is charged the
+compile's operations (see item 4). It returns a
 `PortableRegex`, which holds the compiled `regex_automata::meta::Regex` and its search
 cost (see [Capture Search](#capture-search)) behind an `Arc` the cache shares. Its entries are keyed
 `Portable { pattern, anchored }`, by the pattern as given and whether it is compiled as
@@ -43,9 +44,10 @@ size limit passed to `RegexBuilder::size_limit` to reject adversarial NFA patter
 estimate below, they bound the cache and its compiles in four ways:
 
 1. **Entry count cap** — at most `MAX_REGEX_CACHE_ENTRIES` (32) patterns are retained.
-   When the cap is reached, new patterns compile normally but are not inserted into
-   the cache. They work correctly for the current call but pay the compile cost on
-   every subsequent call.
+   When the cap is reached, a miss first evicts the releasable entry (see item 3)
+   cached first, in insertion order rather than by use, so an early pattern that is
+   hit often still goes first, and caches the new one. Only when every entry is leased
+   or lent is the new regex used uncached, charged while its function runs.
 
 2. **Memory charging** — every compiled regex is charged its estimated `entry_bytes`
    (see [Compile Cost](#compile-cost)) for as long as it is live, on top of the values'
@@ -78,8 +80,11 @@ estimate below, they bound the cache and its compiles in four ways:
    depend on what it cached, and raising the limit never turns a success into a memory
    failure.
 
-4. **Operation charging** — every cache miss, including the compiles past the cap,
-   charges the compile's estimated `ops` before compiling, so the operation
+4. **Operation charging** — every lookup, hit or miss, is charged the operations its
+   compile was charged: a miss as it compiles, a hit from the entry, which records
+   them. The charge is conservative and keeps the operation count the same whatever is
+   cached or evicted, so it doesn't depend on the memory limit; a pattern used in a
+   comprehension pays its compile's operations on every call. Every compile charges the compile's estimated `ops` before compiling, so the operation
    budget bounds the number of compiles: each charges at least 65 operations, so at
    most 153,846 run under the default limit of 10,000,000.
 
@@ -208,8 +213,10 @@ copies of the positions from the search's start p to its end,
 ⌈(h − p + 1) × (q + 1) × s / 2048⌉, for every search, including `re_sub`'s and
 `re_split`'s, which look for the whole match but run the PikeVM with all s slots. A
 pattern without an explicit capture group is charged neither (see lemma 4). The
-projection saturates at `usize::MAX`, and a copy count that overflows is charged
-`usize::MAX` operations, so on a 32-bit target neither wraps or caps below a limit. The
+projection saturates at `usize::MAX`, and the copy count is computed in 128 bits, so
+only an operation count past `usize::MAX` saturates, on any target. The search state's
+projection is held, added to every later memory check of the call, until the call
+returns, so the call's output is charged beside it. The
 2,048 copies per operation are a fixed constant, not a host measurement: a copy is an
 8-byte move, and on an aarch64 Linux host a search that copied 3.8 × 10¹¹ slots ran at
 0.073 ns per copy, about 3,400 per 0.25 µs evaluator operation.

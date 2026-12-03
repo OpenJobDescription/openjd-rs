@@ -113,20 +113,26 @@ estimate, and for a pattern with a capture group the automaton its search cost i
 from (see [Capture Search](regex.md#capture-search)). The default,
 `PortableRegex::compile`, does all of this on every call; it does not call
 `get_or_compile_regex`, which is for host functions and does not validate. The evaluator
-caches the result and neither validates nor charges a cache hit. The errors are "Empty
+caches the result; a hit isn't validated or compiled again but is charged the compile's
+operations, as every lookup is. The errors are "Empty
 regex pattern is not allowed", the dialect's "Unsupported regex feature" and "Invalid
 regex pattern" errors, an "Invalid regex" error from the compile, or a budget error.
 
 The two hooks cache different things. An implementer that caches host functions'
 regexes overrides `get_or_compile_regex`, compiles each miss with `compile_regex`, and
-charges nothing on a hit; its entries are its own memory, outside the expression's
+charges nothing on a hit (the evaluator charges its own host hits the compile's
+operations, but no count is public for a host regex); its entries are its own memory,
+outside the expression's
 memory budget, since no estimate of a host regex's size is public. One that caches the
 built-in functions' regexes overrides `get_or_compile_portable_regex`, keys its entries
 by both the pattern and `anchored` (which compile different regexes), compiles each miss
 with `PortableRegex::compile`, and returns a clone of the cached `PortableRegex` on a
-hit. To keep its entries within the memory limit, it charges each entry's
+hit, charging its `PortableRegex::compile_ops` with `count_ops`, so every lookup is
+charged the same, hit or miss, and a miss once. To keep its entries within the memory limit, it charges each entry's
 `PortableRegex::estimated_entry_bytes` while it keeps the entry, admits an entry only
-when that fits, and releases the charge when it drops one, as the evaluator does.
+when that fits, and releases the charge when it drops one, only between function
+calls, since a built-in holds the regex and makes further memory checks for the rest of
+its call.
 `PortableRegex::compile` is its only constructor, so an override can't return a regex
 that skipped validation; a miss compiled against some other context is not charged to
 this one, which the contract rules out.

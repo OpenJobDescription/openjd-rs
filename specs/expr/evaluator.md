@@ -91,8 +91,9 @@ Compiled regex patterns cached by the evaluator are also charged to the memory
 budget.  Each cached entry charges an estimate of the compiled regex's heap,
 at least `REGEX_SIZE_LIMIT` (1 MiB) and more for a pattern that compiles to a
 larger program, plus the pattern string length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
-patterns compiled after the cap is reached are charged while the function that
-asked for them runs, so every live compiled regex is charged; a check that would
+a full cache evicts its oldest releasable entry for a new pattern, and a regex that
+can't be cached is charged while the function that asked for it runs, so every live
+compiled regex is charged; a check that would
 exceed the limit first evicts the entries it can release. A built-in regex search
 also projects the capture state it can allocate. See [regex.md](regex.md).
 
@@ -106,14 +107,16 @@ Every function call increments the operation counter:
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
 | Regex search with a capture group, by a built-in function | + its slot copies, per search (see [Capture Search](regex.md#capture-search)) |
-| Regex compile (cache miss, cached or not) | +64 + max(min(program units, 65,536), compiled pattern length) + the translation (see [Translation Cost](regex.md#translation-cost)), + the program units again for a built-in function's pattern with a capture group (see [Capture Search](regex.md#capture-search)) |
+| Regex lookup (cache hit or miss; the compile on a miss) | +64 + max(min(program units, 65,536), compiled pattern length) + the translation (see [Translation Cost](regex.md#translation-cost)), + the program units again for a built-in function's pattern with a capture group (see [Capture Search](regex.md#capture-search)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.
 
 Each regex cache miss charges the compile's estimated cost before compiling,
 including compiles that are not retained (past the entry cap or the memory budget);
-cache hits charge nothing for the compile. The estimate counts the program the
+each cache hit is charged the same operations, though nothing is compiled, so the
+operation count doesn't depend on what is cached: a pattern used in a comprehension pays
+its compile's operations on every call. The estimate counts the program the
 pattern compiles to, so counted repetition is charged for every copy it compiles:
 `(?:a{100}){100}` is 15 characters and charges 64 + 10,101 operations. See
 [Compile Cost](regex.md#compile-cost).

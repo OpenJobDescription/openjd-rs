@@ -211,8 +211,10 @@ pub const DEFAULT_OPERATION_LIMIT: usize = 10_000_000;
 
 /// Maximum number of distinct regex patterns that may be cached per evaluation.
 ///
-/// When the cap is reached, new patterns are compiled but not cached — they
-/// still work, they just pay the compile cost each time.  Thirty-two entries
+/// When the cap is reached, a miss first evicts the releasable entry cached
+/// first (in insertion order, not by use); only when every entry is leased
+/// or lent is the new regex used uncached, charged until its function
+/// returns (see `RegexCache`).  Thirty-two entries
 /// is generous for any legitimate template (most use 1–3 distinct patterns)
 /// while bounding the number of compiled regexes an evaluation holds; their
 /// memory is charged to the memory budget (see
@@ -243,10 +245,11 @@ enum RegexKey {
 /// A compiled regex the evaluator's cache keeps.
 #[derive(Debug)]
 enum CachedRegex {
-    /// From `get_or_compile_regex`. Each hit returns a clone of the regex,
-    /// which shares its compiled program, and the cache cannot tell when a
-    /// host function drops a clone.
-    Host(regex::Regex),
+    /// From `get_or_compile_regex`, with the operations its compile was
+    /// charged, which each hit is charged again. Each hit returns a clone of
+    /// the regex, which shares its compiled program, and the cache cannot
+    /// tell when a host function drops a clone.
+    Host(regex::Regex, usize),
     /// From `get_or_compile_portable_regex`. Each hit returns a
     /// [`PortableRegex`](crate::function_library::PortableRegex) holding
     /// this `Arc`, and the built-in functions search only through one, so
@@ -297,9 +300,9 @@ impl RegexCache {
         self.lock().len()
     }
 
-    fn get_host(&self, key: &RegexKey) -> Option<regex::Regex> {
+    fn get_host(&self, key: &RegexKey) -> Option<(regex::Regex, usize)> {
         match self.lock().get(key) {
-            Some((CachedRegex::Host(re), _, _)) => Some(re.clone()),
+            Some((CachedRegex::Host(re, ops), _, _)) => Some((re.clone(), *ops)),
             _ => None,
         }
     }
@@ -355,7 +358,7 @@ impl RegexCache {
     ) -> bool {
         match value {
             CachedRegex::Portable(entry) => std::sync::Arc::strong_count(entry) == 1,
-            CachedRegex::Host(_) => !lent.contains(key),
+            CachedRegex::Host(..) => !lent.contains(key),
         }
     }
 
@@ -2687,14 +2690,14 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
         let key = RegexKey::Host(pattern.to_string());
         self.regex_lent.insert(key.clone());
-        if let Some(re) = self.regex_cache.get_host(&key) {
+        // Each lookup, hit or miss, is charged the compile's operations, so
+        // the operation count doesn't depend on what is cached.
+        if let Some((re, ops)) = self.regex_cache.get_host(&key) {
+            self.count_ops(ops)?;
             return Ok(re);
         }
-        // `compile_regex` charges the compile's estimated operations before
-        // compiling, on every miss, so the operation budget bounds the number
-        // of compiles whether or not the result is cached.
-        let (re, cost) = crate::functions::regex::compile_regex(self, pattern)?;
-        self.retain_regex(key, CachedRegex::Host(re.clone()), cost.entry_bytes)?;
+        let (re, cost, ops) = crate::functions::regex::compile_regex(self, pattern)?;
+        self.retain_regex(key, CachedRegex::Host(re.clone(), ops), cost.entry_bytes)?;
         Ok(re)
     }
     fn get_or_compile_portable_regex(
@@ -2706,9 +2709,11 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
             pattern: pattern.to_string(),
             anchored,
         };
-        // A hit was validated when it was compiled: it is neither validated
-        // nor charged again.
+        // A hit was validated when it was compiled, and isn't validated
+        // again, but is charged the compile's operations, as each lookup
+        // is, so the operation count doesn't depend on what is cached.
         if let Some(re) = self.regex_cache.get_portable(&key) {
+            self.count_ops(re.compile_ops())?;
             return Ok(re);
         }
         let (portable, cost) =
@@ -3089,18 +3094,19 @@ mod tests {
     }
 
     #[test]
-    fn cache_hits_are_not_charged_again() {
+    fn cache_hits_are_charged_their_compile_ops() {
         use crate::function_library::EvalContext;
-        let (mut ev, _) = with_two_entries(3 << 20);
-        let ops = ev.operation_count;
+        static TABLES: std::sync::LazyLock<Vec<&'static SymbolTable>> =
+            std::sync::LazyLock::new(|| vec![Box::leak(Box::new(SymbolTable::new()))]);
+        let mut ev = Evaluator::new(&TABLES).with_memory_limit(3 << 20);
+        ev.get_or_compile_portable_regex("(a)b", false).unwrap();
+        ev.get_or_compile_regex("cd").unwrap();
+        let misses = ev.operation_count;
         assert_eq!(ev.get_or_compile_regex("cd").unwrap().as_str(), "cd");
-        assert_eq!(
-            ev.get_or_compile_portable_regex("(a)b", false)
-                .unwrap()
-                .as_str(),
-            "(a)b"
-        );
-        assert_eq!(ev.operation_count, ops);
+        let hit = ev.get_or_compile_portable_regex("(a)b", false).unwrap();
+        assert_eq!(hit.as_str(), "(a)b");
+        // Each hit is charged what its miss was, and nothing is compiled.
+        assert_eq!(ev.operation_count, 2 * misses);
         assert_eq!(ev.regex_cache.len(), 2);
     }
 

@@ -1068,8 +1068,10 @@ impl EvalContext for CachingCtx {
     ) -> Result<PortableRegex, ExpressionError> {
         let key = (pattern.to_string(), anchored);
         self.asked.push(key.clone());
-        if let Some(re) = self.cache.get(&key) {
-            return Ok(re.clone());
+        if let Some(re) = self.cache.get(&key).cloned() {
+            // Each lookup is charged the compile's operations.
+            self.count_ops(re.compile_ops())?;
+            return Ok(re);
         }
         let re = if self.conforming {
             PortableRegex::compile(self, pattern, anchored)?
@@ -1108,8 +1110,9 @@ fn a_conforming_custom_cache_charges_each_compile_once() {
         let mut ctx = CachingCtx::new(true);
         ctx.get_or_compile_portable_regex(pattern, true).unwrap();
         assert_eq!(ctx.ops, default.ops, "{pattern}: a miss");
-        ctx.get_or_compile_portable_regex(pattern, true).unwrap();
-        assert_eq!(ctx.ops, default.ops, "{pattern}: a hit");
+        let hit = ctx.get_or_compile_portable_regex(pattern, true).unwrap();
+        assert_eq!(hit.compile_ops(), default.ops, "{pattern}");
+        assert_eq!(ctx.ops, 2 * default.ops, "{pattern}: a hit");
     }
     let mut ctx = CachingCtx::new(true);
     let lib = FunctionLibrary::for_profile(&ExprProfile::current());
@@ -1131,6 +1134,17 @@ fn a_conforming_custom_cache_charges_each_compile_once() {
     );
     assert_eq!(ctx.cache.len(), 2);
     assert_eq!(ctx.host_calls, 0);
+    // The same calls on a context with no cache are charged the same.
+    let mut uncached = CountingCtx {
+        ops: 0,
+        limit: usize::MAX,
+        calls: Vec::new(),
+    };
+    for _ in 0..2 {
+        lib.call("re_search", &a, &mut uncached).unwrap();
+    }
+    lib.call("re_match", &a, &mut uncached).unwrap();
+    assert_eq!(ctx.ops, uncached.ops);
 }
 
 /// A cache that compiles a miss against another context is not charged for
