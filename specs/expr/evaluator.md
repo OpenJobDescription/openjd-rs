@@ -119,8 +119,8 @@ each cache hit is charged the same operations, though nothing is compiled, so th
 operation count doesn't depend on what is cached: a pattern used in a comprehension pays
 its compile's operations on every call. The estimate counts the program the
 pattern compiles to, so counted repetition is charged for every copy it compiles:
-`(?:a{100}){100}` is 15 characters and charges 64 + 10,101 operations. See
-[Compile Cost](regex.md#compile-cost).
+`(?:a{100}){100}` is 15 characters and charges 64 + 10,101 operations, and 8 for
+its translation's nesting. See [Compile Cost](regex.md#compile-cost).
 
 The operation counter and the projected memory of `check_memory` saturate at `usize::MAX`
 rather than wrap, so a value there may stand for a larger true count, and it is treated as
