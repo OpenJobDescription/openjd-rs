@@ -113,7 +113,9 @@ the budgets can't pay for never starts:
    built-in function, validation's source checks (empty pattern, the `\z` and brace
    escapes) come first.
 2. The AST's memory, 256 bytes per pattern byte, projected with `check_memory` before
-   parsing.
+   parsing, and k² / 128 operations for the k places a named group can start (`(?P<`
+   or `(?<`), since the parser inserts each name into a sorted list: 27,000 names in
+   descending order took 0.93 s to parse.
 3. The translation to HIR, estimated from the AST (see
    [Translation Cost](#translation-cost)): its ranges and class unions to `count_ops`,
    then its memory without the fold walk projected with `check_memory`, then (under
@@ -200,6 +202,10 @@ The estimate does not cover these costs:
   a multi-literal prefilter (Teddy, or an Aho-Corasick automaton, which is a DFA for up
   to 500 literals), which `size_limit` does not bound; for at least 3,000 literals it
   builds no program at all, so the operation cap does not bound the compile either.
+  Literal extraction for the prefilter runs before the program is built, and for a
+  sequence of optional literals costs more than it is charged: `x?` repeated 5,000
+  times took about 3.3 µs per charged operation, against 0.29 for `xx` repeated
+  5,000 times.
   The regex crate builds such a prefilter for a sequence of small classes too:
   `(?:[a-c]{8}){5}` took about 1.7 µs per charged operation to compile.
   For alternations of 65 to 240 literals, a compiled regex held up to about 1,000

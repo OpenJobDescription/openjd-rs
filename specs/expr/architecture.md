@@ -156,7 +156,7 @@ pub const DEFAULT_OPERATION_LIMIT: usize = 10_000_000;  // 10M ops
 | `ruff_python_parser` | Python expression parsing | crates.io (Astral's `ruff_python_parser` =0.0.23 with the `stacker` feature, exact pin — see [parser.md](parser.md)) |
 | `ruff_python_ast` | Python AST types | crates.io (Astral's `ruff_python_ast` =0.0.23, exact pin) |
 | `unicode-normalization` | NFKC-normalizes non-ASCII names to match the parser when choosing keyword placeholders | crates.io (requirement `0.1.23`, `std` feature only). Already a transitive dependency through `ruff_python_parser`, which uses it for the same NFKC step; the direct entry uses the same requirement and features and adds no package to `Cargo.lock` |
-| `regex` | Regular expression evaluation for host functions (`get_or_compile_regex`) | crates.io |
+| `regex` | Host functions' regexes (`get_or_compile_regex`) and `re_escape` (`regex::escape`) | crates.io |
 | `regex-automata` | The engine `regex` wraps; the built-in regex functions compile `regex_automata::meta::Regex` without the bounded backtracker and read the search's NFA state counts (see [regex.md](regex.md#capture-search)) | crates.io (exact pin `=0.4.19`, features `std`, `syntax`, `meta`, `nfa-thompson`, `nfa-pikevm`). Already a transitive dependency through `regex`, so it adds no package to `Cargo.lock`; the exact pin is the version the capture-search bound is proved for |
 | `regex-syntax` | Regex parsing for validation and cost estimates | crates.io |
 | `xxhash-rust` | Fast hashing (internal) | crates.io |
