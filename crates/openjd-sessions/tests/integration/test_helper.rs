@@ -704,9 +704,10 @@ fn test_helper_eof_grace_defers_to_pending_notify() {
     assert!(h.shutdown().success());
 }
 
-/// A notified command that exits while a descendant holds its output is observed
-/// within the drain bound; the remaining group is killed and the action ends, long
-/// before the notify period would have expired.
+/// A notified command that exits in response while a descendant holds its output: the
+/// exit is observed within the poll bound and the action ends at the drain deadline, not
+/// at the notify deadline; the remaining group keeps its notify period and is killed when
+/// that ends.
 #[cfg(unix)]
 #[test]
 fn test_helper_notify_cancel_observes_command_exit_with_output_still_open() {
@@ -715,41 +716,38 @@ fn test_helper_notify_cancel_observes_command_exit_with_output_still_open() {
     let pid_file = tempdir.path().join("background.pid");
 
     // The command exits on SIGTERM; its descendant ignores SIGTERM and holds the pipe.
-    let script = format!(
-        "python3 -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)' & echo $! > '{}'; echo command_started; trap 'exit 3' TERM; while :; do sleep 0.1; done",
-        pid_file.display()
-    );
-    h.send(&format!(
-        r#"{{"token": "{TEST_TOKEN}", "command": "sh", "args": ["-c", "{script}"], "env": {{}}, "cwd": "{}"}}"#,
-        tmp_cwd()
+    h.send(&sigterm_ignoring_descendant_cmd(
+        &pid_file,
+        "echo command_started; trap 'exit 3' TERM; while :; do sleep 0.1; done",
     ));
-    loop {
-        let v = h.read_line();
-        if v.get("out").is_some() {
-            break;
-        }
-        assert!(
-            v.get("exited").is_none(),
-            "command ended before cancel: {v:?}"
-        );
-    }
+    h.read_until_out("command_started");
     std::thread::sleep(std::time::Duration::from_millis(500));
+    let pid = recorded_pid(&pid_file);
 
-    let start = std::time::Instant::now();
-    h.send(&format!(
-        r#"{{"token": "{TEST_TOKEN}", "cancel": "NOTIFY_THEN_TERMINATE", "notifyPeriodInSeconds": 20}}"#
-    ));
+    let cancel_sent = std::time::Instant::now();
+    h.send(&notify_cancel_msg(9));
     let resp = h.read_until_done();
-    let elapsed = start.elapsed();
+    let elapsed = cancel_sent.elapsed();
 
     assert_eq!(resp.last().unwrap()["exited"], 3, "responses: {resp:?}");
     assert!(
-        elapsed < std::time::Duration::from_secs(5),
-        "the command's exit must be observed without waiting for the notify period, took {elapsed:?}"
+        elapsed >= std::time::Duration::from_millis(4500)
+            && elapsed < std::time::Duration::from_secs(8),
+        "the action should end at the output drain deadline after the command's exit, took {elapsed:?}"
     );
     assert!(
-        !process_is_alive(recorded_pid(&pid_file)),
-        "the rest of the notified group is killed when the command exits"
+        process_is_alive(pid),
+        "the rest of the notified group keeps its notify period after the command exits"
+    );
+
+    // The detached escalation fires nine seconds after the cancel.
+    std::thread::sleep(
+        (cancel_sent + std::time::Duration::from_millis(9500))
+            .saturating_duration_since(std::time::Instant::now()),
+    );
+    assert!(
+        !process_is_alive(pid),
+        "the helper kills the rest of the group when the notify period ends"
     );
 
     assert!(h.shutdown().success());

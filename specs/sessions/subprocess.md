@@ -239,9 +239,11 @@ either of them is acted on at once. A `NotifyThenTerminate` cancel never holds t
 Action open past these bounds: its terminate is scheduled by `spawn_delayed_terminate`
 as a tokio task and fires at the notify deadline whether or not the Action has already
 ended, provided the runtime is still alive then; a runtime dropped before the deadline
-loses it, and the Python reference does not kill the remaining group after the command
-exited either. The helper runners follow the same rule with a detached thread that
-lives as long as the helper process (see embedded-cross-user-helper.md).
+loses it. The Python reference's grace timer likewise kills the remaining group at a
+notify deadline that falls before its drain ends, and never after the action ended:
+`_on_process_exit` cancels the timer and `terminate()` is a no-op once `run()` cleared
+`_process`. The helper runners follow the same rule with a detached thread that lives
+as long as the helper process (see embedded-cross-user-helper.md).
 
 This implements the Template Schemas §5 rule that an Action completes when its command
 exits, and supports environment actions that start background daemons for later actions
@@ -249,12 +251,16 @@ while still forwarding output that was already in flight. A background process t
 should continue producing logs must redirect them independently; its output after the
 bounded drain is not part of the completed Action.
 
-Python reference: the completion rule is the same, with one timing difference. Python
-waits one second after the command exits for buffered output to clear before starting
-its 5-second grace, so an action whose descendant holds stdout ends about 6 seconds
-after the command exits there and about 5 seconds here. Python has no bound on waiting
-for a command that closed its stdout; its cancel and timeout run on separate threads.
-Both differences are intentional.
+Python reference: the completion rule is the same, with these differences, all
+intentional. Python waits one second after the command exits for buffered output to
+clear before starting its 5-second grace, so an action whose descendant holds stdout
+ends about 6 seconds after the command exits there and about 5 seconds here. Python has
+no bound on waiting for a command that closed its stdout; its cancel and timeout run on
+separate threads. Python's `notify()` is a no-op once the command has exited (it is
+gated on `proc.poll() is None`), where the three Rust runners still send the notify
+signal to the remaining group; all of them kill that group at the notify deadline when
+it falls before the action ends, and the Rust runners also do so after the action ended
+while their runtime or helper is still alive (see above).
 
 ## Signal Delivery
 

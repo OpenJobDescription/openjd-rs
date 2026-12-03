@@ -171,17 +171,6 @@ pub fn run_command(
                             error: "invalid token".into(),
                         });
                     } else if let HelperCommand::Cancel { method, .. } = parsed_cmd {
-                        // Record an exit that already happened, so the cancel is handled
-                        // as one that arrived after the command exited even when this
-                        // loop had not yet polled for it.
-                        if command_exit_status.is_none() {
-                            if let Ok(Some(status)) = child.try_wait() {
-                                command_exit_status = Some(status);
-                                command_exit_deadline = Some(
-                                    std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
-                                );
-                            }
-                        }
                         match method {
                             super::protocol::CancelMethod::Terminate => {
                                 let _ = killpg(child_pid, Signal::SIGKILL);
@@ -258,10 +247,13 @@ pub fn run_command(
             continue;
         }
 
-        // After kill or soft signal, poll for child exit even without fd events. An exit
-        // recorded before the signal is handled at the loop head instead, so a notify sent
-        // after the command exited leaves the remaining group its notify period.
-        if command_exit_status.is_none() && (child_killed || escalation_deadline.is_some()) {
+        // After a hard kill (Terminate, the escalation, or the EOF-grace kill), poll for
+        // the child's exit even without fd events, then drain and return. An exit after
+        // a notify is recorded below like any other exit: the remaining group keeps its
+        // notify period, the loop head ends the action at EOF or the drain deadline,
+        // and the escalation fires at its deadline, in the loop or detached, as in the
+        // same-user path and the Windows runner.
+        if command_exit_status.is_none() && child_killed {
             if let Ok(Some(status)) = child.try_wait() {
                 // Kill the child's process group first so write ends held by
                 // group members close and the drain below normally reaches EOF

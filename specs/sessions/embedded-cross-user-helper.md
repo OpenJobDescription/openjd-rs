@@ -338,19 +338,19 @@ fn run_command(
         // After EOF only stdin is polled, so cancels still reach a running command.
         if !stdin_has_buffered { poll(if stdout_done { [stdin_fd] } else { [stdin_fd, child_fd] }, timeout); }
 
-        // Cancel on stdin → parse, verify token, record an exit that already happened
-        // (try_wait), then killpg(child_pgid, signal).
+        // Cancel on stdin → parse, verify token, then killpg(child_pgid, signal).
         // A cancel with a bad token is dropped (send {"error":"invalid token"})
         // so an attacker with write access to the pipe cannot unauthenticatedly
         // cancel a running action.
-        if stdin ready { read line, parse Command::Cancel(sig), verify token, try_wait, killpg, child_killed = true }
+        if stdin ready { read line, parse Command::Cancel(sig), verify token, killpg, child_killed = true }
 
         // Direct command output → send {"out": line}; EOF/HUP → flush the partial
         // line, stdout_done = true, arm the 5-second EOF deadline if still running.
         if child ready { read line, send }
 
-        // After a kill: reap, killpg the group, drain, return.
-        // Otherwise record the direct command's exit and arm the 5-second drain deadline.
+        // After a hard kill: reap, killpg the group, drain, return. Otherwise, including
+        // after a notify, record the direct command's exit and arm the 5-second drain
+        // deadline; the remaining group keeps its notify period.
         if child exited { command_exit = Some(status); arm drain deadline }
     }
 }
@@ -370,21 +370,25 @@ Key details:
 - Polls for at most 50 ms (100 ms after a kill), so the direct command's exit is
   observed within that bound even while a descendant holds stdout open and the poll
   has no fd event to wake on, including while a notify period is pending
-- A cancel handler first calls `try_wait`, so a command that exited before the cancel
-  arrived is handled as a post-exit cancel even when the loop had not yet polled for
-  that exit
-- A notify cancel sent while the command is running: when the command exits in
-  response, the rest of its group is SIGKILLed and the action ends (the group's
-  members were given the command's notification). A notify cancel sent after the
-  command had already exited instead gives the remaining group the whole notify
-  period, without holding the action open: the action ends when the group closes
+- A cancel needs no knowledge of whether the command has already exited: a hard kill
+  is followed by the reap-drain-return path either way, and a notify leaves the group
+  its period either way, so an exit the loop had not yet polled for when the cancel
+  arrived is handled the same as one recorded before it
+- A notify cancel leaves the remaining group its notify period whether the command
+  exits in response or had already exited, and never holds the action open: the
+  command's exit is recorded like any other exit, the action ends when the group closes
   stdout or at the 5-second drain deadline, whichever comes first, and a notify period
   still pending at that point is escalated to SIGKILL from a detached thread when it
-  ends. Delivery depends on the helper still running at the deadline: a shutdown
-  before then (what `Session::cleanup` sends) ends the thread with the process and
-  leaves the group alone, as the same-user loop's `spawn_delayed_terminate` task does
-  when its runtime is dropped. The Python reference does not kill the remaining group
-  after the command exited either
+  ends. Only a hard kill (`TERMINATE`, the escalation itself, or the EOF-grace kill) is
+  followed by an immediate reap, drain and return. This is the same rule as the
+  same-user loop's `spawn_delayed_terminate` and the Windows runner's escalation.
+  Delivery of a detached escalation depends on the helper still running at the
+  deadline: a shutdown before then (what `Session::cleanup` sends) ends the thread with
+  the process and leaves the group alone, as the same-user task does when its runtime
+  is dropped. The Python reference's grace timer likewise kills the remaining group at
+  a notify deadline that falls before its drain ends, and never after the action
+  ended: `_on_process_exit` cancels the timer and `terminate()` is a no-op once `run()`
+  cleared `_process`
 - Checks `POLLHUP | POLLERR` for direct command stdout close
 - Drains remaining buffered output before returning when the stream closes within the
   grace period

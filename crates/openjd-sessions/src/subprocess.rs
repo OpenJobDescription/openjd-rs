@@ -1569,6 +1569,22 @@ mod tests {
         );
     }
 
+    /// SIGKILL a descendant the action left running outside the command's process group.
+    #[cfg(unix)]
+    fn kill(pid: i32) {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+
+    /// A 30-second sleep in its own session, so it survives the kill of the command's
+    /// process group and keeps the inherited stdout open. Uses Python's `os.setsid`
+    /// because macOS has no `setsid(1)`.
+    #[cfg(unix)]
+    const DETACHED_SLEEP: &str =
+        r#"python3 -c 'import os; os.setsid(); os.execvp("sleep", ["sleep", "30"])'"#;
+
     /// The command exits while a descendant holds stdout open: the action ends after
     /// the grace period with the command's own exit status and the descendant alive.
     #[cfg(unix)]
@@ -1626,7 +1642,9 @@ mod tests {
     #[tokio::test]
     async fn test_run_subprocess_flushes_trailing_output_at_cancel_drain_deadline() {
         let (result, elapsed, pid) = run_background_script(
-            r#"setsid sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; printf partial_line; sleep 30"#,
+            &format!(
+                r#"{DETACHED_SLEEP} & echo $! > "$OPENJD_TEST_BG_PID_FILE"; printf partial_line; sleep 30"#
+            ),
             None,
             Some(Duration::from_millis(500)),
         )
@@ -1642,7 +1660,26 @@ mod tests {
             elapsed >= STDOUT_DRAIN_AFTER_KILL && elapsed < Duration::from_secs(4),
             "took {elapsed:?}"
         );
-        terminate(pid);
+        kill(pid);
+    }
+
+    /// The same loop exit with nothing buffered: no empty line is emitted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_cancel_drain_deadline_emits_no_empty_line() {
+        let (result, _, pid) = run_background_script(
+            &format!(
+                r#"{DETACHED_SLEEP} & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo marker; sleep 30"#
+            ),
+            None,
+            Some(Duration::from_millis(500)),
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert_eq!(result.stdout, "marker\n", "no spurious empty line");
+        kill(pid);
     }
 
     /// The descendant closes stdout within the grace period: the newline-less line that
