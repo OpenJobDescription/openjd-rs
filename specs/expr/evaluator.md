@@ -91,11 +91,10 @@ Compiled regex patterns cached by the evaluator are also charged to the memory
 budget.  Each cached entry charges an estimate of the compiled regex's heap,
 at least `REGEX_SIZE_LIMIT` (1 MiB) and more for a pattern that compiles to a
 larger program, plus the pattern string length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
-patterns compiled after the cap is reached, or whose charge would not fit the
-memory budget, are used once and discarded without a persistent memory charge, and
-a check that would exceed the limit first evicts the entries it can release. A
-built-in regex search also projects the search state it can allocate. See
-[regex.md](regex.md).
+patterns compiled after the cap is reached are charged while the function that
+asked for them runs, so every live compiled regex is charged; a check that would
+exceed the limit first evicts the entries it can release. A built-in regex search
+also projects the capture state it can allocate. See [regex.md](regex.md).
 
 ### Operation Counting
 
@@ -107,7 +106,7 @@ Every function call increments the operation counter:
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
 | Regex search with a capture group, by a built-in function | + its slot copies, per search (see [Capture Search](regex.md#capture-search)) |
-| Regex compile (cache miss, cached or not) | +64 + max(min(program units, 65,536), compiled pattern length) + the translation (see [Translation Cost](regex.md#translation-cost)) |
+| Regex compile (cache miss, cached or not) | +64 + max(min(program units, 65,536), compiled pattern length) + the translation (see [Translation Cost](regex.md#translation-cost)), + the program units again for a built-in function's pattern with a capture group (see [Capture Search](regex.md#capture-search)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.

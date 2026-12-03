@@ -200,16 +200,21 @@ fn check(function: &str, s: &str, p: &str, r: &str, maxsplit: Option<i64>) -> bo
         // Validation errors are the same either way: they come before the
         // compile. A compile error must read as the regex crate's.
         Err(e) => {
-            if let Err(re) = regex::RegexBuilder::new(&compiled)
+            let dialect = e.starts_with("Unsupported")
+                || e.starts_with("Invalid regex pattern")
+                || e.starts_with("Empty");
+            match regex::RegexBuilder::new(&compiled)
                 .size_limit(1 << 20)
                 .build()
             {
-                if !e.starts_with("Unsupported")
-                    && !e.starts_with("Invalid regex pattern")
-                    && !e.starts_with("Empty")
-                {
-                    assert_eq!(e, format!("Invalid regex: {re}"), "{function}({p:?})");
+                Err(re) if !dialect => {
+                    assert_eq!(e, format!("Invalid regex: {re}"), "{function}({p:?})")
                 }
+                Err(_) => {}
+                Ok(_) => assert!(
+                    dialect,
+                    "{function}({s:?}, {p:?}) failed where regex compiles: {e}"
+                ),
             }
             false
         }
@@ -294,7 +299,7 @@ fn builtin_regex_errors_and_their_precedence() {
     );
     assert_eq!(
         err(r"re_search('a', 'a\\Z')"),
-        err(r"re_search('a', 'a\\Z')")
+        "Unsupported regex feature: end-of-string anchor \\Z"
     );
     let too_big = "re_search('a', '(?:a{1000}){1000}')";
     assert_eq!(

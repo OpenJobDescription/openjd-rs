@@ -47,41 +47,39 @@ estimate below, they bound the cache and its compiles in four ways:
    the cache. They work correctly for the current call but pay the compile cost on
    every subsequent call.
 
-2. **Memory charging** — each cached entry charges its estimated `entry_bytes` (see
-   [Compile Cost](#compile-cost)) to the evaluator's memory budget, on top of the
-   values' `current_memory`: the budget is checked against both, and `peak_memory`
-   includes both. Patterns compiled past the cap are *not* charged, since they are not
-   retained. This ensures that expressions with many distinct patterns stay within the
-   memory limit rather than silently consuming unbounded memory.
+2. **Memory charging** — every compiled regex is charged its estimated `entry_bytes`
+   (see [Compile Cost](#compile-cost)) for as long as it is live, on top of the values'
+   `current_memory`: the budget is checked against the sum, and `peak_memory` includes
+   it. The estimate is projected with `check_memory` before the regex is built. A
+   cached entry carries the charge while it is cached. A regex compiled when the cache
+   is full is charged while the function that asked for it runs, and released when
+   that function returns. So a regex function needs at least one entry's charge, 1 MiB
+   plus its pattern, beside the expression's values: under a 500,000-byte limit,
+   `[len(re_findall('x' * (i + 1), 'x+')) for i in range(3)]` fails with "Expression
+   memory usage (1048898 bytes) exceeded limit (500000 bytes)".
 
-3. **Uncached fallback** — when the cache has room but an entry's charge would not fit
-   beside what is charged now, the regex is not cached and not charged: it is compiled,
-   used for the current call, and dropped, exactly as past the entry cap. Admission
-   never evicts other entries, and neither `current_memory` nor `peak_memory` includes
-   the charge. A regex that is not retained adds no persistent memory, so the footprint
-   stays bounded, and evaluations with a `memory_limit` below one entry (at least
-   1 MiB) still run regex functions, paying the compile on every call, as long as the
-   limit leaves room for the parse's projection (see
-   [Translation Cost](#translation-cost)): `re_search('a', r'\W')` needs 32,904 bytes.
-
-   **Eviction** — the cache is reclaimable. When a memory check (`check_memory`, a
-   projection before an allocation) or a tracked value would exceed the limit with
-   entries cached, the cache first drops the entries it can release and their charge,
-   and the check is made again. So whether an evaluation fits its memory limit does not
-   depend on what it cached, and raising the limit never turns a success into a memory
-   failure; an evicted pattern is compiled, and charged, again on its next use. An
-   entry is released only when dropping it frees its compiled program:
+3. **Eviction** — the cache is reclaimable. When a memory check (`check_memory`, a
+   projection before an allocation, including the one before a compile) or a tracked
+   value would exceed the limit with entries cached, the cache first drops the entries
+   it can release and their charge, and the check is made again. An evicted pattern is
+   compiled, and charged, again on its next use. An entry is released only when
+   dropping it frees its compiled program:
    - a portable entry when the cache holds the last reference to it. The built-in
      functions search only through the `PortableRegex` they hold for the call, so an
      entry in use stays, and stays charged.
-   - a host entry when no function is running that `get_or_compile_regex` gave a clone
-     of a cached regex to, since a clone shares the entry's program. The evaluator
-     clears that flag when each function returns, and evicts host entries in
-     `track`, which runs only between function calls. A clone a host function stores
-     beyond its own call is the host's memory, like anything else it allocates.
+   - a host entry unless the running function was given a clone of it by
+     `get_or_compile_regex` (a clone shares the entry's program). The evaluator keeps
+     the set of entries it lent the running function, and clears it when the function
+     returns. A clone a host function stores beyond its own call is the host's memory,
+     like anything else it allocates.
 
-4. **Operation charging** — every cache miss, including the uncached compiles of (1)
-   and (3), charges the compile's estimated `ops` before compiling, so the operation
+   Because a live regex is charged the same whether or not it is cached, and only what
+   can be freed is released, whether an evaluation fits its memory limit does not
+   depend on what it cached, and raising the limit never turns a success into a memory
+   failure.
+
+4. **Operation charging** — every cache miss, including the compiles past the cap,
+   charges the compile's estimated `ops` before compiling, so the operation
    budget bounds the number of compiles: each charges at least 65 operations, so at
    most 153,846 run under the default limit of 10,000,000.
 
@@ -90,17 +88,15 @@ estimate below, they bound the cache and its compiles in four ways:
 `functions::regex::regex_compile_cost` estimates what compiling a pattern costs from
 its `regex_syntax` HIR, parsed with the same defaults `RegexBuilder` uses. The
 evaluator's `get_or_compile_regex` and the `EvalContext` default compile through
-`functions::regex::compile_regex`. The evaluator's `get_or_compile_portable_regex`
-compiles through `functions::regex::compile_portable_regex`, which validates the
-pattern and uses validation's parse for the estimate; the `EvalContext` default
-validates (`validate_regex_pattern`) and then calls `get_or_compile_regex`, so it
-parses and charges the pattern once more. Both charge before each expensive step, so
-a step the budgets can't pay for never starts:
+`functions::regex::compile_regex`. The evaluator's `get_or_compile_portable_regex` and
+the `EvalContext` default, `PortableRegex::compile`, compile through
+`functions::regex::compile_portable_regex`, which validates the pattern and uses
+validation's parse for the estimate. Both charge before each expensive step, so a step
+the budgets can't pay for never starts:
 
-1. 64 plus the compiled pattern's length (in the `EvalContext` default, the pattern's
-   own length for validation, then the compiled length for `get_or_compile_regex`), to
-   `count_ops`, before parsing. For a built-in function, validation's source checks
-   (empty pattern, the `\z` and brace escapes) come first.
+1. 64 plus the compiled pattern's length, to `count_ops`, before parsing. For a
+   built-in function, validation's source checks (empty pattern, the `\z` and brace
+   escapes) come first.
 2. The AST's memory, 256 bytes per pattern byte, projected with `check_memory` before
    parsing.
 3. The translation to HIR, estimated from the AST (see
@@ -108,7 +104,11 @@ a step the budgets can't pay for never starts:
    then its memory without the fold walk projected with `check_memory`, then (under
    case-insensitive matching) the fold walk, computed from the AST, to `count_ops`,
    then its memory with the fold walk projected, before translating.
-4. The rest of the compile's `ops`, from the HIR, before building the regex.
+4. The rest of the compile's `ops`, from the HIR, then its `entry_bytes` projected with
+   `check_memory`, before building the regex.
+5. For a built-in function's pattern with an explicit capture group, its program units
+   again, to `count_ops`, before building the NFA its search cost is read from (see
+   [Capture Search](#capture-search)).
 
 For a built-in function, the dialect checks on the AST come right after parsing,
 before step 3, and those on the HIR right after translating, so a pattern the dialect
@@ -201,13 +201,15 @@ forward Thompson NFA compiled from H with `regex_search_cost`'s configuration, q
 e the number of stack-frame edges (each union alternate, 2 per binary union, and 1 per
 capture state), and h the haystack's length in bytes.
 
-**Charges.** Before its searches, a call projects `check_memory` the search state,
-16 × ((q + 2) × (s + 1) + 2 × (e + 2)) bytes. Before each search, including each search
+**Charges.** These bound a search's capture state and capture-slot copies. Before its searches, a call projects `check_memory` the search state,
+16 × ((q + 2) × (s + 2) + 2 × (e + 2)) bytes. Before each search, including each search
 an iteration runs after a match or an empty match, it charges `count_ops` the slot
 copies of the positions from the search's start p to its end,
-⌈(h − p + 1) × (q + 1) × s / 2048⌉, or with 2 for s in a search for the whole
-match only (`re_sub`, `re_split`, and `re_findall` without a group). A pattern without an explicit capture group is
-charged neither (see lemma 4). Both are saturating products in `RegexSearchCost`. The
+⌈(h − p + 1) × (q + 1) × s / 2048⌉, for every search, including `re_sub`'s and
+`re_split`'s, which look for the whole match but run the PikeVM with all s slots. A
+pattern without an explicit capture group is charged neither (see lemma 4). The
+projection saturates at `usize::MAX`, and a copy count that overflows is charged
+`usize::MAX` operations, so on a 32-bit target neither wraps or caps below a limit. The
 2,048 copies per operation are a fixed constant, not a host measurement: a copy is an
 8-byte move, and on an aarch64 Linux host a search that copied 3.8 × 10¹¹ slots ran at
 0.073 ns per copy, about 3,400 per 0.25 µs evaluator operation.
@@ -236,8 +238,8 @@ The bound rests on four lemmas about regex-automata 0.4.19.
    `WhichCaptures::All`, which is what `regex_search_cost` uses, from the same HIR: meta
    parses the pattern with regex-syntax's default translation, as validation does, and
    `Hir::concat` builds `re_match`'s `^(?:P)` as its parse would.
-   `search_cost_counts_the_automaton_states_and_slots` and the slot-copy operation tests
-   compare the counts with an NFA regex-automata builds from the pattern string.
+   The slot-copy operation tests (`test_string_operation_counting.rs`) compare the
+   charges with an NFA regex-automata builds from the pattern string.
 2. **Allocation.** A PikeVM cache (`nfa/thompson/pikevm.rs`, `Cache`) has two
    `ActiveStates`, each a `SlotTable` of (q × s + s) `Option<NonMaxUsize>`, 8 bytes
    each (`SlotTable::reset`: a row per state plus `slots_for_captures` = s of scratch),
@@ -247,7 +249,8 @@ The bound rests on four lemmas about regex-automata 0.4.19.
    enters each state at most once per closure, so the stack holds at most e + 1 frames,
    and its capacity at most twice that. With the meta cache's `capmatches` and the
    one-pass cache's explicit slots (s each), the total is at most
-   16(q + 1)s + 16q + 32(e + 1) + 16s ≤ 16((q + 2)(s + 1) + 2(e + 2)). The slot table
+   16(q + 1)s + 16q + 32(e + 1) + 24s ≤ 16((q + 2)(s + 2) + 2(e + 2)), with the
+   search's own `Captures` (s more). The slot table
    is allocated on the PikeVM's first use (`meta/wrappers.rs`, `PikeVMCache::get`).
    `regex_cache_heap.rs` measures it for `(a)` repeated 1,000 times.
 3. **Work.** `search_imp` steps `at` from the search's start to its end inclusive,
@@ -255,24 +258,34 @@ The bound rests on four lemmas about regex-automata 0.4.19.
    once (`SparseSet::insert`); entering a byte-consuming or match state copies one
    thread's s slots (`epsilon_closure_explore`), a capture state writes one slot and
    its restore frame another, and a match copies s slots once. So a search copies at
-   most (h − p + 1)(q + 1)s slots. A search for the whole match only runs with the
-   two slots of the whole match (`SlotTable::setup_search` sets the copied length to
-   the caller's slots), so (h − p + 1)(q + 1) × 2. One-pass DFA and lazy-DFA searches copy at most s
+   most (h − p + 1)(q + 1)s slots. A search for the whole match only still copies all
+   s: when the lazy DFA is unavailable or gives up, meta's `Core::search` runs the
+   PikeVM through `search_nofail` with `capmatches`, which holds every slot
+   (`meta/strategy.rs`). One-pass DFA and lazy-DFA searches copy at most s
    slots per position. Iteration runs one search per match from the previous match's
    end, each up to the haystack's end, which the per-search charge covers
    (`capture_search_iterations_are_charged_per_search`).
 4. **Engine coverage.** With the backtracker disabled, a meta cache (`meta/strategy.rs`,
    `Core::create_cache`) holds `capmatches`, the PikeVM cache, the one-pass cache, and
-   the forward, reverse and reverse-inner lazy-DFA caches. Each lazy-DFA cache is capped
-   by `hybrid_cache_capacity`, 2 MiB, so 6 MiB together; they are not charged, as
-   fixed-size state like the parse's stack. The one-pass DFA itself is built at compile
-   and charged in `entry_bytes`. For a pattern without an explicit capture group, s =
-   2 and q is bounded by the size limit (a pattern of 30,005 states compiled; 40,005
-   didn't), so its PikeVM state is at most about 1.5 MB, also uncharged; the time such
-   a PikeVM search takes is not charged either.
+   the forward, reverse and reverse-inner lazy-DFA caches. Each lazy-DFA cache is
+   bounded by `hybrid_cache_capacity`, 2 MiB, as its `memory_usage` measures it, which
+   counts its tables' lengths rather than their capacities, so its heap can reach
+   twice that: 12 MiB for the three. They are not charged, as fixed-size state like
+   the parse's stack. The one-pass DFA itself is built at compile and charged in
+   `entry_bytes`. For a pattern without an explicit capture group, s = 2 and q is
+   bounded by the size limit (a pattern of 30,005 states compiled; 40,005 didn't), so
+   its PikeVM state is at most about 1.5 MB, also uncharged.
+
+**Not bounded: the PikeVM's per-state work.** The charges bound a search's capture
+state and capture-slot copies. They don't charge the PikeVM's stepping of each active
+state at each position, which meta falls back to when the lazy DFA is unavailable (an
+NFA past its cache's minimum capacity) or gives up: with one capture group,
+`(c)?[ab]*a[ab]{4000}` on 500,000 random `a`/`b` bytes took 12 s; with none, `a`
+repeated 12,000 times on a 100,000-byte near miss took 4.5 s. That work, states ×
+positions, is outside the operation budget, with or without capture groups.
 
 `regex_cache_heap.rs` also checks a generated set of capture patterns: each search's
-heap stays within the projection plus the 6 MiB of lazy-DFA caches.
+heap stays within the projection plus the 12 MiB of lazy-DFA caches.
 
 ### Translation Cost
 
@@ -318,9 +331,8 @@ walks the AST, before translating it, and counts:
   classes outside brackets, for the fold memory cap.
 
 The translation is charged `2 × (ceil((ranges + union ranges) / 16) + ceil(fold
-codepoints / 8))` operations at each charged parse, for the two translations of an
-evaluator miss (validation, and `RegexBuilder`); the `EvalContext` default parses three
-times and charges twice. Each charged parse also projects `len × (256 + 256)` bytes for
+codepoints / 8))` operations at each charged parse, for the two translations of a
+built-in function's compile (validation, and the regex builder's own). Each charged parse also projects `len × (256 + 256)` bytes for
 the AST and HIR, plus 40 per range, plus 16 per fold codepoint, at most 4,096 times the
 number of classes. A charged parse projects 256 bytes per pattern byte before parsing
 and at least 512 before translating, so under the default 100 MB limit no pattern over

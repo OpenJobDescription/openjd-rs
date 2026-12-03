@@ -391,7 +391,8 @@ pub trait EvalContext {
     /// and compile it (as `^(?:pattern)` with `anchored`). The built-in
     /// regex functions call this. The default is `PortableRegex::compile`;
     /// the evaluator caches the result and does not validate or charge a
-    /// cache hit again. An override that caches compiles each miss with
+    /// cache hit again. An override that caches keys by `pattern` and
+    /// `anchored`, compiles each miss with
     /// `PortableRegex::compile` and returns a clone of the cached value on
     /// a hit, charging nothing. Errors: an empty pattern, the dialect's
     /// "Unsupported regex feature" and "Invalid regex pattern" errors, an

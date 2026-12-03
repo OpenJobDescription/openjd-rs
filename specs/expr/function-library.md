@@ -119,7 +119,8 @@ regex pattern" errors, an "Invalid regex" error from the compile, or a budget er
 The two hooks cache different things. An implementer that caches host functions'
 regexes overrides `get_or_compile_regex`, compiles each miss with `compile_regex`, and
 charges nothing on a hit. One that caches the built-in functions' regexes overrides
-`get_or_compile_portable_regex`, compiles each miss with `PortableRegex::compile`, and
+`get_or_compile_portable_regex`, keys its entries by both the pattern and `anchored`
+(which compile different regexes), compiles each miss with `PortableRegex::compile`, and
 returns a clone of the cached `PortableRegex` on a hit. `PortableRegex::compile` is
 its only constructor, so an override can't return a regex that skipped validation; a
 miss compiled against some other context is not charged to this one, which the

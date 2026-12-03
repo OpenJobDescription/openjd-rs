@@ -1142,3 +1142,83 @@ fn a_custom_cache_that_compiles_elsewhere_is_not_charged_for_compiles() {
         .unwrap();
     assert_eq!(ctx.ops, 0);
 }
+
+// ── Host regexes and the memory limit ──
+
+/// A library with host functions that compile regexes: `hcheck(P, n)`
+/// compiles `P` and checks `n` more bytes while holding it; `hbig(P, n)`
+/// compiles `P` and returns `n` `x`s, tracked after it returns; and the
+/// property `P.hp` compiles `P`.
+fn host_regex_library() -> FunctionLibrary {
+    fn args(a: &[ExprValue]) -> (String, usize) {
+        let ExprValue::String(p) = &a[0] else {
+            panic!()
+        };
+        let n = match a.get(1) {
+            Some(ExprValue::Int(n)) => usize::try_from(*n).unwrap(),
+            _ => 0,
+        };
+        (p.clone(), n)
+    }
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    lib.register_sig("hcheck", "(string, int) -> int", |ctx, a| {
+        let (p, n) = args(a);
+        let _re = ctx.get_or_compile_regex(&p)?;
+        ctx.check_memory(n)?;
+        Ok(ExprValue::Int(1))
+    })
+    .unwrap();
+    lib.register_sig("hbig", "(string, int) -> string", |ctx, a| {
+        let (p, n) = args(a);
+        ctx.get_or_compile_regex(&p)?;
+        ctx.check_memory(n)?;
+        Ok(ExprValue::String("x".repeat(n)))
+    })
+    .unwrap();
+    lib.register_sig("__property_hp__", "(string) -> bool", |ctx, a| {
+        ctx.get_or_compile_regex(&args(a).0)?;
+        Ok(ExprValue::Bool(true))
+    })
+    .unwrap();
+    lib
+}
+
+fn host_eval(lib: &FunctionLibrary, expr: &str, mem: usize) -> Result<ExprValue, ExpressionError> {
+    ParsedExpression::new(expr).and_then(|p| {
+        p.with_library(lib)
+            .with_memory_limit(mem)
+            .evaluate_with_metrics(&[&SymbolTable::new()])
+            .map(|r| r.value)
+    })
+}
+
+/// Host regexes are charged while live and released when no function holds
+/// them, so success is monotonic in the memory limit; only the entry a
+/// running function was lent is pinned.
+#[test]
+fn host_regexes_keep_success_monotonic_in_the_memory_limit() {
+    let lib = host_regex_library();
+    for (expr, first) in [
+        (
+            "[hcheck('a', 0), hcheck('b', 0), hcheck('a', 600000)]",
+            1_660_000,
+        ),
+        ("[hcheck('a', 0), hcheck('a', 600000)]", 1_660_000),
+        (
+            "len([hbig('a' + string(i), 400000) for i in range(3)])",
+            1_460_000,
+        ),
+        ("'cd'.hp and len('x' * 2621440) > 0", 2_640_000),
+    ] {
+        let mut at = None;
+        for mem in (200_000..=3_400_000).step_by(20_000) {
+            match (host_eval(&lib, expr, mem), at) {
+                (Ok(_), None) => at = Some(mem),
+                (Err(e), Some(a)) => panic!("{expr}: succeeds at {a}, fails at {mem}: {e}"),
+                _ => {}
+            }
+        }
+        println!("FIRST {expr}: {at:?}");
+        assert_eq!(at, Some(first), "{expr}");
+    }
+}
