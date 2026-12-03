@@ -362,12 +362,13 @@ fn exact_regex_cache_hit_charges_no_compile() {
     )
     .unwrap();
     // The extra iteration adds its range element (1), its comprehension
-    // element (1), the call (dispatch 1 + count_string_ops(1) 1) and the
-    // comparison with null (2), but no compile.
-    assert_eq!(eleven.operation_count - ten.operation_count, 6);
+    // element (1), the call (dispatch 1 + count_string_ops(1) 1), the
+    // comparison with null (2), and the cache hit's lookup charge, the
+    // compile's 65 operations, though nothing is compiled.
+    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 65);
     // range(10): dispatch(1) + 10 elements; the comprehension: 10 elements;
-    // each body: re_search 2 + == 2; one compile: 65.
-    assert_eq!(ten.operation_count, 11 + 10 + 40 + 65);
+    // each body: re_search 2 + == 2 + the lookup's 65.
+    assert_eq!(ten.operation_count, 11 + 10 + 40 + 10 * 65);
 }
 #[test]
 fn exact_regex_compile_ops_are_capped() {
@@ -987,8 +988,9 @@ fn exact_regex_translation_ops() {
 #[test]
 fn exact_regex_cache_hit_skips_validation() {
     // One more iteration of a cached `\W` adds only its range element (1),
-    // comprehension element (1), call (2) and comparison (2): neither the
-    // validation's translation nor the compile is charged again.
+    // comprehension element (1), call (2) and comparison (2), and the
+    // lookup's charge, the miss's validation and compile operations, though
+    // neither runs again.
     let ten = eval_bounded(
         r"[re_search('a', r'\W') == null for i in range(10)]",
         100_000_000,
@@ -1001,7 +1003,7 @@ fn exact_regex_cache_hit_skips_validation() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(eleven.operation_count - ten.operation_count, 6);
+    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 3285);
 }
 #[test]
 fn regex_case_fold_refused_by_operation_budget() {

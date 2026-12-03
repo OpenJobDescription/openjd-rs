@@ -75,7 +75,10 @@ pub trait EvalContext {
     ///
     /// An implementer may override this to cache compiled regexes. To keep
     /// the operation charges, an override compiles each cache miss through
-    /// [`compile_regex`] and charges nothing on a hit. The entries it keeps
+    /// [`compile_regex`]. The evaluator also charges each hit the compile's
+    /// operations, so its operation count doesn't depend on what it caches;
+    /// no count is public for a host regex, so a custom host cache can't,
+    /// and its counts depend on its cache. The entries it keeps
     /// are its own memory, outside the expression's memory budget: no
     /// estimate of a host regex's size is public. The built-in regex
     /// functions don't call this: their hook is
@@ -89,19 +92,26 @@ pub trait EvalContext {
     ///
     /// The default is [`PortableRegex::compile`], which charges every call.
     /// The evaluator overrides this to cache the result under the pattern
-    /// and `anchored`, charging a miss as the default does, so a hit is
-    /// neither validated nor charged again.
+    /// and `anchored`, charging a miss as the default does; a hit isn't
+    /// validated or compiled again, but is charged the compile's operations,
+    /// a conservative lookup charge that keeps the operation count the same
+    /// whatever is cached.
     ///
     /// This is the hook for caching the built-in functions' regexes;
     /// [`Self::get_or_compile_regex`] is the one for host functions', and
     /// neither calls the other. An override that caches keys its entries by
     /// both `pattern` and `anchored`, which compile different regexes,
     /// compiles each miss through [`PortableRegex::compile`], and returns a
-    /// clone of the cached [`PortableRegex`] on a hit, charging nothing. It
+    /// clone of the cached [`PortableRegex`] on a hit, charging
+    /// [`EvalContext::count_ops`] its [`PortableRegex::compile_ops`], so
+    /// every lookup is charged the same, hit or miss, and a miss once. It
     /// owns its entries' memory: to keep them within a memory limit, it
     /// charges each entry's [`PortableRegex::estimated_entry_bytes`] while
     /// it keeps the entry, admits an entry only when that fits, and
-    /// releases the charge when it drops one. A `PortableRegex` can only be
+    /// releases the charge when it drops one. A built-in function holds the
+    /// returned `PortableRegex` for the rest of its call and makes further
+    /// memory checks, so a cache drops an entry, and releases its charge,
+    /// only between function calls. A `PortableRegex` can only be
     /// built by `PortableRegex::compile`.
     ///
     /// # Errors
@@ -127,7 +137,7 @@ pub trait EvalContext {
 ///
 /// This is the default [`EvalContext::get_or_compile_regex`]. An override
 /// that caches compiled regexes calls it on each cache miss, so a miss is
-/// charged as the default charges every call, and charges nothing on a hit;
+/// charged as the default charges every call;
 /// the entries it keeps are its own memory.
 ///
 /// # Errors
@@ -139,7 +149,7 @@ pub fn compile_regex<C: EvalContext + ?Sized>(
     ctx: &mut C,
     pattern: &str,
 ) -> Result<regex::Regex, ExpressionError> {
-    crate::functions::regex::compile_regex(ctx, pattern).map(|(re, _)| re)
+    crate::functions::regex::compile_regex(ctx, pattern).map(|(re, _, _)| re)
 }
 
 /// A compiled regex for the built-in regex functions: a pattern validated
@@ -194,11 +204,22 @@ impl PortableRegex {
         self.entry.entry_bytes
     }
 
+    /// The operations [`Self::compile`] charged for this regex. Every lookup
+    /// that returns it is charged this many: [`Self::compile`] charges them
+    /// on a miss, and a cache in
+    /// [`EvalContext::get_or_compile_portable_regex`] charges them with
+    /// [`EvalContext::count_ops`] on a hit, so the operation count doesn't
+    /// depend on what is cached. A miss is not charged twice.
+    pub fn compile_ops(&self) -> usize {
+        self.entry.compile_ops
+    }
+
     pub(crate) fn new(
         pattern: String,
         regex: regex_automata::meta::Regex,
         search: crate::functions::regex::RegexSearchCost,
         entry_bytes: usize,
+        compile_ops: usize,
     ) -> PortableRegex {
         PortableRegex {
             entry: Arc::new(crate::functions::regex::PortableEntry {
@@ -206,6 +227,7 @@ impl PortableRegex {
                 regex,
                 search,
                 entry_bytes,
+                compile_ops,
             }),
         }
     }

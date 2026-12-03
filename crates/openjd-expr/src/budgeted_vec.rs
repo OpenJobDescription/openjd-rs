@@ -47,9 +47,10 @@ impl BudgetedVec {
         Ok(())
     }
 
-    /// Check, before the value is built, that pushing a value of `bytes`
-    /// heap bytes fits: its bytes, the values already pushed, and the
-    /// projected capacity slack.
+    /// Check, before the value is built, that pushing a value whose
+    /// [`ExprValue::memory_size`] is `bytes` (its slot and its heap) fits:
+    /// its bytes, those of the values already pushed, and the projected
+    /// capacity's empty slots.
     pub(crate) fn check_push(
         &self,
         ctx: &mut dyn EvalContext,
@@ -70,7 +71,7 @@ impl BudgetedVec {
     }
 
     /// Push a value [`Self::check_push`] checked at `bytes`, which must be
-    /// at least its heap size.
+    /// at least its [`ExprValue::memory_size`].
     pub(crate) fn push_checked(&mut self, value: ExprValue, bytes: usize) {
         self.values.push(value);
         self.value_bytes = self.value_bytes.saturating_add(bytes);
@@ -82,8 +83,11 @@ impl BudgetedVec {
         ctx: &mut dyn EvalContext,
         s: &str,
     ) -> Result<(), ExpressionError> {
-        self.check_push(ctx, s.len())?;
-        self.push_checked(ExprValue::String(s.to_string()), s.len());
+        // A string's memory size: its slot, and its heap of exactly `len`
+        // bytes, which `to_string` allocates.
+        let bytes = size_of::<ExprValue>().saturating_add(s.len());
+        self.check_push(ctx, bytes)?;
+        self.push_checked(ExprValue::String(s.to_string()), bytes);
         Ok(())
     }
 

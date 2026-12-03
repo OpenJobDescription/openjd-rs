@@ -128,6 +128,8 @@ static MEASURING: AtomicBool = AtomicBool::new(false);
 static SEARCH_BASE: AtomicUsize = AtomicUsize::new(0);
 static SEARCH_BYTES: AtomicUsize = AtomicUsize::new(0);
 static SEARCH_PEAK: AtomicUsize = AtomicUsize::new(0);
+/// `SearchHeapCtx` refuses a memory check of more than this many bytes.
+static FAIL_ABOVE: AtomicUsize = AtomicUsize::new(usize::MAX);
 impl EvalContext for SearchHeapCtx {
     fn path_format(&self) -> PathFormat {
         PathFormat::Posix
@@ -151,6 +153,9 @@ impl EvalContext for SearchHeapCtx {
             SEARCH_BYTES.store(bytes, Relaxed);
             PEAK.store(now, Relaxed);
             MEASURING.store(true, Relaxed);
+        }
+        if bytes > FAIL_ABOVE.load(Relaxed) {
+            return Err(ExpressionError::new("over the test limit"));
         }
         Ok(())
     }
@@ -342,6 +347,58 @@ fn regex_cache_and_search_heap() {
             "{expr}: {peak} bytes before failing"
         );
     }
+
+    // A piece is checked before it is copied: with checks over 4 MB refused,
+    // a 16 MB match (or an 8 MB replacement) is refused without being copied.
+    let lib = FunctionLibrary::for_profile(&ExprProfile::current());
+    FAIL_ABOVE.store(4 << 20, Relaxed);
+    for f in ["re_findall", "re_split", "re_search", "re_sub"] {
+        let hay = if f == "re_split" {
+            format!("{}b", "a".repeat(16 << 20))
+        } else {
+            "a".repeat(16 << 20)
+        };
+        let pattern = match f {
+            "re_split" => "b",
+            "re_search" => "(a+)",
+            _ => "a+",
+        };
+        let mut args = vec![ExprValue::String(hay), ExprValue::String(pattern.into())];
+        if f == "re_sub" {
+            args.push(ExprValue::String("x".repeat(8 << 20)));
+        }
+        MEASURING.store(false, Relaxed);
+        ARMED.store(false, Relaxed);
+        let e = lib.call(f, &args, &mut SearchHeapCtx).unwrap_err();
+        assert_eq!(e.message(), "over the test limit", "{f}");
+        let peak = PEAK.load(Relaxed) - SEARCH_BASE.load(Relaxed);
+        assert!(peak < 8 << 20, "{f} copied {peak} bytes before its check");
+    }
+    FAIL_ABOVE.store(usize::MAX, Relaxed);
+
+    // The search state stays charged while the output grows: `(a)?` 450
+    // times holds a 19.6 MB slot table, and the matches' list is charged
+    // beside it.
+    let base = CUR.load(Relaxed);
+    PEAK.store(base, Relaxed);
+    let e = ParsedExpression::new(&format!(
+        "len(re_findall('b' * 4000, '{}'))",
+        "(a)?".repeat(450)
+    ))
+    .unwrap()
+    .with_memory_limit(30_000_000)
+    .with_operation_limit(usize::MAX)
+    .evaluate_with_metrics(&[&st])
+    .unwrap_err();
+    assert!(
+        e.to_string().starts_with("Expression memory usage ("),
+        "{e}"
+    );
+    let peak = PEAK.load(Relaxed) - base;
+    assert!(
+        peak <= 30_000_000 + LAZY_DFA_CACHES,
+        "{peak} bytes under a 30 MB limit"
+    );
 
     // Generated capture patterns: each built-in search's heap stays within
     // its projection plus the lazy-DFA caches.
