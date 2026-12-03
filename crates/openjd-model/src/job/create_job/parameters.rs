@@ -688,51 +688,32 @@ impl MergedParameterDefinition {
                     }
                 }
             }
-            // The canonical form of a range_expr is checked against the
-            // lengths of the definitions whose document lists ENV_PARAMS,
-            // as the value as written is by `check_range_expr_written`
-            // (§2.10).
-            openjd_expr::ExprValue::RangeExpr(r) => {
-                Self::check_range_expr_length(
-                    &self.name,
-                    "canonical form",
-                    &r.to_string(),
-                    self.env_params_min_length,
-                    self.env_params_max_length,
-                )?;
-            }
+            // A range_expr has no spelling but its canonical form (§2.10).
+            openjd_expr::ExprValue::RangeExpr(r) => self.check_range_expr(None, r)?,
             _ => {} // BOOL — no cross-template mergeable constraints
         }
         Ok(())
     }
 
-    /// Check a RANGE_EXPR value as written, a submitted string or number or
-    /// a `default`, against the merged `minLength` and `maxLength` of the
-    /// definitions whose document lists `ENV_PARAMS` (§2.10). Its canonical
-    /// form is checked by [`check_constraints`](Self::check_constraints),
-    /// against the same bounds.
-    pub(crate) fn check_range_expr_written(&self, written: &str) -> Result<(), ModelError> {
-        Self::check_range_expr_length(
+    /// Check a RANGE_EXPR value `r`, and its spelling as `written` when it
+    /// has one (a submitted string or number, or a `default`), against the
+    /// merged `minLength` and `maxLength` of the definitions whose document
+    /// lists `ENV_PARAMS`, through
+    /// [`check_range_expr_lengths`](crate::template::check_range_expr_lengths)
+    /// (§2.10). With no such definition, no length is checked.
+    pub(crate) fn check_range_expr(
+        &self,
+        written: Option<&str>,
+        r: &openjd_expr::RangeExpr,
+    ) -> Result<(), ModelError> {
+        crate::template::check_range_expr_lengths(
             &self.name,
-            "value",
             written,
+            r,
             self.env_params_min_length,
             self.env_params_max_length,
         )
-    }
-
-    /// One spelling `s` of the RANGE_EXPR parameter `name` against `min`
-    /// and `max`: the definition's rule,
-    /// [`check_range_expr_length`](crate::template::check_range_expr_length).
-    fn check_range_expr_length(
-        name: &str,
-        what: &str,
-        s: &str,
-        min: Option<usize>,
-        max: Option<usize>,
-    ) -> Result<(), ModelError> {
-        crate::template::check_range_expr_length(name, what, s, min, max)
-            .map_err(ModelError::DecodeValidation)
+        .map_err(ModelError::DecodeValidation)
     }
 }
 
@@ -1016,7 +997,7 @@ pub fn preprocess_job_parameters(
             // `coerce_to_job_parameter_type` parses it from, so `5` is
             // checked as `'5'`. (A boolean never parses as one.) A
             // `range_expr` has no spelling but its canonical form, which is
-            // checked with the other constraints below.
+            // checked below too.
             let written = match (param_type, &coerced) {
                 (JobParameterType::RangeExpr, openjd_expr::ExprValue::String(s)) => Some(s.clone()),
                 (JobParameterType::RangeExpr, openjd_expr::ExprValue::Int(i)) => {
@@ -1034,10 +1015,12 @@ pub fn preprocess_job_parameters(
                 });
             match coerced {
                 Ok(expr_value) => {
-                    let checked = written
-                        .as_ref()
-                        .map_or(Ok(()), |w| param.check_range_expr_written(w))
-                        .and_then(|()| param.check_constraints(&expr_value));
+                    let checked = match &expr_value {
+                        openjd_expr::ExprValue::RangeExpr(r) => {
+                            param.check_range_expr(written.as_deref(), r)
+                        }
+                        _ => param.check_constraints(&expr_value),
+                    };
                     if let Err(e) = checked {
                         errors.push(model_err_message(e));
                     } else {
@@ -1079,12 +1062,12 @@ pub fn preprocess_job_parameters(
                 Ok(expr_value) => {
                     // With ENV_PARAMS, a RANGE_EXPR default is checked as
                     // written too (§2.10).
-                    let checked = if param_type == JobParameterType::RangeExpr {
-                        param.check_range_expr_written(&value_str)
-                    } else {
-                        Ok(())
-                    }
-                    .and_then(|()| param.check_constraints(&expr_value));
+                    let checked = match &expr_value {
+                        openjd_expr::ExprValue::RangeExpr(r) => {
+                            param.check_range_expr(Some(&value_str), r)
+                        }
+                        _ => param.check_constraints(&expr_value),
+                    };
                     if let Err(e) = checked {
                         errors.push(model_err_message(e));
                     } else {

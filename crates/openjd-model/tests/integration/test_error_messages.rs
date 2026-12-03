@@ -127,6 +127,35 @@ fn duplicate_parameter_name() {
     );
 }
 
+/// Every rule of `parameterDefinitions` is checked in pass 6, by
+/// `validate_parameter_definitions`, so its errors follow pass 5's (a Step
+/// name's length), and each definition's come together: its duplicate name,
+/// then its name's length.
+#[test]
+fn parameter_definition_errors_come_together_after_pass_5() {
+    let long = "N".repeat(65);
+    assert_message(
+        &[],
+        &format!(
+            r#"
+specificationVersion: jobtemplate-2023-09
+name: Test
+parameterDefinitions: [{{name: {long}, type: STRING}}, {{name: {long}, type: STRING}}]
+steps:
+- {{name: {}, script: {{actions: {{onRun: {{command: x}}}}}}}}
+"#,
+            "S".repeat(65)
+        ),
+        &format!(
+            "Model validation error: 4 validation errors for JobTemplate\n\
+             steps[0] -> name:\n\texceeds 64 characters.\n\
+             parameterDefinitions[0]:\n\tname exceeds 64 characters.\n\
+             parameterDefinitions[1]:\n\tduplicate parameter name: '{long}'\n\
+             parameterDefinitions[1]:\n\tname exceeds 64 characters."
+        ),
+    );
+}
+
 /// A duplicated Job Parameter name is reported, and pass 8 types the name
 /// by its last definition.
 #[test]

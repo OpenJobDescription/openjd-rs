@@ -38,8 +38,7 @@
 //! `environment`) is checked with the other dependency rules in pass 6, and
 //! an Environment's `hostRequirements` against §3.3 in pass 6 too.
 
-use std::collections::HashSet;
-
+use super::helpers::{validate_environment_name, validate_parameter_definitions, EnvPlacement};
 use super::EffectiveLimits;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::{
@@ -50,17 +49,6 @@ use crate::types::{ModelExtension, ValidationContext};
 /// §4 item 3 constraint 2: at most 50 definitions on an Environment. Fixed
 /// by the spec; not raised by `FEATURE_BUNDLE_1`.
 const MAX_ENV_PARAMS: usize = 50;
-
-/// Where an Environment sits, which decides whether it may declare
-/// parameters (§4, after item 10).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EnvPlacement {
-    /// A `jobEnvironments` entry or an Environment Template's
-    /// `environment`.
-    Declaring,
-    /// A `stepEnvironments` entry.
-    Step,
-}
 
 /// The prerequisite of `ENV_PARAMS`: a document that lists it must also
 /// list `EXPR` (Template Schemas §1.1 item 3; §1.2 item 3 gives an
@@ -153,7 +141,7 @@ pub fn validate_env_params_job_template(
             }
             // §4.1 `<EnvironmentName>`: the name is checked whatever the
             // entry's form, since an invalid name can never resolve.
-            check_environment_name(name, &path_field(&dep_path, "environment"), &limits, errors);
+            validate_environment_name(name, &path_field(&dep_path, "environment"), &limits, errors);
         }
     }
 }
@@ -262,30 +250,14 @@ fn check_environment(
     let Some(defs) = &env.env_parameter_definitions else {
         return;
     };
-    let defs_path = path_field(env_path, "envParameterDefinitions");
-    if defs.is_empty() {
-        errors.add(
-            &defs_path,
-            "if provided, must contain at least one element.",
-        );
-    }
-    if defs.len() > MAX_ENV_PARAMS {
-        errors.add(
-            &defs_path,
-            format!("must not contain more than {MAX_ENV_PARAMS} elements."),
-        );
-    }
-    let mut names = HashSet::new();
-    for (k, def) in defs.iter().enumerate() {
-        let def_path = path_index(&defs_path, k);
-        if !names.insert(def.name()) {
-            errors.add(
-                &def_path,
-                format!("duplicate parameter name: '{}'", def.name()),
-            );
-        }
-        check_definition(def, &def_path, limits, errors);
-    }
+    validate_parameter_definitions(
+        defs,
+        &path_field(env_path, "envParameterDefinitions"),
+        MAX_ENV_PARAMS,
+        EnvironmentParameterDefinition::name,
+        |def, def_path, errors| check_definition(def, def_path, limits, errors),
+        errors,
+    );
 }
 
 /// §4.5 for one definition, without its `default`: the name's length and
@@ -314,28 +286,5 @@ fn check_definition(
         for m in msgs {
             errors.add(def_path, m);
         }
-    }
-}
-
-/// §4.1 `<EnvironmentName>` for the `environment` key of a dependency
-/// entry: 1 to `max_env_name_len` characters, no Cc characters. The
-/// messages match the ones for an `<Environment>`'s own `name`.
-fn check_environment_name(
-    name: &str,
-    path: &[PathElement],
-    limits: &EffectiveLimits,
-    errors: &mut ValidationErrors,
-) {
-    if name.is_empty() {
-        errors.add(path, "must not be empty.");
-    }
-    if name.chars().count() > limits.max_env_name_len {
-        errors.add(
-            path,
-            format!("exceeds {} characters.", limits.max_env_name_len),
-        );
-    }
-    if name.chars().any(char::is_control) {
-        errors.add(path, "contains control characters.");
     }
 }

@@ -54,10 +54,12 @@ as for any other document.
 omitted (there are no steps, so passes 9's ChunkInt checks and pass 6's step/dependency
 checks have nothing to walk):
 
-- **Limits + structure** — parameter-definition count/uniqueness (its own cap,
-  `max_env_template_param_count`), then `validate_single_environment` for the env body,
-  which reports an environment with neither `script` nor `variables` once, as it does for
-  a Job or Step Environment.
+- **Limits + structure** — `parameterDefinitions` through `validate_parameter_definitions`
+  (see [Shared Helpers](#utility-functions)) with its own cap,
+  `max_env_template_param_count`, and no check of each definition, then
+  `validate_single_environment` for the env body, which reports an environment with neither
+  `script` nor `variables` once, as it does for a Job or Step Environment, and with
+  ENV_PARAMS checks its `hostRequirements`.
 - **Pass 7** — `validate_feature_bundle_1_environment_template`: `endOfLine` on the
   environment's embedded files requires FEATURE_BUNDLE_1.
 - **Pass 8** — `validate_format_strings_environment_template`: the environment body
@@ -82,12 +84,11 @@ checks have nothing to walk):
 ## Pass 5: Limits Enforcement
 
 Walks the template tree checking every name length, list count, and string length against
-`EffectiveLimits`. Pure numeric checks with no extension branching.
+`EffectiveLimits`. Pure numeric checks with no extension branching. A Job Template's
+`parameterDefinitions` count and name lengths are checked with their other rules in pass 6.
 
 Checks include:
 - Job name length vs `max_job_name_len`
-- Parameter count vs `max_param_count`
-- Parameter name lengths vs `max_identifier_len`
 - Step name lengths vs `max_step_name_len`
 - Embedded file name/filename lengths
 - Task parameter name lengths
@@ -102,11 +103,12 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
 - Job name non-empty, no control characters
 - Extensions list non-empty if present (enforced early in pass 4)
 
-**Parameter definitions:**
-- Non-empty if present
+**Parameter definitions** (through `validate_parameter_definitions`):
+- Non-empty if present, at most `max_param_count`
 - No duplicate names (case-sensitive)
-- Parameter type in `rules.allowed_job_param_types`
-- Type-specific validation via `validate_definition(limits)`
+- Then for each: name length vs `max_identifier_len`, parameter type in
+  `rules.allowed_job_param_types`, and type-specific validation via
+  `validate_definition_with(limits, length_check)`
 
 **Environment uniqueness:**
 - Names unique within `jobEnvironments`
@@ -670,8 +672,9 @@ list only when its caller sets `CallerLimits::accept_unreleased_env_params` (see
   `enableIf` is permitted there.
 - **`exclusiveGroup`** (§4 item 7). An `<Identifier>` of at most `max_identifier_len`
   characters, and not on an Environment with `activation: ALWAYS` (constraint 1).
-- **`envParameterDefinitions`** (§4 item 3, §4.5). 1 to 50 definitions (the cap is fixed;
-  FEATURE_BUNDLE_1 does not raise it), names unique within the Environment and at most
+- **`envParameterDefinitions`** (§4 item 3, §4.5). Through `validate_parameter_definitions`:
+  1 to 50 definitions (the cap is fixed; FEATURE_BUNDLE_1 does not raise it), names unique
+  within the Environment and at most
   `max_identifier_len` characters, and each definition's own constraints through
   `validate_definition`, as for the Job Parameter of the same type. Every Job Parameter type
   is available, since ENV_PARAMS requires EXPR. The `default` is not checked here.
@@ -679,8 +682,10 @@ list only when its caller sets `CallerLimits::accept_unreleased_env_params` (see
   `max_env_name_len` characters, no control characters. It is checked on a malformed entry
   too.
 
-With ENV_PARAMS, an Environment's `hostRequirements` is checked by pass 6 against §3.3 on
-its own (§3.3.3), as a Step's is. The §3.3 and §3.3.2 rules that `ENV_PARAMS` relaxes (an
+With ENV_PARAMS, an Environment's `hostRequirements` is checked by pass 6, in
+`validate_single_environment`, against §3.3 on its own (§3.3.3), as a Step's is. That
+function checks them for a `jobEnvironments` entry and an Environment Template's
+`environment`, not a `stepEnvironments` entry, where this pass rejects them. The §3.3 and §3.3.2 rules that `ENV_PARAMS` relaxes (an
 empty `hostRequirements` meaning no requirements, `anyOf` written as one expression,
 discarded requirements) are not relaxed yet, for a Step's or an Environment's, so a document
 that lists `ENV_PARAMS` gets the rules of one that does not. This pass does not check a value that is a format string
@@ -719,3 +724,12 @@ Note: Standard capability names include their `amount.` or `attr.` prefix.
   capability uses a reserved scope
 - `validate_env_var_name(name, path, errors)` — Non-empty, ≤256 chars, no leading digit,
   alphanumeric+underscore only
+- `validate_environment_name(name, path, limits, errors)` — §4.1 `<EnvironmentName>`:
+  non-empty, at most `max_env_name_len` characters, no control characters. Used for an
+  Environment's `name` (pass 6) and the name an `environment:` entry gives (pass 11), so the
+  messages match.
+- `validate_parameter_definitions(defs, path, max, name, check, errors)` — a list of
+  parameter definitions: at least one element, at most `max`, unique names ("duplicate
+  parameter name: 'X'" at the definition), then `check` on each definition. Used for a Job
+  Template's `parameterDefinitions` (pass 6), an Environment Template's
+  `parameterDefinitions`, and an Environment's `envParameterDefinitions` (pass 11).

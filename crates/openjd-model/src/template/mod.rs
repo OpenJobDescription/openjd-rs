@@ -49,7 +49,7 @@ where
 }
 
 // expr_parameters (EXPR-extension job parameter types)
-pub(crate) use expr_parameters::{check_range_expr_length, RangeExprLengthCheck};
+pub(crate) use expr_parameters::{check_range_expr_lengths, RangeExprLengthCheck};
 pub use expr_parameters::{
     BoolUserInterface, HiddenOnlyUserInterface, JobBoolParameterDefinition,
     JobListBoolParameterDefinition, JobListFloatParameterDefinition, JobListIntParameterDefinition,

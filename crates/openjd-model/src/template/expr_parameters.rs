@@ -242,14 +242,33 @@ impl RangeExprLengthCheck {
     }
 }
 
+/// The §2.10 length rule for a RANGE_EXPR value `r` of the parameter `name`,
+/// in a document that lists `ENV_PARAMS`: the value as `written`, when it has
+/// a spelling (a submitted string or number, or a `default`), then its
+/// canonical form, each at least `min` and at most `max` characters. The
+/// first spelling that breaks a bound is reported, "Parameter 'R': value
+/// '1,2,3' length 5 exceeds maximum 3" or "Parameter 'R': canonical form
+/// '1,3' length 3 is less than minimum 4". A definition's `default`
+/// ([`JobRangeExprParameterDefinition::validate_definition_with`]) and a
+/// merged definition's values (`MergedParameterDefinition::check_range_expr`)
+/// both apply it.
+pub(crate) fn check_range_expr_lengths(
+    name: &str,
+    written: Option<&str>,
+    r: &openjd_expr::RangeExpr,
+    min: Option<usize>,
+    max: Option<usize>,
+) -> Result<(), String> {
+    if let Some(written) = written {
+        check_range_expr_length(name, "value", written, min, max)?;
+    }
+    check_range_expr_length(name, "canonical form", &r.to_string(), min, max)
+}
+
 /// The §2.10 length rule for one spelling `s` of the RANGE_EXPR parameter
 /// `name`: at least `min` and at most `max` characters. `what` names the
-/// spelling ("value" or "canonical form") in the message, "Parameter
-/// 'R': value '1,2,3' length 5 exceeds maximum 3". A definition's own
-/// check and a merged definition's
-/// (`MergedParameterDefinition::check_range_expr_written` and
-/// `check_constraints`) both apply it.
-pub(crate) fn check_range_expr_length(
+/// spelling ("value" or "canonical form") in the message.
+fn check_range_expr_length(
     name: &str,
     what: &str,
     s: &str,
@@ -318,25 +337,6 @@ impl JobRangeExprParameterDefinition {
         }
     }
 
-    /// The check that [`RangeExprLengthCheck::AsWrittenAndCanonical`] makes
-    /// after [`check_value_constraints`](Self::check_value_constraints): a range
-    /// expression string's canonical form, where it differs from the
-    /// string, against `minLength` and `maxLength`. Any other value passes,
-    /// since `check_value_constraints` checks it.
-    pub(crate) fn check_canonical_length(&self, value: &ExprValue) -> Result<(), String> {
-        let ExprValue::String(s) = value else {
-            return Ok(());
-        };
-        let Ok(r) = s.parse::<openjd_expr::RangeExpr>() else {
-            return Ok(());
-        };
-        let canonical = r.to_string();
-        if canonical == *s {
-            return Ok(());
-        }
-        self.check_length("canonical form", &canonical)
-    }
-
     /// Check one spelling of a value against `minLength` and `maxLength`;
     /// see [`check_range_expr_length`].
     fn check_length(&self, what: &str, s: &str) -> Result<(), String> {
@@ -354,13 +354,38 @@ impl JobRangeExprParameterDefinition {
     ///
     /// Returns every message found, each naming the parameter.
     pub fn validate_definition(&self) -> Result<(), Vec<String>> {
+        self.validate_definition_with(RangeExprLengthCheck::Unchecked)
+    }
+
+    /// [`validate_definition`](Self::validate_definition) with the length
+    /// rule `length_check`: under
+    /// [`RangeExprLengthCheck::AsWrittenAndCanonical`] a valid `default`
+    /// must also satisfy `minLength` and `maxLength` as written and in
+    /// canonical form (§2.10, [`check_range_expr_lengths`]). The message
+    /// about the `default` comes first.
+    pub(crate) fn validate_definition_with(
+        &self,
+        length_check: RangeExprLengthCheck,
+    ) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
         if let Some(default) = &self.default {
-            if default.parse::<openjd_expr::RangeExpr>().is_err() {
-                errors.push(format!(
+            match default.parse::<openjd_expr::RangeExpr>() {
+                Err(_) => errors.push(format!(
                     "Parameter '{}': default '{}' is not a valid range expression.",
                     self.name, default
-                ));
+                )),
+                Ok(r) if length_check.checks_lengths() => {
+                    if let Err(e) = check_range_expr_lengths(
+                        &self.name.0,
+                        Some(default),
+                        &r,
+                        self.min_length,
+                        self.max_length,
+                    ) {
+                        errors.push(format!("{e} (default)"));
+                    }
+                }
+                Ok(_) => {}
             }
         }
         if let Some(ui) = &self.user_interface {
@@ -377,39 +402,6 @@ impl JobRangeExprParameterDefinition {
             Ok(())
         } else {
             Err(errors)
-        }
-    }
-
-    /// [`validate_definition`](Self::validate_definition) with the length
-    /// rule `length_check`: under
-    /// [`RangeExprLengthCheck::AsWrittenAndCanonical`] a valid `default`
-    /// must also satisfy `minLength` and `maxLength` as written and in
-    /// canonical form (§2.10).
-    pub(crate) fn validate_definition_with(
-        &self,
-        length_check: RangeExprLengthCheck,
-    ) -> Result<(), Vec<String>> {
-        let result = self.validate_definition();
-        let Some(default) = &self.default else {
-            return result;
-        };
-        // An invalid range expression is reported by `validate_definition`.
-        if !length_check.checks_lengths() || default.parse::<openjd_expr::RangeExpr>().is_err() {
-            return result;
-        }
-        let default = ExprValue::String(default.clone());
-        match self
-            .check_value_constraints(&default)
-            .and_then(|()| self.check_canonical_length(&default))
-        {
-            Ok(()) => result,
-            Err(e) => {
-                // The message about the default comes first, as the one
-                // `validate_definition` reports for an invalid default.
-                let mut errors = vec![format!("{e} (default)")];
-                errors.extend(result.err().into_iter().flatten());
-                Err(errors)
-            }
         }
     }
 }
