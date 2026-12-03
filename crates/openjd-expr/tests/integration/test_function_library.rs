@@ -5,7 +5,7 @@
 //! Tests for FunctionLibrary public API: dispatch phases, error messages,
 //! method vs function coercion, host context, and type derivation.
 
-use openjd_expr::function_library::{EvalContext, FunctionLibrary};
+use openjd_expr::function_library::{EvalContext, FunctionLibrary, PortableRegex};
 use openjd_expr::value::Float64;
 use openjd_expr::*;
 
@@ -989,9 +989,10 @@ fn regex_functions_validate_a_pattern_a_host_function_cached() {
     );
 }
 
-/// The default `get_or_compile_portable_regex` validates (64 + the length,
-/// then the translation), then calls `get_or_compile_regex`, which charges
-/// its own parse and the compile.
+/// The default `get_or_compile_portable_regex` validates and compiles in
+/// one pass: 64 + the 20-byte `^(?:...)` before parsing, then the
+/// translation (no classes, so 0 and 0), then the rest of the compile's
+/// estimate. It doesn't call `get_or_compile_regex`.
 #[test]
 fn default_get_or_compile_portable_regex_validates_then_compiles() {
     let mut ctx = CountingCtx {
@@ -1003,7 +1004,7 @@ fn default_get_or_compile_portable_regex_validates_then_compiles() {
         .get_or_compile_portable_regex("(?:a{100}){100}", true)
         .unwrap();
     assert_eq!(re.as_str(), "^(?:(?:a{100}){100})");
-    assert_eq!(ctx.calls, [79, 0, 0, 84, 0, 0, 10_104 - 20]);
+    assert_eq!(ctx.calls, [84, 0, 0, 10_104 - 20]);
     let e = ctx
         .get_or_compile_portable_regex(r"a\z", false)
         .unwrap_err();
@@ -1013,59 +1014,131 @@ fn default_get_or_compile_portable_regex_validates_then_compiles() {
     );
 }
 
-/// A context that caches in `get_or_compile_regex` and records the patterns
-/// it is asked to compile.
+/// A context that caches the built-in functions' regexes in
+/// `get_or_compile_portable_regex`, as the trait's contract says: a miss
+/// compiles through `PortableRegex::compile` with this context, and a hit
+/// returns the cached clone and charges nothing. It records the patterns
+/// it is asked for and the operations it is charged, and counts calls to
+/// the host hook. With `conforming` false, a miss compiles against a
+/// throwaway context instead, which breaks the contract by skipping the
+/// charges.
 struct CachingCtx {
-    asked: Vec<String>,
-    cache: std::collections::HashMap<String, regex::Regex>,
+    asked: Vec<(String, bool)>,
+    cache: std::collections::HashMap<(String, bool), PortableRegex>,
+    ops: usize,
+    host_calls: usize,
+    conforming: bool,
+}
+impl CachingCtx {
+    fn new(conforming: bool) -> CachingCtx {
+        CachingCtx {
+            asked: Vec::new(),
+            cache: std::collections::HashMap::new(),
+            ops: 0,
+            host_calls: 0,
+            conforming,
+        }
+    }
 }
 impl EvalContext for CachingCtx {
     fn path_format(&self) -> PathFormat {
         PathFormat::Posix
     }
     fn count_op(&mut self) -> Result<(), ExpressionError> {
+        self.count_ops(1)
+    }
+    fn count_ops(&mut self, n: usize) -> Result<(), ExpressionError> {
+        self.ops += n;
         Ok(())
     }
-    fn count_ops(&mut self, _n: usize) -> Result<(), ExpressionError> {
-        Ok(())
-    }
-    fn count_string_ops(&mut self, _len: usize) -> Result<(), ExpressionError> {
-        Ok(())
+    fn count_string_ops(&mut self, len: usize) -> Result<(), ExpressionError> {
+        self.count_ops(len.div_ceil(256))
     }
     fn check_memory(&self, _bytes: usize) -> Result<(), ExpressionError> {
         Ok(())
     }
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
-        self.asked.push(pattern.to_string());
-        if let Some(re) = self.cache.get(pattern) {
+        self.host_calls += 1;
+        openjd_expr::function_library::compile_regex(self, pattern)
+    }
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<PortableRegex, ExpressionError> {
+        let key = (pattern.to_string(), anchored);
+        self.asked.push(key.clone());
+        if let Some(re) = self.cache.get(&key) {
             return Ok(re.clone());
         }
-        let re = regex::Regex::new(pattern).unwrap();
-        self.cache.insert(pattern.to_string(), re.clone());
+        let re = if self.conforming {
+            PortableRegex::compile(self, pattern, anchored)?
+        } else {
+            PortableRegex::compile(
+                &mut CountingCtx {
+                    ops: 0,
+                    limit: usize::MAX,
+                    calls: Vec::new(),
+                },
+                pattern,
+                anchored,
+            )?
+        };
+        self.cache.insert(key, re.clone());
         Ok(re)
     }
 }
 
-/// The default `get_or_compile_portable_regex` compiles through an
-/// implementer's `get_or_compile_regex`, so its cache is used, with the
-/// anchored pattern for `re_match`, and it still validates.
+/// A cache that follows the contract charges a miss exactly what the
+/// default charges every call, and a hit nothing: each compile, with the
+/// capture search's automaton for `(a)(b)`, is charged once. The built-in
+/// functions use the cache through the portable hook, and never call the
+/// host hook.
 #[test]
-fn default_get_or_compile_portable_regex_uses_the_implementers_cache() {
-    let mut ctx = CachingCtx {
-        asked: Vec::new(),
-        cache: std::collections::HashMap::new(),
-    };
-    ctx.get_or_compile_portable_regex("a(b)", true).unwrap();
-    ctx.get_or_compile_portable_regex("a(b)", true).unwrap();
-    ctx.get_or_compile_portable_regex("a(b)", false).unwrap();
-    assert_eq!(ctx.asked, ["^(?:a(b))", "^(?:a(b))", "a(b)"]);
-    assert_eq!(ctx.cache.len(), 2);
-    let e = ctx
-        .get_or_compile_portable_regex(r"a\z", false)
-        .unwrap_err();
+fn a_conforming_custom_cache_charges_each_compile_once() {
+    for pattern in ["(?:a{100}){100}", "(a)(b)"] {
+        let mut default = CountingCtx {
+            ops: 0,
+            limit: usize::MAX,
+            calls: Vec::new(),
+        };
+        default
+            .get_or_compile_portable_regex(pattern, true)
+            .unwrap();
+        let mut ctx = CachingCtx::new(true);
+        ctx.get_or_compile_portable_regex(pattern, true).unwrap();
+        assert_eq!(ctx.ops, default.ops, "{pattern}: a miss");
+        ctx.get_or_compile_portable_regex(pattern, true).unwrap();
+        assert_eq!(ctx.ops, default.ops, "{pattern}: a hit");
+    }
+    let mut ctx = CachingCtx::new(true);
+    let lib = FunctionLibrary::for_profile(&ExprProfile::current());
+    let a = vec![
+        ExprValue::String("ab".into()),
+        ExprValue::String("(a)(b)".into()),
+    ];
+    for _ in 0..2 {
+        lib.call("re_search", &a, &mut ctx).unwrap();
+    }
+    lib.call("re_match", &a, &mut ctx).unwrap();
     assert_eq!(
-        e.message(),
-        "Unsupported regex feature: end-of-string anchor \\z"
+        ctx.asked,
+        [
+            ("(a)(b)".to_string(), false),
+            ("(a)(b)".to_string(), false),
+            ("(a)(b)".to_string(), true)
+        ]
     );
-    assert_eq!(ctx.asked.len(), 3);
+    assert_eq!(ctx.cache.len(), 2);
+    assert_eq!(ctx.host_calls, 0);
+}
+
+/// A cache that compiles a miss against another context is not charged for
+/// the compile: the contract is what keeps the budgets whole.
+#[test]
+fn a_custom_cache_that_compiles_elsewhere_is_not_charged_for_compiles() {
+    let mut ctx = CachingCtx::new(false);
+    ctx.get_or_compile_portable_regex("(?:a{100}){100}", true)
+        .unwrap();
+    assert_eq!(ctx.ops, 0);
 }

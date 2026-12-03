@@ -1668,6 +1668,7 @@ name = "openjd-expr"
 version = "0.18.1"
 dependencies = [
  "regex",
+ "regex-automata",
  "regex-syntax",
  "ruff_python_ast",
  "ruff_python_parser",

@@ -1203,3 +1203,97 @@ fn regex_dialect_errors_come_before_the_range_charge() {
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
 }
+
+/// Operations a pattern costs with a capture group, past the same pattern
+/// without one: the capture search's automaton, charged its program units
+/// once per compile, and per search the slot copies, (`haystack_len` + 1)
+/// × (states + 1) × slots / 2,048 rounded up, from the automaton the
+/// search runs on. These haystacks don't match, so each call runs one
+/// search over the whole haystack.
+#[test]
+fn capture_search_slot_copies_are_charged() {
+    let ops = |expr: &str, n: usize| {
+        let mut st = SymbolTable::new();
+        st.set("S", "x".repeat(n)).unwrap();
+        ParsedExpression::new(expr)
+            .and_then(|p| p.evaluate_with_metrics(&[&st]))
+            .unwrap()
+            .operation_count
+    };
+    let nfa = regex_automata::nfa::thompson::NFA::compiler()
+        .configure(
+            regex_automata::nfa::thompson::Config::new()
+                .shrink(false)
+                .which_captures(regex_automata::nfa::thompson::WhichCaptures::All),
+        )
+        .build("(a)(b)")
+        .unwrap();
+    let (states, slots) = (nfa.states().len(), nfa.group_info().slot_len());
+    assert_eq!((states, slots), (11, 6));
+    for n in [0usize, 1, 100, 10_000, 1_000_000] {
+        for (with, without) in [
+            ("re_search(S, '(a)(b)')", "re_search(S, 'ab')"),
+            ("re_findall(S, '(a)(b)')", "re_findall(S, 'ab')"),
+            ("re_sub(S, '(a)(b)', 'y')", "re_sub(S, 'ab', 'y')"),
+            ("re_split(S, '(a)(b)')", "re_split(S, 'ab')"),
+        ] {
+            // `(a)(b)` has 8 program units against 2 for `ab` (each longer
+            // than its pattern), so its compile costs 6 more, and its
+            // automaton 8.
+            // `re_sub` and `re_split` search for the whole match only, so
+            // they copy its 2 slots.
+            let copied = if with.starts_with("re_sub") || with.starts_with("re_split") {
+                2
+            } else {
+                slots
+            };
+            let copies = ((n + 1) * (states + 1) * copied).div_ceil(2048);
+            assert_eq!(
+                ops(with, n),
+                ops(without, n) + 6 + 8 + copies,
+                "{with}, {n} bytes"
+            );
+        }
+    }
+}
+
+/// Each search an iteration runs is charged for the positions from where
+/// it starts to the end of the haystack: `(x*y)?` matches empty at each of
+/// the `n + 1` positions of `n` `x`s, and each search from position `p`
+/// can scan to the end, so the charge grows with the square of `n`.
+#[test]
+fn capture_search_iterations_are_charged_per_search() {
+    let ops = |expr: &str, n: usize| {
+        let mut st = SymbolTable::new();
+        st.set("S", "x".repeat(n)).unwrap();
+        ParsedExpression::new(expr)
+            .and_then(|p| p.evaluate_with_metrics(&[&st]))
+            .unwrap()
+            .operation_count
+    };
+    let nfa = regex_automata::nfa::thompson::NFA::compiler()
+        .configure(
+            regex_automata::nfa::thompson::Config::new()
+                .shrink(false)
+                .which_captures(regex_automata::nfa::thompson::WhichCaptures::All),
+        )
+        .build("(x*y)?")
+        .unwrap();
+    let copies = (nfa.states().len() + 1) * nfa.group_info().slot_len();
+    // The searches `Searcher` runs for `n` `x`s: one from 0, then for each
+    // empty match at `p`, one from `p` (which finds the same empty match)
+    // and one from `p + 1`, until the start passes the end.
+    let charges = |n: usize| {
+        let f = |p: usize| ((n.saturating_sub(p) + 1) * copies).div_ceil(2048);
+        f(0) + (0..n).map(|p| f(p) + f(p + 1)).sum::<usize>() + f(n)
+    };
+    let fixed = ops("re_findall(S, '(x*y)?')", 0) - charges(0);
+    for n in [0usize, 10, 1000, 3000] {
+        assert_eq!(
+            ops("re_findall(S, '(x*y)?')", n),
+            fixed + n.div_ceil(256) + charges(n),
+            "{n} x's"
+        );
+    }
+    assert!(charges(3000) > 8 * charges(1000));
+}

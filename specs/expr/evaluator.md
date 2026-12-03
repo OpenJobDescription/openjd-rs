@@ -92,8 +92,10 @@ budget.  Each cached entry charges an estimate of the compiled regex's heap,
 at least `REGEX_SIZE_LIMIT` (1 MiB) and more for a pattern that compiles to a
 larger program, plus the pattern string length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
 patterns compiled after the cap is reached, or whose charge would not fit the
-memory budget, are used once and discarded without a persistent memory charge.
-See the [Regex Cache](#regex-cache) section below.
+memory budget, are used once and discarded without a persistent memory charge, and
+a check that would exceed the limit first evicts the entries it can release. A
+built-in regex search also projects the search state it can allocate. See
+[regex.md](regex.md).
 
 ### Operation Counting
 
@@ -104,7 +106,8 @@ Every function call increments the operation counter:
 | Function/operator call | 1 |
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
-| Regex compile (cache miss, cached or not) | +64 + max(min(program units, 65,536), compiled pattern length) + the translation (see [Translation Cost](#translation-cost)) |
+| Regex search with a capture group, by a built-in function | + its slot copies, per search (see [Capture Search](regex.md#capture-search)) |
+| Regex compile (cache miss, cached or not) | +64 + max(min(program units, 65,536), compiled pattern length) + the translation (see [Translation Cost](regex.md#translation-cost)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.
@@ -114,7 +117,7 @@ including compiles that are not retained (past the entry cap or the memory budge
 cache hits charge nothing for the compile. The estimate counts the program the
 pattern compiles to, so counted repetition is charged for every copy it compiles:
 `(?:a{100}){100}` is 15 characters and charges 64 + 10,101 operations. See
-[Compile Cost](#compile-cost).
+[Compile Cost](regex.md#compile-cost).
 
 The operation counter and the projected memory of `check_memory` saturate at `usize::MAX`
 rather than wrap, so a value there may stand for a larger true count, and it is treated as
@@ -538,7 +541,7 @@ typed over an unresolved iterable or filter. All use one helper, `speculate`
   what it was before the attempt, because the failed sub-expression's values are
   gone. Peak memory and the operation count keep what the attempt consumed.
   Regex cache entries compiled during the attempt stay cached, so their charge
-  survives the reset (see [Regex Cache](#regex-cache)).
+  survives the reset (see [Regex Cache](regex.md#regex-cache)).
   Dispatch also releases a failed call's operands (see
   [Dispatch Flow](#dispatch-flow)); the reset applies regardless of how the
   sub-expression failed.
@@ -943,236 +946,10 @@ as written (Template Schemas §7.3), so validation without EXPR uses
 
 ## Regex Cache
 
-The evaluator maintains a `HashMap<RegexKey, regex::Regex>` that caches compiled
-regex patterns across function calls within a single evaluation. The built-in regex
-functions (`re_match`, `re_search`, `re_findall`, `re_sub`, `re_split`) call
-`EvalContext::get_or_compile_portable_regex`, which checks the cache before validating
-or compiling: a hit is neither validated nor charged again. Its entries are keyed
-`Portable { pattern, anchored }`, by the pattern as given and whether it is compiled as
-`^(?:pattern)` (`re_match`), so `re_match` never finds an entry another function
-compiled for the string `^(?:pattern)`. `get_or_compile_regex`, for host functions,
-keys its unvalidated entries `Host(pattern)`, which the regex functions never look
-up. This avoids recompiling the same pattern when used multiple
-times, e.g., in a list comprehension like
-`[x for x in items if re_search(x, "shot") != null]`.
-
-The cache is per-evaluation, not global — it is created fresh for each `evaluate()` call
-and discarded afterward. Child evaluators (created for list comprehensions) share the
-parent's cache via move-and-return: `lend_regex_cache` moves the parent's cache into the
-child before each iteration (and before the unresolved-iterable typing pass), and
-`absorb_spend_and_reset` moves it back on every exit — success, filter or body error,
-non-boolean filter, unresolved-filter bail-out — so patterns compiled in one iteration
-are available in subsequent iterations without recompilation.
-
-### Bounding
-
-The cache is bounded by two crate-internal constants in `eval/evaluator.rs`, which are
-not part of the public API: `REGEX_SIZE_LIMIT` (1 MiB), the per-regex compiled-program
-size limit passed to `RegexBuilder::size_limit` to reject adversarial NFA patterns, and
-`MAX_REGEX_CACHE_ENTRIES` (32), the per-evaluation entry cap. With the compile cost
-estimate below, they bound the cache and its compiles in four ways:
-
-1. **Entry count cap** — at most `MAX_REGEX_CACHE_ENTRIES` (32) patterns are retained.
-   When the cap is reached, new patterns compile normally but are not inserted into
-   the cache. They work correctly for the current call but pay the compile cost on
-   every subsequent call.
-
-2. **Memory charging** — each cached entry charges its estimated `entry_bytes` (see
-   [Compile Cost](#compile-cost)) to the evaluator's memory budget (the same budget
-   tracked by `current_memory` and bounded by `memory_limit`). Patterns compiled past
-   the cap are *not* charged, since they are not retained. This ensures that
-   expressions with many distinct patterns stay within the memory limit rather than
-   silently consuming unbounded memory.
-
-3. **Uncached fallback** — when the cache has room but an entry's charge would not fit
-   the memory budget (`current_memory + entry_bytes` over `memory_limit`), the regex
-   is not cached and not charged: it is compiled, used for the current call, and
-   dropped, exactly as past the entry cap. The charge is only projected
-   (`check_memory`), so neither `current_memory` nor `peak_memory` includes it. A
-   regex that is not retained adds no persistent memory, so the footprint stays
-   bounded, and evaluations with a `memory_limit` below one entry (at least 1 MiB)
-   still run regex functions, paying the compile on every call, as long as the limit
-   leaves room for the parse's projection (see [Translation Cost](#translation-cost)):
-   `re_search('a', r'\W')` needs 32,904 bytes.
-
-4. **Operation charging** — every cache miss, including the uncached compiles of (1)
-   and (3), charges the compile's estimated `ops` before compiling, so the operation
-   budget bounds the number of compiles: each charges at least 65 operations, so at
-   most 153,846 run under the default limit of 10,000,000.
-
-### Compile Cost
-
-`functions::regex::regex_compile_cost` estimates what compiling a pattern costs from
-its `regex_syntax` HIR, parsed with the same defaults `RegexBuilder` uses. The
-evaluator's `get_or_compile_regex` and the `EvalContext` default compile through
-`functions::regex::compile_regex`. The evaluator's `get_or_compile_portable_regex`
-compiles through `functions::regex::compile_portable_regex`, which validates the
-pattern and uses validation's parse for the estimate; the `EvalContext` default
-validates (`validate_regex_pattern`) and then calls `get_or_compile_regex`, so it
-parses and charges the pattern once more. Both charge before each expensive step, so
-a step the budgets can't pay for never starts:
-
-1. 64 plus the compiled pattern's length (in the `EvalContext` default, the pattern's
-   own length for validation, then the compiled length for `get_or_compile_regex`), to
-   `count_ops`, before parsing. For a built-in function, validation's source checks
-   (empty pattern, the `\z` and brace escapes) come first.
-2. The AST's memory, 256 bytes per pattern byte, projected with `check_memory` before
-   parsing.
-3. The translation to HIR, estimated from the AST (see
-   [Translation Cost](#translation-cost)): its ranges and class unions to `count_ops`,
-   then its memory without the fold walk projected with `check_memory`, then (under
-   case-insensitive matching) the fold walk, computed from the AST, to `count_ops`,
-   then its memory with the fold walk projected, before translating.
-4. The rest of the compile's `ops`, from the HIR, before building the regex.
-
-For a built-in function, the dialect checks on the AST come right after parsing,
-before step 3, and those on the HIR right after translating, so a pattern the dialect
-excludes is reported as such unless steps 1 and 2 exceed a budget. `re_sub` compiles
-its pattern before checking its replacement.
-
-The estimate is in *program units*, roughly one compiled automaton state each:
-
-| HIR node | Units |
-|----------|-------|
-| Empty, look assertion (anchor, word boundary) | 1 |
-| Literal | its length in UTF-8 bytes |
-| Unicode class | the UTF-8 bytes of every byte sequence its ranges expand to |
-| Byte class | its number of ranges, at least 1 (an empty class such as `[^\s\S]` is a byte class) |
-| Capture group | body + 2 |
-| Concatenation, alternation | number of children + their units |
-| Repetition `{min,max}` | body × `max` + 1 |
-| Repetition `{min,}` (including `*`, `+`) | body × (`min` + 1) + 1 |
-
-A bounded repetition compiles a copy of its body for each count up to `max`, so
-`(?:a{100}){100}` is 100 × (100 + 1) + 1 = 10,101 units. A pattern that doesn't parse
-is one unit: its compile fails at once and reports the error. The walk stops counting
-at 65,536 units, past which neither charge below changes, so the part of the HIR it
-visits is bounded whatever the pattern. The arithmetic saturates.
-
-From the units, with crate-internal constants in `functions/regex.rs`:
-
-- **`ops`** = `REGEX_COMPILE_BASE_OPS` (64) + max(units, the compiled pattern length),
-  where the walk stops counting units at `MAX_REGEX_COMPILE_OPS` (65,536). The base
-  pays for building even a one-byte regex. For patterns of 1,000 units or more, other
-  than the literal alternations below, a unit took 0.05 to 0.7 µs to compile, against
-  0.2 to 0.3 µs per evaluator operation. The cap applies because the regex crate stops
-  compiling at `REGEX_SIZE_LIMIT`, so a pattern far past the limit, such as
-  `(?:a{65535}){65535}`, still fails with the size-limit error rather than the
-  operation limit. The compiled pattern length is never capped: it pays for parsing
-  the pattern. The compiled pattern is the one `RegexBuilder` builds, so for
-  `re_match` it includes the `^(?:...)` wrapper (5 bytes).
-- **`entry_bytes`** = max(`REGEX_SIZE_LIMIT` (1 MiB), the estimated size) + the compiled
-  pattern length. The estimated size is min(units × `REGEX_BYTES_PER_COST_UNIT` (160),
-  `MAX_REGEX_PROGRAM_BYTES` (3 MiB)) plus a one-pass part. The per-unit figure covers
-  the most program heap per unit measured (up to about 145 bytes, for a pattern with
-  an inner literal, for which the regex crate also keeps a reverse program of the part
-  before the literal). The program cap is those three programs at `REGEX_SIZE_LIMIT`
-  each. The compiled pattern length pays for the cache key (the pattern as given, no
-  longer than the compiled one). The 1 MiB floor is there because the HIR does not
-  show everything a compiled regex keeps: a multi-literal prefilter, which the regex
-  crate builds for an alternation of literals or a case-insensitive literal, can hold
-  several times what the program does (`(?i)hello|world` held 26,736 bytes for 32
-  units), and the floor covers those up to 1 MiB.
-- **The one-pass part** is charged when the HIR has an explicit capture group or a
-  Unicode word boundary, the patterns for which the regex crate tries to build a
-  one-pass DFA (it keeps none when the program isn't one-pass):
-  units × byte classes × `REGEX_ONEPASS_BYTES_PER_UNIT_CLASS` (24), capped at
-  `MAX_REGEX_ONEPASS_BYTES` (1 MiB, the regex crate's default one-pass size limit). The
-  byte classes are estimated from the boundaries the walk sees: each literal byte and
-  each byte range of a class splits the 256 byte values, and a word boundary splits
-  them at the ASCII word bytes and at 0x80.
-
-What an entry holds is the compiled regex as built: the cache keeps a clone, and a
-clone of a `regex::Regex` starts with empty search caches. The search caches a call
-grows (the lazy DFAs, up to 2 MiB each by default) belong to that call's clone and are
-dropped with it; they are not charged.
-
-`regex::Regex` does not report its heap size, so `entry_bytes` is an estimate, not a
-measurement. The constants' doc comments give the measurements they come from.
-
-The estimate does not cover these costs:
-
-- **Literal prefilters.** For an alternation of many literals, the regex crate builds
-  a multi-literal prefilter (Teddy, or an Aho-Corasick automaton, which is a DFA for up
-  to 500 literals), which `size_limit` does not bound; for at least 3,000 literals it
-  builds no program at all, so the operation cap does not bound the compile either.
-  For alternations of 65 to 240 literals, a compiled regex held up to about 1,000
-  bytes per unit, depending on the literals, and took about 1 µs per unit to compile,
-  so past the 1 MiB floor these can be charged less than they cost: 240 literals of
-  8 bytes held 1.8 MB, and 240 literals of 80 bytes 19.5 MB. A case-insensitive literal
-  builds such a prefilter from its case variants and also compiles slower than it is
-  charged: `(?i)aiqvznyonzupemdb` took 315 µs and is charged 112 operations.
-
-### Translation Cost
-
-Translating a pattern's AST to HIR can cost far more than its length suggests: a Perl
-class such as `\W` builds a Unicode table of 797 ranges (8 µs, 25 KB), each table item
-of a bracketed class is unioned into the class built so far, which sorts it again, and
-case-insensitive matching folds a class's cased ranges one codepoint at a time, so
-`(?i:[\s\S])` takes about 4 ms. Unmetered, 200,000 copies of `[\w\W]` (a 1.2 MB pattern)
-would take 2.7 GB of heap under the 100 MB default. `functions::regex::TranslationCost`
-walks the AST, before translating it, and counts:
-
-- **ranges**: each Perl class's table (`\d`, `\s`, `\w` and their negations, read once
-  from `regex_syntax`), 8,192 for a Unicode property class, 2 for `.`, and each item of
-  a bracketed class (its table, 8 for an ASCII class such as `[:alpha:]`, or 1 for a
-  literal or range) twice, for the union and the negation or fold after it, at each
-  level of class nesting or set operation it is inside, since each level builds its
-  class again;
-- **union ranges**: for each bracketed class, its table items (Perl, ASCII and Unicode
-  property classes, and nested classes) after the first, times the ranges it holds;
-- **fold codepoints**: when a flag turns on case-insensitive matching anywhere in the
-  pattern (an `i` before any `-` in a flag group: `(?-i:...)` turns it off and doesn't
-  count), the codepoints `regex_syntax` walks to fold the pattern's classes: those of
-  each class's merged ranges that contain any codepoint in the simple case folding table,
-  each walked whole, since the fold skips a range only when none of its codepoints is
-  in the table. So `(?i)[^\W_]` walks the few cased ranges of `\W` and `_`, and `(?i)[\s\S]`, one
-  merged range of every codepoint, walks 1,114,112 (`(?i)[^\S\n]` walks 1,113,953). The ranges
-  are merged from the AST: each item's ranges (a Perl class's table, every codepoint
-  for a Unicode property class, 0x00 to 0x7F for an ASCII class), with the class's own
-  negation ignored (the fold comes before it). A nested class, and each side of a set
-  operation, is folded on its own first, and a nested class's negation applies before
-  the class holding it sees it; since the nested class's case variants aren't computed,
-  a class that holds a nested class with cased codepoints (judged before the nested
-  class's negation) and anything else walks every codepoint it holds, and so does a
-  set operation's side. A class made only of folded classes is folded already
-  and is not walked again (negation, union and intersection keep that), so `(?i)[[^b]]`
-  walks 1. A set operation's result is taken as the union of its sides, a superset. A
-  Unicode property class outside brackets counts as every codepoint. ASCII and Unicode
-  property items are also folded on their own; the range charge covers that. The cased
-  codepoints are those in `regex_syntax`'s simple case folding table, found once per
-  process by folding each codepoint on its own (about 70 ms in an optimized build), so
-  the charge doesn't depend on the Unicode version of the Rust toolchain;
-- **classes**: the bracketed classes, nested ones included, and the Unicode property
-  classes outside brackets, for the fold memory cap.
-
-The translation is charged `2 × (ceil((ranges + union ranges) / 16) + ceil(fold
-codepoints / 8))` operations at each charged parse, for the two translations of an
-evaluator miss (validation, and `RegexBuilder`); the `EvalContext` default parses three
-times and charges twice. Each charged parse also projects `len × (256 + 256)` bytes for
-the AST and HIR, plus 40 per range, plus 16 per fold codepoint, at most 4,096 times the
-number of classes. A charged parse projects 256 bytes per pattern byte before parsing
-and at least 512 before translating, so under the default 100 MB limit no pattern over
-about 390 KB is parsed, and none over about 195 KB is translated, whatever it contains.
-The constants' measurements are on `REGEX_CLASS_RANGES_PER_OP` and the constants beside
-it. So 200,000 copies of `[\w\W]` are refused before parsing (an AST projection of
-307 MB), and 2,000 copies before translating (261 MB).
-
-The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
-together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,
-and the child's `current_memory` (copied from the parent) already includes the charge.
-
-The cache is cumulative for the whole evaluation, but footprint resets (comprehension
-iteration and abandonment exits, absorbed speculative failures) drop transient values.
-To keep the cache's charge live across every reset, each reset baseline is captured *net*
-of the regex charge (`footprint_baseline` = `current_memory - regex_cache_bytes`), and
-each reset restores `baseline + regex_cache_bytes` as it stands at reset time
-(`reset_footprint`). Entries cached after the baseline therefore stay charged, and
-entries cached before it are counted exactly once. `absorb_spend_and_reset` reclaims the
-cache and its bytes from the child *before* resetting, so the reset sees the child's
-additions. Without this, a reset would uncharge resident entries, later cache hits would
-be free, and an expression could hold up to `MAX_REGEX_CACHE_ENTRIES` regexes while
-reporting the footprint of one.
+The evaluator caches compiled regexes for one evaluation and charges them, their
+compiles and the built-in functions' searches to the memory and operation budgets.
+[regex.md](regex.md) describes the cache, its bounding and eviction, the compile cost
+estimate, the capture-search bound, and the translation cost.
 
 ## Divergence from Python
 

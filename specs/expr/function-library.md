@@ -77,17 +77,15 @@ pub trait EvalContext {
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
         // Default: charge the compile's estimated cost, then compile
         // without caching
-        crate::functions::regex::compile_regex(self, pattern).map(|(re, _)| re)
+        compile_regex(self, pattern)
     }
     fn get_or_compile_portable_regex(
         &mut self,
         pattern: &str,
         anchored: bool,
-    ) -> Result<regex::Regex, ExpressionError> {
-        // Default: validate, charging as it goes, then compile through
-        // get_or_compile_regex (so an implementer's cache there is used)
-        crate::functions::regex::validate_regex_pattern(self, pattern)?;
-        self.get_or_compile_regex(&crate::functions::regex::compiled_pattern(pattern, anchored))
+    ) -> Result<PortableRegex, ExpressionError> {
+        // Default: validate and compile, charging as it goes
+        PortableRegex::compile(self, pattern, anchored)
     }
 }
 ```
@@ -95,28 +93,37 @@ pub trait EvalContext {
 `get_or_compile_regex` has a default implementation that compiles the pattern on every
 call via `RegexBuilder` with a **1 MiB compiled-program size limit** (to defend against
 adversarial NFA patterns). Before compiling, it charges `count_ops` and `check_memory`
-for the parse (see the evaluator spec's Translation Cost), then `count_ops` an estimate
+for the parse (see [Translation Cost](regex.md#translation-cost)), then `count_ops` an estimate
 of the compile's cost from the pattern's HIR: 64 plus the size of the program the
 pattern compiles to (capped at 65,536, and never less than the compiled pattern's length), so
 counted repetition such as `(?:a{100}){100}` costs far more than its length. The
 evaluator overrides it with a caching version that charges the same operations on every
 cache miss, charges each cached entry's estimated size (at least 1 MiB) to the memory
-budget, and caps the cache at 32 entries — see the evaluator spec's Regex Cache section
-for the full bounding design and the cost estimate.
+budget, and caps the cache at 32 entries — see [regex.md](regex.md) for the full bounding design
+and the cost estimate.
 
 `get_or_compile_portable_regex` is what the built-in regex functions call. It validates
 the pattern against the expression language's regex dialect, then compiles it
-(`^(?:pattern)` when `anchored`, for `re_match`). Validation's parse is charged before
-its expensive steps: the AST's memory before parsing, and the translation's estimated
-operations and memory before translating. The evaluator caches the result and skips
-validation on a cache hit. The default validates on every call and then calls
-`get_or_compile_regex` with the pattern to compile, so an `EvalContext` that caches
-there keeps its cache; `get_or_compile_regex` itself is for host functions and does not
-validate. The errors are "Empty regex pattern is not allowed", the dialect's
-"Unsupported regex feature" and "Invalid regex pattern" errors, an "Invalid regex"
-error from the compile, or a budget error. An implementer that overrides
-`get_or_compile_portable_regex` takes over validation, and no validation function is
-public; to cache, override `get_or_compile_regex` and keep this default.
+(`^(?:pattern)` when `anchored`, for `re_match`) into a `PortableRegex`, which carries
+the compiled `regex_automata::meta::Regex` and what a search with it costs. Validation's
+parse is charged before its expensive steps: the AST's memory before parsing, and the
+translation's estimated operations and memory before translating; then the compile's
+estimate, and for a pattern with a capture group the automaton its search cost is read
+from (see [Capture Search](regex.md#capture-search)). The default,
+`PortableRegex::compile`, does all of this on every call; it does not call
+`get_or_compile_regex`, which is for host functions and does not validate. The evaluator
+caches the result and neither validates nor charges a cache hit. The errors are "Empty
+regex pattern is not allowed", the dialect's "Unsupported regex feature" and "Invalid
+regex pattern" errors, an "Invalid regex" error from the compile, or a budget error.
+
+The two hooks cache different things. An implementer that caches host functions'
+regexes overrides `get_or_compile_regex`, compiles each miss with `compile_regex`, and
+charges nothing on a hit. One that caches the built-in functions' regexes overrides
+`get_or_compile_portable_regex`, compiles each miss with `PortableRegex::compile`, and
+returns a clone of the cached `PortableRegex` on a hit. `PortableRegex::compile` is
+its only constructor, so an override can't return a regex that skipped validation; a
+miss compiled against some other context is not charged to this one, which the
+contract rules out.
 
 The evaluator implements `EvalContext` directly. This trait boundary prevents function
 implementations from calling evaluation methods (like `evaluate` or `dispatch`),

@@ -51,5 +51,6 @@ serde-saphyr = "2"
 thiserror = "2"
 regex = "1"
 regex-syntax = "0.8"
+regex-automata = { version = "=0.4.19", default-features = false, features = ["std", "syntax", "meta", "nfa-thompson", "nfa-pikevm"] }
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"

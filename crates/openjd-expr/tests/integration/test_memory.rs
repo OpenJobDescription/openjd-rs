@@ -2376,3 +2376,205 @@ fn regex_class_union_charge_refuses_repeated_tables() {
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+// Regex cache eviction under memory pressure
+// ══════════════════════════════════════════════════════════════
+
+/// `n` distinct `\w{16}` patterns (each charged as a cache entry), then a
+/// 3,000,000-byte string, under the default budget.
+fn cache_then_allocate(n: usize) -> Result<openjd_expr::EvalResult, openjd_expr::ExpressionError> {
+    eval_bounded(
+        &format!(
+            r"[len([re_search('x', r'\w{{16}}' + string(i)) == null for i in range({n})]), len('x' * 3000000)]"
+        ),
+        openjd_expr::DEFAULT_MEMORY_LIMIT,
+    )
+}
+
+/// The regex cache never makes a later allocation fail: when the cache's
+/// charge leaves no room, its entries are dropped and their charge
+/// released, whatever the number of entries cached. The entries here are
+/// charged about 3.1 MB each, so 31 or more of them fill the default
+/// budget.
+#[test]
+fn regex_cache_entries_are_evicted_for_a_later_allocation() {
+    for n in [0, 1, 2, 31, 32, 33, 64] {
+        let r = cache_then_allocate(n).unwrap_or_else(|e| panic!("{n} entries: {e}"));
+        assert_eq!(
+            r.value.to_display_string(),
+            format!("[{n}, 3000000]"),
+            "{n} entries"
+        );
+        assert!(
+            r.peak_memory <= openjd_expr::DEFAULT_MEMORY_LIMIT,
+            "{n} entries: peak {}",
+            r.peak_memory
+        );
+    }
+}
+
+/// Distinct patterns whose entries fill a small budget: the third pattern's
+/// parse projection evicts the first two instead of failing.
+#[test]
+fn regex_cache_entries_are_evicted_for_a_later_compile() {
+    for n in [1, 2, 3, 8] {
+        let r = eval_bounded(
+            &format!("[re_search('x', 'a' * 2000 + string(i)) == null for i in range({n})]"),
+            3_000_000,
+        )
+        .unwrap_or_else(|e| panic!("{n} patterns: {e}"));
+        assert_eq!(
+            r.value.to_display_string(),
+            format!("[{}]", vec!["true"; n].join(", ")),
+            "{n} patterns"
+        );
+    }
+}
+
+/// Whether an expression succeeds is monotonic in the memory limit: a
+/// limit that admits a cache entry never fails where a smaller limit,
+/// which leaves the regex uncached, succeeds.
+#[test]
+fn regex_cache_admission_keeps_success_monotonic_in_the_memory_limit() {
+    let expr = "len([string(re_search('a', '(?:a{100}){100}') == null), 'x' * 500000])";
+    for mem in (900_000..=2_400_000).step_by(100_000) {
+        let r = eval_bounded(expr, mem).unwrap_or_else(|e| panic!("limit {mem}: {e}"));
+        assert_eq!(r.value.to_display_string(), "2", "limit {mem}");
+    }
+}
+
+// ══════════════════════════════════════════════════════════════
+// Capture search state
+// ══════════════════════════════════════════════════════════════
+
+/// Evaluate `expr` with `P` (pattern) and `S` (subject) bound.
+fn eval_search(
+    expr: &str,
+    pattern: &str,
+    subject: &str,
+    mem: usize,
+) -> Result<openjd_expr::EvalResult, openjd_expr::ExpressionError> {
+    let mut st = SymbolTable::new();
+    st.set("P", pattern).unwrap();
+    st.set("S", subject).unwrap();
+    ParsedExpression::new(expr).and_then(|p| {
+        p.with_memory_limit(mem)
+            .with_operation_limit(DEFAULT_OPERATION_LIMIT)
+            .evaluate_with_metrics(&[&st])
+    })
+}
+
+const SEARCHES: [&str; 5] = [
+    "re_search(S, P)",
+    "re_match(S, P)",
+    "re_findall(S, P)",
+    "re_sub(S, P, 'x')",
+    "re_split(S, P)",
+];
+
+/// A search can allocate a slot table of two rows of 8-byte capture slots
+/// per automaton state, so many capture groups in a large automaton are
+/// refused by the memory budget before the search runs: 3,000 groups
+/// would allocate about 867 MB, and 4,000 groups on a near miss about
+/// 1.54 GB over 27 seconds.
+#[test]
+fn capture_search_state_is_refused_before_the_search() {
+    for (groups, subject) in [
+        (3000, "a".repeat(3000)),
+        (4000, format!("{}b", "a".repeat(3999))),
+    ] {
+        let pattern = "(a)".repeat(groups);
+        for expr in SEARCHES {
+            let e = eval_search(expr, &pattern, &subject, openjd_expr::DEFAULT_MEMORY_LIMIT)
+                .err()
+                .unwrap_or_else(|| panic!("{expr} with {groups} groups must be refused"));
+            assert!(
+                e.to_string().starts_with("Expression memory usage ("),
+                "{expr} with {groups} groups: {e}"
+            );
+        }
+    }
+}
+
+/// The same refusal under a small budget, for a shape small enough to run
+/// cheaply either way. The projection is the cached entry's charge
+/// (1,048,576 bytes plus the 900-byte pattern) plus the search state for
+/// 905 automaton states, 602 slots and 604 stack-frame edges (a capture
+/// state each, and the unanchored prefix's union),
+/// 16 × ((905 + 2) × (602 + 1) + 2 × (604 + 2)) bytes. `re_match`
+/// compiles the 905-byte `^(?:P)`, with 904 states and no prefix. The
+/// entry is not evicted for the projection, because the search holds it.
+#[test]
+fn capture_search_state_is_charged_to_the_memory_limit() {
+    let pattern = "(a)".repeat(300);
+    let subject = "a".repeat(300);
+    for expr in SEARCHES {
+        let used = if expr.starts_with("re_match") {
+            1_049_481 + 16 * (906 * 603 + 2 * 604)
+        } else {
+            1_049_476 + 16 * (907 * 603 + 2 * 606)
+        };
+        let e = eval_search(expr, &pattern, &subject, 8_000_000)
+            .err()
+            .unwrap_or_else(|| panic!("{expr} must be refused"));
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Expression memory usage ({used} bytes) exceeded limit (8000000 bytes)\n  {expr}\n  {}",
+                "^".to_string() + &"~".repeat(expr.len() - 1)
+            ),
+            "{expr}"
+        );
+    }
+}
+
+/// The first number of `(a)` groups the default budgets refuse, searching
+/// as many `a`s: 1,013 (1,014 for `re_match`, whose anchored automaton has
+/// no unanchored prefix), when the search state's projection passes
+/// 100,000,000 bytes. Some refused inputs are ones the lazy DFA searches
+/// in a few milliseconds, as the projection is the PikeVM's bound: 1,000
+/// groups of `([a-z]+-)` are refused, and `re_sub` and `re_split` searched
+/// them with 2.5 MB before the projection.
+#[test]
+fn capture_search_default_budget_boundary() {
+    let refused = |groups: usize, expr: &str| {
+        eval_search(
+            expr,
+            &"(a)".repeat(groups),
+            &"a".repeat(groups),
+            openjd_expr::DEFAULT_MEMORY_LIMIT,
+        )
+        .map_err(|e| {
+            assert!(
+                e.to_string().starts_with("Expression memory usage ("),
+                "{expr}: {e}"
+            );
+        })
+        .is_err()
+    };
+    for expr in SEARCHES {
+        let first = if expr.starts_with("re_match") {
+            1014
+        } else {
+            1013
+        };
+        assert!(
+            !refused(first - 1, expr),
+            "{expr} with {} groups",
+            first - 1
+        );
+        for groups in [first, first + 1, 1100] {
+            assert!(refused(groups, expr), "{expr} with {groups} groups");
+        }
+    }
+    let ascii = "([a-z]+-)".repeat(1000);
+    let subject = "ab-".repeat(1000);
+    for expr in ["re_sub(S, P, 'x')", "re_split(S, P)"] {
+        let e = eval_search(expr, &ascii, &subject, openjd_expr::DEFAULT_MEMORY_LIMIT).unwrap_err();
+        assert!(
+            e.to_string().starts_with("Expression memory usage ("),
+            "{expr}: {e}"
+        );
+    }
+}

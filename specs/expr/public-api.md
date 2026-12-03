@@ -382,29 +382,52 @@ pub trait EvalContext {
     /// memory-bounded evaluator fails cleanly rather than temporarily
     /// exceeding the limit.
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
-    /// Compile `pattern` for a host function, unvalidated. The default
-    /// compiles each regex from scratch, after charging `count_ops` and
-    /// `check_memory` for its parse and `count_ops` an estimate of the
-    /// compile's cost from the pattern's HIR (64 plus its compiled program
-    /// size, capped at 65,536 and at least the compiled pattern's length). Custom
-    /// `EvalContext` impls (including the built-in evaluator) cache
-    /// compiled regexes to amortize cost across reused patterns.
+    /// Compile `pattern` for a host function, unvalidated. The default is
+    /// `compile_regex`. The hook for host functions' regexes; the built-in
+    /// regex functions don't call it. An override that caches compiles
+    /// each miss with `compile_regex` and charges nothing on a hit.
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError>;
     /// Validate `pattern` against the expression language's regex dialect
-    /// and compile it (as `^(?:pattern)` with `anchored`), charging the
-    /// validation's parse before its expensive steps. The built-in regex
-    /// functions call this. The default validates, then calls
-    /// `get_or_compile_regex`; the evaluator caches the result and does not
-    /// validate a cache hit again. Errors: an empty pattern, the dialect's
+    /// and compile it (as `^(?:pattern)` with `anchored`). The built-in
+    /// regex functions call this. The default is `PortableRegex::compile`;
+    /// the evaluator caches the result and does not validate or charge a
+    /// cache hit again. An override that caches compiles each miss with
+    /// `PortableRegex::compile` and returns a clone of the cached value on
+    /// a hit, charging nothing. Errors: an empty pattern, the dialect's
     /// "Unsupported regex feature" and "Invalid regex pattern" errors, an
-    /// "Invalid regex" compile error, or a budget error. An override takes
-    /// over validation, and no validation function is public; to cache,
-    /// override `get_or_compile_regex` and keep this default.
+    /// "Invalid regex" compile error, or a budget error.
     fn get_or_compile_portable_regex(
         &mut self,
         pattern: &str,
         anchored: bool,
-    ) -> Result<regex::Regex, ExpressionError>;
+    ) -> Result<PortableRegex, ExpressionError>;
+}
+
+/// Compile `pattern` for a host function with a 1 MiB compiled-program
+/// size limit, charging `count_ops` and `check_memory` for its parse and
+/// `count_ops` an estimate of the compile's cost from the pattern's HIR
+/// (64 plus its compiled program size, capped at 65,536 and at least the
+/// pattern's length) first. The default `get_or_compile_regex`.
+pub fn compile_regex<C: EvalContext + ?Sized>(ctx: &mut C, pattern: &str)
+    -> Result<regex::Regex, ExpressionError>;
+
+/// A regex for the built-in regex functions: a validated pattern compiled
+/// for them, with what a search with it costs the budgets (see
+/// `specs/expr/regex.md`). Opaque; clones share the compiled regex. The
+/// built-in functions charge each search before running it.
+#[derive(Debug, Clone)]
+pub struct PortableRegex { /* private */ }
+
+impl PortableRegex {
+    /// Validate and compile `pattern` (as `^(?:pattern)` with `anchored`),
+    /// charging `ctx` for the parse, the compile, and, for a pattern with a
+    /// capture group, the automaton the search cost is read from, before
+    /// each step. The only constructor, and the default
+    /// `get_or_compile_portable_regex`.
+    pub fn compile<C: EvalContext + ?Sized>(ctx: &mut C, pattern: &str, anchored: bool)
+        -> Result<PortableRegex, ExpressionError>;
+    /// The pattern as compiled: the validated pattern, or `^(?:pattern)`.
+    pub fn as_str(&self) -> &str;
 }
 
 /// Arc-boxed function implementation. `Arc` (rather than `Box`) keeps
