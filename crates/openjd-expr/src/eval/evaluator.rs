@@ -254,14 +254,18 @@ enum CachedRegex {
 /// a mutex and an atomic, which keep the evaluator `Send` and `Sync`.
 #[derive(Debug, Default)]
 struct RegexCache {
-    entries: std::sync::Mutex<std::collections::HashMap<RegexKey, (CachedRegex, usize)>>,
+    entries: std::sync::Mutex<std::collections::HashMap<RegexKey, (CachedRegex, usize, u64)>>,
     bytes: std::sync::atomic::AtomicUsize,
+    /// The insertion count, which orders the entries for
+    /// [`Self::evict_oldest_releasable`].
+    inserted: std::sync::atomic::AtomicU64,
 }
 
 impl RegexCache {
     fn lock(
         &self,
-    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<RegexKey, (CachedRegex, usize)>> {
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<RegexKey, (CachedRegex, usize, u64)>>
+    {
         // Nothing panics while the lock is held, so a poisoned lock still
         // holds a consistent map.
         self.entries
@@ -280,14 +284,14 @@ impl RegexCache {
 
     fn get_host(&self, key: &RegexKey) -> Option<regex::Regex> {
         match self.lock().get(key) {
-            Some((CachedRegex::Host(re), _)) => Some(re.clone()),
+            Some((CachedRegex::Host(re), _, _)) => Some(re.clone()),
             _ => None,
         }
     }
 
     fn get_portable(&self, key: &RegexKey) -> Option<crate::function_library::PortableRegex> {
         match self.lock().get(key) {
-            Some((CachedRegex::Portable(entry), _)) => Some(
+            Some((CachedRegex::Portable(entry), _, _)) => Some(
                 crate::function_library::PortableRegex::from_entry(entry.clone()),
             ),
             _ => None,
@@ -295,7 +299,10 @@ impl RegexCache {
     }
 
     fn insert(&self, key: RegexKey, value: CachedRegex, bytes: usize) {
-        self.lock().insert(key, (value, bytes));
+        let order = self
+            .inserted
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.lock().insert(key, (value, bytes, order));
         self.bytes
             .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
     }
@@ -304,7 +311,7 @@ impl RegexCache {
     fn evict(&self, release: impl Fn(&RegexKey, &CachedRegex) -> bool) {
         let mut entries = self.lock();
         let mut released = 0usize;
-        entries.retain(|key, (value, bytes)| {
+        entries.retain(|key, (value, bytes, _)| {
             let drop = release(key, value);
             if drop {
                 released = released.saturating_add(*bytes);
@@ -323,10 +330,32 @@ impl RegexCache {
     /// the running function. A clone a host function stores past its own
     /// call is the host's memory, like anything else it allocates.
     fn evict_releasable(&self, lent: &std::collections::HashSet<RegexKey>) {
-        self.evict(|key, value| match value {
+        self.evict(|key, value| Self::releasable(key, value, lent));
+    }
+
+    fn releasable(
+        key: &RegexKey,
+        value: &CachedRegex,
+        lent: &std::collections::HashSet<RegexKey>,
+    ) -> bool {
+        match value {
             CachedRegex::Portable(entry) => std::sync::Arc::strong_count(entry) == 1,
             CachedRegex::Host(_) => !lent.contains(key),
-        });
+        }
+    }
+
+    /// Drop the releasable entry (see [`Self::evict_releasable`]) cached
+    /// first, if there is one, and release its charge.
+    fn evict_oldest_releasable(&self, lent: &std::collections::HashSet<RegexKey>) {
+        let oldest = self
+            .lock()
+            .iter()
+            .filter(|(key, (value, _, _))| Self::releasable(key, value, lent))
+            .min_by_key(|(_, (_, _, order))| *order)
+            .map(|(key, _)| key.clone());
+        if let Some(oldest) = oldest {
+            self.evict(|key, _| *key == oldest);
+        }
     }
 }
 
@@ -2740,7 +2769,8 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
 impl Evaluator<'_> {
     /// Charge a compiled regex the running function now holds,
     /// `entry_cost`, for as long as it is live: cache it under `key` with
-    /// the charge when the cache has room, or else charge it until the
+    /// the charge when the cache has room, after evicting the releasable
+    /// entry cached first if the cache is full, or else charge it until the
     /// function returns. The charge is checked first, which may evict
     /// releasable entries, and fails the call when it doesn't fit.
     ///
@@ -2755,6 +2785,9 @@ impl Evaluator<'_> {
     ) -> Result<(), ExpressionError> {
         use crate::function_library::EvalContext;
         self.check_memory(entry_cost)?;
+        if self.regex_cache.len() >= MAX_REGEX_CACHE_ENTRIES {
+            self.regex_cache.evict_oldest_releasable(&self.regex_lent);
+        }
         if self.regex_cache.len() < MAX_REGEX_CACHE_ENTRIES {
             self.regex_cache.insert(key, value, entry_cost);
         } else {

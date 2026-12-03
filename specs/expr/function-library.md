@@ -96,10 +96,11 @@ adversarial NFA patterns). Before compiling, it charges `count_ops` and `check_m
 for the parse (see [Translation Cost](regex.md#translation-cost)), then `count_ops` an estimate
 of the compile's cost from the pattern's HIR: 64 plus the size of the program the
 pattern compiles to (capped at 65,536, and never less than the compiled pattern's length), so
-counted repetition such as `(?:a{100}){100}` costs far more than its length. The
+counted repetition such as `(?:a{100}){100}` costs far more than its length. It then
+projects the compiled regex's estimated size (at least 1 MiB) with `check_memory`. The
 evaluator overrides it with a caching version that charges the same operations on every
-cache miss, charges each cached entry's estimated size (at least 1 MiB) to the memory
-budget, and caps the cache at 32 entries — see [regex.md](regex.md) for the full bounding design
+cache miss, charges every live compiled regex's estimated size (at least 1 MiB) to the
+memory budget, cached or not, evicts what it can release under pressure, and caps the cache at 32 entries — see [regex.md](regex.md) for the full bounding design
 and the cost estimate.
 
 `get_or_compile_portable_regex` is what the built-in regex functions call. It validates
@@ -118,13 +119,17 @@ regex pattern" errors, an "Invalid regex" error from the compile, or a budget er
 
 The two hooks cache different things. An implementer that caches host functions'
 regexes overrides `get_or_compile_regex`, compiles each miss with `compile_regex`, and
-charges nothing on a hit. One that caches the built-in functions' regexes overrides
-`get_or_compile_portable_regex`, keys its entries by both the pattern and `anchored`
-(which compile different regexes), compiles each miss with `PortableRegex::compile`, and
-returns a clone of the cached `PortableRegex` on a hit. `PortableRegex::compile` is
-its only constructor, so an override can't return a regex that skipped validation; a
-miss compiled against some other context is not charged to this one, which the
-contract rules out.
+charges nothing on a hit; its entries are its own memory, outside the expression's
+memory budget, since no estimate of a host regex's size is public. One that caches the
+built-in functions' regexes overrides `get_or_compile_portable_regex`, keys its entries
+by both the pattern and `anchored` (which compile different regexes), compiles each miss
+with `PortableRegex::compile`, and returns a clone of the cached `PortableRegex` on a
+hit. To keep its entries within the memory limit, it charges each entry's
+`PortableRegex::estimated_entry_bytes` while it keeps the entry, admits an entry only
+when that fits, and releases the charge when it drops one, as the evaluator does.
+`PortableRegex::compile` is its only constructor, so an override can't return a regex
+that skipped validation; a miss compiled against some other context is not charged to
+this one, which the contract rules out.
 
 The evaluator implements `EvalContext` directly. This trait boundary prevents function
 implementations from calling evaluation methods (like `evaluate` or `dispatch`),

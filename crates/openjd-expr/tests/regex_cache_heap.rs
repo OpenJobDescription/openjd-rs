@@ -314,6 +314,35 @@ fn regex_cache_and_search_heap() {
     let peak = PEAK.load(Relaxed) - base;
     assert!(peak < table / 10, "a refused search allocated {peak} bytes");
 
+    // Output is charged before it is built: under a 4 MB limit these fail
+    // without allocating the output (41 MB for the `re_sub`, 20 MB for the
+    // nested groups' copies).
+    let nested = format!("{}a*{}", "(".repeat(50), ")".repeat(50));
+    for expr in [
+        "re_sub('a' * 5000, 'x?', 'y' * 5000)".to_string(),
+        "re_findall('a' * 400000, 'x?')".to_string(),
+        "re_split('a' * 400000, 'x?')".to_string(),
+        format!("re_search('a' * 400000, '{nested}')"),
+        format!("re_findall('a' * 400000, '{nested}')"),
+    ] {
+        let base = CUR.load(Relaxed);
+        PEAK.store(base, Relaxed);
+        let e = ParsedExpression::new(&expr)
+            .unwrap()
+            .with_memory_limit(4_000_000)
+            .evaluate_with_metrics(&[&st])
+            .unwrap_err();
+        assert!(
+            e.to_string().starts_with("Expression memory usage ("),
+            "{expr}: {e}"
+        );
+        let peak = PEAK.load(Relaxed) - base;
+        assert!(
+            peak <= 4_000_000 + LAZY_DFA_CACHES,
+            "{expr}: {peak} bytes before failing"
+        );
+    }
+
     // Generated capture patterns: each built-in search's heap stays within
     // its projection plus the lazy-DFA caches.
     let lib = FunctionLibrary::for_profile(&ExprProfile::current());

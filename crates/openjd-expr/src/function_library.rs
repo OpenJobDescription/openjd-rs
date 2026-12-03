@@ -74,9 +74,11 @@ pub trait EvalContext {
     /// compiles with a 1 MiB compiled-program size limit.
     ///
     /// An implementer may override this to cache compiled regexes. To keep
-    /// the budgets' charges, an override compiles each cache miss through
-    /// [`compile_regex`] and charges nothing on a hit, as the evaluator
-    /// does. The built-in regex functions don't call this: their hook is
+    /// the operation charges, an override compiles each cache miss through
+    /// [`compile_regex`] and charges nothing on a hit. The entries it keeps
+    /// are its own memory, outside the expression's memory budget: no
+    /// estimate of a host regex's size is public. The built-in regex
+    /// functions don't call this: their hook is
     /// [`Self::get_or_compile_portable_regex`].
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
         compile_regex(self, pattern)
@@ -95,8 +97,12 @@ pub trait EvalContext {
     /// neither calls the other. An override that caches keys its entries by
     /// both `pattern` and `anchored`, which compile different regexes,
     /// compiles each miss through [`PortableRegex::compile`], and returns a
-    /// clone of the cached [`PortableRegex`] on a hit, charging nothing. A
-    /// `PortableRegex` can only be built by `PortableRegex::compile`.
+    /// clone of the cached [`PortableRegex`] on a hit, charging nothing. It
+    /// owns its entries' memory: to keep them within a memory limit, it
+    /// charges each entry's [`PortableRegex::estimated_entry_bytes`] while
+    /// it keeps the entry, admits an entry only when that fits, and
+    /// releases the charge when it drops one. A `PortableRegex` can only be
+    /// built by `PortableRegex::compile`.
     ///
     /// # Errors
     ///
@@ -116,11 +122,13 @@ pub trait EvalContext {
 /// Compile `pattern` with a 1 MiB compiled-program size limit, charging
 /// `ctx` first: [`EvalContext::count_ops`] an estimate of the parse's and
 /// the compile's operations, and [`EvalContext::check_memory`] the parse's
-/// memory, so a compile the budgets can't pay for never starts.
+/// memory and then the compiled regex's estimated size (at least 1 MiB), so
+/// a compile the budgets can't pay for never starts.
 ///
 /// This is the default [`EvalContext::get_or_compile_regex`]. An override
 /// that caches compiled regexes calls it on each cache miss, so a miss is
-/// charged as the default charges every call, and charges nothing on a hit.
+/// charged as the default charges every call, and charges nothing on a hit;
+/// the entries it keeps are its own memory.
 ///
 /// # Errors
 ///
@@ -152,10 +160,12 @@ impl PortableRegex {
     /// (as `^(?:pattern)` with `anchored`), charging `ctx` before each
     /// expensive step: the pattern's length and parse to
     /// [`EvalContext::count_ops`] and [`EvalContext::check_memory`], the
-    /// compile's estimated operations, and, for a pattern with a capture
-    /// group, the program units of the automaton its search cost is read
-    /// from. A cache in [`EvalContext::get_or_compile_portable_regex`]
-    /// calls this on each miss.
+    /// compile's estimated operations, the compiled regex's
+    /// [`Self::estimated_entry_bytes`] to `check_memory`, and, for a pattern
+    /// with a capture group, the program units of the automaton its search
+    /// cost is read from. A cache in
+    /// [`EvalContext::get_or_compile_portable_regex`] calls this on each
+    /// miss.
     ///
     /// # Errors
     ///
@@ -174,16 +184,28 @@ impl PortableRegex {
         &self.entry.pattern
     }
 
+    /// The memory to charge while the compiled regex is retained, such as
+    /// in a cache: an estimate of its heap, at least 1 MiB, plus the pattern
+    /// as compiled. [`Self::compile`] projects it to
+    /// [`EvalContext::check_memory`] before building the regex. A custom
+    /// cache in [`EvalContext::get_or_compile_portable_regex`] charges it
+    /// for each entry it keeps, and releases it when it drops the entry.
+    pub fn estimated_entry_bytes(&self) -> usize {
+        self.entry.entry_bytes
+    }
+
     pub(crate) fn new(
         pattern: String,
         regex: regex_automata::meta::Regex,
         search: crate::functions::regex::RegexSearchCost,
+        entry_bytes: usize,
     ) -> PortableRegex {
         PortableRegex {
             entry: Arc::new(crate::functions::regex::PortableEntry {
                 pattern,
                 regex,
                 search,
+                entry_bytes,
             }),
         }
     }

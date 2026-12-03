@@ -1147,8 +1147,9 @@ fn a_custom_cache_that_compiles_elsewhere_is_not_charged_for_compiles() {
 
 /// A library with host functions that compile regexes: `hcheck(P, n)`
 /// compiles `P` and checks `n` more bytes while holding it; `hbig(P, n)`
-/// compiles `P` and returns `n` `x`s, tracked after it returns; and the
-/// property `P.hp` compiles `P`.
+/// compiles `P` and returns `n` `x`s, tracked after it returns; `hrep(P,
+/// n)` asks for `P` twice, then checks `n` bytes; and the property `P.hp`
+/// compiles `P`.
 fn host_regex_library() -> FunctionLibrary {
     fn args(a: &[ExprValue]) -> (String, usize) {
         let ExprValue::String(p) = &a[0] else {
@@ -1173,6 +1174,14 @@ fn host_regex_library() -> FunctionLibrary {
         ctx.get_or_compile_regex(&p)?;
         ctx.check_memory(n)?;
         Ok(ExprValue::String("x".repeat(n)))
+    })
+    .unwrap();
+    lib.register_sig("hrep", "(string, int) -> int", |ctx, a| {
+        let (p, n) = args(a);
+        ctx.get_or_compile_regex(&p)?;
+        ctx.get_or_compile_regex(&p)?;
+        ctx.check_memory(n)?;
+        Ok(ExprValue::Int(1))
     })
     .unwrap();
     lib.register_sig("__property_hp__", "(string) -> bool", |ctx, a| {
@@ -1221,4 +1230,63 @@ fn host_regexes_keep_success_monotonic_in_the_memory_limit() {
         println!("FIRST {expr}: {at:?}");
         assert_eq!(at, Some(first), "{expr}");
     }
+}
+
+/// With the cache full of releasable entries, a pattern a host function
+/// asks for twice is cached (evicting the entry cached first) and charged
+/// once, whatever the limit.
+#[test]
+fn a_full_cache_makes_room_for_a_host_pattern() {
+    let lib = host_regex_library();
+    let expr = "[len([re_search('x', 'y' + string(i)) == null for i in range(32)]), \
+                len('x' * 8000000), hrep('p', 40000000)]";
+    let mut at = None;
+    for mem in (40_000_000..=44_000_000).step_by(50_000) {
+        match (host_eval(&lib, expr, mem), at) {
+            (Ok(_), None) => at = Some(mem),
+            (Err(e), Some(a)) => panic!("succeeds at {a}, fails at {mem}: {e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(at, Some(41_050_000));
+}
+
+/// A conforming custom cache can keep its entries within a memory limit by
+/// charging each one's estimated size: the estimate is what the compile
+/// projected before building the regex.
+#[test]
+fn a_custom_cache_can_charge_its_entries_estimated_size() {
+    #[derive(Default)]
+    struct Recording(std::cell::RefCell<Vec<usize>>);
+    impl EvalContext for Recording {
+        fn path_format(&self) -> PathFormat {
+            PathFormat::Posix
+        }
+        fn count_op(&mut self) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn count_ops(&mut self, _n: usize) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn count_string_ops(&mut self, _len: usize) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
+            self.0.borrow_mut().push(bytes);
+            Ok(())
+        }
+    }
+    for (pattern, anchored) in [("(?:a{100}){100}", false), ("(a)(b)", true)] {
+        let mut ctx = Recording::default();
+        let re = PortableRegex::compile(&mut ctx, pattern, anchored).unwrap();
+        assert!(re.estimated_entry_bytes() > 1 << 20, "{pattern}");
+        assert!(
+            ctx.0.borrow().contains(&re.estimated_entry_bytes()),
+            "{pattern}: projected {:?}",
+            ctx.0.borrow()
+        );
+    }
+    let mut ctx = Recording::default();
+    let re = PortableRegex::compile(&mut ctx, "(?:a{100}){100}", false).unwrap();
+    assert_eq!(re.estimated_entry_bytes(), 1_616_175);
 }
