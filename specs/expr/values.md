@@ -140,7 +140,8 @@ ultimately produces. A false early rejection (estimator over-counts) is
 preferable to a late rejection (allocation already happened). It also adds the
 elements' spare capacity, since the list is built in their buffer, and for a
 list of strings or paths the `len × size_of::<String>()` buffer it is shrunk
-into, which is live beside the original while it is copied.
+into, and for a list of bools the buffer it is collected into, up to twice its
+length, each live beside the original while it is copied.
 
 See `crates/openjd-expr/src/value.rs`.
 

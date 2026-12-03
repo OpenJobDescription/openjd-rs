@@ -200,6 +200,8 @@ The estimate does not cover these costs:
   a multi-literal prefilter (Teddy, or an Aho-Corasick automaton, which is a DFA for up
   to 500 literals), which `size_limit` does not bound; for at least 3,000 literals it
   builds no program at all, so the operation cap does not bound the compile either.
+  The regex crate builds such a prefilter for a sequence of small classes too:
+  `(?:[a-c]{8}){5}` took about 1.7 µs per charged operation to compile.
   For alternations of 65 to 240 literals, a compiled regex held up to about 1,000
   bytes per unit, depending on the literals, and took about 1 µs per unit to compile,
   so past the 1 MiB floor these can be charged less than they cost: 240 literals of
@@ -225,7 +227,9 @@ an iteration runs after a match or an empty match, it charges `count_ops` the sl
 copies of the positions from the search's start p to its end,
 ⌈(h − p + 1) × (q + 1) × s / 2048⌉, for every search, including `re_sub`'s and
 `re_split`'s, which look for the whole match but run the PikeVM with all s slots. A
-pattern without an explicit capture group is charged neither (see lemma 4). The
+pattern without an explicit capture group has no slot copies (see lemma 4). Every
+search is charged at least one operation, so the operation budget bounds how many
+searches an iteration runs. The
 projection saturates at `usize::MAX`, and the copy count is computed in 128 bits, so
 only an operation count past `usize::MAX` saturates, on any target. The search state's
 projection is held, added to every later memory check of the call, until the call
@@ -304,7 +308,8 @@ The bound rests on four lemmas about regex-automata 0.4.19.
    `entry_bytes`. For a pattern without an explicit capture group, s = 2 and q is
    bounded by the size limit (a pattern of 30,005 states compiled; 40,005 didn't), so
    its PikeVM state, with its stack, measured up to 3.42 MiB, also uncharged. Where
-   `dfa-build` is enabled (in this workspace, through a dependency of the CLI), `Core`
+   `dfa-build` is enabled (in this workspace, only in workspace test builds, through a
+   dev-dependency of openjd-snapshots), `Core`
    also builds a full DFA for an NFA of up to 30 states, at most 40 KiB, at compile;
    it has no search cache.
 

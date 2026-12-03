@@ -308,14 +308,14 @@ fn exact_regex_search() {
     //   + compile: 64 base + max(1 unit, len 1) = 65 → 68 ops from re_search
     // total = 3 + 68 = 71
     let r = eval_bounded("re_search('a' * 500, r'b')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 71);
+    assert_eq!(r.operation_count, 72);
 }
 #[test]
 fn exact_regex_search_long_pattern() {
     // re_search('abc', r'abcdefghijkl'): dispatch(1) + count_string_ops(3)=1
     //   + compile: 64 + max(12 units, len 12) = 76 → 78 ops
     let r = eval_bounded("re_search('abc', r'abcdefghijkl')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 78);
+    assert_eq!(r.operation_count, 79);
 }
 #[test]
 fn exact_regex_search_needs_memory_for_its_regex() {
@@ -336,7 +336,7 @@ fn exact_regex_search_counted_repetition() {
     // program (100 × (100 + 1) + 1), so the compile charges 64 + 10,101.
     // dispatch(1) + count_string_ops(1)=1 + 10,165 = 10,167 ops.
     let r = eval_bounded("re_search('a', '(?:a{100}){100}')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 10_167);
+    assert_eq!(r.operation_count, 10_168);
 }
 #[test]
 fn exact_regex_match_charges_wrapped_pattern() {
@@ -345,7 +345,7 @@ fn exact_regex_match_charges_wrapped_pattern() {
     // shorter than the 6-character wrapped pattern, so the compile charges
     // 64 + 6. dispatch(1) + count_string_ops(1)=1 + 70 = 72 ops.
     let r = eval_bounded("re_match('a', 'b')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 72);
+    assert_eq!(r.operation_count, 73);
 }
 #[test]
 fn exact_regex_cache_hit_charges_no_compile() {
@@ -366,10 +366,10 @@ fn exact_regex_cache_hit_charges_no_compile() {
     // element (1), the call (dispatch 1 + count_string_ops(1) 1), the
     // comparison with null (2), and the cache hit's lookup charge, the
     // compile's 65 operations, though nothing is compiled.
-    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 65);
+    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 65 + 1);
     // range(10): dispatch(1) + 10 elements; the comprehension: 10 elements;
-    // each body: re_search 2 + == 2 + the lookup's 65.
-    assert_eq!(ten.operation_count, 11 + 10 + 40 + 10 * 65);
+    // each body: re_search 2 + == 2 + the lookup's 65 + the search 1.
+    assert_eq!(ten.operation_count, 11 + 10 + 40 + 10 * 66);
 }
 #[test]
 fn exact_regex_compile_ops_are_capped() {
@@ -378,7 +378,7 @@ fn exact_regex_compile_ops_are_capped() {
     // 2 × ceil(796 / 16) = 100. dispatch(1) + count_string_ops(1)=1 +
     // 65,700.
     let r = eval_bounded("re_search('a', r'\\w{20}')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 65_702);
+    assert_eq!(r.operation_count, 65_703);
 }
 #[test]
 fn regex_compile_bomb_refused_by_operation_budget() {
@@ -396,7 +396,7 @@ fn regex_compile_bomb_refused_by_operation_budget() {
     .to_string();
     assert_eq!(
         e,
-        "Expression operation count (1009513) exceeded limit (1000000)\n  \
+        "Expression operation count (1009611) exceeded limit (1000000)\n  \
          [re_search('a', '(?:a{100}){100}' + string(i)) == null for i in range(2000)]\n   \
          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
@@ -984,7 +984,7 @@ fn exact_regex_translation_ops() {
     // 2 × ceil(797 / 16) = 100 (once for validation, once for the build),
     // on top of 64 + its 3,121 program units and the call's 2.
     let r = eval_bounded(r"re_search('a', r'\W')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 3_287);
+    assert_eq!(r.operation_count, 3_288);
 }
 #[test]
 fn exact_regex_cache_hit_skips_validation() {
@@ -1004,7 +1004,7 @@ fn exact_regex_cache_hit_skips_validation() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 3285);
+    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 3285 + 1);
 }
 #[test]
 fn regex_case_fold_refused_by_operation_budget() {
@@ -1031,7 +1031,7 @@ fn exact_regex_match_charges_the_anchor() {
     // pattern's 10,101 units in a two-child concatenation, 10,104 units, so
     // the compile charges 64 + 10,104. dispatch(1) + count_string_ops(1)=1.
     let r = eval_bounded("re_match('a', '(?:a{100}){100}')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 10_170);
+    assert_eq!(r.operation_count, 10_171);
 }
 #[test]
 fn re_match_does_not_hit_another_functions_entry() {
@@ -1141,7 +1141,7 @@ fn regex_case_fold_turned_off_is_not_charged_as_one() {
     )
     .unwrap();
     assert_eq!(r.value, ExprValue::Bool(true));
-    assert_eq!(r.operation_count, 7_255);
+    assert_eq!(r.operation_count, 7_256);
 }
 #[test]
 fn regex_case_fold_charges_only_cased_ranges() {
@@ -1154,14 +1154,14 @@ fn regex_case_fold_charges_only_cased_ranges() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(r.operation_count, 7_041);
+    assert_eq!(r.operation_count, 7_042);
     let r = eval_bounded(
         r"[re_search('Shot' + string(i), r'(?i)[^\W_]+' + string(i)) == null for i in range(41)]",
         100_000_000,
         10_000_000,
     )
     .unwrap();
-    assert_eq!(r.operation_count, 289_246);
+    assert_eq!(r.operation_count, 289_287);
 }
 #[test]
 fn regex_case_fold_walks_only_ranges_regex_syntax_folds() {
@@ -1177,7 +1177,7 @@ fn regex_case_fold_walks_only_ranges_regex_syntax_folds() {
     )
     .unwrap();
     assert_eq!(r.value, ExprValue::Bool(true));
-    assert_eq!(r.operation_count, 97);
+    assert_eq!(r.operation_count, 98);
 }
 #[test]
 fn regex_length_charge_uses_the_compiled_pattern() {
@@ -1250,7 +1250,8 @@ fn capture_search_slot_copies_are_charged() {
             // automaton 8.
             // `re_sub` and `re_split` search for the whole match, but the
             // PikeVM still copies every slot.
-            let copies = ((n + 1) * (states + 1) * slots).div_ceil(2048);
+            // A search without capture slots is charged one operation.
+            let copies = ((n + 1) * (states + 1) * slots).div_ceil(2048) - 1;
             assert_eq!(
                 ops(with, n),
                 ops(without, n) + 6 + 8 + copies,
@@ -1328,4 +1329,32 @@ fn many_match_capture_iterations_are_charged_quadratically() {
         sub(24_000).unwrap_err().to_string().lines().next().unwrap(),
         "Expression operation count (10000005) exceeded limit (10000000)"
     );
+}
+
+/// Each search is charged at least one operation, so a capture-free
+/// pattern with many matches is bounded by the operation budget.
+#[test]
+fn every_search_is_charged_an_operation() {
+    let e = eval_bounded(
+        "len(re_sub('a' * 30000000, 'x?', ''))",
+        usize::MAX,
+        10_000_000,
+    )
+    .unwrap_err();
+    assert!(
+        e.to_string().starts_with("Expression operation count ("),
+        "{e}"
+    );
+    let ops = |n: usize| {
+        eval_bounded(
+            &format!("len(re_findall('a' * {n}, 'a'))"),
+            usize::MAX,
+            usize::MAX,
+        )
+        .unwrap()
+        .operation_count
+    };
+    // 1,000 more searches that match, and 8 more for building and
+    // scanning the longer haystack (4 string operations each).
+    assert_eq!(ops(1000) - ops(0), 1000 + 8);
 }
