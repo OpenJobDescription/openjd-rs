@@ -205,9 +205,11 @@ after a push, so the change is not done, and the PR is not ready for review,
 until every CI job at the branch head is green (Q9). The jobs that run on
 other platforms than the host matter most, since no local run covers them. On
 a Linux host those are `Build & Test`, `Conformance`, `Public API listings`
-and `Cross-User Tests (Windows)`. Until then, write "local gates pass; CI
-pending" rather than "the CI gates pass", in the commit body and in the PR
-description, and give the hash of the commit the local results are for.
+and `Cross-User Tests (Windows)` in `ci.yml`, and, when Q9 requires fuzz,
+`Fuzz corpus replay` and `Fuzz build check` in `fuzz.yml`. Until then, write
+"local gates pass; CI pending" rather than "the CI gates pass", in the commit
+body and in the PR description, and give the hash of the commit the local
+results are for.
 
 **The Python reference and bindings.** For a change to validation, evaluation,
 or rendered values, run its new template inputs through the Python reference
