@@ -218,21 +218,22 @@ The regex crate builds a prefilter from literals it extracts from the pattern, b
 the program. A prefilter for many literals (Teddy, a byte set or an Aho-Corasick
 automaton) costs far more to build than a short pattern's program: in a release build,
 `[a-j]{2}`, whose prefixes are 100 two-byte literals, took 128 µs to compile and 18 µs
-without its prefilter, so 10,000 distinct such patterns took 3.4 s while charged
-908,892 operations. And the reverse-inner optimization extracts and builds one for each
+without its prefilter. The reverse-inner optimization extracts and builds one for each
 element of a top-level concatenation until one is fast: `[a-j]{2}` repeated 300 times
 took 9.5 ms against 0.4 ms without prefilters. `functions::regex::charge_prefilters`
 charges this after the program's units and before the compile, following
 regex-automata 0.4.19's meta regex (the exact version the crate pins), which both the
 built-in functions' regexes and the regex crate's `Regex` use:
 
-1. `extract_bound` bounds, from the HIR alone, what extracting the prefixes and the
+1. `extract_bound` bounds, from the HIR alone, what extracting a node's prefixes or
    suffixes gives and costs, following `regex_syntax`'s extractor and its limits (250
    literals, of 100 bytes, from classes of at most 10 codepoints, repetitions crossed
    at most 10 times): the number of literals and their longest length, and the bytes
-   its crossings and unions write. When neither can be more than one literal, nothing
-   is extracted and nothing is charged; so `\w+=\w+` and `[a-z]{2}` are charged
-   nothing more.
+   its crossings and unions write. It is bounded for the whole pattern's prefixes and
+   suffixes, and, unless the pattern is anchored at the start, for each element of its
+   top-level concatenation with captures flattened, as the meta regex builds it. When
+   none of these can be more than one literal, nothing is extracted and nothing is
+   charged, so `\w+=\w+` and `[a-z]{2}` are charged nothing for literals.
 2. Otherwise each extraction is charged before it runs: 2 operations per literal of
    its bound plus 1 per 512 bytes written (`REGEX_EXTRACT_OPS_PER_LITERAL`,
    `REGEX_EXTRACT_BYTES_PER_OP`). Three extractions of the whole pattern are charged:
@@ -243,25 +244,29 @@ built-in functions' regexes and the regex crate's `Regex` use:
    bytes. A memchr or memmem prefilter (one literal, or two or three one-byte literals)
    isn't charged. The prefilters charged are the one from the pattern's prefixes, which
    are extracted here as the meta regex extracts them; an Aho-Corasick automaton of
-   every literal for an alternation of plain literals without looks or captures whose
-   prefixes give none; and, unless the pattern is anchored at the start or its prefix
-   prefilter is a memchr or memmem one, the reverse-inner optimization's: each element's
-   after the first of the top-level concatenation (captures flattened), whose
-   extractions are charged twice, here and in the meta regex, until one is a memchr or
-   memmem one; and for each element whose prefilter may be fast (Teddy, at most 64
-   literals of at least 3 bytes), one from the concatenation from it on, bounded
-   without extracting it. Teddy is missing on some targets, where the loop goes on past
-   such an element; charging every candidate keeps the charge the same on every target.
+   every literal for an alternation of at least 3,000 plain literals (the meta regex
+   builds it when the prefixes don't give a strategy on their own; it is charged
+   whenever the alternation qualifies); and, unless the pattern is anchored at the
+   start or its prefix prefilter is a memchr or memmem one, the reverse-inner
+   optimization's: each element's after the first of the top-level concatenation,
+   whose extractions are charged twice, here and in the meta regex, until one is a
+   memchr or memmem one; and for each element whose prefilter may be fast (Teddy, at
+   most 64 literals of at least 3 bytes), one from the concatenation from it on,
+   bounded without extracting it. Teddy is missing on some targets, where the loop
+   goes on past such an element; charging every candidate keeps the charge the same on
+   every target.
 
-So `[a-j]{2}` is charged 1,267 more operations (80 to 1,347), and 10,000 distinct such
-patterns are refused after about 7,400 compiles under the default limits. In a release
-build, for the 30 multi-literal shapes measured, the compile took 0.11 to 0.75 of the
-time charged (at 0.25 µs per operation): `x?` repeated 5,000 times, whose extraction
-keeps about 100 literals of up to 100 bytes and took 40 ms, is charged 794,328
-operations; `[a-j]{2}` repeated 300 times about 322,000 for 9.4 ms; `(?i)kkkkkkkkkk`
-about 3,200 for 168 µs. The bound is conservative where the extractor
-deduplicates literals or stops at a limit the HIR alone doesn't show: `\.(exr|png)$` is
-charged 390 operations against 104 before, for a 72 µs compile.
+So `re_search('', '[a-j]{2}')` is charged 1,347 operations, 1,267 of them for its
+literals, and 10,000 distinct such patterns are refused after about 7,400 compiles
+under the default limits. In a release build, for 40 shapes measured whose literals
+can branch, including patterns whose ends can't branch around inner elements that
+can, the compile took 0.09 to 0.90 of the time charged (at 0.25 µs per operation): `x?`
+repeated 5,000 times, whose extraction keeps about 100 literals of up to 100 bytes and
+took 40 ms, is charged 794,328 operations; `[a-j]{2}` repeated 300 times about 322,000
+for 9.4 ms; `(?i)kkkkkkkkkk` about 3,200 for 168 µs. The bound is conservative where
+the extractor deduplicates literals or stops at a limit the HIR alone doesn't show:
+`re_search('', r'\.(exr|png)$')` is charged 390 operations, 286 of them for its
+literals, for a 72 µs compile.
 
 ### Capture Search
 

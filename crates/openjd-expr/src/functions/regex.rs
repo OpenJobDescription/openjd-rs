@@ -1434,9 +1434,9 @@ impl ExtractBound {
             .saturating_add(self.work.div_ceil(REGEX_EXTRACT_BYTES_PER_OP))
     }
 
-    /// Whether extraction may give more than one literal; when it can't,
-    /// every sequence extracted from the node or any part of it is one
-    /// literal or none, which no prefilter charge applies to.
+    /// Whether extracting the node's literals may give more than one; when
+    /// it can't, its sequence is one literal or none, which no prefilter
+    /// charge applies to (a part of the node may still branch).
     fn may_branch(&self) -> bool {
         self.lits.is_some_and(|(c, _)| c > 1)
     }
@@ -1450,6 +1450,7 @@ struct Crossing {
     work: usize,
     uniform: bool,
     inexact: bool,
+    infinite: bool,
 }
 
 impl Crossing {
@@ -1460,6 +1461,7 @@ impl Crossing {
             work: 0,
             uniform: true,
             inexact: false,
+            infinite: false,
         }
     }
 
@@ -1472,6 +1474,10 @@ impl Crossing {
     fn cross(&mut self, next: &ExtractBound) -> bool {
         self.work = self.work.saturating_add(next.work);
         let Some((count, len)) = next.lits else {
+            // Crossing a sequence holding the empty literal with an
+            // infinite one gives an infinite sequence; it holds only the
+            // empty literal while no element has added a byte.
+            self.infinite |= self.len == 0;
             self.inexact = true;
             return false;
         };
@@ -1495,6 +1501,12 @@ impl Crossing {
     }
 
     fn bound(self) -> ExtractBound {
+        if self.infinite {
+            return ExtractBound {
+                work: self.work,
+                ..ExtractBound::INFINITE
+            };
+        }
         ExtractBound {
             uniform: self.uniform,
             inexact: self.inexact,
@@ -1629,18 +1641,20 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
 /// compile, 18 without its prefilter.
 ///
 /// First, from [`extract_bound`] alone: when neither the pattern's prefixes
-/// nor its suffixes can be more than one literal, nothing is extracted and
-/// nothing is charged. Otherwise each extraction the meta regex or this
-/// estimate runs is charged its bound's [`ExtractBound::ops`] before it
-/// runs, and each multi-literal prefilter [`REGEX_PREFILTER_BASE_OPS`] plus
+/// nor its suffixes, nor (unless the pattern is anchored at the start) the
+/// prefixes of an element after the first of its top-level concatenation,
+/// can be more than one literal, nothing is extracted and nothing is
+/// charged. Otherwise each extraction the meta regex or this estimate runs
+/// is charged its bound's [`ExtractBound::ops`] before it runs, and each
+/// multi-literal prefilter [`REGEX_PREFILTER_BASE_OPS`] plus
 /// [`REGEX_PREFILTER_OPS_PER_LITERAL_BYTE`] per byte of the literals it
 /// would be built from, before the compile, for:
 ///
 /// - the pattern's prefix literals (extracted here and by the meta regex;
 ///   its suffixes, for the reverse-suffix optimization, by the meta regex);
-/// - an alternation of plain literals without looks or captures, unless
-///   its prefixes give a prefilter: an Aho-Corasick automaton of every
-///   literal;
+/// - an alternation of at least 3,000 plain literals: an Aho-Corasick
+///   automaton of every literal, which the meta regex builds when the
+///   prefixes don't give a strategy on their own;
 /// - unless the pattern is anchored at the start or its prefix prefilter
 ///   is a memchr or memmem one (which is fast), the reverse-inner
 ///   optimization's: for each element after the first of the pattern's
@@ -1659,9 +1673,31 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
     hir: &regex_syntax::hir::Hir,
 ) -> Result<(), ExpressionError> {
     use regex_syntax::hir::{HirKind, Look};
+    let props = hir.properties();
     let prefix_bound = extract_bound(hir, false);
     let suffix_bound = extract_bound(hir, true);
-    if !prefix_bound.may_branch() && !suffix_bound.may_branch() {
+    // The reverse-inner optimization's top-level concatenation, with
+    // captures flattened, as the meta regex builds it; none when the
+    // pattern is anchored at the start, which it skips.
+    let flat = if props.look_set_prefix().contains(Look::Start) {
+        None
+    } else {
+        let mut top = hir;
+        while let HirKind::Capture(cap) = top.kind() {
+            top = &cap.sub;
+        }
+        match top.kind() {
+            HirKind::Concat(_) => Some(without_captures(top)),
+            _ => None,
+        }
+    };
+    let children: &[regex_syntax::hir::Hir] = match flat.as_ref().map(|h| h.kind()) {
+        Some(HirKind::Concat(children)) => children,
+        _ => &[],
+    };
+    let bounds: Vec<ExtractBound> = children.iter().map(|c| extract_bound(c, false)).collect();
+    let inner_may_branch = bounds.iter().skip(1).any(ExtractBound::may_branch);
+    if !prefix_bound.may_branch() && !suffix_bound.may_branch() && !inner_may_branch {
         return Ok(());
     }
     ctx.count_ops(
@@ -1670,34 +1706,28 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
             .saturating_mul(2)
             .saturating_add(suffix_bound.ops()),
     )?;
-    let whole = prefilter_kind(&prefilter_prefixes(hir));
+    let whole = if prefix_bound.may_branch() {
+        prefilter_kind(&prefilter_prefixes(hir))
+    } else {
+        bound_kind(&prefix_bound)
+    };
     let mut builds = prefilter_build_ops(whole);
-    let props = hir.properties();
-    // An alternation literal has no looks or captures, and one that
-    // isn't an alternation (a literal, or empty) has prefixes that can't
-    // branch, so the meta regex's other conditions hold here.
-    if props.is_alternation_literal() && whole == PrefilterKind::None {
+    // The meta regex builds an Aho-Corasick automaton of every literal of
+    // an alternation of at least 3,000 plain literals whose prefixes don't
+    // give it a strategy on their own (`meta::literal::alternation_literals`);
+    // this charges it for every such alternation.
+    if props.is_alternation_literal()
+        && matches!(hir.kind(), HirKind::Alternation(subs) if subs.len() >= 3000)
+    {
         builds = builds.saturating_add(prefilter_build_ops(PrefilterKind::Multi {
             bytes: alternation_literal_bytes(hir),
             maybe_fast: false,
         }));
     }
     ctx.count_ops(builds)?;
-    if props.look_set_prefix().contains(Look::Start) || whole == PrefilterKind::Single {
+    if children.is_empty() || whole == PrefilterKind::Single {
         return Ok(());
     }
-    let mut top = hir;
-    while let HirKind::Capture(cap) = top.kind() {
-        top = &cap.sub;
-    }
-    if !matches!(top.kind(), HirKind::Concat(_)) {
-        return Ok(());
-    }
-    let flat = without_captures(top);
-    let HirKind::Concat(children) = flat.kind() else {
-        return Ok(());
-    };
-    let bounds: Vec<ExtractBound> = children.iter().map(|c| extract_bound(c, false)).collect();
     // The children's extractions, here and in the meta regex, and the
     // meta regex's extraction of the concatenation from a candidate on,
     // which is at most the concatenation from the second element on.
@@ -1714,20 +1744,8 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
         .zip(&bounds)
         .map(|(child, bound)| {
             if !bound.may_branch() {
-                // One literal or none, as the bound proves: a memchr or
-                // memmem prefilter, or none.
                 let (count, len) = bound.lits.unwrap_or((0, 0));
-                let single = bound.lits.is_some() && len > 0;
-                return (
-                    if single {
-                        PrefilterKind::Single
-                    } else {
-                        PrefilterKind::None
-                    },
-                    count,
-                    len,
-                    true,
-                );
+                return (bound_kind(bound), count, len, true);
             }
             let seq = prefilter_prefixes(child);
             let count = seq.len().unwrap_or(0);
@@ -1773,6 +1791,15 @@ fn concat_bound(bounds: &[ExtractBound]) -> ExtractBound {
         }
     }
     crossing.bound()
+}
+
+/// The prefilter kind of a sequence whose bound can't branch: one literal
+/// or none, so a memchr or memmem prefilter, or none.
+fn bound_kind(bound: &ExtractBound) -> PrefilterKind {
+    match bound.lits {
+        Some((_, len)) if len > 0 => PrefilterKind::Single,
+        _ => PrefilterKind::None,
+    }
 }
 
 /// The literal bytes of an alternation of plain literals.
@@ -3711,6 +3738,10 @@ mod tests {
         // The work done before the extractor gives up is still charged.
         assert_eq!(bound(r"ab|\w", false).work, 4);
         assert_eq!(bound(r"(?:ab|\w)+", false).work, 4);
+        // An infinite element crossed onto the empty literal makes the
+        // crossing infinite, and its work is still charged.
+        let b = bound(r"^(?:ab|\w)c", false);
+        assert_eq!((b.lits, b.work), (None, 4));
         // Non-ASCII codepoints are counted by their UTF-8 length.
         assert_eq!(bound("[éè]", false).lits, Some((2, 2)));
         assert!(bound("[aé]", false).lits == Some((2, 2)) && !bound("[aé]", false).uniform);
@@ -3791,21 +3822,42 @@ mod tests {
         // that extraction (5).
         assert_eq!(prefilter_charges(r"\.(exr|png)$"), [15, 88, 14, 169]);
         // Suffixes alone can branch: charged.
-        assert_eq!(prefilter_charges(r"\w+[ab]"), [9, 0, 10, 10, 0]);
+        assert_eq!(prefilter_charges(r"\w+[ab]"), [5, 0, 10, 10, 0]);
+        // Neither the whole pattern's prefixes nor its suffixes can branch,
+        // but its inner elements can, and the reverse-inner optimization
+        // builds their prefilters: charged.
+        assert_eq!(
+            prefilter_charges(&format!("[0-9a-z]{}[0-9a-z]", "[a-j]{2}".repeat(3))),
+            [0, 0, 1206, 1992]
+        );
+        // The inner elements are those of the concatenation with captures
+        // flattened: `y[a-j]{2}` in a group is two elements.
+        assert_eq!(prefilter_charges(r"\w(y[a-j]{2})\w"), [0, 0, 408, 404, 124]);
+        assert_eq!(
+            prefilter_charges(r"\w(y[a-j]{2})\w"),
+            prefilter_charges(r"\wy[a-j]{2}\w")
+        );
+        // A memmem prefix prefilter is fast, so the meta regex doesn't try
+        // the inner elements.
+        assert_eq!(prefilter_charges(r"abc\w+[a-j]{2}"), [207, 0]);
+        // A branch that starts with an infinite element makes the
+        // alternation infinite.
+        assert_eq!(prefilter_charges(r"a.|.b"), Vec::<usize>::new());
         // The concatenation after a candidate that may be fast is bounded
         // with what follows it, until an element with no literals.
         // `abc|def` may be fast; the bound of the concatenation from it
         // on is 2 × 3 bytes before `\w+` (64 + 18) ...
-        assert_eq!(prefilter_charges(r"y(?:abc|def)\w+"), [12, 88, 10, 169]);
+        assert_eq!(prefilter_charges(r"y(?:abc|def)\w+"), [10, 88, 10, 169]);
         // ... and 2 × 4 bytes with `x` after it (64 + 24).
         assert_eq!(prefilter_charges("y(?:abc|def)x"), [15, 94, 16, 185, 0]);
         // A memchr2 prefix prefilter is fast: no reverse-inner charge.
         assert_eq!(prefilter_charges("[ab]"), [15, 0]);
-        // An alternation of plain literals gets the Aho-Corasick charge
-        // when its prefixes give no prefilter: 300 four-byte words are more
-        // than the extractor keeps, so 64 + 3 × 1,200.
-        let words: Vec<String> = (0..300).map(|i| format!("w{i:03}")).collect();
-        assert_eq!(prefilter_charges(&words.join("|")), [2538, 3664]);
+        // An alternation of at least 3,000 plain literals gets the
+        // Aho-Corasick charge, 64 + 3 × 15,000 for 3,000 five-byte words;
+        // 2,999 don't.
+        let words: Vec<String> = (0..3000).map(|i| format!("w{i:04}")).collect();
+        assert_eq!(prefilter_charges(&words.join("|")), [22650, 45064]);
+        assert_eq!(prefilter_charges(&words[1..].join("|"))[1], 0);
     }
 
     const STRING_OPS: usize = 1 << (usize::BITS - 1);

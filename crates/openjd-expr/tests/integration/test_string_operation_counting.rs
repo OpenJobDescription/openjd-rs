@@ -1480,9 +1480,9 @@ fn exact_regex_prefilter_ops() {
 #[test]
 fn regex_prefilter_compiles_refused_by_operation_budget() {
     // 10,000 distinct `[a-j]{2}` patterns took about 3.4 s to compile
-    // (release) and were charged 908,892 operations, which fit a
-    // 1,000,000-operation budget; each is now charged 1,267 more, so they
-    // are refused after about 740.
+    // (release). Each is charged 1,267 for its literal extraction and
+    // prefilter beside its program, so a 1,000,000-operation budget, which
+    // they would fit without that charge, refuses them after about 740.
     let e = eval_bounded(
         "len([re_search('a', '[a-j]{2}' + string(i)) == null for i in range(10000)])",
         100_000_000,
@@ -1500,8 +1500,8 @@ fn exact_regex_optional_literal_extraction_ops() {
     // `x?` repeated keeps about 100 literals of up to 100 bytes while its
     // prefixes are extracted, about 7 µs per element (release): each
     // element's crossing is charged its 25,000 bytes' bound: 154,288
-    // operations in all for 1,000 elements (3,577 without the extraction
-    // charge; the compile took 7.9 ms).
+    // operations in all for 1,000 elements, of which the extraction is
+    // 150,711 (the compile took 7.9 ms).
     let r = eval_bounded(
         "re_search('', 'x?' * 1000) == null",
         100_000_000,
@@ -1509,4 +1509,23 @@ fn exact_regex_optional_literal_extraction_ops() {
     )
     .unwrap();
     assert_eq!(r.operation_count, 154_288);
+}
+#[test]
+fn regex_inner_prefilters_are_charged_when_the_ends_cannot_branch() {
+    // A pattern that starts and ends with a class over 10 codepoints has
+    // prefixes and suffixes that can't branch, but the reverse-inner
+    // optimization builds a prefilter for each `[a-j]{2}` inside it: 100
+    // such distinct patterns of 300 elements took about 1 s to compile
+    // (release), and are refused after about 30.
+    let e = eval_bounded(
+        "len([re_search('', '[0-9a-z]{1,' + string(i+1) + '}' + '[a-j]{2}' * 300 + '[0-9a-z]') == null for i in range(100)])",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        e.lines().next().unwrap(),
+        "Expression operation count (10013463) exceeded limit (10000000)"
+    );
 }
