@@ -86,7 +86,7 @@ turns off `enforce_alias_anchor_ratio` (below):
 | Bytes of scalars the parser copies into open anchors, in total for the document | 64 MiB | `RecordedAnchorBytes { recorded_anchor_bytes: ... }` |
 | Aliases (`*a` in the text) | 50,000 | `Aliases { aliases: 50001 }` |
 | Anchors (`&a` in the text) | 50,000 | `Anchors { anchors: 50001 }` |
-| Merge keys (`<<`) | 10,000 | `MergeKeys { merge_keys: 10001 }` |
+| Merge keys (`<<`), replayed ones included | 10,000 | `MergeKeys { merge_keys: 10001 }` |
 | Comment text | 64 MiB | `CommentBytes { total_comment_bytes: ... }` |
 | Documents in the stream | 1,024 | `Documents { documents: 1025 }` |
 | Replayed alias events | 1,000,000 | `alias replay limit exceeded: total_replayed_events=1000001 > 1000000` |
@@ -111,7 +111,8 @@ budget although the result is small.
 An anchor can be aliased any number of times within these budgets: `yaml_parser_options`
 turns off serde-saphyr's alias/anchor ratio heuristic (`enforce_alias_anchor_ratio`), which
 rejects a document with at least 100 aliases and more than ten aliases per anchor. That check
-runs after the document has been parsed and expanded, so it limits no parse work, and YAML
+(serde-saphyr's `check_post_scan_heuristics`, called from `BudgetEnforcer::finalize`) runs
+after the document has been parsed and expanded, so it limits no parse work, and YAML
 writers such as PyYAML's `safe_dump` emit one anchor for an object that many steps share. The
 Python implementation's `document_string_to_object` parses YAML with PyYAML, which has none
 of these budgets; its `_v1` decoders call this crate's `document_string_to_object`, so they

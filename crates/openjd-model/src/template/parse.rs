@@ -61,10 +61,10 @@ pub const MAX_DOCUMENT_DEPTH: usize = 128;
 /// are charged for the expanded document. The events and scalar bytes
 /// copied into open anchors are limited to 1,000,000 and 64 MiB in total
 /// for the document, each copy counted once per enclosing anchor; the
-/// aliases and anchors written in the text to 50,000 each; and merge keys
-/// to 10,000. An
-/// anchor may be aliased any number of times within these budgets. The
-/// full list is in `specs/model/parsing.md`, "Pass 1: Raw Parsing".
+/// aliases and anchors written in the text to 50,000 each; and merge keys,
+/// replayed ones included, to 10,000. An anchor may be aliased any number
+/// of times within these budgets. The full list is in
+/// `specs/model/parsing.md`, "Pass 1: Raw Parsing".
 ///
 /// # Errors
 ///
@@ -153,7 +153,9 @@ fn parse_document(
 /// [`MAX_DOCUMENT_DEPTH`]. `enforce_alias_anchor_ratio` is off, so an anchor
 /// can be aliased any number of times: that heuristic rejects a document
 /// with at least 100 aliases and more than ten per anchor only after the
-/// whole document has been parsed and expanded, so it limits no work, and
+/// whole document has been parsed and expanded (serde-saphyr's
+/// `check_post_scan_heuristics`, called from `BudgetEnforcer::finalize`),
+/// so it limits no work, and
 /// YAML writers such as PyYAML's `safe_dump` emit one anchor for an object
 /// that many steps share. The absolute budgets, listed on
 /// [`document_string_to_value`], are charged while the document is parsed

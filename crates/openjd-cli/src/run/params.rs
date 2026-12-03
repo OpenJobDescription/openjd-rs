@@ -185,7 +185,7 @@ pub fn parse_tasks_arg(
         openjd_model::template::parse::document_string_to_value(
             &content,
             crate::common::document_type(path),
-            &openjd_model::CallerLimits::default(),
+            &crate::common::caller_limits(),
         )
         .map_err(|e| {
             format!(
