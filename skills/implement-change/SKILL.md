@@ -110,6 +110,16 @@ current behavior follow quality-criteria §3: cite `file:line`, or run it.
   built and the same budget charging on every path (Q14), and checked
   arithmetic and conversions on those sizes (Q6). Keep failures visible
   (Q15).
+- When the change handles something that differs by platform (path formats
+  and separators, line endings, permissions, processes and signals, or code
+  under a platform `cfg`), add a test for each platform's behavior, so that
+  CI's Linux, macOS and Windows runs catch a difference on the first push (Q4).
+  Where the logic is portable, test both forms on every host: evaluate with
+  `.with_path_format(PathFormat::Posix)` and with
+  `.with_path_format(PathFormat::Windows)` rather than the host's default.
+  Where it is not, put each platform's test under its own `#[cfg(..)]`, and
+  give every platform that has the code path a test. A test that is skipped or
+  weakened on one platform needs a comment that says why.
 - Write spec text and comments about the code as it is, not about the change
   or what it replaced. That history goes in the commit message (Q10).
 - Strike through resolved report items in the same change (Q9).
@@ -198,7 +208,8 @@ platform and fail on another:
 - an expected message built from a host path's `display()` or
   `to_string_lossy()`: on Windows that text has `\`, so build the expected
   text from the value the code under test reports, such as a manifest path it
-  stores with `/` (#617).
+  stores with `/` (#617);
+- platform-specific handling without a test for each platform (step 3).
 
 The local gate lets steps 5 to 7 and their commits go ahead. CI runs only
 after a push, so the change is not done, and the PR is not ready for review,
@@ -210,39 +221,6 @@ and `Cross-User Tests (Windows)` in `ci.yml`, and, when Q9 requires fuzz,
 "local gates pass; CI pending" rather than "the CI gates pass", in the commit
 body and in the PR description, and give the hash of the commit the local
 results are for.
-
-**The Python reference and bindings.** For a change to validation, evaluation,
-or rendered values, run its new template inputs through the Python reference
-in the repository and on the branch that the `eval-crate` skill's Python
-Reference Branch table names for the crate. For openjd-expr and openjd-model
-that is `openjd.model` (not `openjd.model._v1`), or `openjd check` from
-openjd-cli. Fix a difference where the spec says which side is right, and
-document any other difference in the crate's spec as intentional (Q7). The
-reference evaluates `EXPR` expressions through its `openjd._openjd_rs`
-bindings, built from the openjd-expr release that its
-`rust-bindings/Cargo.toml` pins. For an expression it checks the branch
-against the released crate, which lacks the branch's changes, and not against
-an independent implementation. Where the reference has no support for the
-feature yet, a one-line note in the PR description says so.
-
-openjd-model-for-python's `rust-bindings` depend on openjd-expr, openjd-model,
-and openjd-sessions. When the public API listings remove or change an item, or
-an error variant, a rendered value, or a field type changes, build them
-against the branch: uncomment the `[patch.crates-io]` block of that repo's
-root `Cargo.toml`, point it at this checkout's `crates/`, and run
-`cargo build -p openjd-python`. Cargo ignores a patch whose crate version does
-not meet the bindings' requirement and warns "patch ... was not used", so
-check for that warning and that `cargo tree -i openjd-expr` shows the path.
-hatch builds the Python extension only when it creates its environment, so
-rebuild it before `hatch run test`:
-
-```bash
-hatch run python scripts/maturin_build.py develop --manifest-path rust-bindings/Cargo.toml
-```
-
-Then revert the `Cargo.toml` edit and run the rebuild again. Report the result
-with the other gate results. A change that only adds items doesn't need this
-build.
 
 Record each command and its result. They go into the audit inputs, the
 commit message, and the final summary.
