@@ -77,19 +77,22 @@ For each embedded file:
    - If `filename` is specified: it is a plain string per the 2023-09 schema
      (not `@fmtstring`) — use it literally, validate it as a
      safe single path component (see [Filename path-traversal defense-in-depth](#filename-path-traversal-defense-in-depth)),
-     then join with `files_directory`.
-   - Otherwise: `files_directory / {random_hex}` (hash-based name for uniqueness)
-2. Create an empty file with 0o600 permissions (POSIX) to reserve the path
-3. Register the path in the symbol table as `ExprValue::Path`:
+     then join with `files_directory`. The file is opened in phase 2.
+   - Otherwise: choose `files_directory / {random_hex}` and reserve it with an
+     exclusive create. On POSIX the empty file is mode 0o600.
+2. Register the path in the symbol table as `ExprValue::Path`:
    - `Env.File.<name>` for environment scope
    - `Task.File.<name>` for step scope
 
-### Why create empty files during allocation
+### Why create unnamed files during allocation
 
-Creating the file during allocation (rather than waiting for phase 2) ensures:
+Reserving a generated path during allocation ensures:
 - The path is valid and writable before let bindings reference it
-- No race condition if multiple embedded files target the same directory
+- Concurrent allocation cannot reuse the same path
 - File permissions are set early for cross-user scenarios
+
+For a named path, phase 1 validates the `basename` and lexical containment.
+Phase 2 securely opens the path for materialization.
 
 ### Filename path-traversal defense-in-depth
 
@@ -174,6 +177,37 @@ functioning. It provides protection against:
   (the current model stores `filename` as a `FormatString`, so a resolved
   value could differ from the raw template).
 
+## POSIX operations that reject symbolic links
+
+Every open of an embedded-file path on POSIX includes `O_NOFOLLOW`. A symbolic
+link in the final path component fails the operation with `ELOOP` instead of
+redirecting a process-user write, ownership change, or permission change
+outside the session directory.
+
+Materialization opens a named file once with
+`O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW`, writes its contents, and applies
+`fchown` and `fchmod` through that same descriptor. The descriptor keeps every
+operation on one inode even if the session user renames the directory entry.
+`O_EXCL` is not used because wrap hooks and successive tasks can rewrite the
+same named embedded file. An existing regular file is truncated, while an
+existing symbolic link is rejected.
+
+An unnamed file is reserved with an exclusive create, which rejects a name
+collision. For a named file with no `data`, phase 2 opens with `O_CREAT` and
+`O_NOFOLLOW` but not `O_TRUNC`: a missing regular file is created, an existing
+regular file is preserved, and a symbolic link is rejected.
+
+`O_NOFOLLOW` covers the final path component. The component is a direct child
+of the session files directory because phase 1 accepts only a `basename` and
+checks lexical containment. The session creates that directory under its
+private working directory before widening it for the session group, so no
+attacker-controlled intermediate component is traversed.
+
+The Python reference uses `O_NOFOLLOW` for the write itself, then performs
+its POSIX ownership and mode changes by path. The Rust implementation keeps
+the descriptor through those changes so a rename between the write and the
+permission changes cannot redirect them.
+
 ## Phase 2: write_file_contents
 
 For each allocated file:
@@ -183,26 +217,34 @@ For each allocated file:
    - `AUTO` / `None`: platform-native (`\n` on POSIX, `\r\n` on Windows)
    - `LF`: force `\n`
    - `CRLF`: force `\r\n`
-3. Write the resolved content to the file
-4. If `runnable` is true, set execute permission (0o700 on POSIX)
-5. If cross-user, set group ownership and permissions via `chown_for_user()`
+3. Open the destination and write the resolved content. POSIX opens reject a
+   symbolic link in the final component and keep the descriptor for all later
+   operations.
+4. Set owner permissions to 0o600, or 0o700 when `runnable` is true (POSIX)
+5. If cross-user, set group ownership and widen permissions through the same
+   descriptor
 
 ## Cross-User File Permissions
 
 When a `PosixSessionUser` is set via `with_user()`:
 
-`chown_for_user(path, user)` delegates to `chown_group_then_widen()`, the
-single implementation of the cross-user permission rule (also used for the
-session working directory, the helpers directory, and the helper binary):
-1. Look up the user's group GID
-2. `chown(path, -1, gid)` — set group ownership without changing owner
-3. Set permissions to allow group read/write (and execute if runnable)
+The implementation keeps the securely opened file descriptor from the content
+write and passes it to the same internal chown-then-widen implementation used
+by `chown_for_user()`. The implementation:
+1. Looks up the user's group GID
+2. Calls `fchown(fd, -1, gid)` without changing the owner
+3. Calls `fchmod` through `File::set_permissions` to allow group read/write
+   (and execute if runnable)
 
-Each step fails closed: an error aborts the sequence, so permissions are
-never widened unless the path's group is the session user's group.
+`chown_for_user()` and the shared `chown_group_then_widen()` entry point open
+their path with `O_NOFOLLOW` and then run both operations on the resulting
+descriptor. Each step fails closed: an open or group-ownership error aborts
+the sequence, so permissions are never widened unless the path is a regular
+file or directory whose group was set successfully.
 
-This ensures the cross-user subprocess can read embedded files written by the session
-process. The Python library does the same via `os.chown` and `os.chmod`.
+The cross-user subprocess can read embedded files written by the session
+process. A symbolic link cannot redirect ownership or mode changes made by
+the process user.
 
 ## End-of-Line Conversion
 

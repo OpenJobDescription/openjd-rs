@@ -106,13 +106,15 @@ Every POSIX path that grants the session group access — the working
 directory, embedded files, the helpers directory, and the helper binary —
 goes through one implementation, `chown_group_then_widen()` in
 `embedded_files.rs`:
-- Sets group ownership to the session user's group
-  (`nix::unistd::chown(path, None, Some(group_gid))`)
-- Then widens permissions to the caller's mode
-- Fails closed: a failed group lookup, chown, or chmod is a
-  `SessionError::PathPermissions`, and permissions are never widened
-  without the group set, so group access is never granted to a group other
-  than the session user's
+- Opens the path with `O_NOFOLLOW`, rejecting a symbolic link in the final
+  component
+- Sets group ownership to the group configured on the session user with
+  `fchown(fd, None, Some(group_gid))`
+- Widens permissions to the caller's mode with `fchmod` on the same descriptor
+- Fails closed: a failed open, group lookup, `fchown`, or `fchmod` is a
+  `SessionError::PathPermissions`, and permissions are never widened without
+  the group set, so group access is never granted to a group other than the
+  session user's
 
 ### Working directory
 

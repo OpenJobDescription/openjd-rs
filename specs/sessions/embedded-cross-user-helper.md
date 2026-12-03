@@ -75,9 +75,11 @@ r-x). The helper binary inside is chmod'd 0o750 with the same group. The
 job user can traverse and execute but cannot write or delete.
 
 Both the chown-then-widen steps go through `chown_group_then_widen()` in
-`embedded_files.rs`, which fails closed: a failed group lookup, chown, or
-chmod aborts session construction with `SessionError::PathPermissions`, and
-the 0o750 widen never happens without the group set.
+`embedded_files.rs`. It opens the path with `O_NOFOLLOW`, applies `fchown`
+and `fchmod` to that descriptor, and fails closed: a failed open, group
+lookup, ownership change, or mode change aborts session construction with
+`SessionError::PathPermissions`. The 0o750 widen never happens without the
+group set.
 
 ### Windows permissions
 
@@ -476,7 +478,7 @@ depends on a dup made after setup, which could fail when the process is out
 of file descriptors. (If the runner and each handle took their own dup, a
 failed one would leave a timeout, a bare token cancel, or a handle cancel
 after Run with nothing to write, and the action would run to completion
-while reported `Canceled`.) A test-only seam,
+while reported `Canceled`.) A test-only injection point,
 `Session::fail_cancel_pipe_dup_for_test` (feature `test-utils`), makes every
 later dup of the pipe fail, so tests check that no cancel path needs one.
 

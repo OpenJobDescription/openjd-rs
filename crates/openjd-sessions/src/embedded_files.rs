@@ -6,7 +6,8 @@
 //!
 //! Mirrors Python `_embedded_files.py`.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -69,49 +70,100 @@ pub fn convert_line_endings(data: &str, eol: EndOfLine) -> Vec<u8> {
     }
 }
 
-/// Write an embedded file to disk.
-pub fn write_embedded_file(path: &Path, data: &str) -> Result<(), std::io::Error> {
-    write_embedded_file_with_options(path, data, false, None)
+/// How an embedded-file path is opened.
+#[derive(Clone, Copy)]
+enum EmbeddedFileOpenMode {
+    /// Create a new file and reject any existing path.
+    CreateNew,
+    /// Create the file if absent without truncating an existing regular file.
+    EnsureExists,
+    /// Create or truncate a regular file.
+    Truncate,
 }
 
-/// Write an embedded file to disk with options.
-pub fn write_embedded_file_with_options(
-    path: &Path,
-    data: &str,
-    #[cfg_attr(not(unix), allow(unused))] runnable: bool,
-    end_of_line: Option<EndOfLine>,
-) -> Result<(), std::io::Error> {
+/// Open an embedded-file path without following a symbolic link in its final
+/// component on POSIX.
+fn open_embedded_file(path: &Path, mode: EmbeddedFileOpenMode) -> Result<File, std::io::Error> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
 
+    let mut options = OpenOptions::new();
+    options.write(true);
+    match mode {
+        EmbeddedFileOpenMode::CreateNew => {
+            options.create_new(true);
+        }
+        EmbeddedFileOpenMode::EnsureExists => {
+            options.create(true);
+        }
+        EmbeddedFileOpenMode::Truncate => {
+            options.create(true).truncate(true);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+fn materialize_embedded_file(
+    path: &Path,
+    data: &str,
+    #[cfg_attr(not(unix), allow(unused))] runnable: bool,
+    end_of_line: Option<EndOfLine>,
+) -> Result<File, std::io::Error> {
+    let mut file = open_embedded_file(path, EmbeddedFileOpenMode::Truncate)?;
     match end_of_line {
-        Some(eol) => fs::write(path, convert_line_endings(data, eol))?,
-        None => fs::write(path, data)?,
+        Some(eol) => file.write_all(&convert_line_endings(data, eol))?,
+        None => file.write_all(data.as_bytes())?,
     }
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = if runnable { 0o700 } else { 0o600 };
-        let perms = fs::Permissions::from_mode(mode);
-        fs::set_permissions(path, perms)?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
     }
 
-    Ok(())
+    Ok(file)
 }
 
-/// Set `path`'s group to the session user's group, then widen its mode to
-/// `mode`.
+/// Write an embedded file to disk.
 ///
-/// The single implementation of the cross-user permission rule: every path
-/// that grants the session group access to a session file or directory
-/// routes through here. It fails closed — when the group lookup, the chown,
-/// or the chmod fails, the error propagates and the mode is never widened,
-/// so group access is never granted to a group other than the session
-/// user's.
+/// On POSIX, refuses to follow a symbolic link in the final path component.
+pub fn write_embedded_file(path: &Path, data: &str) -> Result<(), std::io::Error> {
+    write_embedded_file_with_options(path, data, false, None)
+}
+
+/// Write an embedded file to disk with options.
+///
+/// On POSIX, refuses to follow a symbolic link in the final path component.
+pub fn write_embedded_file_with_options(
+    path: &Path,
+    data: &str,
+    #[cfg_attr(not(unix), allow(unused))] runnable: bool,
+    end_of_line: Option<EndOfLine>,
+) -> Result<(), std::io::Error> {
+    materialize_embedded_file(path, data, runnable, end_of_line).map(drop)
+}
+
+// Open a path without following a symbolic link in its final component.
 #[cfg(unix)]
-pub(crate) fn chown_group_then_widen(
+fn open_path_no_follow(path: &Path) -> Result<File, std::io::Error> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)
+}
+
+#[cfg(unix)]
+fn chown_file_then_widen(
+    file: &File,
     path: &Path,
     user: &dyn SessionUser,
     mode: u32,
@@ -125,30 +177,51 @@ pub(crate) fn chown_group_then_widen(
             path: path.display().to_string(),
             reason: format!("Group '{}' not found", user.group()),
         })?;
-    nix::unistd::chown(path, None, Some(grp.gid))
-        .map_err(|e| SessionError::PathPermissions {
+    nix::unistd::fchown(file, None, Some(grp.gid)).map_err(|e| {
+        SessionError::PathPermissions {
             path: path.display().to_string(),
             reason: format!(
                 "Could not change ownership (error: {e}). Please ensure that uid {} is a member of group {}.",
                 nix::unistd::geteuid(), user.group()
             ),
-        })?;
-    // Only widen permissions after chown succeeds — security: don't grant group
-    // access if the group wasn't actually set.
+        }
+    })?;
+    // Only widen permissions after fchown succeeds — security: don't grant
+    // group access if the group wasn't actually set.
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|e| {
-        SessionError::PathPermissions {
+    file.set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|e| SessionError::PathPermissions {
             path: path.display().to_string(),
             reason: e.to_string(),
-        }
-    })
+        })
+}
+
+/// Set `path`'s group to the session user's group, then widen its mode to
+/// `mode`.
+///
+/// On POSIX, opens the path without following a symbolic link in its final
+/// component, then applies both changes to that descriptor. It fails closed:
+/// the mode is never widened unless the group change succeeds.
+#[cfg(unix)]
+pub(crate) fn chown_group_then_widen(
+    path: &Path,
+    user: &dyn SessionUser,
+    mode: u32,
+) -> Result<(), SessionError> {
+    let file = open_path_no_follow(path).map_err(|e| SessionError::PathPermissions {
+        path: path.display().to_string(),
+        reason: format!("Could not open path without following symbolic links (error: {e})"),
+    })?;
+    chown_file_then_widen(&file, path, user, mode)
 }
 
 /// Change ownership and permissions of a file for cross-user access.
 ///
 /// Sets the group to the user's group and adds group read/write (and execute if runnable).
-/// Errors are propagated to match Python's behavior — if chown fails, permissions are
-/// NOT widened (security: don't grant group access to the wrong group).
+/// On POSIX, rejects a symbolic link in the final path component and applies the
+/// ownership and mode changes to one open descriptor. Errors are propagated to
+/// match Python's behavior — if chown fails, permissions are NOT widened
+/// (security: don't grant group access to the wrong group).
 #[cfg(unix)]
 pub fn chown_for_user(
     path: &Path,
@@ -467,19 +540,20 @@ impl EmbeddedFiles {
             } else {
                 let name = random_hex_filename();
                 let path = self.target_directory.join(&name);
-                fs::write(&path, b"").map_err(|e| SessionError::EmbeddedFile {
-                    name: file.name.clone(),
-                    source: e,
-                })?;
+                let _file_handle = open_embedded_file(&path, EmbeddedFileOpenMode::CreateNew)
+                    .map_err(|e| SessionError::EmbeddedFile {
+                        name: file.name.clone(),
+                        source: e,
+                    })?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|e| {
-                        SessionError::EmbeddedFile {
+                    _file_handle
+                        .set_permissions(fs::Permissions::from_mode(0o600))
+                        .map_err(|e| SessionError::EmbeddedFile {
                             name: file.name.clone(),
                             source: e,
-                        }
-                    })?;
+                        })?;
                 }
                 path
             };
@@ -579,31 +653,29 @@ impl EmbeddedFiles {
                 );
                 let eol = record.file.end_of_line;
                 let runnable = record.file.runnable.unwrap_or(false);
-                write_embedded_file_with_options(&record.filename, &resolved, runnable, eol)
-                    .map_err(|e| SessionError::EmbeddedFile {
-                        name: record.file.name.clone(),
-                        source: e,
-                    })?;
+                let _file_handle =
+                    materialize_embedded_file(&record.filename, &resolved, runnable, eol).map_err(
+                        |e| SessionError::EmbeddedFile {
+                            name: record.file.name.clone(),
+                            source: e,
+                        },
+                    )?;
                 #[cfg(unix)]
                 if let Some(ref user) = self.user {
                     if !user.is_process_user() {
-                        chown_for_user(&record.filename, &**user, runnable)?;
+                        let mode = if runnable { 0o770 } else { 0o660 };
+                        chown_file_then_widen(&_file_handle, &record.filename, &**user, mode)?;
                     }
                 }
-            } else {
-                // Ensure file exists for named files with no data
-                if record.file.filename.is_some() && !record.filename.exists() {
-                    if let Some(parent) = record.filename.parent() {
-                        fs::create_dir_all(parent).map_err(|e| SessionError::EmbeddedFile {
-                            name: record.file.name.clone(),
-                            source: e,
-                        })?;
-                    }
-                    fs::write(&record.filename, b"").map_err(|e| SessionError::EmbeddedFile {
+            } else if record.file.filename.is_some() {
+                // Ensure a named file exists without truncating regular files. Opening
+                // it also rejects a symbolic link in the final path component.
+                open_embedded_file(&record.filename, EmbeddedFileOpenMode::EnsureExists).map_err(
+                    |e| SessionError::EmbeddedFile {
                         name: record.file.name.clone(),
                         source: e,
-                    })?;
-                }
+                    },
+                )?;
             }
         }
         Ok(())

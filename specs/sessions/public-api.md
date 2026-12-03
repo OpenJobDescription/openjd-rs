@@ -899,12 +899,15 @@ pub mod embedded_files {
     pub fn convert_line_endings(data: &str, eol: EndOfLine) -> Vec<u8>;
 
     /// Write raw content to a file, creating parent directories as
-    /// needed. On POSIX, sets permissions to 0o600.
+    /// needed. On POSIX, refuses a symbolic link in the final path
+    /// component and sets permissions to 0o600 through the open file.
     pub fn write_embedded_file(
         path: &Path, data: &str,
     ) -> Result<(), std::io::Error>;
 
-    /// Write with `runnable` (0o700 on POSIX) and `end_of_line` options.
+    /// Write with `runnable` (0o700 on POSIX) and `end_of_line`
+    /// options. POSIX opens refuse a symbolic link in the final path
+    /// component.
     pub fn write_embedded_file_with_options(
         path: &Path,
         data: &str,
@@ -912,9 +915,11 @@ pub mod embedded_files {
         end_of_line: Option<EndOfLine>,
     ) -> Result<(), std::io::Error>;
 
-    /// Adjust ownership/permissions on a file for cross-user access
-    /// (POSIX: chown to user's group + 0o660/0o770; Windows: set DACL
-    /// granting the session user Modify access).
+    /// Adjust ownership/permissions on a file for cross-user access.
+    /// POSIX opens refuse a symbolic link in the final path component,
+    /// then use `fchown` and `fchmod` on that descriptor to apply the
+    /// user's group + 0o660/0o770. Windows sets a DACL granting the
+    /// session user Modify access.
     pub fn chown_for_user(
         path: &Path,
         user: &dyn SessionUser,

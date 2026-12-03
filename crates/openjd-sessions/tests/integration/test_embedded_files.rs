@@ -41,6 +41,71 @@ fn test_writes_file() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn test_write_rejects_symlink_without_modifying_target() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("target.txt");
+    let path = tmp.path().join("embedded.txt");
+    fs::write(&target, "sensitive").unwrap();
+    symlink(&target, &path).unwrap();
+
+    let err = write_embedded_file_with_options(&path, "attacker-controlled", false, None)
+        .expect_err("embedded-file writes must reject symbolic links");
+
+    assert_eq!(err.raw_os_error(), Some(nix::libc::ELOOP));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "sensitive");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_chown_rejects_symlink_without_modifying_target_permissions() {
+    use openjd_sessions::session_user::PosixSessionUser;
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("target.txt");
+    let path = tmp.path().join("embedded.txt");
+    fs::write(&target, "sensitive").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&target, &path).unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = PosixSessionUser::new("test-user", Some(&group.name));
+
+    chown_for_user(&path, &user, false)
+        .expect_err("cross-user permission changes must reject symbolic links");
+
+    let metadata = fs::metadata(&target).unwrap();
+    assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_chown_regular_file_updates_group_and_permissions() {
+    use openjd_sessions::session_user::PosixSessionUser;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("embedded.txt");
+    fs::write(&path, "data").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = PosixSessionUser::new("test-user", Some(&group.name));
+
+    chown_for_user(&path, &user, false).unwrap();
+
+    let metadata = fs::metadata(&path).unwrap();
+    assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
+}
+
 /// Mirrors Python TestMaterializeFilePosix::test_writes_file uid/gid assertions.
 #[cfg(unix)]
 #[test]
@@ -300,6 +365,80 @@ fn literal_braces_in_filename_are_not_resolved() {
         !tmp.path().join("literal_resolved.txt").exists(),
         "filename must not be expression-resolved"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn named_file_without_data_rejects_symlink() {
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("target.txt");
+    let path = tmp.path().join("empty.txt");
+    fs::write(&target, "sensitive").unwrap();
+    symlink(&target, &path).unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let file = EmbeddedFile {
+        name: "empty".to_string(),
+        file_type: FileType::Text,
+        filename: Some("empty.txt".to_string()),
+        data: None,
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[file], &mut st).unwrap();
+
+    let err = ef
+        .write_file_contents(&st, None)
+        .expect_err("named files without data must reject symbolic links");
+
+    match err {
+        SessionError::EmbeddedFile { name, source } => {
+            assert_eq!(name, "empty");
+            assert_eq!(source.raw_os_error(), Some(nix::libc::ELOOP));
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    assert_eq!(fs::read_to_string(&target).unwrap(), "sensitive");
+}
+
+#[test]
+fn named_file_without_data_preserves_existing_regular_file() {
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("empty.txt");
+    fs::write(&path, "existing").unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let file = EmbeddedFile {
+        name: "empty".to_string(),
+        file_type: FileType::Text,
+        filename: Some("empty.txt".to_string()),
+        data: None,
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[file], &mut st).unwrap();
+
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), "existing");
 }
 
 // === Path traversal defense-in-depth (CWE-22) ===

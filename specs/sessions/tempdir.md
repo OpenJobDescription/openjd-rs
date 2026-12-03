@@ -66,12 +66,14 @@ impl TempDir {
 3. Set permissions:
    - Same-user: 0o700 (owner rwx only)
    - Cross-user: `chown_group_then_widen()` in `embedded_files.rs` — the
-     single implementation of the cross-user permission rule — sets group
-     ownership to the session user's group, then mode 0o770 (owner + group
-     rwx). This allows the cross-user subprocess to read/write in the
-     directory. It fails closed: a failed group lookup, chown, or chmod is a
-     `SessionError::PathPermissions`, and the mode is never widened without
-     the group set, so group access is never granted to the wrong group
+     single implementation of the cross-user permission rule — opens the
+     directory with `O_NOFOLLOW`, sets group ownership with `fchown`, then
+     widens mode to 0o770 with `fchmod` on the same descriptor (owner + group
+     `rwx`). The cross-user subprocess receives read and write access to the
+     directory. It fails closed: a failed open, group lookup, `fchown`, or
+     `fchmod` is a `SessionError::PathPermissions`. The mode is widened only
+     after the group is set, which prevents access from being granted to the
+     wrong group
 
 ### Drop implementation — best-effort cleanup
 
