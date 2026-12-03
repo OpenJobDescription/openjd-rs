@@ -284,8 +284,10 @@ impl RegexCache {
         &self,
     ) -> std::sync::MutexGuard<'_, std::collections::HashMap<RegexKey, (CachedRegex, usize, u64)>>
     {
-        // Nothing panics while the lock is held, so a poisoned lock still
-        // holds a consistent map.
+        // The lock is held only for map lookups, inserts and `retain` with
+        // the releasable predicate (an `Arc::strong_count` and a
+        // `HashSet::contains`), none of which panic, so a poisoned lock
+        // still holds a consistent map.
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2715,8 +2717,8 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         // operations, and its largest memory check beside the regex's own
         // charge, so neither the operation count nor whether the lookup
         // fits depends on what is cached.
-        // The memory check comes first, and may evict the entry if it is
-        // releasable, which makes this lookup a miss.
+        // The memory check comes first. It can't evict this entry, whose
+        // key was just lent, so the second lookup finds it.
         if let Some((_, charges, bytes)) = self.regex_cache.get_host(&key) {
             self.check_memory(charges.peak_bytes.saturating_sub(bytes))?;
             if let Some((re, charges, _)) = self.regex_cache.get_host(&key) {
@@ -2774,7 +2776,9 @@ impl Evaluator<'_> {
     /// the charge when the cache has room, after evicting the releasable
     /// entry cached first if the cache is full, or else charge it until the
     /// function returns. The charge is checked first, which may evict
-    /// releasable entries, and fails the call when it doesn't fit.
+    /// releasable entries; the compile's build projection, at least the
+    /// entry's charge, has just passed beside the same charges, so for the
+    /// evaluator's own compiles it is a guard that doesn't fail.
     ///
     /// `regex::Regex` does not expose its heap size, so the charge is the
     /// estimate from `regex_compile_cost`: at least `REGEX_SIZE_LIMIT`, and

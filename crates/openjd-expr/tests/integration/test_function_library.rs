@@ -1519,3 +1519,53 @@ fn a_host_functions_held_memory_is_charged_for_its_call() {
     let r = run("[hold(60000000), hold(60000000)]", 100_000_000).unwrap();
     assert_eq!(r.value.to_display_string(), "[1, 1]");
 }
+
+/// A host pattern's translation is charged for the codepoints its
+/// case-insensitive class folds: a negated POSIX class folds its
+/// complement over all of Unicode.
+#[test]
+fn host_patterns_are_charged_for_folding_a_negated_posix_class() {
+    let ops = |pattern: &str| {
+        let mut ctx = CountingCtx {
+            ops: 0,
+            limit: usize::MAX,
+            calls: Vec::new(),
+        };
+        ctx.get_or_compile_regex(pattern).unwrap();
+        ctx.ops
+    };
+    assert!(
+        ops("(?i)[[:^alpha:]x]") > 250_000,
+        "{}",
+        ops("(?i)[[:^alpha:]x]")
+    );
+    assert!(
+        ops("(?i)[[:alpha:]x]") < 1_000,
+        "{}",
+        ops("(?i)[[:alpha:]x]")
+    );
+}
+
+/// A host cache hit is checked against its compile's largest projection,
+/// beside its own charge, as a miss is: whether the lookup fits doesn't
+/// depend on whether the pattern is still cached.
+#[test]
+fn host_regex_cache_hits_are_checked_like_misses() {
+    let lib = host_regex_library();
+    let p = format!("[{}]", "a".repeat(20000));
+    let qs: Vec<String> = (0..31).map(|i| format!("hcheck('q{i}', 0)")).collect();
+    let expr = format!(
+        "[hcheck('{p}', 0)] + [{}] + [hcheck('{p}', 1500000)] + [hcheck('w', 0)] \
+         + [len(['c' * 27000000 == string(hcheck('{p}', 0))])]",
+        qs.join(", ")
+    );
+    let mut at = None;
+    for mem in (27_000_000..=45_000_000).step_by(200_000) {
+        match (host_eval(&lib, &expr, mem), at) {
+            (Ok(_), None) => at = Some(mem),
+            (Err(e), Some(a)) => panic!("succeeds at {a}, fails at {mem}: {e}"),
+            _ => {}
+        }
+    }
+    assert!(at.is_some());
+}

@@ -58,7 +58,7 @@ estimate below, they bound the cache and its compiles in four ways:
    that function returns. So a regex function needs at least one entry's charge, 1 MiB
    plus its pattern, beside the expression's values: under a 500,000-byte limit,
    `[len(re_findall('x' * (i + 1), 'x+')) for i in range(3)]` fails with "Expression
-   memory usage (1048898 bytes) exceeded limit (500000 bytes)".
+   memory usage (1049498 bytes) exceeded limit (500000 bytes)".
 
 3. **Eviction** — the cache is reclaimable. When a memory check (`check_memory`, a
    projection before an allocation, including the one before a compile) or a tracked
@@ -353,7 +353,8 @@ walks the AST, before translating it, and counts:
   in the table. So `(?i)[^\W_]` walks the few cased ranges of `\W` and `_`, and `(?i)[\s\S]`, one
   merged range of every codepoint, walks 1,114,112 (`(?i)[^\S\n]` walks 1,113,953). The ranges
   are merged from the AST: each item's ranges (a Perl class's table, every codepoint
-  for a Unicode property class, 0x00 to 0x7F for an ASCII class), with the class's own
+  for a Unicode property class or a negated ASCII class, 0x00 to 0x7F for an ASCII
+  class), with the class's own
   negation ignored (the fold comes before it). A nested class, and each side of a set
   operation, is folded on its own first, and a nested class's negation applies before
   the class holding it sees it; since the nested class's case variants aren't computed,

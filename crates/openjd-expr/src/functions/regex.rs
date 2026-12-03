@@ -885,6 +885,12 @@ fn collect_class_set_item(
             out.push(ClassUnicodeRange::new(range.start.c, range.end.c));
             false
         }
+        // A negated ASCII class is the complement over all of Unicode, as
+        // regex_syntax builds it.
+        ClassSetItem::Ascii(ascii) if ascii.negated => {
+            out.push(ClassUnicodeRange::new('\0', char::MAX));
+            false
+        }
         ClassSetItem::Ascii(_) => {
             out.push(ClassUnicodeRange::new('\0', '\x7f'));
             false
@@ -2335,6 +2341,13 @@ mod tests {
         assert!(w < 200_000, "{w}");
         // `[\s\S]` merges into one range, which is walked whole.
         assert_eq!(walk(r"(?i)[\s\S]"), 0x11_0000);
+        // A negated POSIX class is its complement over all of Unicode.
+        assert_eq!(walk(r"(?i)[[:^alpha:]x]"), 0x11_0000);
+        assert!(
+            walk(r"(?i)[[:alpha:]x]") < 200,
+            "{}",
+            walk(r"(?i)[[:alpha:]x]")
+        );
         // The spec's `(?i)[^\S\n]`: `\S` with `\n` merges into 12 ranges.
         assert_eq!(walk(r"(?i)[^\S\n]"), 1_113_953);
         // A range with no case mapping merged with one that has one is
