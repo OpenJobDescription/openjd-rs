@@ -128,7 +128,6 @@
 "openjd_expr::functions::path_parse::extension_no_dot" = "not registered in the default library (dead public helper)"
 "openjd_expr::function_library::compile_regex" = "the charged compile for a custom EvalContext's host regex cache; the evaluator compiles through the crate-private path, and the fuzz targets use the evaluator. Covered by tests/integration/test_function_library.rs"
 "openjd_expr::function_library::PortableRegex::as_str" = "an accessor for custom EvalContext implementations; covered by tests/integration/test_function_library.rs"
-"openjd_expr::function_library::PortableRegex::estimated_entry_bytes" = "an accessor for custom EvalContext caches; covered by tests/integration/test_function_library.rs"
 # --- ENV_PARAMS (RFC 0010), not accepted yet --------------------------------
 # Decoding accepts a template that lists ENV_PARAMS only with
 # CallerLimits::accept_unreleased_env_params, which the fuzz targets never set;

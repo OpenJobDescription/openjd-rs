@@ -320,12 +320,13 @@ fn exact_regex_search_long_pattern() {
 #[test]
 fn exact_regex_search_needs_memory_for_its_regex() {
     // Same expression with a memory limit too small for the compiled regex:
-    // its estimated 1 MiB plus the 12-byte pattern is projected before the
-    // compile, cached or not, and refused.
+    // the build's estimate, its 1 MiB entry plus the 12-byte pattern plus
+    // 200 bytes for each of its 12 units, is projected before the compile,
+    // cached or not, and refused.
     let e = eval_bounded("re_search('abc', r'abcdefghijkl')", 500_000, 10_000_000).unwrap_err();
     assert_eq!(
         e.to_string(),
-        "Expression memory usage (1048588 bytes) exceeded limit (500000 bytes)\n  \
+        "Expression memory usage (1050988 bytes) exceeded limit (500000 bytes)\n  \
          re_search('abc', r'abcdefghijkl')\n  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
 }

@@ -115,7 +115,8 @@ pub trait EvalContext {
     /// both `pattern` and `anchored`, which compile different regexes,
     /// compiles each miss through [`PortableRegex::compile`], and returns a
     /// clone of the cached [`PortableRegex`] on a hit, charging
-    /// [`EvalContext::count_ops`] its [`PortableRegex::compile_ops`], so
+    /// [`EvalContext::count_ops`] its [`PortableRegex::compile_ops`] and
+    /// checking [`PortableRegex::compile_memory`] as that method says, so
     /// every lookup is charged the same, hit or miss, and a miss once. It
     /// owns its entries' memory: to keep them within a memory limit, it
     /// charges each entry's [`PortableRegex::estimated_entry_bytes`] while
@@ -235,7 +236,18 @@ impl PortableRegex {
     /// [`EvalContext::count_ops`] on a hit, so the operation count doesn't
     /// depend on what is cached. A miss is not charged twice.
     pub fn compile_ops(&self) -> usize {
-        self.entry.compile_ops
+        self.entry.charges.ops
+    }
+
+    /// The largest memory check [`Self::compile`] made for this regex,
+    /// with the regex not yet charged: at least
+    /// [`Self::estimated_entry_bytes`]. A lookup is checked against it, so
+    /// whether it fits doesn't depend on what is cached: a cache that
+    /// returns this regex on a hit, with its entry charged, checks
+    /// `compile_memory() - estimated_entry_bytes()` with
+    /// [`EvalContext::check_memory`] before returning it.
+    pub fn compile_memory(&self) -> usize {
+        self.entry.charges.peak_bytes
     }
 
     pub(crate) fn new(
@@ -243,7 +255,7 @@ impl PortableRegex {
         regex: regex_automata::meta::Regex,
         search: crate::functions::regex::RegexSearchCost,
         entry_bytes: usize,
-        compile_ops: usize,
+        charges: crate::functions::regex::CompileCharges,
     ) -> PortableRegex {
         PortableRegex {
             entry: Arc::new(crate::functions::regex::PortableEntry {
@@ -251,7 +263,7 @@ impl PortableRegex {
                 regex,
                 search,
                 entry_bytes,
-                compile_ops,
+                charges,
             }),
         }
     }

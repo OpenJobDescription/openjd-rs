@@ -220,6 +220,7 @@ pub struct openjd_expr::function_library::PortableRegex
 impl openjd_expr::function_library::PortableRegex
 pub fn openjd_expr::function_library::PortableRegex::as_str(&self) -> &str
 pub fn openjd_expr::function_library::PortableRegex::compile<C: openjd_expr::function_library::EvalContext + ?core::marker::Sized>(&mut C, &str, bool) -> core::result::Result<openjd_expr::function_library::PortableRegex, openjd_expr::error::ExpressionError>
+pub fn openjd_expr::function_library::PortableRegex::compile_memory(&self) -> usize
 pub fn openjd_expr::function_library::PortableRegex::compile_ops(&self) -> usize
 pub fn openjd_expr::function_library::PortableRegex::estimated_entry_bytes(&self) -> usize
 impl core::clone::Clone for openjd_expr::function_library::PortableRegex

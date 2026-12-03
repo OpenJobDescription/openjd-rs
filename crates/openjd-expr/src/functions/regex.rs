@@ -101,7 +101,20 @@ pub(crate) struct RegexCompileCost {
     pub(crate) entry_bytes: usize,
     /// The program-size units the estimate counted (see [`CostWalk`]).
     pub(crate) units: usize,
+    /// Memory projected before the regex is built: `entry_bytes` plus
+    /// [`REGEX_BUILD_BYTES_PER_COST_UNIT`] per unit, for the compiler's
+    /// working state, which is live beside the finished programs during
+    /// the build.
+    pub(crate) build_bytes: usize,
 }
+
+/// Heap bytes per program unit a build holds beyond what the finished
+/// regex keeps: the Thompson builder's states beside the forward and
+/// reverse NFAs. Builds measured up to about 180 per unit past their
+/// `entry_bytes` (`[ab]{0,8193}` peaked at 2,812,869 bytes for 8,195 units
+/// and a 1,311,052-byte entry; `([ab]{0,8193})` at 3,075,501 for a
+/// 1,901,486-byte entry).
+pub(crate) const REGEX_BUILD_BYTES_PER_COST_UNIT: usize = 200;
 
 /// Bytes in a PikeVM capture slot (`Option<NonMaxUsize>`), in a sparse-set
 /// entry pair (two `StateID`s), and in a stack frame (`FollowEpsilon`),
@@ -199,9 +212,9 @@ pub(crate) struct PortableEntry {
     /// The memory a cache holding the entry is charged for it
     /// ([`RegexCompileCost::entry_bytes`]).
     pub(crate) entry_bytes: usize,
-    /// The operations its compile was charged, which each lookup that
-    /// returns it is charged.
-    pub(crate) compile_ops: usize,
+    /// What its compile charged, which each lookup that returns it charges
+    /// again.
+    pub(crate) charges: CompileCharges,
 }
 
 /// The searches of one built-in function call over `haystack`, each
@@ -276,8 +289,9 @@ impl<'r, 'h> Searches<'r, 'h> {
             }
         });
         charged?;
-        // The regex has no search limits that could stop a search, so this
-        // error is not expected; it is reported rather than dropped.
+        // The closure never returns an error, and the regex has no search
+        // limits that could stop a search, so this error is not expected;
+        // it is reported rather than dropped.
         found.map_err(|e| ExpressionError::new(format!("Regex search failed: {e}")))
     }
 }
@@ -433,6 +447,8 @@ pub(crate) fn regex_compile_cost(
         ops,
         entry_bytes,
         units,
+        build_bytes: entry_bytes
+            .saturating_add(units.saturating_mul(REGEX_BUILD_BYTES_PER_COST_UNIT)),
     }
 }
 
@@ -1137,8 +1153,9 @@ fn parse_charged<C: EvalContext + ?Sized>(
 }
 
 /// Charge the rest of a compile's estimated operations, past the
-/// `length_ops` already charged, then project the compiled regex's
-/// estimated memory to `check_memory`, then, with `search`, the search cost's
+/// `length_ops` already charged, then project the build's estimated memory
+/// ([`RegexCompileCost::build_bytes`]) to `check_memory`, then, with
+/// `search`, the search cost's
 /// automaton ([`regex_search_cost`]). The HIR is dropped before returning,
 /// so it is not live while the regex builder translates the pattern again.
 fn charge_compile<C: EvalContext + ?Sized>(
@@ -1150,7 +1167,7 @@ fn charge_compile<C: EvalContext + ?Sized>(
 ) -> Result<(RegexCompileCost, RegexSearchCost), ExpressionError> {
     let cost = regex_compile_cost(hir.as_ref(), compiled.len());
     ctx.count_ops(cost.ops.saturating_sub(length_ops))?;
-    ctx.check_memory(cost.entry_bytes)?;
+    ctx.check_memory(cost.build_bytes)?;
     let search = match (&hir, search) {
         (Some(hir), true) => regex_search_cost(ctx, hir, cost.units)?,
         _ => RegexSearchCost::default(),
@@ -1213,20 +1230,40 @@ fn build_portable(compiled: &str) -> Result<regex_automata::meta::Regex, Express
 pub(crate) fn compile_regex<C: EvalContext + ?Sized>(
     ctx: &mut C,
     pattern: &str,
-) -> Result<(regex::Regex, RegexCompileCost, usize), ExpressionError> {
-    let mut ctx = OpTally { ctx, ops: 0 };
+) -> Result<(regex::Regex, RegexCompileCost, CompileCharges), ExpressionError> {
+    let mut ctx = OpTally {
+        ctx,
+        ops: 0,
+        peak: std::cell::Cell::new(0),
+    };
     let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len());
     ctx.count_ops(length_ops)?;
     let hir = parse_charged(&mut ctx, pattern, false)?;
     let (cost, _) = charge_compile(&mut ctx, pattern, hir, length_ops, false)?;
-    Ok((build_regex(pattern)?, cost, ctx.ops))
+    let charges = CompileCharges {
+        ops: ctx.ops,
+        peak_bytes: ctx.peak.get(),
+    };
+    Ok((build_regex(pattern)?, cost, charges))
 }
 
-/// An `EvalContext` that forwards to `ctx` and sums the operations it is
-/// charged: a compile's total, which a cache lookup is charged again.
+/// What a compile charged: the operations, and the largest memory check.
+/// A cache lookup makes the same charges, so they don't depend on what is
+/// cached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompileCharges {
+    pub(crate) ops: usize,
+    pub(crate) peak_bytes: usize,
+}
+
+/// An `EvalContext` that forwards to `ctx`, sums the operations it is
+/// charged and records its largest memory check: a compile's charges,
+/// which a cache lookup makes again.
 struct OpTally<'a, C: EvalContext + ?Sized> {
     ctx: &'a mut C,
     ops: usize,
+    /// The largest memory check made.
+    peak: std::cell::Cell<usize>,
 }
 
 impl<C: EvalContext + ?Sized> EvalContext for OpTally<'_, C> {
@@ -1244,7 +1281,12 @@ impl<C: EvalContext + ?Sized> EvalContext for OpTally<'_, C> {
         self.count_ops(len.div_ceil(256))
     }
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
+        self.peak.set(self.peak.get().max(bytes));
         self.ctx.check_memory(bytes)
+    }
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+        self.peak.set(self.peak.get().max(bytes));
+        self.ctx.hold_call_memory(bytes)
     }
 }
 
@@ -1289,7 +1331,11 @@ pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
     pattern: &str,
     anchored: bool,
 ) -> Result<(PortableRegex, RegexCompileCost), ExpressionError> {
-    let mut ctx = OpTally { ctx, ops: 0 };
+    let mut ctx = OpTally {
+        ctx,
+        ops: 0,
+        peak: std::cell::Cell::new(0),
+    };
     let compiled = compiled_pattern(pattern, anchored);
     let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(compiled.len());
     let hir = compiled_hir(validated_hir(&mut ctx, pattern, length_ops)?, anchored);
@@ -1301,7 +1347,10 @@ pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
             regex,
             search,
             cost.entry_bytes,
-            ctx.ops,
+            CompileCharges {
+                ops: ctx.ops,
+                peak_bytes: ctx.peak.get(),
+            },
         ),
         cost,
     ))
@@ -1799,6 +1848,14 @@ pub fn re_escape_fn(ctx: Ctx, a: &[ExprValue]) -> R {
         _ => return Err(ExpressionError::new("re_escape() requires string")),
     };
     ctx.count_string_ops(s.len())?;
+    // `regex::escape` adds a backslash before each meta character; its
+    // output is charged before it is built.
+    let escaped = s
+        .chars()
+        .filter(|&c| regex_syntax::is_meta_character(c))
+        .count()
+        .saturating_add(s.len());
+    ctx.check_memory(escaped)?;
     Ok(ExprValue::String(regex::escape(&s)))
 }
 
@@ -2791,5 +2848,72 @@ mod tests {
             .filter_map(|p| p.lines().find_map(|l| l.strip_prefix("version = ")))
             .collect();
         assert_eq!(versions, ["\"0.4.19\""]);
+    }
+
+    /// A context that records the holds and checks it is asked for.
+    #[derive(Default)]
+    struct Recorder {
+        holds: Vec<usize>,
+        checks: std::cell::RefCell<Vec<usize>>,
+    }
+    impl EvalContext for Recorder {
+        fn path_format(&self) -> crate::path_mapping::PathFormat {
+            crate::path_mapping::PathFormat::Posix
+        }
+        fn count_op(&mut self) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn count_ops(&mut self, _n: usize) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn count_string_ops(&mut self, _len: usize) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
+            self.checks.borrow_mut().push(bytes);
+            Ok(())
+        }
+        fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+            self.holds.push(bytes);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn wrappers_forward_holds() {
+        let mut inner = Recorder::default();
+        let mut holding = Holding {
+            ctx: &mut inner,
+            held: 7,
+        };
+        holding.hold_call_memory(5).unwrap();
+        assert_eq!(inner.holds, [5]);
+        assert_eq!(
+            *inner.checks.borrow(),
+            [12],
+            "the hold is checked beside the held state"
+        );
+        let mut inner = Recorder::default();
+        let mut tally = OpTally {
+            ctx: &mut inner,
+            ops: 0,
+            peak: std::cell::Cell::new(0),
+        };
+        tally.check_memory(3).unwrap();
+        tally.hold_call_memory(9).unwrap();
+        assert_eq!(tally.peak.get(), 9);
+        assert_eq!(inner.holds, [9]);
+    }
+
+    #[test]
+    fn build_projection_covers_the_compilers_working_state() {
+        // `[ab]{0,8193}` peaked at 2,812,869 bytes in its build.
+        let hir = regex_syntax::Parser::new().parse("[ab]{0,8193}").unwrap();
+        let cost = regex_compile_cost(Some(&hir), 12);
+        assert!(cost.build_bytes >= 2_812_869, "{cost:?}");
+        assert_eq!(
+            cost.build_bytes,
+            cost.entry_bytes + cost.units * REGEX_BUILD_BYTES_PER_COST_UNIT
+        );
     }
 }
