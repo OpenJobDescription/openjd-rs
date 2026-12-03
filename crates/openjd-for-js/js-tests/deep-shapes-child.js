@@ -8,12 +8,14 @@
 // "RangeError" if the engine's call stack overflowed or "ok" otherwise.
 
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 import { SHAPES, fit, moduleCap, parseOutcome, warmUp } from "./deep-shapes.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const mod = await import(join(root, "index.js"));
+// This script runs under plain `node`, whose ESM loader takes a URL: a
+// Windows path such as `C:\...` would read as a URL with scheme `c:`.
+const mod = await import(pathToFileURL(join(root, "index.js")).href);
 await mod.default({ module_or_path: await readFile(join(root, "pkg", "openjd_for_js_bg.wasm")) });
 
 warmUp(mod);

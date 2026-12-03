@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 description = "Open Job Description expression language — types, evaluation, and path mapping"
 keywords = ["openjd", "openjobdescription", "expression-language", "parser", "evaluator"]

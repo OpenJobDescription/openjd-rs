@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 description = "Open Job Description sessions — local job execution runtime"
 include = [
@@ -71,6 +70,8 @@ windows = { version = "0.101", features = [
 # into CARGO_HOME during `cargo fetch`. The helper (src/helper/) is compiled
 # by build.rs via a nested `cargo build --offline` invocation; without these
 # entries, offline build environments fail because the helper's deps were never downloaded.
+# build.rs names each one (`use ... as _`) so Cargo's `unused_dependencies` lint
+# doesn't flag them.
 [build-dependencies]
 # Helper needs nix with "poll" (parent [dependencies] has signal/process/user/fs but not poll)
 [target.'cfg(unix)'.build-dependencies]

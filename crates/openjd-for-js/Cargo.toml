@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 description = "[Experimental] Open Job Description for ECMAScript — model, expression, and validation via WebAssembly"
 publish = false
@@ -25,7 +24,3 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde-wasm-bindgen = "0.6"
 js-sys = "0.3"
-
-[dependencies.web-sys]
-version = "0.3"
-features = ["console"]
