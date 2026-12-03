@@ -2146,7 +2146,7 @@ impl<'a> Evaluator<'a> {
     /// to `any`, so that a name that resolves nowhere in them is reported
     /// (2026-02 Static Type Checking, Names that Resolve Nowhere); their other
     /// failures and their type say nothing of a run. The result is
-    /// `cannot_iterate`, the error every run reports, or else the empty list
+    /// `error`, the error every run reports, or else the empty list
     /// (`list[nulltype]`): the value a run whose iterable is the empty list
     /// gives, and the type the static pass gives an iterable that can only be
     /// `null` (§1.3.7), whose run fails.
@@ -2155,7 +2155,7 @@ impl<'a> Evaluator<'a> {
         lc: &ast::ExprListComp,
         if_clause: Option<&ast::Expr>,
         var_name: &str,
-        cannot_iterate: Option<ExpressionError>,
+        error: Option<ExpressionError>,
     ) -> Result<ExprValue, ExpressionError> {
         let memory_baseline = self.footprint_baseline();
         self.eval_listcomp_unresolved(lc, if_clause, var_name, ExprType::ANY)?;
@@ -2166,7 +2166,7 @@ impl<'a> Evaluator<'a> {
         {
             self.absorbed_listcomp_failure = None;
         }
-        match cannot_iterate {
+        match error {
             Some(e) => Err(e),
             None => self.track(ExprValue::unresolved(ExprType::fixed(ExprType::list(
                 ExprType::NULLTYPE,
@@ -2276,10 +2276,12 @@ impl<'a> Evaluator<'a> {
                 crate::types::ComprehensionVar::EmptyOnly => self.track(ExprValue::unresolved(
                     ExprType::fixed(ExprType::list(ExprType::NULLTYPE)),
                 )),
-                crate::types::ComprehensionVar::NeverBound { every_run_fails } => {
-                    let cannot_iterate = every_run_fails
+                crate::types::ComprehensionVar::NeverBound {
+                    reports_cannot_iterate,
+                } => {
+                    let error = reports_cannot_iterate
                         .then(|| crate::types::cannot_iterate_error(&iterable.expr_type()));
-                    self.eval_listcomp_never_bound(lc, gen.ifs.first(), &var_name, cannot_iterate)
+                    self.eval_listcomp_never_bound(lc, gen.ifs.first(), &var_name, error)
                 }
             };
         }

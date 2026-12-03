@@ -757,12 +757,13 @@ pub(crate) enum ComprehensionVar {
     /// iterable: each member of its type is the empty list, `null`, or a
     /// type that cannot be iterated, and at least one cannot be iterated.
     NeverBound {
-        /// No member is a list or `null`, so every run fails with
-        /// [`cannot_iterate_error`]. When one is, a run whose iterable is
-        /// the empty list succeeds; a `null` iterable fails a run too, but
-        /// is accepted as the static pass accepts an iterable that can only
-        /// be `null` (§1.3.7).
-        every_run_fails: bool,
+        /// The static pass reports [`cannot_iterate_error`]: no member is a
+        /// list or `null`, so every run fails with it. When one is, the
+        /// comprehension is the empty list: a run whose iterable is the
+        /// empty list succeeds, and a `null` iterable, which fails a run
+        /// too, is accepted as the static pass accepts an iterable that can
+        /// only be `null` (§1.3.7).
+        reports_cannot_iterate: bool,
     },
 }
 
@@ -872,7 +873,7 @@ pub(crate) fn comprehension_var(t: &ExprType) -> Result<ComprehensionVar, Expres
         ComprehensionVar::EmptyOnly
     } else {
         ComprehensionVar::NeverBound {
-            every_run_fails: !may_be_empty_or_null,
+            reports_cannot_iterate: !may_be_empty_or_null,
         }
     })
 }
@@ -2360,7 +2361,9 @@ mod tests {
         let tp = |s: &str| ExprType::parse(s).unwrap();
         let var = |s: &str| comprehension_var(&tp(s)).unwrap();
         let typed = |s: &str| ComprehensionVar::Typed(tp(s));
-        let never_bound = |every_run_fails| ComprehensionVar::NeverBound { every_run_fails };
+        let never_bound = |reports_cannot_iterate| ComprehensionVar::NeverBound {
+            reports_cannot_iterate,
+        };
         for (t, want) in [
             // No member can be iterated: every run fails.
             ("bool", never_bound(true)),

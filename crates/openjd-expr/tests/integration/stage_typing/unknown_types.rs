@@ -13,9 +13,9 @@ use openjd_expr::*;
 
 #[test]
 fn operation_on_an_argument_of_unknown_type_is_of_unknown_type() {
-    // A-F1: with a union member of unknown type binding `any`, `x[0]` took
-    // the first `__getitem__` overload (`string`), so `+ 1` was rejected
-    // at validation though every run gives 2. An argument of unknown type
+    // A-F1: with a union member of unknown type binding `any`, `x[0]` must
+    // not take the first `__getitem__` overload (`string`), which would
+    // reject `+ 1` though every run gives 2. An argument of unknown type
     // matches the first signature in the dispatch order, which says nothing
     // of the run's value: the result is `any`.
     let [p8, _, mut rt] = states();

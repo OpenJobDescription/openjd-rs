@@ -302,9 +302,9 @@ fn union_iterable_member_that_cannot_be_iterated_binds_nothing() {
         .expr_type(),
         tp("unresolved[list[nulltype]]")
     );
-    // Each type that cannot be iterated, beside `range_expr` and an empty
-    // list, which can be iterated; and beside `null`, which makes the
-    // iterable empty-only rather than an error.
+    // Each type that cannot be iterated, beside `range_expr`, which can be
+    // iterated; and beside the empty list or `null`, beside which the
+    // comprehension is the empty list rather than an error.
     let st = states_with_scalar_task_params()[0].clone();
     for name in ["I", "F", "B", "S", "P"] {
         for (other, ty) in [

@@ -2167,7 +2167,7 @@ fn regex_cache_charge_survives_unresolved_iterable_typing() {
 }
 
 #[test]
-fn comprehension_no_run_binds_leaves_no_stale_footprint() {
+fn comprehension_whose_loop_variable_no_run_binds_leaves_no_stale_footprint() {
     // A comprehension over an iterable that is an int or the empty list
     // type-checks its body and keeps nothing of it: 40 of them cost what 40
     // over an iterable that can only be empty or `null` do.

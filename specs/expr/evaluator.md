@@ -866,7 +866,10 @@ Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
   is always empty". Indexing a comprehension whose typing absorbed a failure
   (see ListComp) adds it: `[x.upper() for x in Param.L][0]` at template
   validation fails with "..., since a run that keeps an element fails: upper()
-  is not available for int ...". A `noreturn` element of a list that is not
+  is not available for int ...". A comprehension that no run binds the loop
+  variable for keeps no such failure, since no run keeps an element:
+  `[1 // 0 for x in (Task.Param.I if C else [])][0]` fails with "Index out of
+  bounds: the list is always empty". A `noreturn` element of a list that is not
   always empty (`[fail(m)][0]`) is not reported so. In a comprehension body typed over an unresolved
   iterable or filter, the failure is absorbed like any other, and the
   comprehension is `list[nulltype]` (see ListComp): the index may never be
