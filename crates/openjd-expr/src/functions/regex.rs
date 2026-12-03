@@ -1891,7 +1891,14 @@ pub fn re_findall_fn(ctx: Ctx, a: &[ExprValue]) -> R {
         ctx,
         held: portable.entry().search.slot_table_bytes,
     };
-    let num_groups = portable.entry().regex.captures_len() - 1;
+    // The NFA's group count, as `regex::Regex::captures_len` gives it: it
+    // keeps a group repeated `{0}`, which the HIR drops.
+    let num_groups = portable
+        .entry()
+        .regex
+        .group_info()
+        .group_len(regex_automata::PatternID::ZERO)
+        .saturating_sub(1);
     // Each match, or row of groups, is charged before it is copied.
     let mut matches = crate::budgeted_vec::BudgetedVec::new();
     if num_groups == 0 {

@@ -382,6 +382,13 @@ pub trait EvalContext {
     /// memory-bounded evaluator fails cleanly rather than temporarily
     /// exceeding the limit.
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
+    /// Charge `bytes` until the running function returns, failing as
+    /// `check_memory` does. `compile_regex` and `PortableRegex::compile`
+    /// call it with the compiled regex's estimated size. The evaluator keeps
+    /// the charge for the call; the default only checks, so a custom context
+    /// that accounts memory implements it. It doesn't track what a host
+    /// keeps after its function returns, which is the host's memory.
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError>;
     /// Compile `pattern` for a host function, unvalidated. The default is
     /// `compile_regex`. The hook for host functions' regexes; the built-in
     /// regex functions don't call it. An override that caches compiles

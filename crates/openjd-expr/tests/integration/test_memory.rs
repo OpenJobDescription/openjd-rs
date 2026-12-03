@@ -2009,12 +2009,11 @@ fn regex_cache_hit_not_recharged() {
 
 /// The cache entry count is bounded at MAX_REGEX_CACHE_ENTRIES (32), so the
 /// memory charged for 50 distinct patterns must stay near the charge for 32
-/// (the cap) rather than scaling with 50 — the first 32 are cached and
-/// charged, the remaining 18 compile-and-discard without charge.
+/// (the cap) rather than scaling with 50: each pattern past the cap evicts
+/// the entry cached first, so at most 32 entries are charged at once.
 #[test]
 fn regex_cache_cap_bounds_memory() {
-    // 50 distinct patterns — the first 32 are cached and charged to the
-    // memory budget; the remaining 18 compile-and-discard without charge.
+    // 50 distinct patterns: each of the last 18 evicts the oldest entry.
     // Peak memory should be bounded by ~32 × REGEX_SIZE_LIMIT, NOT 50 ×.
     let peak = eval_peak("[re_findall('x', string(i)) for i in range(50)]");
     let peak_at_cap = eval_peak("[re_findall('x', string(i)) for i in range(32)]");
@@ -2026,11 +2025,11 @@ fn regex_cache_cap_bounds_memory() {
         "peak memory with 50 patterns ({peak}) should be bounded near 32 patterns ({peak_at_cap}), \
          not proportional to 50. The cache cap is not working."
     );
-    // The 18 patterns past the cap are charged only while in use, one at a
-    // time: at most one more entry's charge.
+    // The 18 patterns past the cap replace entries: less than one more
+    // entry's charge.
     assert!(
         peak - peak_at_cap < ONE_REGEX_ENTRY + 2_000,
-        "patterns past the cap are charged one at a time: 50 = {peak}, 32 = {peak_at_cap}"
+        "patterns past the cap replace entries: 50 = {peak}, 32 = {peak_at_cap}"
     );
     // At the cap, all 32 entries are charged at once.
     assert!(
@@ -2672,4 +2671,22 @@ fn re_sub_reserves_its_result_only_to_grow() {
             .to_display_string(),
         "1000000"
     );
+}
+
+/// `re_findall` charges each row of groups, its slots and its strings,
+/// beside the rows before it: the first limit that runs pins the charge.
+#[test]
+fn re_findall_rows_are_charged_with_their_groups() {
+    let expr = "len(re_findall('abcd' * 2000, '(ab)(cd)'))";
+    assert!(eval_bounded(expr, 1_445_896 - 1).is_err());
+    assert!(eval_bounded(expr, 1_445_896).is_ok());
+}
+
+/// `re_sub` grows its result as `String` does and reserves exactly what it
+/// charges: the first limit that runs a 2 MB result pins it.
+#[test]
+fn re_sub_growth_is_charged_as_reserved() {
+    let expr = "len(re_sub('a' * 500000, 'a', 'bbbb'))";
+    assert!(eval_bounded(expr, 3_145_729 - 1).is_err());
+    assert!(eval_bounded(expr, 3_145_729).is_ok());
 }

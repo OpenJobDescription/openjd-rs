@@ -158,7 +158,7 @@ fn generate(rng: &mut Lcg, depth: usize) -> String {
         return rng.pick(ATOMS).to_string();
     }
     let a = generate(rng, depth - 1);
-    match rng.below(14) {
+    match rng.below(15) {
         0 => format!("(?:{a})*"),
         1 => format!("(?:{a})+?"),
         2 => format!("(?:{a})?"),
@@ -170,6 +170,7 @@ fn generate(rng: &mut Lcg, depth: usize) -> String {
         10 => format!("(?P<g{}>{a})", rng.below(9)),
         11 => format!("({a})*"),
         12 => format!("({a}|)"),
+        13 if rng.below(2) == 0 => format!("({a}){{0}}"),
         _ => format!("(?-i:{a})"),
     }
 }
@@ -266,6 +267,12 @@ fn builtins_match_the_regex_crate_on_chosen_cases() {
         ("(a+)+b", "aaaaaaaaaaaaaaaaaaaaaaaaac"),
         // Anchors and line modes.
         ("(?m)^(\\w)", "ab\ncd"),
+        // A group repeated `{0}` still counts.
+        ("(x){0}(b)", "b"),
+        ("(x){0}(a)(b)", "ab"),
+        ("(a)(?:(x)){0}(b)", "ab"),
+        ("(?P<n>x){0}(b)", "ab"),
+        ("(a)(x){0,0}", "aa"),
         ("$", "a\nb\n"),
         ("(?s)(.)", "\n"),
     ];

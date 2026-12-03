@@ -430,7 +430,8 @@ pub struct Evaluator<'a> {
     /// alive. Cleared when each function returns.
     regex_lent: std::collections::HashSet<RegexKey>,
     /// The charge for the compiled regexes the running function holds that
-    /// are not cached, released when it returns.
+    /// are not cached, and anything else it holds with `hold_call_memory`,
+    /// released when it returns.
     regex_lent_bytes: usize,
     /// The failure typing the last comprehension over unknown elements
     /// absorbed (2026-02 §1.3.7), keyed by the comprehension node's
@@ -2730,6 +2731,12 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         } else {
             Ok(())
         }
+    }
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+        self.check_memory(bytes)?;
+        self.regex_lent_bytes = self.regex_lent_bytes.saturating_add(bytes);
+        self.note_peak();
+        Ok(())
     }
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
         let key = RegexKey::Host(pattern.to_string());
