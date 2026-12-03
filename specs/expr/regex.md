@@ -82,6 +82,11 @@ estimate below, they bound the cache and its compiles in four ways:
    These charges are made beside what the evaluator has charged for the expression's
    values, which inside a comprehension include the list it has built so far.
 
+   A `PortableRegex` a host function keeps from the evaluator's
+   `get_or_compile_portable_regex` after it returns keeps the cache entry shared, so
+   the entry stays cached and charged for the rest of the evaluation: conservative, as
+   the program is still live.
+
    Because a live regex is charged the same whether or not it is cached, and only what
    can be freed is released, whether an evaluation fits its memory limit does not
    depend on what it cached, and raising the limit never turns a success into a memory
@@ -117,7 +122,8 @@ the budgets can't pay for never starts:
    or `(?<`), since the parser inserts each name into a sorted list: 27,000 names in
    descending order took 0.93 s to parse.
 3. The translation to HIR, estimated from the AST (see
-   [Translation Cost](#translation-cost)): its ranges and class unions to `count_ops`,
+   [Translation Cost](#translation-cost), which counts an alternation's branches times
+   the ranges they hold, for the union of an alternation of classes): its ranges and class unions to `count_ops`,
    then its memory without the fold walk projected with `check_memory`, then (under
    case-insensitive matching) the fold walk, computed from the AST, to `count_ops`,
    then its memory with the fold walk projected, before translating.
@@ -324,8 +330,8 @@ ran to the haystack's end, so iterating over many matches of a capture pattern i
 charged quadratically, even when the lazy DFA confines each search to its match:
 `len(re_findall('k=v;' * 2000, '(\w+)=(\w+)'))`, an 8 KB key=value list that the
 engine scans in about 3 ms, is refused with "Expression operation count (10002139)
-exceeded limit (10000000)"; `re_sub('ab' * 20000, '(a)', 'x')` is charged 7,042,655
-operations, and `'ab' * 24000` is refused.
+exceeded limit (10000000)"; `len(re_sub('ab' * 20000, '(a)', 'x'))` is charged
+7,042,655 operations, and `'ab' * 24000` is refused.
 
 **Not bounded: the PikeVM's per-state work.** The charges bound a search's capture
 state and capture-slot copies. They don't charge the PikeVM's stepping of each active
@@ -355,7 +361,12 @@ walks the AST, before translating it, and counts:
   level of class nesting or set operation it is inside, since each level builds its
   class again;
 - **union ranges**: for each bracketed class, its table items (Perl, ASCII and Unicode
-  property classes, and nested classes) after the first, times the ranges it holds;
+  property classes, and nested classes) after the first, times the ranges it holds; and
+  for each alternation, its branches times the ranges they hold, since an alternation
+  of classes is translated into one class by unioning each branch into the class built
+  so far (20,000 two-codepoint classes took 275 ms to translate). This charges an
+  alternation of classes conservatively: 2,500 such branches are charged 3.1 million
+  operations for about 6 ms of work;
 - **fold codepoints**: when a flag turns on case-insensitive matching anywhere in the
   pattern (an `i` before any `-` in a flag group: `(?-i:...)` turns it off and doesn't
   count), the codepoints `regex_syntax` walks to fold the pattern's classes: those of

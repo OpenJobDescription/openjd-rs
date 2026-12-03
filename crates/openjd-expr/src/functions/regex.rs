@@ -646,10 +646,14 @@ struct TranslationCost {
     /// For each bracketed class, its table items (Perl, ASCII and Unicode
     /// classes, and nested classes) after the first, times the ranges it
     /// holds: the translation unions each such item into the class built so
-    /// far, which sorts the whole class again.
+    /// far, which sorts the whole class again. For each alternation, its
+    /// branches times the ranges they hold, for the same union when the
+    /// branches are classes.
     union_ranges: usize,
     /// The open classes' (table items, ranges) during the walk.
     open: Vec<(usize, usize)>,
+    /// The open alternations' ranges counted before them, during the walk.
+    alternations: Vec<usize>,
     /// Open classes and set operations during the walk.
     depth: usize,
     /// Codepoints a case-insensitive translation walks to fold the
@@ -993,8 +997,20 @@ impl regex_syntax::ast::Visitor for TranslationCost {
     }
 
     fn visit_post(&mut self, ast: &regex_syntax::ast::Ast) -> Result<(), Self::Err> {
-        if let regex_syntax::ast::Ast::ClassBracketed(_) = ast {
-            self.close_class();
+        match ast {
+            regex_syntax::ast::Ast::ClassBracketed(_) => self.close_class(),
+            // An alternation whose branches are classes is translated into
+            // one class, by unioning each branch into the class built so
+            // far, which sorts it again: about branches × ranges. Charged
+            // for every alternation, from the ranges its branches hold.
+            regex_syntax::ast::Ast::Alternation(alt) => {
+                let before = self.alternations.pop().unwrap_or(self.ranges);
+                let inside = self.ranges.saturating_sub(before);
+                self.union_ranges = self
+                    .union_ranges
+                    .saturating_add(alt.asts.len().saturating_mul(inside));
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -1055,6 +1071,7 @@ impl regex_syntax::ast::Visitor for TranslationCost {
                 self.classes = self.classes.saturating_add(1);
                 self.open_class();
             }
+            Ast::Alternation(_) => self.alternations.push(self.ranges),
             _ => {}
         }
         Ok(())
@@ -2922,10 +2939,31 @@ mod tests {
     }
 
     #[test]
+    fn alternations_of_classes_are_charged_for_their_unions() {
+        // 2,000 branches of a two-codepoint class: each class's 2 ranges are
+        // counted twice, and the alternation's union is branches × those.
+        let p: Vec<String> = (0..2000)
+            .map(|i| {
+                let c = char::from_u32(0x4E00 + 2 * i).unwrap();
+                let d = char::from_u32(0x4E01 + 2 * i).unwrap();
+                format!("[{c}{d}]")
+            })
+            .collect();
+        let t = translation(&p.join("|"));
+        assert!(t.union_ranges >= 2000 * 2000 * 2, "{t:?}");
+        // An alternation of literals holds no ranges.
+        assert_eq!(translation(&"ab|cd|".repeat(1000)).union_ranges, 0);
+    }
+
+    #[test]
     fn named_capture_groups_are_charged_quadratically() {
         assert_eq!(capture_name_ops("(?P<a>x)(?<b>y)"), 0);
         let desc: String = (0..1000).rev().map(|i| format!("(?P<n{i:04}>)")).collect();
         assert_eq!(capture_name_ops(&desc), 1_000_000 / 128);
+        let angle: String = (0..1000).rev().map(|i| format!("(?<n{i:04}>)")).collect();
+        assert_eq!(capture_name_ops(&angle), 1_000_000 / 128);
+        let mixed = format!("{}{}", &desc[..desc.len() / 2], &angle[angle.len() / 2..]);
+        assert_eq!(capture_name_ops(&mixed), 1_000_000 / 128);
         let mut ctx = OpsCtx::default();
         parse_charged(&mut ctx, &desc, true).unwrap();
         assert!(ctx.ops >= 1_000_000 / 128, "{}", ctx.ops);
