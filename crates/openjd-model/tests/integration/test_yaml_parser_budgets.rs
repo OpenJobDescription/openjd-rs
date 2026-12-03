@@ -6,12 +6,12 @@
 //! `document_string_to_object` (specs/model/parsing.md, "Pass 1: Raw
 //! Parsing").
 //!
-//! An anchor can be aliased any number of times. Each test below breaches
-//! one of the parser's budgets with a document built to exceed it, and pins
-//! the full error message: nodes, events, scalar bytes, depth, aliases,
-//! anchors, merge keys, and recorded anchor events and bytes. The replayed
-//! alias event budget can't be reached before the node budget, which one
-//! test shows.
+//! An anchor can be aliased any number of times, which the first tests
+//! show. The rest breach one of the parser's budgets with a document built
+//! to exceed it, or show a document just within one, and pin the full error
+//! message: nodes, events, scalar bytes, depth, aliases, anchors, merge
+//! keys, and recorded anchor events and bytes. The replayed alias event
+//! budget can't be reached before the node budget, which one test shows.
 
 use openjd_model::template::parse::{
     document_string_to_object, document_string_to_value, DocumentType,
@@ -203,10 +203,10 @@ fn nested_aliases_stop_at_the_node_budget() {
 
 /// The node budget is reached before the replayed-alias-event budget
 /// (1,000,000) on a document of replayed empty lists, which have the most
-/// replayed events per node: each is one node and two replayed events. Only
-/// node events are replayed, so 250,001 nodes are at most about 500,002
-/// replayed events on any document, and no test can reach the replay budget
-/// itself.
+/// replayed events per node: each is one node and two replayed events. Every
+/// replayed event is a node or the end of a replayed mapping or sequence,
+/// so 250,001 nodes are at most about 500,002 replayed events on any
+/// document, and no test can reach the replay budget itself.
 #[test]
 fn aliases_of_empty_lists_stop_at_the_node_budget() {
     let list = format!("[{}]", ["[]"; 1000].join(", "));

@@ -4781,11 +4781,12 @@ mod env_params_gate {
     }
 }
 
-/// Every YAML document the CLI reads takes an anchor aliased any number of
-/// times, as openjd-model's YAML parser reads it (specs/model/parsing.md,
-/// "Pass 1: Raw Parsing"): job and environment templates for `check`,
-/// `summary`, `run` and `run --help`, and job parameter files here, and
-/// `--tasks` files in `run::params`' unit tests.
+/// Every YAML document the CLI reads goes through openjd-model's YAML parser
+/// (specs/model/parsing.md, "Pass 1: Raw Parsing"): it takes an anchor
+/// aliased any number of times in job and environment templates for
+/// `check`, `summary`, `run` and `run --help`, and in job parameter files,
+/// and the depth budget of 128 levels in job parameter and `--tasks` files.
+/// `run::params`' unit tests cover `--tasks` files further.
 mod yaml_aliases {
     use super::*;
     use std::io::Write;

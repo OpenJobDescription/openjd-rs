@@ -48,9 +48,9 @@ pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
 /// Parse a JSON or YAML document into a [`serde_json::Value`] of any shape.
 ///
-/// Every OpenJD document file goes through this parser: templates and job
-/// parameter files through [`document_string_to_object`], and other
-/// documents, such as the CLI's `--tasks` files, directly.
+/// Templates and job parameter files are parsed with this parser through
+/// [`document_string_to_object`], and other documents whose top level may
+/// be a list, such as the CLI's `--tasks` files, with it directly.
 ///
 /// JSON is parsed by `serde_json`, whose recursion limit lets a document
 /// nest 127 levels. YAML is parsed with strict booleans, non-finite floats

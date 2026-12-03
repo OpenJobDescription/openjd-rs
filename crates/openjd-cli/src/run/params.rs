@@ -622,4 +622,64 @@ mod tests {
             )
         );
     }
+
+    /// `count` tasks in a chain of anchored merges: the first task is built
+    /// from `nested` nested merge keys, and each later task merges the one
+    /// before it, so each adds a merged mapping to the depth although its
+    /// line of the source is two levels.
+    fn merge_chain_task_list(nested: usize, count: usize) -> String {
+        let mut doc = format!(
+            "- &m0 {}{{Frame: 1}}{}\n",
+            "{<<: ".repeat(nested),
+            "}".repeat(nested)
+        );
+        for i in 1..count {
+            doc.push_str(&format!("- &m{i} {{<<: *m{}, Frame: 1}}\n", i - 1));
+        }
+        doc
+    }
+
+    #[test]
+    fn yaml_tasks_in_a_merge_chain_count_toward_the_depth_budget() {
+        // A chain of 64 tasks is 65 levels with the task list and parses. The
+        // third task of a chain that starts from 124 nested merges is 128
+        // levels and parses; from 125 nested merges it is 129 levels and
+        // breaches the budget.
+        let (chain, within, path, err) = with_large_stack(|| {
+            let (_chain, chain_arg) = tasks_file(".yaml", &merge_chain_task_list(0, 64));
+            let (_within, within_arg) = tasks_file(".yaml", &merge_chain_task_list(124, 3));
+            let (past, past_arg) = tasks_file(".yaml", &merge_chain_task_list(125, 3));
+            (
+                parse_tasks_arg(&chain_arg).unwrap(),
+                parse_tasks_arg(&within_arg).unwrap(),
+                past.path().display().to_string(),
+                parse_tasks_arg(&past_arg).unwrap_err().to_string(),
+            )
+        });
+        let one_task = HashMap::from([("Frame".to_string(), "1".to_string())]);
+        assert_eq!(chain, vec![one_task.clone(); 64]);
+        assert_eq!(within, vec![one_task; 3]);
+        assert_eq!(
+            err,
+            format!(
+                "Tasks file '{path}' is formatted incorrectly: {}",
+                concat!(
+                    "Validation error: The document is not a valid YAML document. error: line 3 column 12: budget breached: Depth { depth: 129 }\n",
+                    " --> <input>:3:12\n",
+                    "  |\n",
+                    "1 | - &m0 {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: …\n",
+                    "2 | - &m1 {<<: *m0, Frame: 1}\n",
+                    "3 | - &m2 {<<: *m1, Frame: 1}\n",
+                    "  |            ^ the value is used here\n",
+                    "  | This value comes indirectly from the anchor at line 1 column 632:\n",
+                    "  |\n",
+                    "1 | …<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {Frame: 1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}…\n",
+                    "  |                                                                  ^ defined here\n",
+                    "2 | …\n",
+                    "3 | …\n",
+                    "  |\n",
+                )
+            )
+        );
+    }
 }

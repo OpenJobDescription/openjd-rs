@@ -1224,8 +1224,8 @@ pub mod parse {
 }
 ```
 
-Every OpenJD document file goes through one parser:
-`document_string_to_object` for templates and job parameter files, and
+Templates, job parameter files and the CLI's task files go through one
+parser: `document_string_to_object` for templates and job parameter files, and
 `document_string_to_value` for a document whose top level may be a list,
 such as the CLI's `--tasks` file. The Python implementation has only
 `document_string_to_object`. `document_string_to_value` and
