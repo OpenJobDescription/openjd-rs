@@ -2553,7 +2553,11 @@ impl<'a> Evaluator<'a> {
         // The iterable is consumed by the comprehension: release its
         // tracked memory now that iteration is done (the borrowing
         // iterators above held it until the loop ended).
+        // Its charge is released, so it is dropped too, keeping only its
+        // type, before any later check that doesn't see it.
         self.release(&iterable);
+        let iterable_var = self.comprehension_var_of(&iterable);
+        drop(iterable);
         if filter_unresolved {
             // The elements built so far are abandoned: drop them before
             // typing the body, whose checks don't see them.
@@ -2565,7 +2569,7 @@ impl<'a> Evaluator<'a> {
             // runtime filter may exclude could raise a spurious value
             // error (e.g. `[1 // f for f in [0, 1] if f > Task.Param.N]`
             // must not divide by zero here).
-            return match self.comprehension_var_of(&iterable)? {
+            return match iterable_var? {
                 crate::types::ComprehensionVar::Typed(elem_type) => {
                     self.eval_listcomp_unresolved(lc, gen.ifs.first(), &var_name, elem_type)
                 }

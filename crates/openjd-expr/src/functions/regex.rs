@@ -609,7 +609,11 @@ pub(crate) const REGEX_CLASS_RANGES_PER_OP: usize = 16;
 /// others (see [`fold_walk`]): `(?i:[\x00-\uFFFF])` took 1.14 ms (17 ns per
 /// codepoint) and `(?i:[\s\S])` 4.4 ms (4 ns per codepoint). At 0.25 µs
 /// per operation those are 15 and 62 codepoints' worth; 8 leaves a margin
-/// of about 2 times over the slowest.
+/// of about 2 times over those. On a loaded host, `(?i)[\w]` folded at
+/// 41 ns per codepoint, about 6 codepoints' worth per operation, so the
+/// charge can fall short of the fold alone by about a quarter; a whole
+/// compile is still charged within its time, as its program units
+/// dominate.
 pub(crate) const REGEX_FOLD_CODEPOINTS_PER_OP: usize = 8;
 
 /// Heap bytes charged, as a projection, per folded codepoint, up to
@@ -1118,6 +1122,10 @@ fn parse_charged<C: EvalContext + ?Sized>(
             .len()
             .saturating_mul(REGEX_AST_BYTES_PER_PATTERN_BYTE),
     )?;
+    let names = capture_name_ops(pattern);
+    if names > 0 {
+        ctx.count_ops(names)?;
+    }
     // Parse the pattern into its AST first and walk it. Several Rust-only
     // constructs are erased (or normalized away) by the AST→HIR translation
     // — `(?<name>...)` vs `(?P<name>...)`, POSIX classes, `\p{...}`, and
@@ -1160,6 +1168,23 @@ fn parse_charged<C: EvalContext + ?Sized>(
         check_hir_portability(&hir)?;
     }
     Ok(Some(hir))
+}
+
+/// Named capture groups the parser keeps per operation charged, squared:
+/// regex_syntax keeps the names in a sorted `Vec` and inserts each one,
+/// so `k` names given in descending order move about k²/2 entries. 27,000
+/// such names took 0.93 s to parse (about 3.7 million operations' worth at
+/// 0.25 µs each, k²/196).
+pub(crate) const REGEX_CAPTURE_NAMES_SQUARED_PER_OP: usize = 128;
+
+/// Operations charged before parsing for the pattern's named capture
+/// groups: `k`², for the `k` places a name can start (`(?P<` or `(?<`),
+/// over [`REGEX_CAPTURE_NAMES_SQUARED_PER_OP`]. Counting the openings in
+/// the source over-counts escaped or bracketed ones, which is
+/// conservative.
+fn capture_name_ops(pattern: &str) -> usize {
+    let k = pattern.matches("(?P<").count() + pattern.matches("(?<").count();
+    k.saturating_mul(k) / REGEX_CAPTURE_NAMES_SQUARED_PER_OP
 }
 
 /// Charge the rest of a compile's estimated operations, past the
@@ -2894,6 +2919,16 @@ mod tests {
             self.holds.push(bytes);
             Ok(())
         }
+    }
+
+    #[test]
+    fn named_capture_groups_are_charged_quadratically() {
+        assert_eq!(capture_name_ops("(?P<a>x)(?<b>y)"), 0);
+        let desc: String = (0..1000).rev().map(|i| format!("(?P<n{i:04}>)")).collect();
+        assert_eq!(capture_name_ops(&desc), 1_000_000 / 128);
+        let mut ctx = OpsCtx::default();
+        parse_charged(&mut ctx, &desc, true).unwrap();
+        assert!(ctx.ops >= 1_000_000 / 128, "{}", ctx.ops);
     }
 
     #[test]

@@ -478,6 +478,41 @@ fn regex_cache_and_search_heap() {
     let peak = PEAK.load(Relaxed) - base;
     assert!(peak <= 11_000_000, "{peak} bytes under an 11 MB limit");
 
+    // A comprehension's iterable is dropped with its charge, before an
+    // unresolved filter's typing run: a list iterable doesn't sit beside it.
+    unresolved
+        .set(
+            "Task.S",
+            ExprValue::unresolved(openjd_expr::ExprType::STRING),
+        )
+        .unwrap();
+    let parsed = ParsedExpression::new(
+        "[x + 'y' * 3000000 for x in ['a' * 1000 for i in range(3000)] if x == Task.S]",
+    )
+    .unwrap();
+    let run = |mem: usize| {
+        parsed
+            .with_memory_limit(mem)
+            .evaluate_with_metrics(&[&unresolved])
+    };
+    let (mut lo, mut hi) = (1usize << 16, 1usize << 28);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if run(mid).is_ok() {
+            hi = mid
+        } else {
+            lo = mid
+        }
+    }
+    let base = CUR.load(Relaxed);
+    PEAK.store(base, Relaxed);
+    run(hi).unwrap();
+    let peak = PEAK.load(Relaxed) - base;
+    assert!(
+        peak <= hi + 4096,
+        "{peak} bytes at its first passing limit {hi}"
+    );
+
     // Generated capture patterns: each built-in search's heap stays within
     // its projection plus the lazy-DFA caches.
     let lib = FunctionLibrary::for_profile(&ExprProfile::current());
