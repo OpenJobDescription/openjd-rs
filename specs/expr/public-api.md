@@ -454,7 +454,8 @@ impl PortableRegex {
     pub fn compile_ops(&self) -> usize;
     /// The largest memory check `compile` made; a custom cache checks
     /// `compile_memory() - estimated_entry_bytes()` on a hit, beside its
-    /// charged entry, so whether a lookup fits doesn't depend on caching.
+    /// charged entry, so a hit fits exactly when a miss of the same
+    /// pattern would.
     pub fn compile_memory(&self) -> usize;
 }
 
