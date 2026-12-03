@@ -182,9 +182,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-s3"
-version = "1.161.0"
+version = "1.162.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9c63e3ca6e56670513469e992759f4a51041603fde329471b29c5c1f5eaeefe"
+checksum = "4ffd93a622eaef65d9dee213b1c8afb8b5d999aa2020fe1c9ba6a94ec5e973e4"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -218,9 +218,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-sts"
-version = "1.128.0"
+version = "1.129.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29c357588cdf8c9ae96c0d9930fff757f9b678d06b8f68d8e37a1278fe034912"
+checksum = "801a8310fa3cb59c4f74679421170c2a93b3e91ccb02f9e1305cc99f4dc5aaa6"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1665,9 +1665,10 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openjd-expr"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "regex",
+ "regex-automata",
  "regex-syntax",
  "ruff_python_ast",
  "ruff_python_parser",
@@ -1699,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "openjd-model"
-version = "0.16.2"
+version = "0.17.0"
 dependencies = [
  "indexmap",
  "openjd-expr",
@@ -1713,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "openjd-sessions"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "bitflags",
  "futures-util",
@@ -1736,7 +1737,7 @@ dependencies = [
 
 [[package]]
 name = "openjd-snapshots"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "async-trait",
  "aws-sdk-s3",

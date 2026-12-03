@@ -126,6 +126,8 @@
 "openjd_expr::functions::conversion::int_from_bool" = "not registered in the default library (dead public helper)"
 "openjd_expr::functions::misc::path_join_fn" = "not registered in the default library (dead public helper)"
 "openjd_expr::functions::path_parse::extension_no_dot" = "not registered in the default library (dead public helper)"
+"openjd_expr::function_library::compile_regex" = "the charged compile for a custom EvalContext's host regex cache; the evaluator compiles through the crate-private path, and the fuzz targets use the evaluator. Covered by tests/integration/test_function_library.rs"
+"openjd_expr::function_library::PortableRegex::as_str" = "an accessor for custom EvalContext implementations; covered by tests/integration/test_function_library.rs"
 # --- trait impls ------------------------------------------------------------
 "openjd_expr::ExprProfile::<Default>::default" = "constant default configuration; takes no input"
 "openjd_expr::ExprRevision::<Default>::default" = "constant default configuration; takes no input"

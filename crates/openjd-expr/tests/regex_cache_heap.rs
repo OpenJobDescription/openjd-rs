@@ -1,0 +1,336 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! Heap measurements of the evaluator's regex cache and of a capture
+//! search, through a counting global allocator. They are one test, run in
+//! sequence, so no other test's allocations reach the counters.
+
+use openjd_expr::function_library::PortableRegex;
+use openjd_expr::function_library::{EvalContext, FunctionLibrary};
+use openjd_expr::path_mapping::PathFormat;
+use openjd_expr::profile::ExprProfile;
+use openjd_expr::{ExprValue, ExpressionError, ParsedExpression, SymbolTable};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+struct Counting;
+static CUR: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: every method forwards to `System` with the same arguments and
+// only adds bookkeeping on the counters.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        // SAFETY: as for `System.alloc`; the caller upholds its contract.
+        let p = unsafe { System.alloc(l) };
+        if !p.is_null() {
+            PEAK.fetch_max(CUR.fetch_add(l.size(), Relaxed) + l.size(), Relaxed);
+        }
+        p
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        // SAFETY: as for `System.dealloc`; the caller upholds its contract.
+        unsafe { System.dealloc(p, l) };
+        CUR.fetch_sub(l.size(), Relaxed);
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+        // SAFETY: as for `System.realloc`; the caller upholds its contract.
+        let q = unsafe { System.realloc(p, l, n) };
+        if !q.is_null() {
+            if n >= l.size() {
+                PEAK.fetch_max(CUR.fetch_add(n - l.size(), Relaxed) + n - l.size(), Relaxed);
+            } else {
+                CUR.fetch_sub(l.size() - n, Relaxed);
+            }
+        }
+        q
+    }
+}
+
+#[global_allocator]
+static ALLOC: Counting = Counting;
+
+/// The heap a host function saw: before and after its memory check.
+static BEFORE: AtomicUsize = AtomicUsize::new(0);
+static AFTER: AtomicUsize = AtomicUsize::new(0);
+
+const LIMIT: usize = 8 << 20;
+
+fn string_arg(args: &[ExprValue]) -> Result<&str, ExpressionError> {
+    match &args[0] {
+        ExprValue::String(p) => Ok(p),
+        _ => Err(ExpressionError::new("requires a string")),
+    }
+}
+
+/// `check(P, lease)`: with `lease`, hold the portable regex for `P`; then
+/// ask for all but 1,000 bytes of the limit, recording the heap around the
+/// check. Returns whether the check passed.
+fn check(ctx: &mut dyn EvalContext, args: &[ExprValue]) -> Result<ExprValue, ExpressionError> {
+    let pattern = string_arg(args)?;
+    let lease = match &args[1] {
+        ExprValue::Bool(true) => Some(ctx.get_or_compile_portable_regex(pattern, false)?),
+        _ => None,
+    };
+    BEFORE.store(CUR.load(Relaxed), Relaxed);
+    let passed = ctx.check_memory(LIMIT - 1000).is_ok();
+    AFTER.store(CUR.load(Relaxed), Relaxed);
+    drop(lease);
+    Ok(ExprValue::Bool(passed))
+}
+
+/// `host(P, hold)`: compile `P` through the host path, which caches it,
+/// and with `hold`, run the check of `check` while holding the clone.
+fn host(ctx: &mut dyn EvalContext, args: &[ExprValue]) -> Result<ExprValue, ExpressionError> {
+    let clone = ctx.get_or_compile_regex(string_arg(args)?)?;
+    if args[1] != ExprValue::Bool(true) {
+        return Ok(ExprValue::Bool(true));
+    }
+    BEFORE.store(CUR.load(Relaxed), Relaxed);
+    let passed = ctx.check_memory(LIMIT - 1000).is_ok();
+    AFTER.store(CUR.load(Relaxed), Relaxed);
+    drop(clone);
+    Ok(ExprValue::Bool(passed))
+}
+
+/// `heap()`: the heap now, net of the value it returns.
+fn heap(_ctx: &mut dyn EvalContext, _args: &[ExprValue]) -> Result<ExprValue, ExpressionError> {
+    Ok(ExprValue::Int(i64::try_from(CUR.load(Relaxed)).unwrap()))
+}
+
+fn library() -> FunctionLibrary {
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    lib.register_sig("check", "(string, bool) -> bool", check)
+        .unwrap();
+    lib.register_sig("host", "(string, bool) -> bool", host)
+        .unwrap();
+    lib.register_sig("heap", "() -> int", heap).unwrap();
+    lib
+}
+
+fn run(lib: &FunctionLibrary, expr: &str, mem: usize) -> Result<ExprValue, ExpressionError> {
+    let st = SymbolTable::new();
+    ParsedExpression::new(expr).and_then(|p| {
+        p.with_library(lib)
+            .with_memory_limit(mem)
+            .evaluate_with_metrics(&[&st])
+            .map(|r| r.value)
+    })
+}
+
+/// A context that measures each built-in call's search: the first memory
+/// check after the compile is the search state's projection, and the heap
+/// the search allocates is measured from there to the next check.
+struct SearchHeapCtx;
+static ARMED: AtomicBool = AtomicBool::new(false);
+static MEASURING: AtomicBool = AtomicBool::new(false);
+static SEARCH_BASE: AtomicUsize = AtomicUsize::new(0);
+static SEARCH_BYTES: AtomicUsize = AtomicUsize::new(0);
+static SEARCH_PEAK: AtomicUsize = AtomicUsize::new(0);
+impl EvalContext for SearchHeapCtx {
+    fn path_format(&self) -> PathFormat {
+        PathFormat::Posix
+    }
+    fn count_op(&mut self) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn count_ops(&mut self, _n: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn count_string_ops(&mut self, _len: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
+        if MEASURING.swap(false, Relaxed) {
+            SEARCH_PEAK.store(PEAK.load(Relaxed) - SEARCH_BASE.load(Relaxed), Relaxed);
+        }
+        if ARMED.swap(false, Relaxed) {
+            let now = CUR.load(Relaxed);
+            SEARCH_BASE.store(now, Relaxed);
+            SEARCH_BYTES.store(bytes, Relaxed);
+            PEAK.store(now, Relaxed);
+            MEASURING.store(true, Relaxed);
+        }
+        Ok(())
+    }
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<PortableRegex, ExpressionError> {
+        let re = PortableRegex::compile(self, pattern, anchored);
+        ARMED.store(true, Relaxed);
+        re
+    }
+}
+
+/// The lazy-DFA caches a search can fill, which the projection leaves out.
+const LAZY_DFA_CACHES: usize = 3 * (2 << 20);
+
+/// A deterministic generator of capture patterns.
+fn capture_patterns() -> Vec<String> {
+    let atoms = ["a", "b", "[ab]", ".", r"\w", "a*", "(?:a|ab)", "b?"];
+    let mut state = 0x0644_u64;
+    let mut next = |n: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        usize::try_from(state >> 33).unwrap() % n
+    };
+    (0..60)
+        .map(|_| {
+            let groups = 1 + next(40);
+            (0..groups)
+                .map(|_| {
+                    let body: String = (0..1 + next(3)).map(|_| atoms[next(atoms.len())]).collect();
+                    match next(3) {
+                        0 => format!("({body})"),
+                        1 => format!("({body})*"),
+                        _ => format!("({body}|)"),
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A pattern whose compiled program holds hundreds of kilobytes.
+const BIG: &str = "(?:a{100}){100}";
+
+#[test]
+fn regex_cache_and_search_heap() {
+    let lib = library();
+    // Warm the allocations made once per process (Unicode tables, the
+    // library), so they don't land between the measurements.
+    run(
+        &lib,
+        &format!("[re_search('a', '{BIG}') == null, host('{BIG}', false)]"),
+        LIMIT,
+    )
+    .unwrap();
+
+    // An unleased portable entry is evicted by the check, and its program
+    // is freed: the heap falls by most of it.
+    let freed_unleased = |lease: bool| {
+        let v = run(
+            &lib,
+            &format!(
+                "[re_search('b', '{BIG}') == null, check('{BIG}', {})]",
+                if lease { "true" } else { "false" }
+            ),
+            LIMIT,
+        )
+        .unwrap();
+        (
+            v.to_display_string(),
+            BEFORE.load(Relaxed).saturating_sub(AFTER.load(Relaxed)),
+        )
+    };
+    let (value, freed) = freed_unleased(false);
+    assert_eq!(value, "[true, true]");
+    assert!(
+        freed > 100_000,
+        "an unleased eviction frees the program: {freed} bytes"
+    );
+
+    // A leased entry is not evicted, so the check fails and nothing is freed.
+    let (value, freed_leased) = freed_unleased(true);
+    assert_eq!(value, "[true, false]");
+    assert_eq!(freed_leased, 0, "a leased entry stays");
+
+    // A host entry is not evicted while the function given its clone runs,
+    // but is by a later function's check.
+    let v = run(
+        &lib,
+        &format!("[host('{BIG}', true), check('x', false)]"),
+        LIMIT,
+    )
+    .unwrap();
+    assert_eq!(v.to_display_string(), "[false, true]");
+    let v = run(&lib, &format!("host('{BIG}', true)"), LIMIT).unwrap();
+    assert_eq!(v, ExprValue::Bool(false));
+    assert_eq!(
+        BEFORE.load(Relaxed),
+        AFTER.load(Relaxed),
+        "the lent host entry stays"
+    );
+    run(
+        &lib,
+        &format!("[host('{BIG}', false), check('x', false)]"),
+        LIMIT,
+    )
+    .unwrap();
+    let freed = BEFORE.load(Relaxed).saturating_sub(AFTER.load(Relaxed));
+    assert!(
+        freed > 100_000,
+        "a later check frees the host entry's program: {freed} bytes"
+    );
+
+    // The capture search's slot table: `(a)` 1,000 times on 1,000 `a`s runs
+    // the PikeVM, whose table for 3,005 states and 2,002 slots is about
+    // 96.2 MB. The projection covers what the
+    // search allocates beyond the compiled program and the strings.
+    let st = SymbolTable::new();
+    let pattern = "(a)".repeat(1000);
+    let expr = format!("re_search('{}', '{pattern}') != null", "a".repeat(1000));
+    let parsed = ParsedExpression::new(&expr).unwrap();
+    let base = CUR.load(Relaxed);
+    PEAK.store(base, Relaxed);
+    let r = parsed
+        .with_memory_limit(usize::MAX)
+        .evaluate_with_metrics(&[&st])
+        .unwrap();
+    let peak = PEAK.load(Relaxed) - base;
+    assert_eq!(r.value, ExprValue::Bool(true));
+    let table = 16 * 3005 * 2002;
+    // 16 × ((3,005 + 2) × (2,002 + 1) + 2 × (2,004 + 2)) bytes.
+    let projection = 16 * (3007 * 2003 + 2 * 2006);
+    assert!(
+        peak >= table,
+        "the search allocates its slot table: peak {peak}"
+    );
+    assert!(
+        peak <= projection + (4 << 20),
+        "the projection and the regex's fixed caches cover the search: peak {peak}"
+    );
+
+    // Generated capture patterns: each built-in search's heap stays within
+    // its projection plus the lazy-DFA caches.
+    let lib = FunctionLibrary::for_profile(&ExprProfile::current());
+    let subjects = [
+        "a".repeat(500),
+        "ab".repeat(300),
+        format!("{}c", "a".repeat(400)),
+        String::new(),
+    ];
+    let mut measured = 0;
+    for pattern in capture_patterns() {
+        for subject in &subjects {
+            for f in ["re_search", "re_match", "re_findall", "re_sub", "re_split"] {
+                let mut args = vec![
+                    ExprValue::String(subject.clone()),
+                    ExprValue::String(pattern.clone()),
+                ];
+                if f == "re_sub" {
+                    args.push(ExprValue::String("x".into()));
+                }
+                MEASURING.store(false, Relaxed);
+                if lib.call(f, &args, &mut SearchHeapCtx).is_err() {
+                    ARMED.store(false, Relaxed);
+                    continue;
+                }
+                if MEASURING.swap(false, Relaxed) {
+                    SEARCH_PEAK.store(PEAK.load(Relaxed) - SEARCH_BASE.load(Relaxed), Relaxed);
+                }
+                let (peak, bytes) = (SEARCH_PEAK.load(Relaxed), SEARCH_BYTES.load(Relaxed));
+                assert!(
+                    peak <= bytes + LAZY_DFA_CACHES + (64 << 10),
+                    "{f}({subject:?}, {pattern:?}): searched with {peak} bytes, projected {bytes}"
+                );
+                measured += 1;
+            }
+        }
+    }
+    assert!(measured > 800, "{measured} searches measured");
+}

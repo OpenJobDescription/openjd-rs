@@ -5,7 +5,7 @@
 //! Regex function implementations.
 
 use crate::error::ExpressionError;
-use crate::function_library::EvalContext;
+use crate::function_library::{EvalContext, PortableRegex};
 use crate::types::ExprType;
 use crate::value::ExprValue;
 
@@ -40,7 +40,7 @@ fn get_two_strings(a: &[ExprValue], name: &str) -> Result<(String, String), Expr
 /// `REGEX_SIZE_LIMIT`, so the compile work a pattern can cause is bounded
 /// however large its estimate is, except for an alternation of many
 /// literals, which it can match without a program (see the Compile Cost
-/// section of `specs/expr/evaluator.md`). On the x86-64 host these constants were
+/// section of `specs/expr/regex.md`). On the x86-64 host these constants were
 /// measured on, compiles that hit the limit took 0.7 to 13 ms, and the
 /// evaluator spent 0.2 to 0.3 µs per operation, so a compile at the limit
 /// is worth about 65,536 operations. The ceiling keeps a pattern whose
@@ -99,6 +99,240 @@ pub(crate) struct RegexCompileCost {
     /// Memory charged while the compiled regex is cached, including the
     /// pattern string the cache keeps as its key.
     pub(crate) entry_bytes: usize,
+    /// The program-size units the estimate counted (see [`CostWalk`]).
+    pub(crate) units: usize,
+}
+
+/// Bytes in a PikeVM capture slot (`Option<NonMaxUsize>`), in a sparse-set
+/// entry pair (two `StateID`s), and in a stack frame (`FollowEpsilon`),
+/// rounded up to one figure: see [`RegexSearchCost::of`].
+pub(crate) const PIKEVM_BYTES_PER_STATE_SLOT: usize = 16;
+
+/// Capture-slot copies charged as one operation. The PikeVM copies at most
+/// one row of capture slots per automaton state per haystack byte, so a
+/// search of `n` bytes copies at most `n` × states × slots slots. A copy is
+/// an 8-byte move; this host measured 0.073 ns per copy for a search that
+/// copied 3.8 × 10¹¹ slots, and the evaluator spends 0.2 to 0.3 µs per
+/// operation, so one operation is worth about 3,400 copies. The constant
+/// is the next power of two below, leaving room for slower hosts.
+pub(crate) const REGEX_SLOT_COPIES_PER_OP: usize = 2048;
+
+/// What one search with a compiled regex can cost, beyond the operations
+/// its haystack's length is charged.
+///
+/// A pattern with an explicit capture group can need the PikeVM's capture
+/// slots: [`PIKEVM_BYTES_PER_STATE_SLOT`] per automaton state per slot, and
+/// a slot-row copy per state per haystack byte. Both are charged from the
+/// exact state and slot counts of the automaton the regex crate searches
+/// with (see [`regex_search_cost`]). A pattern without one has only the
+/// two slots of the whole match, and its slot table is bounded by the
+/// automaton's size limit, as the regex crate's other search caches are by
+/// their fixed capacities; it is charged nothing here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct RegexSearchCost {
+    /// Memory a search can allocate for its capture slots, projected with
+    /// `check_memory` before the search.
+    pub(crate) slot_table_bytes: usize,
+    /// Capture slots a search for the capture groups can copy per haystack
+    /// position.
+    pub(crate) slot_copies_per_byte: usize,
+    /// Slots a search for the whole match only can copy per haystack
+    /// position: the PikeVM then copies the two slots of the whole match.
+    pub(crate) match_copies_per_byte: usize,
+}
+
+impl RegexSearchCost {
+    /// The cost when the automaton cannot be built, which the regex build
+    /// that follows reports: saturated, so nothing can search with it.
+    const SATURATED: RegexSearchCost = RegexSearchCost {
+        slot_table_bytes: usize::MAX,
+        slot_copies_per_byte: usize::MAX,
+        match_copies_per_byte: usize::MAX,
+    };
+
+    /// The cost of an automaton of `states` states with `slots` capture
+    /// slots per state and `edges` epsilon edges that push a search stack
+    /// frame (each union alternate and each capture state), saturating.
+    ///
+    /// The search state is [`PIKEVM_BYTES_PER_STATE_SLOT`] × ((`states` +
+    /// 2) × (`slots` + 1) + 2 × (`edges` + 2)) bytes: the PikeVM's two slot
+    /// tables of (`states` + 1) × `slots` 8-byte slots and its two sparse
+    /// sets of 8 bytes per state, a stack of at most `edges` + 1 16-byte
+    /// frames whose capacity may double, and the meta engine's and the
+    /// one-pass DFA's capture slots, `slots` each. The copies are
+    /// (`states` + 1) × `slots` per haystack position. The Capture Search
+    /// section of `specs/expr/regex.md` derives both.
+    pub(crate) fn of(states: usize, slots: usize, edges: usize) -> RegexSearchCost {
+        let rows = states.saturating_add(1);
+        let units = rows
+            .saturating_add(1)
+            .saturating_mul(slots.saturating_add(1))
+            .saturating_add(edges.saturating_add(2).saturating_mul(2));
+        RegexSearchCost {
+            slot_table_bytes: units.saturating_mul(PIKEVM_BYTES_PER_STATE_SLOT),
+            slot_copies_per_byte: rows.saturating_mul(slots),
+            match_copies_per_byte: rows.saturating_mul(slots.min(2)),
+        }
+    }
+
+    /// The operations a search over `haystack_len` bytes is charged: its
+    /// `haystack_len` + 1 positions × the slot copies per position (with
+    /// `captures`, [`Self::slot_copies_per_byte`], else
+    /// [`Self::match_copies_per_byte`]) / [`REGEX_SLOT_COPIES_PER_OP`],
+    /// rounded up and saturating; 0 for a cost with no slot copies.
+    pub(crate) fn ops(&self, haystack_len: usize, captures: bool) -> usize {
+        let copies = if captures {
+            self.slot_copies_per_byte
+        } else {
+            self.match_copies_per_byte
+        };
+        haystack_len
+            .saturating_add(1)
+            .saturating_mul(copies)
+            .div_ceil(REGEX_SLOT_COPIES_PER_OP)
+    }
+}
+
+/// What a [`PortableRegex`] holds and the evaluator's cache keeps for a
+/// built-in function's pattern: the compiled regex and its search cost.
+///
+/// The built-in functions search with their own [`Searches`], whose cache
+/// is dropped when the call ends, so `regex`'s own search caches stay
+/// empty; and while a function holds the [`PortableRegex`], the evaluator
+/// keeps the entry, and its charge, in its cache.
+#[derive(Debug)]
+pub(crate) struct PortableEntry {
+    /// The pattern `regex` was compiled from.
+    pub(crate) pattern: String,
+    pub(crate) regex: regex_automata::meta::Regex,
+    pub(crate) search: RegexSearchCost,
+}
+
+/// The searches of one built-in function call over `haystack`, each
+/// charged before it runs. The matches are those of the regex crate's
+/// `Regex::captures_iter` and `Regex::find_iter`: both are this
+/// `Searcher` loop over the same engine (`regex_automata::meta::Regex`'s
+/// `CapturesMatches` and `FindMatches`), here with the charge inside it,
+/// so each search the iteration runs, including the one after an empty
+/// match, is charged for the positions it can visit.
+struct Searches<'r, 'h> {
+    entry: &'r PortableEntry,
+    cache: regex_automata::meta::Cache,
+    caps: regex_automata::util::captures::Captures,
+    it: regex_automata::util::iter::Searcher<'h>,
+}
+
+impl<'r, 'h> Searches<'r, 'h> {
+    /// Searches with `re` over `haystack`, after charging `check_memory`
+    /// the search state they can allocate.
+    fn new(
+        ctx: Ctx,
+        re: &'r PortableRegex,
+        haystack: &'h str,
+    ) -> Result<Searches<'r, 'h>, ExpressionError> {
+        let entry = re.entry().as_ref();
+        ctx.check_memory(entry.search.slot_table_bytes)?;
+        Ok(Searches {
+            entry,
+            cache: entry.regex.create_cache(),
+            caps: entry.regex.create_captures(),
+            it: regex_automata::util::iter::Searcher::new(regex_automata::Input::new(haystack)),
+        })
+    }
+
+    /// The next match's capture groups, if any.
+    fn next_captures(
+        &mut self,
+        ctx: Ctx,
+    ) -> Result<Option<&regex_automata::util::captures::Captures>, ExpressionError> {
+        Ok(self.advance(ctx, true)?.map(|_| &self.caps))
+    }
+
+    /// The next match's span, if any.
+    fn next_match(&mut self, ctx: Ctx) -> Result<Option<regex_automata::Span>, ExpressionError> {
+        Ok(self.advance(ctx, false)?.map(|m| m.span()))
+    }
+
+    fn advance(
+        &mut self,
+        ctx: Ctx,
+        captures: bool,
+    ) -> Result<Option<regex_automata::Match>, ExpressionError> {
+        let Searches {
+            entry,
+            cache,
+            caps,
+            it,
+        } = self;
+        let mut charged = Ok(());
+        let found = it.try_advance(|input| {
+            if let Err(e) = ctx.count_ops(
+                entry
+                    .search
+                    .ops(input.end().saturating_sub(input.start()), captures),
+            ) {
+                charged = Err(e);
+                return Ok(None);
+            }
+            if captures {
+                entry.regex.search_captures_with(cache, input, caps);
+                Ok(caps.get_match())
+            } else {
+                Ok(entry.regex.search_with(cache, input))
+            }
+        });
+        charged?;
+        // The regex has no search limits that could stop a search, so this
+        // error is not expected; it is reported rather than dropped.
+        found.map_err(|e| ExpressionError::new(format!("Regex search failed: {e}")))
+    }
+}
+
+/// The search cost of the regex compiled from `hir`, which has `units`
+/// program-size units (see [`regex_compile_cost`]).
+///
+/// For a pattern with an explicit capture group, this builds the forward
+/// Thompson NFA the regex crate's searches run on, with the configuration
+/// its `RegexBuilder` gives it (UTF-8 empty matches, no shrinking, every
+/// capture group, the per-regex size limit), and reads its state and slot
+/// counts. The build is bounded by the size limit and charged `units`
+/// operations first, the same as each program unit of the compile. It
+/// is not kept.
+pub(crate) fn regex_search_cost<C: EvalContext + ?Sized>(
+    ctx: &mut C,
+    hir: &regex_syntax::hir::Hir,
+    units: usize,
+) -> Result<RegexSearchCost, ExpressionError> {
+    if hir.properties().explicit_captures_len() == 0 {
+        return Ok(RegexSearchCost::default());
+    }
+    ctx.count_ops(units)?;
+    let config = regex_automata::nfa::thompson::Config::new()
+        .utf8(true)
+        .reverse(false)
+        .nfa_size_limit(Some(crate::eval::evaluator::REGEX_SIZE_LIMIT))
+        .shrink(false)
+        .which_captures(regex_automata::nfa::thompson::WhichCaptures::All);
+    Ok(
+        match regex_automata::nfa::thompson::Compiler::new()
+            .configure(config)
+            .build_from_hir(hir)
+        {
+            Ok(nfa) => {
+                use regex_automata::nfa::thompson::State;
+                let edges = nfa.states().iter().fold(0usize, |n, state| {
+                    n.saturating_add(match state {
+                        State::Union { alternates } => alternates.len(),
+                        State::BinaryUnion { .. } => 2,
+                        State::Capture { .. } => 1,
+                        _ => 0,
+                    })
+                });
+                RegexSearchCost::of(nfa.states().len(), nfa.group_info().slot_len(), edges)
+            }
+            Err(_) => RegexSearchCost::SATURATED,
+        },
+    )
 }
 
 /// Estimate what compiling a pattern of `pattern_len` bytes costs, from its
@@ -161,7 +395,11 @@ pub(crate) fn regex_compile_cost(
         .saturating_add(onepass_bytes)
         .max(crate::eval::evaluator::REGEX_SIZE_LIMIT)
         .saturating_add(pattern_len);
-    RegexCompileCost { ops, entry_bytes }
+    RegexCompileCost {
+        ops,
+        entry_bytes,
+        units,
+    }
 }
 
 /// A walk of a pattern's HIR that counts its program units and the byte
@@ -214,7 +452,7 @@ impl CostWalk {
     ///
     /// Measured against the regex crate's compiles of patterns of 1,000
     /// units or more, other than alternations of many literals (see the
-    /// Compile Cost section of `specs/expr/evaluator.md`), a unit took 0.05
+    /// Compile Cost section of `specs/expr/regex.md`), a unit took 0.05
     /// to 0.7 µs to compile, against 0.2 to 0.3 µs per evaluator operation,
     /// so the units are charged as operations one for one.
     fn units(&mut self, hir: &regex_syntax::hir::Hir, limit: usize) -> usize {
@@ -865,30 +1103,72 @@ fn parse_charged<C: EvalContext + ?Sized>(
 }
 
 /// Charge the rest of a compile's estimated operations, past the
-/// `length_ops` already charged, then compile `compiled` with the
-/// per-regex `REGEX_SIZE_LIMIT`. The HIR is dropped first, so it is not
-/// live while `RegexBuilder` translates the pattern again.
-fn charge_and_build<C: EvalContext + ?Sized>(
+/// `length_ops` already charged, then, with `search`, the search cost's
+/// automaton ([`regex_search_cost`]). The HIR is dropped before returning,
+/// so it is not live while the regex builder translates the pattern again.
+fn charge_compile<C: EvalContext + ?Sized>(
     ctx: &mut C,
     compiled: &str,
     hir: Option<regex_syntax::hir::Hir>,
     length_ops: usize,
-) -> Result<(regex::Regex, RegexCompileCost), ExpressionError> {
+    search: bool,
+) -> Result<(RegexCompileCost, RegexSearchCost), ExpressionError> {
     let cost = regex_compile_cost(hir.as_ref(), compiled.len());
-    drop(hir);
     ctx.count_ops(cost.ops.saturating_sub(length_ops))?;
-    let re = regex::RegexBuilder::new(compiled)
+    let search = match (&hir, search) {
+        (Some(hir), true) => regex_search_cost(ctx, hir, cost.units)?,
+        _ => RegexSearchCost::default(),
+    };
+    Ok((cost, search))
+}
+
+/// Compile `compiled` with the per-regex `REGEX_SIZE_LIMIT`, uncharged.
+fn build_regex(compiled: &str) -> Result<regex::Regex, ExpressionError> {
+    regex::RegexBuilder::new(compiled)
         .size_limit(crate::eval::evaluator::REGEX_SIZE_LIMIT)
         .build()
-        .map_err(|e| ExpressionError::new(format!("Invalid regex: {e}")))?;
-    Ok((re, cost))
+        .map_err(|e| ExpressionError::new(format!("Invalid regex: {e}")))
+}
+
+/// The configuration the regex crate's `RegexBuilder` gives the meta regex
+/// it builds for a pattern string (regex 1.13 `builders.rs`: a 10 MiB NFA
+/// size limit, which `size_limit` replaces, a 2 MiB lazy-DFA cache,
+/// leftmost-first matching and UTF-8 empty matches), with the per-regex
+/// `REGEX_SIZE_LIMIT` and without the bounded backtracker, whose stack is
+/// not bounded by the slot table (see the Capture Search section of
+/// `specs/expr/regex.md`).
+pub(crate) fn portable_meta_config() -> regex_automata::meta::Config {
+    regex_automata::meta::Config::new()
+        .nfa_size_limit(Some(crate::eval::evaluator::REGEX_SIZE_LIMIT))
+        .hybrid_cache_capacity(2 * (1 << 20))
+        .match_kind(regex_automata::MatchKind::LeftmostFirst)
+        .utf8_empty(true)
+        .backtrack(false)
+}
+
+/// Compile `compiled` for a built-in function, uncharged, with
+/// [`portable_meta_config`] and the syntax configuration `RegexBuilder`
+/// uses (UTF-8). Errors read as the regex crate's do.
+fn build_portable(compiled: &str) -> Result<regex_automata::meta::Regex, ExpressionError> {
+    regex_automata::meta::Builder::new()
+        .configure(portable_meta_config())
+        .syntax(regex_automata::util::syntax::Config::new().utf8(true))
+        .build(compiled)
+        .map_err(|e| {
+            let message = match (e.size_limit(), e.syntax_error()) {
+                (Some(limit), _) => format!("Compiled regex exceeds size limit of {limit} bytes."),
+                (None, Some(syntax)) => syntax.to_string(),
+                (None, None) => e.to_string(),
+            };
+            ExpressionError::new(format!("Invalid regex: {message}"))
+        })
 }
 
 /// Compile `pattern` with the per-regex `REGEX_SIZE_LIMIT`, charging the
 /// operations [`regex_compile_cost`] estimates to `ctx` first, so a
 /// compile the operation budget can't pay for never starts. The
-/// evaluator's `get_or_compile_regex` and the `EvalContext` default
-/// compile through here.
+/// evaluator's `get_or_compile_regex`, the `EvalContext` default, and the
+/// public [`crate::function_library::compile_regex`] compile through here.
 ///
 /// The charge comes in parts: [`REGEX_COMPILE_BASE_OPS`] plus the
 /// pattern's length before the pattern is parsed, so a pattern the budget
@@ -901,7 +1181,8 @@ pub(crate) fn compile_regex<C: EvalContext + ?Sized>(
     let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len());
     ctx.count_ops(length_ops)?;
     let hir = parse_charged(ctx, pattern, false)?;
-    charge_and_build(ctx, pattern, hir, length_ops)
+    let (cost, _) = charge_compile(ctx, pattern, hir, length_ops, false)?;
+    Ok((build_regex(pattern)?, cost))
 }
 
 /// The pattern a regex function compiles for `pattern`: with `anchored`
@@ -914,52 +1195,48 @@ pub(crate) fn compiled_pattern(pattern: &str, anchored: bool) -> std::borrow::Co
     }
 }
 
-/// Validate and compile `pattern` for a built-in regex function, charging
-/// `ctx` as [`compile_regex`] does, with validation's parse as the one the
-/// estimate uses. The evaluator's `get_or_compile_portable_regex` compiles
-/// through here, only on a cache miss, so a cache hit is neither validated
-/// nor charged again.
-///
-/// Returns the regex for [`compiled_pattern`]`(pattern, anchored)` and its
-/// cost.
-pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
-    ctx: &mut C,
-    pattern: &str,
+/// The HIR of [`compiled_pattern`]`(pattern, anchored)`, from `pattern`'s.
+fn compiled_hir(
+    hir: Option<regex_syntax::hir::Hir>,
     anchored: bool,
-) -> Result<(regex::Regex, RegexCompileCost), ExpressionError> {
-    let compiled = compiled_pattern(pattern, anchored);
-    let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(compiled.len());
-    let hir = validated_hir(ctx, pattern, length_ops)?;
-    let hir = match (hir, anchored) {
+) -> Option<regex_syntax::hir::Hir> {
+    match (hir, anchored) {
         (Some(hir), true) => Some(regex_syntax::hir::Hir::concat(vec![
             regex_syntax::hir::Hir::look(regex_syntax::hir::Look::Start),
             hir,
         ])),
         (hir, _) => hir,
-    };
-    charge_and_build(ctx, &compiled, hir, length_ops)
+    }
 }
 
-/// Validate `pattern` for a built-in regex function without compiling it:
-/// the checks [`compile_portable_regex`] runs, charged the same way (both
-/// go through [`validated_hir`]). The default
-/// `get_or_compile_portable_regex` runs this and then calls
-/// `get_or_compile_regex`, so an `EvalContext` that caches in
-/// `get_or_compile_regex` keeps its cache.
-pub(crate) fn validate_regex_pattern<C: EvalContext + ?Sized>(
+/// Validate and compile `pattern` for a built-in regex function: the
+/// source checks, then [`REGEX_COMPILE_BASE_OPS`] plus the compiled
+/// pattern's length, then the charged, dialect-checked parse, then the
+/// rest of [`regex_compile_cost`]'s estimate, then the search cost's
+/// automaton ([`regex_search_cost`]), then the compile. The evaluator's
+/// `get_or_compile_portable_regex` compiles through here only on a cache
+/// miss, so a hit is neither validated nor charged again; the public
+/// [`crate::function_library::PortableRegex::compile`] is this.
+///
+/// Returns the regex for [`compiled_pattern`]`(pattern, anchored)`, its
+/// compile cost and its search cost.
+pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
     ctx: &mut C,
     pattern: &str,
-) -> Result<(), ExpressionError> {
-    validated_hir(
-        ctx,
-        pattern,
-        REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len()),
-    )
-    .map(|_| ())
+    anchored: bool,
+) -> Result<(PortableRegex, RegexCompileCost), ExpressionError> {
+    let compiled = compiled_pattern(pattern, anchored);
+    let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(compiled.len());
+    let hir = compiled_hir(validated_hir(ctx, pattern, length_ops)?, anchored);
+    let (cost, search) = charge_compile(ctx, &compiled, hir, length_ops, true)?;
+    let regex = build_portable(&compiled)?;
+    Ok((
+        PortableRegex::new(compiled.into_owned(), regex, search),
+        cost,
+    ))
 }
 
-/// The validation both [`compile_portable_regex`] and
-/// [`validate_regex_pattern`] run: the source checks, then `length_ops`
+/// The validation [`compile_portable_regex`] runs: the source checks, then `length_ops`
 /// to `count_ops`, then the charged, dialect-checked parse.
 fn validated_hir<C: EvalContext + ?Sized>(
     ctx: &mut C,
@@ -1461,16 +1738,16 @@ pub fn re_escape_fn(ctx: Ctx, a: &[ExprValue]) -> R {
 pub fn re_match_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     let (s, pat) = get_two_strings(a, "re_match")?;
     ctx.count_string_ops(s.len())?;
-    let re = ctx.get_or_compile_portable_regex(&pat, true)?;
-    match re.captures(&s) {
+    let portable = ctx.get_or_compile_portable_regex(&pat, true)?;
+    let mut searches = Searches::new(ctx, &portable, &s)?;
+    match searches.next_captures(ctx)? {
         None => Ok(ExprValue::Null),
         Some(caps) => {
-            let groups: Vec<ExprValue> = (0..caps.len())
+            let groups: Vec<ExprValue> = (0..caps.group_len())
                 .map(|i| {
                     ExprValue::String(
-                        caps.get(i)
-                            .map(|m| m.as_str().to_string())
-                            .unwrap_or_default(),
+                        caps.get_group(i)
+                            .map_or_else(String::new, |g| s[g.range()].to_string()),
                     )
                 })
                 .collect();
@@ -1486,16 +1763,16 @@ pub fn re_match_fn(ctx: Ctx, a: &[ExprValue]) -> R {
 pub fn re_search_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     let (s, pat) = get_two_strings(a, "re_search")?;
     ctx.count_string_ops(s.len())?;
-    let re = ctx.get_or_compile_portable_regex(&pat, false)?;
-    match re.captures(&s) {
+    let portable = ctx.get_or_compile_portable_regex(&pat, false)?;
+    let mut searches = Searches::new(ctx, &portable, &s)?;
+    match searches.next_captures(ctx)? {
         None => Ok(ExprValue::Null),
         Some(caps) => {
-            let groups: Vec<ExprValue> = (0..caps.len())
+            let groups: Vec<ExprValue> = (0..caps.group_len())
                 .map(|i| {
                     ExprValue::String(
-                        caps.get(i)
-                            .map(|m| m.as_str().to_string())
-                            .unwrap_or_default(),
+                        caps.get_group(i)
+                            .map_or_else(String::new, |g| s[g.range()].to_string()),
                     )
                 })
                 .collect();
@@ -1511,25 +1788,29 @@ pub fn re_search_fn(ctx: Ctx, a: &[ExprValue]) -> R {
 pub fn re_findall_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     let (s, pat) = get_two_strings(a, "re_findall")?;
     ctx.count_string_ops(s.len())?;
-    let re = ctx.get_or_compile_portable_regex(&pat, false)?;
-    let num_groups = re.captures_len() - 1;
+    let portable = ctx.get_or_compile_portable_regex(&pat, false)?;
+    let mut searches = Searches::new(ctx, &portable, &s)?;
+    let group = |caps: &regex_automata::util::captures::Captures, i: usize| {
+        ExprValue::String(
+            caps.get_group(i)
+                .map_or_else(String::new, |g| s[g.range()].to_string()),
+        )
+    };
+    let num_groups = portable.entry().regex.captures_len() - 1;
+    let mut matches = Vec::new();
     if num_groups == 0 {
-        let matches: Vec<ExprValue> = re
-            .find_iter(&s)
-            .map(|m| ExprValue::String(m.as_str().to_string()))
-            .collect();
+        while let Some(m) = searches.next_match(ctx)? {
+            matches.push(ExprValue::String(s[m.range()].to_string()));
+        }
         Ok(ExprValue::make_list_checked(
             ctx,
             matches,
             ExprType::STRING,
         )?)
     } else if num_groups == 1 {
-        let matches: Vec<ExprValue> = re
-            .captures_iter(&s)
-            .map(|c| {
-                ExprValue::String(c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default())
-            })
-            .collect();
+        while let Some(caps) = searches.next_captures(ctx)? {
+            matches.push(group(caps, 1));
+        }
         Ok(ExprValue::make_list_checked(
             ctx,
             matches,
@@ -1540,22 +1821,13 @@ pub fn re_findall_fn(ctx: Ctx, a: &[ExprValue]) -> R {
         // row has a bounded number of groups (num_groups, fixed by the
         // pattern), so the inner allocations are small. The outer list is
         // the one that scales with the input; check memory on it.
-        let matches: Result<Vec<ExprValue>, _> = re
-            .captures_iter(&s)
-            .map(|c| {
-                let groups: Vec<ExprValue> = (1..=num_groups)
-                    .map(|i| {
-                        ExprValue::String(
-                            c.get(i).map(|m| m.as_str().to_string()).unwrap_or_default(),
-                        )
-                    })
-                    .collect();
-                ExprValue::make_list(groups, ExprType::STRING)
-            })
-            .collect();
+        while let Some(caps) = searches.next_captures(ctx)? {
+            let groups: Vec<ExprValue> = (1..=num_groups).map(|i| group(caps, i)).collect();
+            matches.push(ExprValue::make_list(groups, ExprType::STRING)?);
+        }
         Ok(ExprValue::make_list_checked(
             ctx,
-            matches?,
+            matches,
             ExprType::fixed(ExprType::list(ExprType::STRING)),
         )?)
     }
@@ -1582,10 +1854,21 @@ pub fn re_replace_fn(ctx: Ctx, a: &[ExprValue]) -> R {
         ExprValue::String(s) => s.clone(),
         _ => return Err(ExpressionError::new("re_replace() requires strings")),
     };
-    let re = ctx.get_or_compile_portable_regex(&pat, false)?;
+    let portable = ctx.get_or_compile_portable_regex(&pat, false)?;
     validate_regex_replacement(&repl)?;
-    let result = re.replace_all(&s, regex::NoExpand(&repl));
-    Ok(ExprValue::String(result.into_owned()))
+    // The regex crate's `replace_all` with `NoExpand`, which is
+    // `replacen(haystack, 0, ..)`: the text between matches, with `repl`
+    // for each match (regex 1.13 `Regex::replacen`).
+    let mut searches = Searches::new(ctx, &portable, &s)?;
+    let mut result = String::new();
+    let mut last_match = 0;
+    while let Some(m) = searches.next_match(ctx)? {
+        result.push_str(&s[last_match..m.start]);
+        result.push_str(&repl);
+        last_match = m.end;
+    }
+    result.push_str(&s[last_match..]);
+    Ok(ExprValue::String(result))
 }
 
 /// Reject what `re_sub` doesn't support in a replacement (Expression
@@ -1646,7 +1929,7 @@ pub fn re_split_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     }
     let (s, pat) = get_two_strings(a, "re_split")?;
     ctx.count_string_ops(s.len())?;
-    let re = ctx.get_or_compile_portable_regex(&pat, false)?;
+    let portable = ctx.get_or_compile_portable_regex(&pat, false)?;
     let maxsplit = a.get(2).and_then(|v| match v {
         ExprValue::Int(n) => Some(*n),
         _ => None,
@@ -1657,20 +1940,43 @@ pub fn re_split_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     // targets a plain `as` cast would wrap a large maxsplit down to a small one
     // (or to 0) and silently split too few times. See `maxsplit_arg` in
     // `functions/string.rs`.
-    let parts: Vec<ExprValue> = match maxsplit {
-        Some(n) if n < 0 => vec![ExprValue::String(s.clone())],
-        Some(n) if n > 0 => re
-            .splitn(
-                &s,
-                usize::try_from(n).unwrap_or(usize::MAX).saturating_add(1),
-            )
-            .map(|p| ExprValue::String(p.to_string()))
-            .collect(),
-        _ => re
-            .split(&s)
-            .map(|p| ExprValue::String(p.to_string()))
-            .collect(),
+    if maxsplit.is_some_and(|n| n < 0) {
+        return ExprValue::make_list_checked(ctx, vec![ExprValue::String(s)], ExprType::STRING);
+    }
+    // The regex crate's `split` and `splitn`, which are
+    // `regex_automata::meta::Regex`'s `Split` and `SplitN`: the text before
+    // each match, then the rest, and with a limit of `n` pieces, the rest
+    // after `n - 1` of them.
+    let mut limit = match maxsplit {
+        Some(n) if n > 0 => Some(usize::try_from(n).unwrap_or(usize::MAX).saturating_add(1)),
+        _ => None,
     };
+    let mut searches = Searches::new(ctx, &portable, &s)?;
+    let mut parts = Vec::new();
+    let mut last = 0;
+    loop {
+        if let Some(n) = limit.as_mut() {
+            *n -= 1;
+            if *n == 0 {
+                if last <= s.len() {
+                    parts.push(ExprValue::String(s[last..].to_string()));
+                }
+                break;
+            }
+        }
+        match searches.next_match(ctx)? {
+            None => {
+                if last <= s.len() {
+                    parts.push(ExprValue::String(s[last..].to_string()));
+                }
+                break;
+            }
+            Some(m) => {
+                parts.push(ExprValue::String(s[last..m.start].to_string()));
+                last = m.end;
+            }
+        }
+    }
     ExprValue::make_list_checked(ctx, parts, ExprType::STRING)
 }
 
@@ -2031,6 +2337,13 @@ mod tests {
         assert_eq!(REGEX_ONEPASS_BYTES_PER_UNIT_CLASS, 24);
         assert_eq!(MAX_REGEX_ONEPASS_BYTES, 1_048_576);
         assert_eq!(crate::eval::evaluator::REGEX_SIZE_LIMIT, 1_048_576);
+        assert_eq!(PIKEVM_BYTES_PER_STATE_SLOT, 16);
+        assert_eq!(REGEX_SLOT_COPIES_PER_OP, 2048);
+        let config = portable_meta_config();
+        assert_eq!(config.get_hybrid_cache_capacity(), 2 << 20);
+        assert_eq!(config.get_nfa_size_limit(), Some(1 << 20));
+        assert!(!config.get_backtrack());
+        assert!(config.get_utf8_empty());
     }
 
     #[test]
@@ -2191,5 +2504,162 @@ mod tests {
     fn compile_cost_of_unparsable_pattern_is_one_unit() {
         assert_eq!(cost("("), (65, bytes(0, 1)));
         assert_eq!(cost("a{2"), (67, bytes(0, 3)));
+    }
+
+    /// A context that records the operations it is charged.
+    #[derive(Default)]
+    struct OpsCtx {
+        ops: usize,
+    }
+    impl EvalContext for OpsCtx {
+        fn path_format(&self) -> crate::path_mapping::PathFormat {
+            crate::path_mapping::PathFormat::Posix
+        }
+        fn count_op(&mut self) -> Result<(), ExpressionError> {
+            self.count_ops(1)
+        }
+        fn count_ops(&mut self, n: usize) -> Result<(), ExpressionError> {
+            self.ops += n;
+            Ok(())
+        }
+        fn count_string_ops(&mut self, len: usize) -> Result<(), ExpressionError> {
+            self.count_ops(len.div_ceil(256))
+        }
+        fn check_memory(&self, _bytes: usize) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+    }
+
+    /// The search cost of `pattern` as `compile_portable_regex` works it
+    /// out, with the automaton's state and slot counts.
+    fn search(pattern: &str) -> RegexSearchCost {
+        let hir = regex_syntax::Parser::new().parse(pattern).unwrap();
+        let units = regex_compile_cost(Some(&hir), pattern.len()).units;
+        let mut ctx = OpsCtx::default();
+        regex_search_cost(&mut ctx, &hir, units).unwrap()
+    }
+
+    #[test]
+    fn search_cost_counts_the_automaton_states_and_slots() {
+        // No explicit capture group: nothing is charged, and no automaton
+        // is built.
+        assert_eq!(search("a+b"), RegexSearchCost::default());
+        assert_eq!(search("(?:a)*"), RegexSearchCost::default());
+        // `(a)` repeated: 3 states per group, plus the unanchored prefix,
+        // the whole match's capture states and the match state; 2 slots
+        // per group plus 2 for the whole match; a stack-frame edge per
+        // capture state and 2 for the prefix's binary union.
+        for groups in [1usize, 10, 300, 1000] {
+            let states = 3 * groups + 5;
+            let slots = 2 * groups + 2;
+            let edges = 2 * groups + 2 + 2;
+            assert_eq!(
+                search(&"(a)".repeat(groups)),
+                RegexSearchCost {
+                    slot_table_bytes: 16 * ((states + 2) * (slots + 1) + 2 * (edges + 2)),
+                    slot_copies_per_byte: (states + 1) * slots,
+                    match_copies_per_byte: (states + 1) * 2,
+                },
+                "{groups} groups"
+            );
+        }
+    }
+
+    #[test]
+    fn search_cost_counts_union_alternates_as_stack_edges() {
+        let edges = |cost: RegexSearchCost, states: usize, slots: usize| {
+            (cost.slot_table_bytes / 16 - (states + 2) * (slots + 1)) / 2 - 2
+        };
+        // `(a|b|c)` compiles as a class: the unanchored prefix's binary
+        // union (2) and 4 capture states.
+        let class = search("(a|b|c)");
+        assert_eq!(class.slot_copies_per_byte, (8 + 1) * 4);
+        assert_eq!(edges(class, 8, 4), 2 + 4);
+        // `(a*|b*|c*)`: 4 binary unions (the prefix's and each star's), a
+        // union of 3 alternates, and 4 capture states, in 14 states.
+        let alternation = search("(a*|b*|c*)");
+        assert_eq!(alternation.slot_copies_per_byte, (14 + 1) * 4);
+        assert_eq!(edges(alternation, 14, 4), 4 * 2 + 3 + 4);
+    }
+
+    #[test]
+    fn search_cost_charges_the_automaton_build_as_program_units() {
+        let hir = regex_syntax::Parser::new().parse("(a)(b)").unwrap();
+        let units = regex_compile_cost(Some(&hir), 6).units;
+        let mut ctx = OpsCtx::default();
+        regex_search_cost(&mut ctx, &hir, units).unwrap();
+        assert_eq!(ctx.ops, units);
+        let mut ctx = OpsCtx::default();
+        let hir = regex_syntax::Parser::new().parse("ab").unwrap();
+        regex_search_cost(&mut ctx, &hir, 2).unwrap();
+        assert_eq!(ctx.ops, 0);
+    }
+
+    #[test]
+    fn search_cost_saturates_past_the_size_limit() {
+        // An automaton over the size limit can't be built; the regex build
+        // that follows fails, and nothing can search with the cost.
+        assert_eq!(search("(a{65535})"), RegexSearchCost::SATURATED);
+    }
+
+    #[test]
+    fn search_cost_arithmetic_saturates() {
+        let max = RegexSearchCost::of(usize::MAX, 2, 0);
+        assert_eq!(max, RegexSearchCost::SATURATED);
+        assert_eq!(
+            max.ops(1, true),
+            usize::MAX.div_ceil(REGEX_SLOT_COPIES_PER_OP)
+        );
+        assert_eq!(
+            max.ops(1, false),
+            usize::MAX.div_ceil(REGEX_SLOT_COPIES_PER_OP)
+        );
+        // A product past 2^32, as a 32-bit target would overflow on.
+        let wide = RegexSearchCost::of(1 << 16, (1 << 16) + 2, 0);
+        assert_eq!(
+            wide.slot_copies_per_byte,
+            ((1usize << 16) + 1).saturating_mul((1 << 16) + 2)
+        );
+        assert_eq!(
+            RegexSearchCost::of(usize::MAX, 0, usize::MAX).slot_table_bytes,
+            usize::MAX
+        );
+        // An empty haystack is one position: (3 + 1) × 4 copies, 1 op.
+        assert_eq!(RegexSearchCost::of(3, 4, 0).ops(0, true), 1);
+        assert_eq!(RegexSearchCost::of(0, 1024, 0).ops(1, true), 1);
+        assert_eq!(RegexSearchCost::of(0, 1025, 0).ops(1, true), 2);
+        assert_eq!(
+            RegexSearchCost::of(0, 2048, 0).ops(usize::MAX, true),
+            usize::MAX.div_ceil(2048)
+        );
+        assert_eq!(
+            RegexSearchCost::of(0, 2, 0).slot_table_bytes,
+            16 * (2 * 3 + 4)
+        );
+        // A search for the whole match copies its two slots per state.
+        assert_eq!(RegexSearchCost::of(1023, 6, 0).ops(0, false), 1);
+        assert_eq!(RegexSearchCost::of(1024, 6, 0).ops(0, false), 2);
+        assert_eq!(RegexSearchCost::of(1023, 6, 0).ops(0, true), 3);
+        assert_eq!(
+            RegexSearchCost::default().ops(usize::MAX, true),
+            0,
+            "a pattern without capture groups is charged no slot copies"
+        );
+    }
+
+    /// The capture-search bound (the Capture Search section of
+    /// `specs/expr/regex.md`) cites regex-automata 0.4.19's source. An
+    /// upgrade must recheck its four lemmas and then update this version.
+    #[test]
+    fn regex_automata_version_is_the_one_the_search_bound_was_proved_for() {
+        let lock =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
+                .expect("the workspace lockfile");
+        let versions: Vec<&str> = lock
+            .split("[[package]]")
+            .filter(|p| p.contains("name = \"regex-automata\""))
+            .filter_map(|p| p.lines().find_map(|l| l.strip_prefix("version = ")))
+            .collect();
+        assert_eq!(versions, ["\"0.4.19\""]);
     }
 }
