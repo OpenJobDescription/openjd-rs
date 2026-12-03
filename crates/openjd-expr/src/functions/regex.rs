@@ -636,7 +636,9 @@ pub(crate) const MAX_REGEX_FOLD_CODEPOINTS_PER_CLASS: usize = 4096;
 /// 43 ns per pattern byte per level to translate once (111 ms at 124), so a
 /// lookup's two translations take 70 to 86 ns per unit. At 4 units per
 /// 0.25 µs operation, a whole `re_search` of that pattern nested 64 deep
-/// (133 ms) is charged about 0.29 µs of work per operation.
+/// (119 to 133 ms) is charged 0.26 to 0.29 µs of work per operation. With
+/// `a^` in place of `^`, literals between looks, which each level copies
+/// again, it is about 0.35 µs (161 ms).
 pub(crate) const REGEX_NEST_UNITS_PER_OP: usize = 4;
 
 /// The deepest a portable pattern may nest groups (capturing,
@@ -1270,10 +1272,12 @@ pub(crate) const REGEX_CAPTURE_NAMES_SQUARED_PER_OP: usize = 128;
 /// groups: `k`², for the `k` places a name can start (`(?P<` or `(?<`),
 /// over [`REGEX_CAPTURE_NAMES_SQUARED_PER_OP`]. Counting the openings in
 /// the source over-counts escaped or bracketed ones, which is
-/// conservative.
+/// conservative. The square is taken in `u64`, so a 32-bit target doesn't
+/// saturate it below the real cost.
 fn capture_name_ops(pattern: &str) -> usize {
-    let k = pattern.matches("(?P<").count() + pattern.matches("(?<").count();
-    k.saturating_mul(k) / REGEX_CAPTURE_NAMES_SQUARED_PER_OP
+    let k = (pattern.matches("(?P<").count() + pattern.matches("(?<").count()) as u64;
+    let ops = k.saturating_mul(k) / REGEX_CAPTURE_NAMES_SQUARED_PER_OP as u64;
+    usize::try_from(ops).unwrap_or(usize::MAX)
 }
 
 /// Charge the rest of a compile's estimated operations, past the
@@ -1401,6 +1405,8 @@ impl<C: EvalContext + ?Sized> EvalContext for OpTally<'_, C> {
         self.ops = self.ops.saturating_add(n);
         self.ctx.count_ops(n)
     }
+    /// The evaluator's rule (its `count_string_ops`, one operation per 256
+    /// bytes), through [`Self::count_ops`] so the tally sees it.
     fn count_string_ops(&mut self, len: usize) -> Result<(), ExpressionError> {
         self.count_ops(len.div_ceil(256))
     }
@@ -3026,18 +3032,24 @@ mod tests {
     struct Recorder {
         holds: Vec<usize>,
         checks: std::cell::RefCell<Vec<usize>>,
+        /// `count_op` calls as 1, `count_ops(n)` as `n`, and
+        /// `count_string_ops(len)` as `len` with the high bit set.
+        ops: Vec<usize>,
     }
     impl EvalContext for Recorder {
         fn path_format(&self) -> crate::path_mapping::PathFormat {
             crate::path_mapping::PathFormat::Posix
         }
         fn count_op(&mut self) -> Result<(), ExpressionError> {
+            self.ops.push(1);
             Ok(())
         }
-        fn count_ops(&mut self, _n: usize) -> Result<(), ExpressionError> {
+        fn count_ops(&mut self, n: usize) -> Result<(), ExpressionError> {
+            self.ops.push(n);
             Ok(())
         }
-        fn count_string_ops(&mut self, _len: usize) -> Result<(), ExpressionError> {
+        fn count_string_ops(&mut self, len: usize) -> Result<(), ExpressionError> {
+            self.ops.push(len | STRING_OPS);
             Ok(())
         }
         fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
@@ -3081,6 +3093,8 @@ mod tests {
         assert!(ctx.ops >= 1_000_000 / 128, "{}", ctx.ops);
     }
 
+    const STRING_OPS: usize = 1 << (usize::BITS - 1);
+
     #[test]
     fn wrappers_forward_holds() {
         let mut inner = Recorder::default();
@@ -3089,12 +3103,16 @@ mod tests {
             held: 7,
         };
         holding.hold_call_memory(5).unwrap();
+        holding.count_op().unwrap();
+        holding.count_ops(3).unwrap();
+        holding.count_string_ops(600).unwrap();
         assert_eq!(inner.holds, [5]);
         assert_eq!(
             *inner.checks.borrow(),
             [12],
             "the hold is checked beside the held state"
         );
+        assert_eq!(inner.ops, [1, 3, 600 | STRING_OPS]);
         let mut inner = Recorder::default();
         let mut tally = OpTally {
             ctx: &mut inner,
@@ -3103,8 +3121,21 @@ mod tests {
         };
         tally.check_memory(3).unwrap();
         tally.hold_call_memory(9).unwrap();
+        tally.count_op().unwrap();
+        tally.count_string_ops(600).unwrap();
         assert_eq!(tally.peak.get(), 9);
+        assert_eq!(tally.ops, 1 + 3);
         assert_eq!(inner.holds, [9]);
+        // The tally charges strings by the evaluator's rule, as operations.
+        assert_eq!(inner.ops, [1, 3]);
+    }
+
+    #[test]
+    fn capture_name_ops_square_in_u64() {
+        let p = "(?P<".repeat(70_000);
+        // 70,000² / 128, which a 32-bit `usize` square would saturate.
+        assert_eq!(capture_name_ops(&p), 38_281_250);
+        assert_eq!(capture_name_ops(&"(?<".repeat(16)), 2);
     }
 
     #[test]

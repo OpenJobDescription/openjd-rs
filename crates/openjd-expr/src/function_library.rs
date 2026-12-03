@@ -247,10 +247,12 @@ impl PortableRegex {
     /// The largest memory check [`Self::compile`] made for this regex,
     /// with the regex not yet charged: at least
     /// [`Self::estimated_entry_bytes`]. A lookup is checked against it, so
-    /// whether it fits doesn't depend on what is cached: a cache that
-    /// returns this regex on a hit, with its entry charged, checks
+    /// a hit fits exactly when a miss of the same pattern would: a cache
+    /// that returns this regex on a hit, with its entry charged, checks
     /// `compile_memory() - estimated_entry_bytes()` with
-    /// [`EvalContext::check_memory`] before returning it.
+    /// [`EvalContext::check_memory`] before returning it. The entries it
+    /// keeps charged still count against later checks; the evaluator's
+    /// cache releases unused entries when a check would otherwise fail.
     pub fn compile_memory(&self) -> usize {
         self.entry.charges.peak_bytes
     }

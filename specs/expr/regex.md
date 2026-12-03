@@ -213,8 +213,12 @@ The estimate does not cover these costs:
   sequence of optional literals costs more than it is charged: `x?` repeated 5,000
   times took about 3.3 µs per charged operation, against 0.29 for `xx` repeated
   5,000 times.
-  The regex crate builds such a prefilter for a sequence of small classes too:
-  `(?:[a-c]{8}){5}` took about 1.7 µs per charged operation to compile.
+  The regex crate builds such a prefilter for a sequence of small classes too, which
+  short patterns pay most for: in a release build, compiling 10,000 distinct
+  `[a-j]{2}` patterns (`'[a-j]{2}' + string(i)`) took about 3.8 µs per charged
+  operation, and 2,000 distinct `(?:[a-c]{8}){5}` patterns 1.3 µs. So a comprehension
+  over such patterns can run about 15 times longer than the default operation budget
+  implies before it is refused.
   For alternations of 65 to 240 literals, a compiled regex held up to about 1,000
   bytes per unit, depending on the literals, and took about 1 µs per unit to compile,
   so past the 1 MiB floor these can be charged less than they cost: 240 literals of
@@ -415,11 +419,13 @@ built-in function's compile (validation, and the regex builder's own):
 - `ceil(len × (group depth + 1) / 4)` operations for the nesting, for the pattern's
   `len` bytes. For `re_match`, whose builder translates `^(?:pattern)`, `len` is that
   wrapped pattern's length and the depth one more. So `'^' * 1000` is charged 250, and
-  inside 64 groups (1,256 bytes) 20,410: 25,000 `^` inside 64 groups is charged 410,410
-  operations at each lookup, and at most 24 such lookups fit the default budget. The constant comes
-  from release-build measurements: one translation took 35 to 43 ns per pattern byte
-  per level, and a whole `re_search` of the 64-deep pattern is charged about 0.29 µs
-  of work per 0.25 µs operation (see `REGEX_NEST_UNITS_PER_OP`);
+  inside 64 groups (1,256 bytes) 20,410. 25,000 `^` inside 64 groups is charged 410,410
+  operations for its nesting at each lookup, and 460,474 in all, so 21 such lookups fit
+  the default budget. The constant comes from release-build measurements: one
+  translation took 35 to 43 ns per pattern byte per level, and a whole `re_search` of
+  the 64-deep pattern is charged 0.26 to 0.29 µs of work per 0.25 µs operation, or
+  about 0.35 µs with `a^` in place of `^` (literals between looks, which each level
+  copies again; see `REGEX_NEST_UNITS_PER_OP`);
 - `4 × literals` operations when case-insensitive matching is on anywhere in the
   pattern (as for the fold walk). The literals of `(?i)a|a|...` repeated 1,001 times
   are charged 4,004. Each charged parse also projects `len × (256 + 256)` bytes for
