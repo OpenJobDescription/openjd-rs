@@ -178,47 +178,54 @@ equivalent. If `cargo mutants --version` fails, say so there and in the audit
 inputs, as for any check that cannot run locally.
 
 If a check cannot run locally (no Docker, no test user, no S3 bucket), say so
-in the audit inputs and the final summary, and rely on CI for it. Local
-clippy, `cargo doc`, and `check_public_api.sh` only see the host's `cfg`, so
-a change that touches `#[cfg(unix)]` or `#[cfg(windows)]` public items also
-needs the other platforms' CI results before the gate counts as passed.
+in the audit inputs and the final summary, and rely on CI for it.
 
-**Other platforms.** A local run covers one operating system. Before the gate
-counts as passed on a host that is not Windows, check what the change adds for
-these patterns, which pass on Linux and macOS and fail on Windows:
+**Other platforms.** A local run builds and tests one operating system: local
+clippy, `cargo doc`, `check_public_api.sh` and `cargo test` see only the host's
+`cfg`. Check what the change adds for these patterns, which pass on one
+platform and fail on another:
 
+- code under `#[cfg(windows)]` or `#[cfg(unix)]`, public items included:
+  compare it with the other platform's half, which the local tools never
+  build;
 - a text fixture that a test reads with `include_str!` or `read_to_string` and
   matches on `"\n"`: give it `text eol=lf` in `.gitattributes`, since a Windows
-  checkout gives it CRLF line ends (#442, #650);
+  checkout gives it CRLF line ends (#650);
 - a test that builds a path with `ExprValue::new_path(.., PathFormat::Posix)`
   (or `Windows`): evaluate it with `.with_path_format(..)` of the same format,
-  since the evaluator defaults to the host's format and rejects a path of the
-  other (#650);
+  since the evaluator defaults to `PathFormat::host()` and rejects a path of
+  the other format with "Path format mismatch" (#650);
 - an expected message built from a host path's `display()` or
-  `to_string_lossy()`: on Windows it has `\`, which the crate may report as `/`
-  (#617);
-- code under `#[cfg(windows)]` or `#[cfg(unix)]`: compare it with the other
-  platform's half, which the local tools never build.
+  `to_string_lossy()`: on Windows that text has `\`, so build the expected
+  text from the value the code under test reports, such as a manifest path
+  it stores with `/` (#617).
 
-Then treat CI's Windows and macOS `Build & Test` results at the branch head as
-part of the gate. Until they pass, say "local gates pass; CI pending" rather
-than "the CI gates pass", in the commit body and in the PR description, and
-give the hash of the commit the results are for.
+The gate passes only once CI's `Build & Test` results at the branch head are
+green for every platform other than the host. Until then, write "local gates
+pass; CI pending" rather than "the CI gates pass", in the commit body and in
+the PR description, and give the hash of the commit the local results are
+for.
 
-**The Python reference and bindings.** openjd-model-for-python is the
-reference implementation, and its `rust-bindings` build on this crate. When a
-change alters validation, evaluation, or rendered values, run its new template
-inputs through the Python reference (`openjd check` from openjd-cli, or
-`openjd.model` directly) at its current release. Fix each difference that the
-spec does not settle, or record it in the PR description with the spec
-section; where the reference has no support for the feature yet, a one-line
-note says so.
-When the public API listings remove or change an item, or an error variant, a
-rendered value, or a field type changes, build the bindings against the
-branch: in openjd-model-for-python, uncomment the `[patch.crates-io]` block of
-its root `Cargo.toml`, point it at this checkout's `crates/`, and run
-`cargo build -p openjd-python` and its tests, and report the result with the
-other gate results. A change that only adds items doesn't need this build.
+**The Python reference and bindings.** For a change to validation,
+evaluation, or rendered values, run its new template inputs through the Python
+reference on the branch the `eval-crate` skill's Python Reference Branch table
+names: `openjd.model` (not `openjd.model._v1`) or `openjd check` from
+openjd-cli. Fix a difference where the spec says which side is right, and
+document any other difference in the crate's spec as intentional (Q7). The
+reference evaluates `EXPR` expressions with a released openjd-expr through its
+`openjd._openjd_rs` bindings, so for an expression it checks this crate
+against an older version of itself, not against an independent
+implementation. Where the reference has no support for the feature yet, a
+one-line note in the PR description says so.
+
+openjd-model-for-python's `rust-bindings` depend on openjd-expr, openjd-model,
+and openjd-sessions. When the public API listings remove or change an item, or
+an error variant, a rendered value, or a field type changes, build them
+against the branch: uncomment the `[patch.crates-io]` block of that repo's
+root `Cargo.toml`, point it at this checkout's `crates/`, run
+`cargo build -p openjd-python` and `hatch run test`, and then revert the
+`Cargo.toml` edit. Report the result with the other gate results. A change
+that only adds items doesn't need this build.
 
 Record each command and its result. They go into the audit inputs, the
 commit message, and the final summary.
@@ -413,6 +420,8 @@ reviewer asked for):
   description already describes.
 - Update the title and the description so they describe the change as it
   stands, and add the new audit rounds to the audit summary.
+- Replace "local gates pass; CI pending" with the CI result once it arrives,
+  and give the hash of the commit it ran on (see step 4, "Other platforms").
 - Leave the earlier stage commits as they are (see "Commits"). When their
   messages describe an earlier design, say in the description which commits
   describe the result, so the squash commit's body can be trimmed at merge.
