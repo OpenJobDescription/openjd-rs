@@ -107,7 +107,7 @@ Every function call increments the operation counter:
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
 | Regex search, by a built-in function | max(1, its slot copies) per search; a pattern without a capture group has no slot copies (see [Capture Search](regex.md#capture-search)) |
-| Regex lookup (cache hit or miss; the compile on a miss) | +64 + max(min(program units, 65,536), compiled pattern length) + k² / 128 for k named groups + the translation (see [Translation Cost](regex.md#translation-cost)), + the program units again for a built-in function's pattern with a capture group (see [Capture Search](regex.md#capture-search)) |
+| Regex lookup (cache hit or miss; the compile on a miss) | +64 + max(min(program units, 65,536), compiled pattern length) + k² / 128 for k named groups + the translation (see [Translation Cost](regex.md#translation-cost)) + the literal extraction and prefilters (see [Literal Prefilters](regex.md#literal-prefilters)), + the program units again for a built-in function's pattern with a capture group (see [Capture Search](regex.md#capture-search)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.

@@ -133,6 +133,8 @@ the budgets can't pay for never starts:
    200, per unit, for the compiler's working state beside the finished programs;
    `[ab]{0,8193}` peaked at 2,812,869 bytes in its build for a 1,311,052-byte entry),
    before building the regex.
+   Then the literal extraction and the prefilters the regex crate builds for the
+   pattern, to `count_ops` (see [Literal Prefilters](#literal-prefilters)).
 5. For a built-in function's pattern with an explicit capture group, its program units
    again, to `count_ops`, before building the NFA its search cost is read from (see
    [Capture Search](#capture-search)).
@@ -205,26 +207,61 @@ measurement. The constants' doc comments give the measurements they come from.
 
 The estimate does not cover these costs:
 
-- **Literal prefilters.** For an alternation of many literals, the regex crate builds
-  a multi-literal prefilter (Teddy, or an Aho-Corasick automaton, which is a DFA for up
-  to 500 literals), which `size_limit` does not bound; for at least 3,000 literals it
-  builds no program at all, so the operation cap does not bound the compile either.
-  Literal extraction for the prefilter runs before the program is built, and for a
-  sequence of optional literals costs more than it is charged: `x?` repeated 5,000
-  times took about 3.3 µs per charged operation, against 0.29 for `xx` repeated
-  5,000 times.
-  The regex crate builds such a prefilter for a sequence of small classes too, which
-  short patterns pay most for: in a release build, compiling 10,000 distinct
-  `[a-j]{2}` patterns (`'[a-j]{2}' + string(i)`) took about 3.8 µs per charged
-  operation, and 2,000 distinct `(?:[a-c]{8}){5}` patterns 1.3 µs. So a comprehension
-  over such patterns can run about 15 times longer than the default operation budget
-  implies before it is refused.
-  For alternations of 65 to 240 literals, a compiled regex held up to about 1,000
-  bytes per unit, depending on the literals, and took about 1 µs per unit to compile,
-  so past the 1 MiB floor these can be charged less than they cost: 240 literals of
-  8 bytes held 1.8 MB, and 240 literals of 80 bytes 19.5 MB. A case-insensitive literal
-  builds such a prefilter from its case variants and also compiles slower than it is
-  charged: `(?i)aiqvznyonzupemdb` took 315 µs and is charged 112 operations.
+- **Prefilter memory.** For alternations of 65 to 240 literals, a compiled regex held
+  up to about 1,000 bytes per unit, depending on the literals, so past the 1 MiB floor
+  these can be charged less memory than they hold: 240 literals of 8 bytes held 1.8 MB,
+  and 240 literals of 80 bytes 19.5 MB.
+
+### Literal Prefilters
+
+The regex crate builds a prefilter from literals it extracts from the pattern, before
+the program. A prefilter for many literals (Teddy, a byte set or an Aho-Corasick
+automaton) costs far more to build than a short pattern's program: in a release build,
+`[a-j]{2}`, whose prefixes are 100 two-byte literals, took 128 µs to compile and 18 µs
+without its prefilter, so 10,000 distinct such patterns took 3.4 s while charged
+908,892 operations. And the reverse-inner optimization extracts and builds one for each
+element of a top-level concatenation until one is fast: `[a-j]{2}` repeated 300 times
+took 9.5 ms against 0.4 ms without prefilters. `functions::regex::charge_prefilters`
+charges this after the program's units and before the compile, following
+regex-automata 0.4.19's meta regex (the exact version the crate pins), which both the
+built-in functions' regexes and the regex crate's `Regex` use:
+
+1. `extract_bound` bounds, from the HIR alone, what extracting the prefixes and the
+   suffixes gives and costs, following `regex_syntax`'s extractor and its limits (250
+   literals, of 100 bytes, from classes of at most 10 codepoints, repetitions crossed
+   at most 10 times): the number of literals and their longest length, and the bytes
+   its crossings and unions write. When neither can be more than one literal, nothing
+   is extracted and nothing is charged; so `\w+=\w+` and `[a-z]{2}` are charged
+   nothing more.
+2. Otherwise each extraction is charged before it runs: 2 operations per literal of
+   its bound plus 1 per 512 bytes written (`REGEX_EXTRACT_OPS_PER_LITERAL`,
+   `REGEX_EXTRACT_BYTES_PER_OP`). Three extractions of the whole pattern are charged:
+   this estimate's prefixes, and the meta regex's prefixes and suffixes.
+3. Each multi-literal prefilter is charged 64 plus 3 per byte of its literals
+   (`REGEX_PREFILTER_BASE_OPS`, `REGEX_PREFILTER_OPS_PER_LITERAL_BYTE`): a release build
+   took 14 µs plus 0.33 to 0.4 µs per literal byte for 2 to 500 literals of 2 to 100
+   bytes. A memchr or memmem prefilter (one literal, or two or three one-byte literals)
+   isn't charged. The prefilters charged are the one from the pattern's prefixes, which
+   are extracted here as the meta regex extracts them; an Aho-Corasick automaton of
+   every literal for an alternation of plain literals without looks or captures whose
+   prefixes give none; and, unless the pattern is anchored at the start or its prefix
+   prefilter is a memchr or memmem one, the reverse-inner optimization's: each element's
+   after the first of the top-level concatenation (captures flattened), whose
+   extractions are charged twice, here and in the meta regex, until one is a memchr or
+   memmem one; and for each element whose prefilter may be fast (Teddy, at most 64
+   literals of at least 3 bytes), one from the concatenation from it on, bounded
+   without extracting it. Teddy is missing on some targets, where the loop goes on past
+   such an element; charging every candidate keeps the charge the same on every target.
+
+So `[a-j]{2}` is charged 1,267 more operations (80 to 1,347), and 10,000 distinct such
+patterns are refused after about 7,400 compiles under the default limits. In a release
+build, for the 30 multi-literal shapes measured, the compile took 0.11 to 0.75 of the
+time charged (at 0.25 µs per operation): `x?` repeated 5,000 times, whose extraction
+keeps about 100 literals of up to 100 bytes and took 40 ms, is charged 794,328
+operations; `[a-j]{2}` repeated 300 times about 322,000 for 9.4 ms; `(?i)kkkkkkkkkk`
+about 3,200 for 168 µs. The bound is conservative where the extractor
+deduplicates literals or stops at a limit the HIR alone doesn't show: `\.(exr|png)$` is
+charged 386 operations against 100 before, for a 72 µs compile.
 
 ### Capture Search
 

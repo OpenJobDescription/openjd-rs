@@ -1420,27 +1420,30 @@ fn exact_regex_nested_alternation_union_ops() {
     // An alternation's class union is charged from the ranges its own
     // branches hold, so an inner alternation's ranges are charged to it and
     // to each alternation holding it, but no alternation is charged for
-    // ranges counted before it starts.
+    // ranges counted before it starts. Both translate to the class
+    // `[a-d]`, whose 4 literals are charged 103 for their extraction.
     let nested = eval_bounded(
         "re_search('', '(?:[ab]|[cd])|' * 100 + '[ab]') == null",
         100_000_000,
         10_000_000,
     )
     .unwrap();
-    assert_eq!(nested.operation_count, 12_640);
+    assert_eq!(nested.operation_count, 12_743);
     let flat = eval_bounded(
         "re_search('', '[ab]|[cd]|' * 100 + '[ab]') == null",
         100_000_000,
         10_000_000,
     )
     .unwrap();
-    assert_eq!(flat.operation_count, 21_635);
+    assert_eq!(flat.operation_count, 21_738);
 }
 #[test]
 fn exact_regex_case_insensitive_literal_ops() {
     // Under `(?i)` each literal is charged 4 more: 1,001 literals, 4,004
     // operations. The 2,001-byte pattern's nesting is charged
-    // ceil(2,001 / 4) = 501, and with `(?i)` ceil(2,005 / 4) = 502.
+    // ceil(2,001 / 4) = 501, and with `(?i)` ceil(2,005 / 4) = 502. With
+    // `(?i)` the alternation is the class `[Aa]`, whose two literals are
+    // charged 15 for their extraction (a memchr2 prefilter isn't charged).
     let plain = eval_bounded(
         "re_search('', 'a|' * 1000 + 'a') == null",
         100_000_000,
@@ -1455,10 +1458,55 @@ fn exact_regex_case_insensitive_literal_ops() {
     .unwrap();
     assert_eq!(
         (plain.operation_count, folded.operation_count),
-        (2_588, 6_606)
+        (2_588, 6_621)
     );
     assert_eq!(
         folded.operation_count - plain.operation_count,
-        4_004 + 1 + 13
+        4_004 + 1 + 15 + 13
     );
+}
+#[test]
+fn exact_regex_prefilter_ops() {
+    // `[a-j]{2}` compiles to a small program, but its prefixes are 100
+    // two-byte literals, for a multi-literal prefilter: 64 + 3 × 200 = 664,
+    // and each of the three extractions of its literals (this estimate's
+    // prefixes, the meta regex's prefixes and suffixes) 2 × 100 + 1.
+    let r = eval_bounded("re_search('', '[a-j]{2}') == null", 100_000_000, 10_000_000).unwrap();
+    assert_eq!(r.operation_count, 80 + 664 + 3 * 201);
+    // A pattern whose literals can't branch is charged nothing for them.
+    let r = eval_bounded("re_search('', '[a-z]{2}') == null", 100_000_000, 10_000_000).unwrap();
+    assert_eq!(r.operation_count, 80);
+}
+#[test]
+fn regex_prefilter_compiles_refused_by_operation_budget() {
+    // 10,000 distinct `[a-j]{2}` patterns took about 3.4 s to compile
+    // (release) and were charged 908,892 operations, which fit a
+    // 1,000,000-operation budget; each is now charged 1,267 more, so they
+    // are refused after about 740.
+    let e = eval_bounded(
+        "len([re_search('a', '[a-j]{2}' + string(i)) == null for i in range(10000)])",
+        100_000_000,
+        1_000_000,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        e.lines().next().unwrap(),
+        "Expression operation count (1001099) exceeded limit (1000000)"
+    );
+}
+#[test]
+fn exact_regex_optional_literal_extraction_ops() {
+    // `x?` repeated keeps about 100 literals of up to 100 bytes while its
+    // prefixes are extracted, about 7 µs per element (release): each
+    // element's crossing is charged its 25,000 bytes' bound: 154,288
+    // operations in all for 1,000 elements (3,577 without the extraction
+    // charge; the compile took 7.9 ms).
+    let r = eval_bounded(
+        "re_search('', 'x?' * 1000) == null",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    assert_eq!(r.operation_count, 154_288);
 }
