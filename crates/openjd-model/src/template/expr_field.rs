@@ -163,7 +163,7 @@ impl ExprFieldEval {
     /// The evaluator for an expression field of a document validated with
     /// `ctx`: its profile in template scope and the
     /// caller's budgets.
-    pub(crate) fn template_scope(ctx: &ValidationContext) -> Self {
+    pub(crate) fn for_template_scope(ctx: &ValidationContext) -> Self {
         let profile = ctx.profile.to_expr_profile(openjd_expr::HostContext::None);
         Self {
             library: FunctionLibrary::for_profile(&profile),

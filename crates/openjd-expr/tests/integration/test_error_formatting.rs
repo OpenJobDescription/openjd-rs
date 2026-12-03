@@ -1692,10 +1692,10 @@ fn unary_minus_overflow_points_at_the_operation() {
     );
 }
 
-// === Which errors static type checking reports from a skippable part ===
+// === Which errors are independent of values (reported from a skippable part) ===
 
 #[test]
-fn a_name_budget_or_type_depth_error_is_reported_from_a_skippable_part_at_any_depth() {
+fn a_name_budget_or_type_depth_error_is_independent_of_values_at_any_depth() {
     use openjd_expr::error::ExpressionErrorKind as K;
     let reported = [
         K::UndefinedVariable {
@@ -1726,17 +1726,14 @@ fn a_name_budget_or_type_depth_error_is_reported_from_a_skippable_part_at_any_de
             ExpressionError::type_error("t"),
             ExpressionError::new("inner").with_sub_errors(vec![e.clone()]),
         ]);
-        assert!(e.is_reported_in_skippable_part(), "{e}");
-        assert!(
-            in_compound.is_reported_in_skippable_part(),
-            "{e} in a sub-error"
-        );
+        assert!(e.is_independent_of_values(), "{e}");
+        assert!(in_compound.is_independent_of_values(), "{e} in a sub-error");
     }
     for e in absorbed {
         let in_compound = ExpressionError::new("both").with_sub_errors(vec![e.clone()]);
-        assert!(!e.is_reported_in_skippable_part(), "{e}");
+        assert!(!e.is_independent_of_values(), "{e}");
         assert!(
-            !in_compound.is_reported_in_skippable_part(),
+            !in_compound.is_independent_of_values(),
             "{e} in a sub-error"
         );
     }

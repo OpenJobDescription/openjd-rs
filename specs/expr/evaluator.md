@@ -508,7 +508,7 @@ boolop after an unresolved one, the links of a chained comparison after an
 unresolved one, and the filter and body of a list comprehension
 typed over an unresolved iterable or filter. All use one helper, `speculate`
 (`eval_speculative` for a single node), which applies three rules. The first two are
-`ExpressionError::is_reported_in_skippable_part` (see
+`ExpressionError::is_independent_of_values` (see
 [error-formatting.md](error-formatting.md#expressionerrorkind)):
 
 - A budget error (`MemoryLimitExceeded` / `OperationLimitExceeded`, directly or

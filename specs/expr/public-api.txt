@@ -56,7 +56,7 @@ pub fn openjd_expr::error::ExpressionError::float_error(impl core::convert::Into
 pub fn openjd_expr::error::ExpressionError::from_kind(openjd_expr::error::ExpressionErrorKind) -> Self
 pub fn openjd_expr::error::ExpressionError::index_out_of_bounds(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn openjd_expr::error::ExpressionError::integer_overflow() -> Self
-pub fn openjd_expr::error::ExpressionError::is_reported_in_skippable_part(&self) -> bool
+pub fn openjd_expr::error::ExpressionError::is_independent_of_values(&self) -> bool
 pub fn openjd_expr::error::ExpressionError::kind(&self) -> &openjd_expr::error::ExpressionErrorKind
 pub fn openjd_expr::error::ExpressionError::message(&self) -> alloc::string::String
 pub fn openjd_expr::error::ExpressionError::message_with_expr_prefix(&self, &str) -> alloc::string::String
@@ -1266,7 +1266,7 @@ pub fn openjd_expr::error::ExpressionError::float_error(impl core::convert::Into
 pub fn openjd_expr::error::ExpressionError::from_kind(openjd_expr::error::ExpressionErrorKind) -> Self
 pub fn openjd_expr::error::ExpressionError::index_out_of_bounds(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn openjd_expr::error::ExpressionError::integer_overflow() -> Self
-pub fn openjd_expr::error::ExpressionError::is_reported_in_skippable_part(&self) -> bool
+pub fn openjd_expr::error::ExpressionError::is_independent_of_values(&self) -> bool
 pub fn openjd_expr::error::ExpressionError::kind(&self) -> &openjd_expr::error::ExpressionErrorKind
 pub fn openjd_expr::error::ExpressionError::message(&self) -> alloc::string::String
 pub fn openjd_expr::error::ExpressionError::message_with_expr_prefix(&self, &str) -> alloc::string::String

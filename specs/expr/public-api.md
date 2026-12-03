@@ -1711,7 +1711,7 @@ impl ExpressionError {
     pub fn kind(&self) -> &ExpressionErrorKind;
     pub fn message(&self) -> String;
     pub fn sub_errors(&self) -> &[ExpressionError];
-    #[must_use] pub fn is_reported_in_skippable_part(&self) -> bool;
+    #[must_use] pub fn is_independent_of_values(&self) -> bool;
     pub fn expr(&self) -> Option<&str>;
     pub fn col_offset(&self) -> Option<usize>;
     pub fn end_col_offset(&self) -> Option<usize>;
@@ -1736,7 +1736,7 @@ impl std::fmt::Display for ExpressionError;   // multi-line caret-annotated form
 impl std::error::Error for ExpressionError;   // source() returns &kind
 ```
 
-`is_reported_in_skippable_part` is true for an undefined symbol, an unknown function or member,
+`is_independent_of_values` is true for an undefined symbol, an unknown function or member,
 an exceeded memory or operation budget, and a type deeper than `MAX_TYPE_DEPTH`, directly or in a sub-error at any depth: the errors
 static type checking reports from a part of an expression that a run may skip (see
 [error-formatting.md](error-formatting.md#expressionerrorkind)).

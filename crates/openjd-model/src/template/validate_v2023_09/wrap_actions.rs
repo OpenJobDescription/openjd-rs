@@ -158,7 +158,7 @@ pub(crate) fn validate_wrap_actions_job_template(
                     .enumerate()
                     .filter(|(k, env)| {
                         env.defines_wrap_hooks()
-                            && env.group().is_none()
+                            && env.effective_exclusive_group().is_none()
                             && env.certainly_entered(
                                 known.job_environment(*k),
                                 known.entry_in_step(i, step, &env.name),

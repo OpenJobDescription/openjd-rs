@@ -136,8 +136,9 @@ fields that no convenience constructor shortcut wraps today — build them via
 `ExpressionError::from_kind(ExpressionErrorKind::UndefinedVariable { name, suggestion })`
 or the equivalent `UnknownFunction` / `UnknownMember { message }` form.
 
-`is_reported_in_skippable_part()` says whether static type checking reports the error when
-it comes from a part of an expression that a run may skip: true for `UndefinedVariable`,
+`is_independent_of_values()` says whether the error does not depend on the values a run
+has, so that static type checking reports it even when it comes from a part of an
+expression that a run may skip: true for `UndefinedVariable`,
 `UnknownFunction`, `UnknownMember`, `MemoryLimitExceeded`, `OperationLimitExceeded` and
 `TypeTooDeep`,
 directly or in a sub-error at any depth: the names that resolve nowhere of the 2026-02

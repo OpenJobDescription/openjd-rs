@@ -24,7 +24,7 @@ use crate::template::expr_field::{self, ExprFieldEval};
 use crate::template::*;
 use crate::types::{fixed_type, JobParameterType, ModelExtension, ValidationContext};
 
-use super::env_params::JobEnvs;
+use super::env_params::IndexedJobEnvironments;
 use super::helpers;
 
 /// Maximum length of a `let` binding's `<UserIdentifier>` (§3.6.1).
@@ -77,7 +77,7 @@ pub(crate) fn add_params<'d>(
 }
 
 /// The name and type of each Job Parameter definition, for [`add_params`].
-fn job_params(
+fn job_param_names_and_types(
     params: Option<&[JobParameterDefinition]>,
 ) -> impl Iterator<Item = (&str, JobParameterType)> {
     params
@@ -89,7 +89,9 @@ fn job_params(
 /// The name and type of each of `env`'s `envParameterDefinitions`, for
 /// [`add_params`]. A duplicated name (reported by pass 11) is typed by its
 /// first definition, as the entry checks type it.
-pub(crate) fn env_params(env: &Environment) -> impl Iterator<Item = (&str, JobParameterType)> {
+pub(crate) fn env_param_names_and_types(
+    env: &Environment,
+) -> impl Iterator<Item = (&str, JobParameterType)> {
     let mut seen = HashSet::new();
     env.env_parameter_definitions
         .iter()
@@ -322,7 +324,7 @@ impl<'a> FsCtx<'a> {
             template_expr: false,
             template: FsEval::new(ctx, openjd_expr::HostContext::None),
             host: FsEval::new(ctx, openjd_expr::HostContext::Unresolved),
-            field: ExprFieldEval::template_scope(ctx),
+            field: ExprFieldEval::for_template_scope(ctx),
             limits: super::EffectiveLimits::from_context(ctx),
             standards: HostRequirementsStandards {
                 amounts,
@@ -336,7 +338,12 @@ impl<'a> FsCtx<'a> {
     /// `Param.*`. The scope of the Job Template's `name`.
     fn template_scope(&self) -> SymbolTable {
         let mut symtab = SymbolTable::new();
-        add_params(&mut symtab, "", job_params(self.params), false);
+        add_params(
+            &mut symtab,
+            "",
+            job_param_names_and_types(self.params),
+            false,
+        );
         symtab
     }
 
@@ -408,7 +415,7 @@ impl<'a> FsCtx<'a> {
     fn env_host_requirements_scope(&self, env: &Environment) -> SymbolTable {
         let mut symtab = self.template_scope();
         add_job_symbols(&mut symtab, true);
-        add_params(&mut symtab, "Env.", env_params(env), false);
+        add_params(&mut symtab, "Env.", env_param_names_and_types(env), false);
         symtab
     }
 
@@ -417,7 +424,12 @@ impl<'a> FsCtx<'a> {
     /// `ENV_PARAMS`, `Job.EnvNames`) and, for a Step, `Step.Name`.
     fn host_scope(&self, step: bool) -> SymbolTable {
         let mut symtab = SymbolTable::new();
-        add_params(&mut symtab, "", job_params(self.params), true);
+        add_params(
+            &mut symtab,
+            "",
+            job_param_names_and_types(self.params),
+            true,
+        );
         add_session_symbols(&mut symtab);
         if self.expr {
             add_job_symbols(&mut symtab, self.env_params);
@@ -449,7 +461,7 @@ impl<'a> FsCtx<'a> {
                 .as_ref()
                 .and_then(|s| s.embedded_files.as_deref()),
         );
-        add_params(&mut symtab, "Env.", env_params(env), true);
+        add_params(&mut symtab, "Env.", env_param_names_and_types(env), true);
         if let (true, Some((step, step_scope))) = (self.expr, step) {
             copy_step_lets(&mut symtab, step, step_scope);
         }
@@ -560,7 +572,7 @@ impl KnownEnableIfs {
             .position(|d| d.environment() == Some(name));
         match found {
             None => KnownEntry::Absent,
-            Some(j) => KnownEntry::from_known(self.entry(i, j)),
+            Some(j) => KnownEntry::from_known_enable_if(self.entry(i, j)),
         }
     }
 }
@@ -659,7 +671,7 @@ pub(crate) fn known_environment_template_enable_if(
 /// the value is checked as the Expression Language checks a part of an
 /// expression that a run may skip, reporting only a name that resolves
 /// nowhere and an exceeded budget
-/// ([`openjd_expr::ExpressionError::is_reported_in_skippable_part`]).
+/// ([`openjd_expr::ExpressionError::is_independent_of_values`]).
 /// The other failures are not reported (Template Schemas §7.4.2, as the
 /// RFC 0011 change to the specification proposes it).
 fn validate_env_param_value_fs(
@@ -678,7 +690,7 @@ fn validate_env_param_value_fs(
         let reported = full
             || e.expression_error
                 .as_deref()
-                .is_none_or(openjd_expr::ExpressionError::is_reported_in_skippable_part);
+                .is_none_or(openjd_expr::ExpressionError::is_independent_of_values);
         if reported {
             add_fs_validation_error(&e, path, errors);
         }
@@ -691,7 +703,7 @@ fn validate_env_param_value_fs(
 /// its target type; one for an external Environment, whose definitions are
 /// known only when the Job is created, has none. A value is checked in full
 /// where job creation
-/// [certainly resolves](super::env_params::JobEnvIndex::resolved_values) it,
+/// [certainly resolves](super::env_params::IndexedJobEnvironment::certainly_resolved) it,
 /// and otherwise as one that job creation may not evaluate: for an
 /// external Environment, for an entry whose `enableIf` is not known to be
 /// `true`, and wherever the Environment may be disabled for the Step and
@@ -699,7 +711,7 @@ fn validate_env_param_value_fs(
 #[allow(clippy::too_many_arguments)]
 fn validate_env_entry_values(
     f: &FsCtx<'_>,
-    job_envs: &JobEnvs<'_>,
+    job_envs: &IndexedJobEnvironments<'_>,
     step: &StepTemplate,
     step_index: usize,
     known: &KnownEnableIfs,
@@ -716,8 +728,8 @@ fn validate_env_entry_values(
             continue;
         };
         let job_env = job_envs.get(env_name);
-        let entry = KnownEntry::from_known(known.entry(step_index, j));
-        let resolved = job_env.map(|e| e.resolved_values(entry));
+        let entry = KnownEntry::from_known_enable_if(known.entry(step_index, j));
+        let resolved = job_env.map(|e| e.certainly_resolved(entry));
         let params_path = path_field(&path_index(&deps_path, j), "parameters");
         for (key, value) in params.iter() {
             let EnvironmentParameterValue::FormatString(fs) = value else {
@@ -2251,7 +2263,7 @@ pub fn validate_format_strings(
     jt: &JobTemplate,
     ctx: &ValidationContext,
     known: &KnownEnableIfs,
-    job_envs: &JobEnvs<'_>,
+    job_envs: &IndexedJobEnvironments<'_>,
     errors: &mut ValidationErrors,
 ) {
     let f = FsCtx {
@@ -2391,7 +2403,7 @@ fn validate_step(
     step_index: usize,
     kept: Option<RetainedBindings>,
     known: &KnownEnableIfs,
-    job_envs: &JobEnvs<'_>,
+    job_envs: &IndexedJobEnvironments<'_>,
     step_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {

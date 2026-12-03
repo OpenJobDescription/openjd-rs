@@ -225,7 +225,7 @@ steps:
 
 /// §4.5 item 1, §7.3.2: a `default` reads `RawParam.*`, non-PATH
 /// `Param.*`, and `Job.Name` (typed `unresolved[string]`) of its own
-/// document; `Job.EnvNames` is not in it (see test_env_params_selection).
+/// document; `Job.EnvNames` is not in it (see test_env_params_selection_at_validation).
 /// Also what a `default` may not read, and the form and target type of a
 /// single-expression `default` that a Step takes.
 #[test]

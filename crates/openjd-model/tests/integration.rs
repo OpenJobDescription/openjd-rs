@@ -35,8 +35,8 @@ mod test_env_params_known_enable_if;
 mod test_env_params_schema;
 #[path = "integration/test_env_params_scope.rs"]
 mod test_env_params_scope;
-#[path = "integration/test_env_params_selection.rs"]
-mod test_env_params_selection;
+#[path = "integration/test_env_params_selection_at_validation.rs"]
+mod test_env_params_selection_at_validation;
 #[path = "integration/test_env_params_unevaluated.rs"]
 mod test_env_params_unevaluated;
 #[path = "integration/test_environment_template.rs"]

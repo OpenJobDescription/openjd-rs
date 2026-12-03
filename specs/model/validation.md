@@ -366,7 +366,7 @@ specification proposes it). Job creation may never evaluate a value, or may not
 report its failures, and a check before then reports an error only when it holds whatever
 the unknown values are (§7.6 rule 5). Such a value is checked as the Expression Language
 checks a part of an expression that a run may skip: only a name that resolves nowhere and an
-exceeded budget are reported (`ExpressionError::is_reported_in_skippable_part`), along with
+exceeded budget are reported (`ExpressionError::is_independent_of_values`), along with
 the parse errors that decode reports for every format string. That is:
 
 - an entry value, unless job creation certainly resolves it: the entry names a Job

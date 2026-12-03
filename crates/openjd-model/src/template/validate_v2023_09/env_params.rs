@@ -40,7 +40,7 @@
 //! §3.2 constraint 1 (exactly one of `dependsOn`, `step`, and
 //! `environment`) is checked with the other dependency rules in pass 6.
 //! Format-string values, `default`s, and `enableIf` expressions are checked
-//! against their scopes in pass 8, which reads the [`JobEnvs`] index this
+//! against their scopes in pass 8, which reads the [`IndexedJobEnvironments`] this
 //! module builds. §3.2 constraints 2 to 8 and literal values are not
 //! checked.
 
@@ -51,7 +51,7 @@ use super::EffectiveLimits;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::{
     Environment, EnvironmentParameterDefinition, EnvironmentParameterValue, EnvironmentTemplate,
-    JobTemplate, Known, KnownEntry,
+    JobTemplate, KnownApplicability, KnownEntry,
 };
 use crate::types::{ModelExtension, ValidationContext};
 
@@ -65,7 +65,7 @@ const MAX_ENV_PARAMS: usize = 50;
 /// One `jobEnvironments` entry, indexed for pass 8's checks of the
 /// entries that name it. Built once per template, so each lookup is O(1)
 /// and the Environment's `enableIf` is parsed once.
-pub(crate) struct JobEnvIndex<'a> {
+pub(crate) struct IndexedJobEnvironment<'a> {
     /// The Environment.
     pub(crate) env: &'a Environment,
     /// What its own `enableIf` is known to be (§7.6 rule 5).
@@ -79,17 +79,17 @@ pub(crate) struct JobEnvIndex<'a> {
     names: Vec<&'a str>,
 }
 
-/// The [`JobEnvIndex`] of each `jobEnvironments` entry, looked up by the
+/// The [`IndexedJobEnvironment`] of each `jobEnvironments` entry, looked up by the
 /// name an `environment:` entry gives: the first entry of a duplicated
 /// name.
-pub(crate) struct JobEnvs<'a> {
+pub(crate) struct IndexedJobEnvironments<'a> {
     names: HashMap<&'a str, usize>,
-    envs: Vec<JobEnvIndex<'a>>,
+    envs: Vec<IndexedJobEnvironment<'a>>,
 }
 
-impl<'a> JobEnvs<'a> {
+impl<'a> IndexedJobEnvironments<'a> {
     /// The Job Environment an entry naming `name` refers to.
-    pub(crate) fn get(&self, name: &str) -> Option<&JobEnvIndex<'a>> {
+    pub(crate) fn get(&self, name: &str) -> Option<&IndexedJobEnvironment<'a>> {
         self.index_of(name).map(|k| &self.envs[k])
     }
 
@@ -99,13 +99,13 @@ impl<'a> JobEnvs<'a> {
     }
 }
 
-/// The [`JobEnvs`] of `jt`, empty when it does not list `ENV_PARAMS`: pass
+/// The [`IndexedJobEnvironments`] of `jt`, empty when it does not list `ENV_PARAMS`: pass
 /// 11 then rejects every `environment:` entry and Environment parameter.
-pub(crate) fn job_env_index<'a>(
+pub(crate) fn index_job_environments<'a>(
     jt: &'a JobTemplate,
     ctx: &ValidationContext,
     known: &KnownEnableIfs,
-) -> JobEnvs<'a> {
+) -> IndexedJobEnvironments<'a> {
     let envs: &[Environment] = if ctx.profile.has_extension(ModelExtension::EnvParams) {
         jt.job_environments.as_deref().unwrap_or(&[])
     } else {
@@ -121,7 +121,7 @@ pub(crate) fn job_env_index<'a>(
             }
         }
         let reads = enable_if_reads(env, ctx);
-        JobEnvIndex {
+        IndexedJobEnvironment {
             env,
             enabled: known.job_environment(k),
             read_names: reads.iter().map(|d| d.name()).collect(),
@@ -133,13 +133,13 @@ pub(crate) fn job_env_index<'a>(
     for (k, env) in envs.iter().enumerate() {
         names.entry(env.name.as_str()).or_insert(k);
     }
-    JobEnvs {
+    IndexedJobEnvironments {
         names,
         envs: envs.iter().enumerate().map(index).collect(),
     }
 }
 
-impl JobEnvIndex<'_> {
+impl IndexedJobEnvironment<'_> {
     /// Which of a Step's values for the Environment job creation certainly
     /// resolves, where `entry` is what is known of the Step's
     /// `environment:` entry for it. Pass 8 checks those values in full and
@@ -162,10 +162,10 @@ impl JobEnvIndex<'_> {
     /// values that `enableIf` reads, since evaluating it for the Step needs
     /// them (§3.2.2 item 2). Decided once for the entry; the result tells a
     /// parameter's name in O(1).
-    pub(crate) fn resolved_values(&self, entry: KnownEntry) -> impl Fn(&str) -> bool + '_ {
+    pub(crate) fn certainly_resolved(&self, entry: KnownEntry) -> impl Fn(&str) -> bool + '_ {
         let applies = matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
-            && self.env.group().is_none()
-            && self.env.applies(true, entry) == Known::Entered;
+            && self.env.effective_exclusive_group().is_none()
+            && self.env.applies(true, entry) == KnownApplicability::Applies;
         let all = applies && self.env.certainly_entered(self.enabled, entry);
         move |name| all || (applies && self.read_names.contains(name))
     }
@@ -175,14 +175,14 @@ impl JobEnvIndex<'_> {
 /// `default` some Step is known to take (§4.5 item 2): a Step whose first
 /// `environment:` entry naming the Environment (§3.2 constraint 3 forbids
 /// a second) does not supply the parameter, or that has no such entry, and
-/// for which job creation [certainly resolves](JobEnvIndex::resolved_values)
+/// for which job creation [certainly resolves](IndexedJobEnvironment::certainly_resolved)
 /// the value. Empty for an entry that is not the one its name resolves to
 /// (a duplicated name, reported elsewhere), which no Step's entry reaches.
 /// One pass over the Steps' `dependencies` entries, each checked against
 /// at most the 50 definitions of the Environment it names.
 pub(crate) fn defaults_taken<'a>(
     jt: &JobTemplate,
-    job_envs: &JobEnvs<'a>,
+    job_envs: &IndexedJobEnvironments<'a>,
     known: &KnownEnableIfs,
 ) -> Vec<HashSet<&'a str>> {
     let mut taken = vec![HashSet::new(); job_envs.envs.len()];
@@ -193,7 +193,7 @@ pub(crate) fn defaults_taken<'a>(
          entry: KnownEntry,
          supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>| {
             let index = &job_envs.envs[k];
-            let resolved = index.resolved_values(entry);
+            let resolved = index.certainly_resolved(entry);
             for &name in &index.names {
                 if !supplied.is_some_and(|p| p.contains_key(name)) && resolved(name) {
                     taken[k].insert(name);
@@ -210,7 +210,7 @@ pub(crate) fn defaults_taken<'a>(
                 continue;
             };
             with_entry[k] += 1;
-            let entry = KnownEntry::from_known(known.entry(i, j));
+            let entry = KnownEntry::from_known_enable_if(known.entry(i, j));
             take(k, entry, d.parameters.as_ref().map(|p| &p.0));
         }
     }
@@ -500,7 +500,8 @@ pub(crate) fn enable_if_reads<'a>(
     let Some(field @ ExprField::Expression(_)) = &env.enable_if else {
         return Vec::new();
     };
-    let Some(symbols) = expr_field::accessed_symbols(field, &ExprFieldEval::template_scope(ctx))
+    let Some(symbols) =
+        expr_field::accessed_symbols(field, &ExprFieldEval::for_template_scope(ctx))
     else {
         return Vec::new();
     };
