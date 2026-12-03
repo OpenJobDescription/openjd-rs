@@ -738,17 +738,26 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
     iterable's type: `E` for `list[E]`, `int` for `range_expr`, `any` for
     `any`, and for a union the union of its members' element types (a
     `nulltype` element or member contributes nothing, as does a `null`
-    iterable, which is typed like an iterable that can only be `[]`; a member whose type
-    cannot be iterated binds `any`, as below). An iterable that can only be `[]` gives
+    iterable, which is typed like an iterable that can only be `[]`, and so
+    does a member whose type cannot be iterated, since a run that takes it
+    fails). An iterable that can only be `[]` gives
     `list[nulltype]` with the body neither run nor type-checked
     (`[x * 2 for x in []]`). An iterable typed as a type variable (`T3`),
     or a list of one (`list[T1]`, as `flatten` of a `list[any]` is typed), binds
-    `any`, as `any` does. An unresolved iterable whose type cannot be
-    iterated also binds `any`: its type may come from typing an operation on
-    values of unknown type (a union member typed `int` from `x * 2` when `x`
-    is `any` but its other branches are lists), so only a run can tell,
-    and a concrete one fails with "Cannot iterate over `T`". Other errors in
-    the iterable are not absorbed.
+    `any`, as `any` does, and so does one typed `noreturn`, which fails the
+    run itself. An unresolved iterable whose type is known and cannot be
+    iterated (`bool`, `int`, `float`, `string`, `path`, or a union of
+    them, such as `unresolved[int]` for `Task.Param.I`) fails every run,
+    so it fails with the run's error, "Cannot iterate over `T`", located
+    on the comprehension, whatever expression gives it (a symbol, a `let`
+    name, an attribute, an index, a call, an operation). The value is not
+    known, but its type is: an operation on values of unknown type is
+    `any` (Operations on Values of Unknown Type), not a type a run could
+    contradict. It is an ordinary type error, so a part of the expression
+    that a run may skip absorbs it
+    (`[x for x in Task.Param.I] if Param.C else []` passes `check`). A
+    concrete iterable that cannot be iterated fails the same way. Other
+    errors in the iterable are not absorbed.
 - Operation count: +1 per iteration
 - Each iteration's child evaluator hands its *spend* — memory
   high-water mark and operation count — back to the parent on **every**

@@ -13,7 +13,7 @@ use openjd_expr::*;
 
 #[test]
 fn operation_on_an_argument_of_unknown_type_is_of_unknown_type() {
-    // A-F1: with a non-iterable union member binding `any`, `x[0]` took
+    // A-F1: with a union member of unknown type binding `any`, `x[0]` took
     // the first `__getitem__` overload (`string`), so `+ 1` was rejected
     // at validation though every run gives 2. An argument of unknown type
     // matches the first signature in the dispatch order, which says nothing
@@ -29,7 +29,7 @@ fn operation_on_an_argument_of_unknown_type_is_of_unknown_type() {
     )
     .unwrap();
     rt.set("Task.Param.C", ExprValue::Bool(false)).unwrap();
-    let expr = "[x for x in (Param.Z if Task.Param.C else Param.EL)][0][0] + 1";
+    let expr = "[x for x in (Task.Param.U if Task.Param.C else Param.EL)][0][0] + 1";
     assert_eq!(eval(expr, &p8).expr_type(), tp("unresolved"));
     assert_eq!(eval(expr, &rt).to_display_string(), "2");
     let mut st = states()[0].clone();
@@ -72,7 +72,7 @@ fn type_variable_index_or_membership_item_is_of_unknown_type() {
     // index was "Index must be an integer", and as an `in` item matched no
     // signature, though every run succeeds.
     let [p8, _, rt] = states();
-    let flat = "flatten([x for x in (Param.Z if Task.Param.C else Param.EL)])[0]";
+    let flat = "flatten([x for x in (Task.Param.U if Task.Param.C else Param.EL)])[0]";
     let mut rt = rt;
     rt.set(
         "Param.EL",
@@ -118,7 +118,7 @@ fn argument_of_unknown_type_with_several_arities() {
     // M2: `max` has signatures of several arities; one of the call's arity
     // is enough. L1: too few arguments is still an error.
     let [p8, _, rt] = states_with_matrix();
-    let flat = "flatten([x for x in (Param.Z if Task.Param.C else Param.EL)])";
+    let flat = "flatten([x for x in (Task.Param.U if Task.Param.C else Param.EL)])";
     let expr = format!("max(1.5, 1, {flat}[0])");
     assert_eq!(eval(&expr, &p8).expr_type(), tp("unresolved"));
     assert_eq!(eval(&expr, &rt).to_display_string(), "1.5");
@@ -152,7 +152,7 @@ fn argument_type_variable_is_not_captured_by_the_signature() {
         eval("flatten(flatten([Task.Param.A]))", &p8a).expr_type(),
         tp("unresolved[list[T1]]")
     );
-    let expr = "[flatten(flatten([x for x in (Param.EL if Task.Param.C else Param.Z)])), [1]]";
+    let expr = "[flatten(flatten([x for x in (Param.EL if Task.Param.C else Task.Param.U)])), [1]]";
     for (stage, st) in [("pass 8", &p8), ("gate 2", &g2)] {
         assert_eq!(
             eval(expr, st).expr_type(),
@@ -232,10 +232,10 @@ fn list_literal_with_an_element_of_unknown_type_is_a_list_of_any() {
     // `list[path]`, so `.upper()` on an element was rejected at validation,
     // though a run with a string gives `list[string]`.
     let [p8, g2, rt] = states_with_nested_strings();
-    let xs = "[y for y in (Param.Z if Task.Param.C else Param.LLS[0])][0]";
+    let xs = "[y for y in (Task.Param.U if Task.Param.C else Param.LLS[0])][0]";
     for expr in [
         format!("[{xs}.upper(), path('/b')][0].upper()"),
-        "[[x.upper(), path('/b')][0].upper() for x in (Param.LLS[0] if not Task.Param.C else Param.Z)][0]".to_string(),
+        "[[x.upper(), path('/b')][0].upper() for x in (Param.LLS[0] if not Task.Param.C else Task.Param.U)][0]".to_string(),
     ] {
         for st in [&p8, &g2] {
             assert!(
@@ -255,7 +255,7 @@ fn list_literal_with_a_type_variable_element_is_a_list_of_any() {
     // element in a list literal it was "incompatible types", though every
     // run builds the list. B-M1: also nested one level.
     let [p8, g2, rt] = states_with_matrix();
-    let flat = "flatten([x for x in (Param.Z if Task.Param.C else Param.EL)])";
+    let flat = "flatten([x for x in (Task.Param.U if Task.Param.C else Param.EL)])";
     for (expr, value) in [
         (format!("[{flat}[0], 1]"), "[1, 1]"),
         (format!("[{flat}, Param.L]"), "[[1, 2, 3], [1, 2, 3]]"),
@@ -282,7 +282,7 @@ fn type_variable_elements_join_as_any_on_either_side() {
     // M1, F2, F4: a type-variable element on the right, and two of them
     // (which may be an int and a float), give `list[any]`.
     let [p8, g2, rt] = states_with_matrix();
-    let flat = "flatten([x for x in (Param.Z if Task.Param.C else Param.EL)])";
+    let flat = "flatten([x for x in (Task.Param.U if Task.Param.C else Param.EL)])";
     for (expr, ty, value) in [
         (format!("[1, {flat}[0]]"), "unresolved[list[any]]", "[1, 1]"),
         (

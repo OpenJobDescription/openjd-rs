@@ -1,0 +1,1 @@
+Task.Param.N * 2 if Param.X else len(Task.Param.F)

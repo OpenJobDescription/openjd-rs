@@ -2160,8 +2160,9 @@ impl<'a> Evaluator<'a> {
 
     /// The loop variable for a comprehension over the unresolved (or
     /// filter-unresolved) `iterable` ([`crate::types::comprehension_var`]).
-    /// A type that cannot be iterated binds `any` there (2026-02 §1.3.7); a
-    /// concrete iterable that cannot be iterated fails in `eval_listcomp`.
+    /// An unresolved iterable whose type cannot be iterated fails there with
+    /// the error a run reports (2026-02 §1.3.7); a concrete one fails in
+    /// `eval_listcomp`.
     fn comprehension_var_of(
         &self,
         iterable: &ExprValue,

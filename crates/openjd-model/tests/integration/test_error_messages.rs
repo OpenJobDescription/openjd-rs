@@ -1505,3 +1505,94 @@ steps:
          ~~~~~~~~~~~^",
     );
 }
+
+/// A list comprehension over a value whose type cannot be iterated fails
+/// every run, whether the value is a Task parameter, a Job parameter, a
+/// `let` binding, or an Environment Template parameter (2026-02 Expression
+/// Language §1.3.7), so template validation reports the run's error.
+#[test]
+fn a_comprehension_over_a_value_that_cannot_be_iterated() {
+    assert_message(
+        &[],
+        r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR]
+name: Test
+steps:
+- name: S
+  parameterSpace: {taskParameterDefinitions: [{name: I, type: INT, range: "1-3"}]}
+  script: {actions: {onRun: {command: echo, args: ["{{ [x for x in Task.Param.I] }}"]}}}
+"#,
+        "Model validation error: 1 validation error for JobTemplate\n\
+         steps[0] -> script -> actions -> onRun -> args[0]:\n\tFailed to parse interpolation \
+         expression at [0, 31]. Cannot iterate over int\n  \
+         [x for x in Task.Param.I]\n  ^~~~~~~~~~~~~~~~~~~~~~~~~",
+    );
+    assert_message(
+        &[],
+        r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, FEATURE_BUNDLE_1]
+name: Test
+parameterDefinitions: [{name: S, type: STRING, default: ab}]
+steps:
+- name: S
+  let: ["n = Param.S"]
+  bash: {script: "echo {{ [x for x in n] }}"}
+"#,
+        "Model validation error: 1 validation error for JobTemplate\n\
+         steps[0] -> bash -> script:\n\tFailed to parse interpolation \
+         expression at [5, 25]. Cannot iterate over string\n  \
+         [x for x in n]\n  ^~~~~~~~~~~~~~",
+    );
+    check_env_err(
+        r#"
+specificationVersion: environment-2023-09
+extensions: [EXPR]
+parameterDefinitions: [{name: F, type: FLOAT, default: 1.5}]
+environment:
+  name: E
+  variables: {V: "{{ [x for x in Param.F] }}"}
+"#,
+        &[
+            "1 validation error for EnvironmentTemplate\n",
+            "Cannot iterate over float\n  [x for x in Param.F]\n  ^~~~~~~~~~~~~~~~~~~~",
+        ],
+    );
+}
+
+/// A comprehension over a value of a type that cannot be iterated, in a
+/// branch a run may skip, is accepted: a run that skips it succeeds.
+/// Iterables that can be iterated are accepted too.
+#[test]
+fn a_comprehension_a_run_may_skip_or_over_an_iterable_is_accepted() {
+    let yaml = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, TASK_CHUNKING]
+name: Test
+parameterDefinitions:
+- {name: C, type: BOOL, default: false}
+- {name: L, type: "LIST[INT]", default: [1]}
+- {name: R, type: RANGE_EXPR, default: "1-3"}
+steps:
+- name: S
+  parameterSpace:
+    taskParameterDefinitions:
+    - {name: I, type: INT, range: "1-3"}
+    - {name: F, type: "CHUNK[INT]", range: "1-4", chunks: {defaultTaskCount: 2, rangeConstraint: CONTIGUOUS}}
+  script:
+    actions:
+      onRun:
+        command: echo
+        args:
+        - "{{ [x for x in Task.Param.I] if Param.C else [1] }}"
+        - "{{ [x for x in Param.L] + [x for x in Param.R] + [x for x in Task.Param.F] }}"
+        - "{{ [x for x in (Task.Param.I if Param.C else Param.L)] }}"
+"#;
+    decode_job_template(
+        yaml_val(yaml),
+        Some(&["EXPR", "TASK_CHUNKING"]),
+        &CallerLimits::default(),
+    )
+    .unwrap();
+}

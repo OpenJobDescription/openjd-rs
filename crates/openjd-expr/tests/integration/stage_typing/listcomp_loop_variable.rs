@@ -130,57 +130,200 @@ fn bare_unresolved_element_type_binds_any() {
 
 // ── Iterables that cannot be iterated ──
 
-#[test]
-fn unresolved_iterable_that_cannot_be_iterated() {
-    // An iterable whose value is not known, and whose type cannot be
-    // iterated, is not rejected at validation (loop audit 2, round 2): its
-    // type may come from typing an operation on values of unknown type
-    // (round 4 makes such operations `any`), so the loop variable is `any`. A run, which
-    // has the value, reports it.
-    let expr = "[x for x in Task.Param.I]";
-    let [p8, g2, rt] = states();
-    for st in [&p8, &g2] {
-        assert_eq!(eval(expr, st).expr_type(), tp("unresolved[list[any]]"));
+/// [`states`] with `Task.Param.F`, `Task.Param.B`, `Task.Param.S` and
+/// `Task.Param.P` of type `float`, `bool`, `string` and `path`, beside
+/// the `int` `Task.Param.I`, with run-time values `2.5`, `true`, `'ab'`
+/// and `/p`.
+fn states_with_scalar_task_params() -> [SymbolTable; 3] {
+    let [mut p8, mut g2, mut rt] = states();
+    for (name, ty, value) in [
+        (
+            "Task.Param.F",
+            "float",
+            ExprValue::Float(openjd_expr::value::Float64::new(2.5).unwrap()),
+        ),
+        ("Task.Param.B", "bool", ExprValue::Bool(true)),
+        ("Task.Param.S", "string", ExprValue::String("ab".into())),
+        (
+            "Task.Param.P",
+            "path",
+            ExprValue::new_path("/p", PathFormat::Posix),
+        ),
+    ] {
+        for st in [&mut p8, &mut g2] {
+            st.set(name, ExprValue::unresolved(tp(ty))).unwrap();
+        }
+        rt.set(name, value).unwrap();
     }
+    [p8, g2, rt]
+}
+
+#[test]
+fn unresolved_iterable_of_a_type_that_cannot_be_iterated_is_an_error() {
+    // #479: an iterable whose value is not known but whose type is, and
+    // cannot be iterated, fails every run, so static type checking reports
+    // the error the run does, located the same way (§1.3.7). It holds for
+    // every source of the type: a symbol, an attribute, an index, a call,
+    // and an operation.
+    let [p8, g2, rt] = states_with_scalar_task_params();
+    for (iterable, ty) in [
+        ("Task.Param.I", "int"),
+        ("Task.Param.F", "float"),
+        ("Task.Param.B", "bool"),
+        ("Task.Param.S", "string"),
+        ("Task.Param.P", "path"),
+        ("Task.Param.P.parent", "path"),
+        ("Task.Param.S[0]", "string"),
+        ("len(Task.Param.S)", "int"),
+        ("Task.Param.I * 2", "int"),
+        (
+            "(Task.Param.I if Task.Param.C else Task.Param.S)",
+            "int | string",
+        ),
+    ] {
+        let expr = format!("[x for x in {iterable}]");
+        let caret = format!("  ^{}", "~".repeat(expr.chars().count() - 1));
+        let expected = [
+            format!("Cannot iterate over {ty}\n"),
+            format!("  {expr}\n"),
+            caret,
+        ];
+        let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+        for (stage, st) in [("pass 8", &p8), ("gate 2", &g2)] {
+            assert_err_in(&expr, st, stage, &expected);
+        }
+        // The run reports the value's own type.
+        let run_ty = if ty.contains('|') { "int" } else { ty };
+        let run_expected = [
+            format!("Cannot iterate over {run_ty}\n"),
+            format!("  {expr}\n"),
+        ];
+        let run_expected: Vec<&str> = run_expected.iter().map(String::as_str).collect();
+        assert_err_in(&expr, &rt, "run time", &run_expected);
+    }
+    // A job-scope symbol: concrete at job creation, where the run's error
+    // is reported.
+    let expr = "[x for x in Param.Z]";
+    for st in &states() {
+        assert_err_in(
+            expr,
+            st,
+            "every stage",
+            &[
+                "Cannot iterate over int\n",
+                &format!("  {expr}\n"),
+                "  ^~~~~~~~~~~~~~~~~~~",
+            ],
+        );
+    }
+}
+
+#[test]
+fn bare_name_of_a_type_that_cannot_be_iterated_is_an_error() {
+    // A bare name, such as a `let` binding or a loop variable, follows its
+    // type the same way. A loop variable of `int` in the body of a
+    // comprehension over an unresolved list fails only a run that keeps an
+    // element, so the outer comprehension absorbs it (§1.3.7) and is the
+    // empty list; with the list known (job creation), its elements are
+    // kept and the error is reported.
+    let [mut p8, _, _] = states();
+    p8.set("n", ExprValue::unresolved(ExprType::INT)).unwrap();
+    let expr = "[x for x in n]";
     assert_err_in(
         expr,
-        &rt,
-        "run time",
+        &p8,
+        "pass 8",
         &[
             "Cannot iterate over int\n",
             &format!("  {expr}\n"),
-            "  ^~~~~~~~~~~~~~~~~~~~~~~~",
+            "  ^~~~~~~~~~~~~~",
         ],
     );
-    // A type that comes from such an operation, though the run iterates a
-    // list (`[[5, 6]][0] * 2`).
-    let [p8, _, rt] = states_with_nested_task_list();
-    let expr = "[x for x in (([] if Task.Param.C else Param.R) + Task.Param.LL)[0] * 2]";
-    assert_eq!(eval(expr, &p8).expr_type(), tp("unresolved[list[any]]"));
-    assert_eq!(eval(expr, &rt).to_display_string(), "[5, 6, 5, 6]");
+    let expr = "[[y for y in x] for x in Param.L]";
+    assert_fails_once_run(
+        expr,
+        "unresolved[list[nulltype]]",
+        &[
+            "Cannot iterate over int\n",
+            &format!("  {expr}\n"),
+            "   ^~~~~~~~~~~~~~",
+        ],
+    );
 }
 
 #[test]
-fn union_iterable_member_that_cannot_be_iterated_binds_any() {
-    // F3 of audit round 6, revised in loop audit 2 round 3: a member whose
-    // type cannot be iterated (here `string`) may come from typing an
-    // operation on values of unknown type, so it binds `any` rather than
-    // nothing; a run that takes it reports it.
+fn comprehension_over_a_type_that_cannot_be_iterated_in_a_part_a_run_skips() {
+    // The error is a type error like any other: in a part of an expression
+    // that a run may skip, static type checking absorbs it, since a run
+    // that skips it succeeds (Q13).
+    let [p8, g2, mut rt] = states();
+    rt.set("Task.Param.C", ExprValue::Bool(false)).unwrap();
+    for (expr, ty, value) in [
+        (
+            "[x for x in Task.Param.I] if Task.Param.C else [1]",
+            "unresolved[list[int]]",
+            "[1]",
+        ),
+        (
+            "Task.Param.C and len([x for x in Task.Param.I]) > 0",
+            "unresolved[bool]",
+            "false",
+        ),
+    ] {
+        for st in [&p8, &g2] {
+            assert_eq!(eval(expr, st).expr_type(), tp(ty), "{expr}");
+        }
+        assert_eq!(eval(expr, &rt).to_display_string(), value, "{expr}");
+    }
+}
+
+#[test]
+fn union_iterable_member_that_cannot_be_iterated_binds_nothing() {
+    // A member whose type cannot be iterated fails every run that takes it,
+    // so it contributes no element type; a run that takes the other member
+    // succeeds, so the comprehension is accepted.
     assert_stages(
         "[x for x in (Param.L if Task.Param.C else Param.LS[0])]",
-        "unresolved[list[any]]",
-        "unresolved[list[any]]",
+        "unresolved[list[int | nulltype]]",
+        "unresolved[list[int | nulltype]]",
         "list[int]",
         "[1, 2, 3]",
     );
+    // So the body is typed with `x: int`, and `x.upper()` fails a run that
+    // keeps an element: the comprehension can only be empty.
+    let [p8, _, _] = states();
+    assert_eq!(
+        eval(
+            "[x.upper() for x in (Param.L if Task.Param.C else Param.LS[0])]",
+            &p8
+        )
+        .expr_type(),
+        tp("unresolved[list[nulltype]]")
+    );
+    // Each type that cannot be iterated, beside `range_expr` and an empty
+    // list, which can be iterated; and beside `null`, which makes the
+    // iterable empty-only rather than an error.
+    let st = states_with_scalar_task_params()[0].clone();
+    for name in ["I", "F", "B", "S", "P"] {
+        for (other, ty) in [
+            ("Param.L", "unresolved[list[int | nulltype]]"),
+            ("Param.R", "unresolved[list[int | nulltype]]"),
+            ("[]", "unresolved[list[nulltype]]"),
+            ("None", "unresolved[list[nulltype]]"),
+        ] {
+            let expr = format!("[x for x in (Task.Param.{name} if Task.Param.C else {other})]");
+            assert_eq!(eval(&expr, &st).expr_type(), tp(ty), "{expr}");
+        }
+    }
 }
 
 #[test]
-fn union_iterable_member_of_a_non_iterable_type_binds_any() {
-    // A-F1, B-F1: a member typed `int` by an operation on values of
-    // unknown type (`([] + LL)[0] * 2`) contributed nothing, so with an
-    // empty other branch the comprehension was the empty list and indexing
-    // it was rejected, though the run gives 5.
+fn union_iterable_member_of_unknown_type_binds_any() {
+    // A-F1, B-F1: a member typed by an operation on values of unknown type
+    // (`(([] if C else R) + LL)[0] * 2` is `any`) binds `any`, so with an
+    // empty other branch the comprehension is not the empty list, and
+    // indexing it is accepted: the run gives 5. A member of unknown type
+    // beside one that cannot be iterated binds `any` too.
     let [p8, g2, rt] = states_with_nested_task_list();
     let e1 = "((([] if Task.Param.C else Param.R) + Task.Param.LL)[0] * 2)";
     for (expr, ty, value) in [
@@ -191,6 +334,11 @@ fn union_iterable_member_of_a_non_iterable_type_binds_any() {
         ),
         (
             format!("[x + 1 for x in ({e1} if Task.Param.C else Param.LS)][0]"),
+            "unresolved",
+            "6",
+        ),
+        (
+            format!("[x + 1 for x in ({e1} if Task.Param.C else Task.Param.I)][0]"),
             "unresolved",
             "6",
         ),
@@ -208,22 +356,4 @@ fn union_iterable_member_of_a_non_iterable_type_binds_any() {
         "list[int]",
         "[1, 2, 3]",
     );
-}
-
-#[test]
-fn every_non_iterable_member_type_binds_any() {
-    // L2: float, bool and path members, like int and string, bind `any`.
-    let mut st = states()[0].clone();
-    for (name, ty) in [("F", "float"), ("B", "bool"), ("P", "path")] {
-        st.set(&format!("Task.Param.{name}"), ExprValue::unresolved(tp(ty)))
-            .unwrap();
-    }
-    for name in ["F", "B", "P"] {
-        let expr = format!("[x for x in (Task.Param.{name} if Task.Param.C else Param.L)]");
-        assert_eq!(
-            eval(&expr, &st).expr_type(),
-            tp("unresolved[list[any]]"),
-            "{expr}"
-        );
-    }
 }
