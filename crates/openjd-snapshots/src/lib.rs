@@ -89,6 +89,7 @@ pub mod hash;
 pub mod hash_cache;
 /// Manifest and snapshot types, parameterized by path style and manifest kind.
 pub mod manifest;
+mod mtime;
 /// The snapshot operations listed in the crate-level Operations table.
 pub mod ops;
 mod path_util;

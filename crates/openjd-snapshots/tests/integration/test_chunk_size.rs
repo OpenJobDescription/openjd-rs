@@ -320,7 +320,7 @@ fn chunk_size_preserved_through_pipeline() {
 
 // --- Hash/HashUpload helpers ---
 
-fn make_test_file(dir: &std::path::Path, name: &str, content: &[u8]) -> (String, u64) {
+fn make_test_file(dir: &std::path::Path, name: &str, content: &[u8]) -> (String, i64) {
     let p = dir.join(name);
     std::fs::write(&p, content).unwrap();
     let meta = std::fs::metadata(&p).unwrap();
@@ -329,7 +329,7 @@ fn make_test_file(dir: &std::path::Path, name: &str, content: &[u8]) -> (String,
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_micros() as u64;
+        .as_micros() as i64;
     (p.to_string_lossy().into_owned(), mtime)
 }
 

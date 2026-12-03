@@ -4328,6 +4328,33 @@ fn test_create_job_range_expr_length_without_env_params_ignores_canonical_form()
     create_job(&jt, &processed, &jt.default_validation_context()).unwrap();
 }
 
+#[test]
+fn test_create_job_range_expr_length_with_env_params_checks_canonical_form() {
+    // `create_job` re-checks a range_expr value through
+    // `MergedParameterDefinition::check_constraints`. With ENV_PARAMS its
+    // canonical form must satisfy maxLength (§2.10), whatever produced the
+    // value: here one built by hand, which `preprocess_job_parameters`
+    // never saw.
+    let jt = range_expr_job_template(
+        WITH_ENV_PARAMS,
+        r#"{"name": "Foo", "type": "RANGE_EXPR", "maxLength": 2}"#,
+    );
+    let processed: openjd_model::types::JobParameterValues = [(
+        "Foo".to_string(),
+        JobParameterValue {
+            param_type: JobParameterType::RangeExpr,
+            value: openjd_expr::ExprValue::RangeExpr("1-3".parse().unwrap()),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let err = create_job(&jt, &processed, &jt.default_validation_context()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Validation error: Parameter 'Foo': canonical form '1-3' length 3 exceeds maximum 2"
+    );
+}
+
 fn expr_env_template(params: &str) -> serde_json::Value {
     yaml_val(&format!(
         r#"{{

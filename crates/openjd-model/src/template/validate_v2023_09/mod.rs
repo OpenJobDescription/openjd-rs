@@ -234,47 +234,32 @@ pub fn validate_environment_template(
         return errors.into_result("EnvironmentTemplate");
     }
 
-    // Parameter definitions — environment templates have their own cap,
+    // Parameter definitions. An Environment Template has its own cap,
     // held in `limits.max_env_template_param_count` so the rule is
     // revision-aware (and does NOT scale with FEATURE_BUNDLE_1 in 2023-09).
     if let Some(params) = &et.parameter_definitions {
-        if params.is_empty() {
-            errors.add(
-                &[],
-                "parameterDefinitions, if provided, must contain at least one element.",
-            );
-        }
-        if params.len() > limits.max_env_template_param_count {
-            errors.add(
-                &[],
-                format!(
-                    "parameterDefinitions must not contain more than {} elements.",
-                    limits.max_env_template_param_count
-                ),
-            );
-        }
-        let mut param_names = std::collections::HashSet::new();
-        for p in params {
-            if !param_names.insert(p.name().to_string()) {
-                errors.add(&[], format!("Duplicate parameter name: '{}'", p.name()));
-            }
-        }
+        helpers::validate_parameter_definitions(
+            params,
+            &crate::error::path_field(&[], "parameterDefinitions"),
+            limits.max_env_template_param_count,
+            JobParameterDefinition::name,
+            // Template validation checks no definition of an Environment
+            // Template on its own.
+            |_, _, _| {},
+            &mut errors,
+        );
     }
 
     // Validate the environment
-    let env = &et.environment;
-    let env_path = vec![crate::error::PathElement::Field("environment".into())];
-    structure::validate_single_environment(env, &limits, &rules, &env_path, &mut errors);
-    // ENV_PARAMS §4 item 5: checked on their own (§3.3.3). The
-    // ENV_PARAMS pass below rejects them without the extension.
-    if let Some(hr) = env
-        .host_requirements
-        .as_ref()
-        .filter(|_| ctx.profile.has_extension(ModelExtension::EnvParams))
-    {
-        let hr_path = crate::error::path_field(&env_path, "hostRequirements");
-        structure::validate_host_requirements_in_profile(hr, &hr_path, &rules, ctx, &mut errors);
-    }
+    structure::validate_single_environment(
+        &et.environment,
+        &limits,
+        &rules,
+        ctx,
+        helpers::EnvPlacement::Declaring,
+        &crate::error::path_field(&[], "environment"),
+        &mut errors,
+    );
 
     // Pass 7: FEATURE_BUNDLE_1 (validate or reject)
     feature_bundle_1::validate_feature_bundle_1_environment_template(et, ctx, &mut errors);

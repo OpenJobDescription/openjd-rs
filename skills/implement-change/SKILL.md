@@ -86,6 +86,9 @@ current behavior follow quality-criteria §3: cite `file:line`, or run it.
   behavior the change keeps.
 - For any change to the public API surface (Q2), regenerate the listings
   with `bash scripts/check_public_api.sh --update`, review their diff, and
+  read `python3 scripts/public_api_diff.py origin/main HEAD` (after
+  committing them), which summarizes it as the PR comment does. Check every
+  added or changed item's name (Q16), types, and compatibility. Then
   update `public-api.md` to describe the added or changed items, keeping
   implementation detail in the other spec files (Q2). Give every
   new public item a `///` doc comment. The `missing_docs` lint enforces this,

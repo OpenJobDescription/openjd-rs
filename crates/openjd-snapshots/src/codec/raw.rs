@@ -23,11 +23,16 @@
 //!   That is why skipped values go through `deserialize_any` rather than
 //!   [`serde::de::IgnoredAny`], which accepts such input.
 //!
+//! One rule differs from the accessors: serde_json parses `-0` as the float
+//! `-0.0`, which `as_u64` and `as_i64` reject, but an integer slot here reads
+//! a negative zero as `0`, as Python's `json` module reads `-0`. The visitor
+//! sees only the parsed `f64`, so every literal that parses as negative zero
+//! reads as `0`: `-0.0`, `-0e0`, and a negative that underflows, such as
+//! `-1e-400`. Every other float is of the wrong type.
+//!
 //! These rules hold for serde_json's default number handling, which this
 //! crate uses. Under its `arbitrary_precision` feature, numbers that do not
-//! fit in `u64` or `i64` arrive as a private map that reads as absent, so
-//! `-0` in `fileChunkSizeBytes`, the only signed field, reads as absent
-//! where `Value::as_i64` gives `0`.
+//! fit in `u64` or `i64` arrive as a private map that reads as absent.
 
 use crate::{Result, SnapshotError};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -44,6 +49,9 @@ pub(super) trait Lenient: Default {
         Self::default()
     }
     fn from_u64(_: u64) -> Self {
+        Self::default()
+    }
+    fn from_f64(_: f64) -> Self {
         Self::default()
     }
     fn from_text(_: &str) -> Self {
@@ -85,8 +93,8 @@ impl<'de, T: Lenient> Visitor<'de> for ReadVisitor<T> {
     fn visit_u64<E>(self, v: u64) -> std::result::Result<Read<T>, E> {
         Ok(Read(T::from_u64(v)))
     }
-    fn visit_f64<E>(self, _: f64) -> std::result::Result<Read<T>, E> {
-        Ok(Read(T::default()))
+    fn visit_f64<E>(self, v: f64) -> std::result::Result<Read<T>, E> {
+        Ok(Read(T::from_f64(v)))
     }
     fn visit_str<E>(self, v: &str) -> std::result::Result<Read<T>, E> {
         Ok(Read(T::from_text(v)))
@@ -125,6 +133,9 @@ impl Lenient for Option<u64> {
     fn from_u64(n: u64) -> Self {
         Some(n)
     }
+    fn from_f64(v: f64) -> Self {
+        is_negative_zero(v).then_some(0)
+    }
 }
 
 /// `Value::as_i64`: an integer that fits in `i64`.
@@ -135,6 +146,15 @@ impl Lenient for Option<i64> {
     fn from_u64(n: u64) -> Self {
         i64::try_from(n).ok()
     }
+    fn from_f64(v: f64) -> Self {
+        is_negative_zero(v).then_some(0)
+    }
+}
+
+/// Whether `v` is the `-0.0` that serde_json parses `-0` as. An integer slot
+/// reads it as `0` (see the module docs).
+fn is_negative_zero(v: f64) -> bool {
+    v == 0.0 && v.is_sign_negative()
 }
 
 /// `Value::as_bool`.
@@ -249,7 +269,7 @@ pub(super) struct RawV2023Path {
     pub(super) path: Option<String>,
     pub(super) hash: Option<String>,
     pub(super) size: Option<u64>,
-    pub(super) mtime: Option<u64>,
+    pub(super) mtime: Option<i64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -300,7 +320,7 @@ pub(super) struct RawV2025File {
     pub(super) chunkhashes: Option<Vec<Option<String>>>,
     pub(super) symlink: RawV2025Symlink,
     pub(super) size: Option<u64>,
-    pub(super) mtime: Option<u64>,
+    pub(super) mtime: Option<i64>,
     pub(super) runnable: Option<bool>,
     pub(super) delete: Option<bool>,
 }

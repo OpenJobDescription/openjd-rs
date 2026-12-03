@@ -5,6 +5,18 @@ All notable changes to this crate are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-cli-v0.7.3...openjd-cli-v0.8.0) - 2026-12-02
+
+### Bug fixes
+
+- Type Task.Param and Task.RawParam from one mapping ([#638](https://github.com/OpenJobDescription/openjd-rs/pull/638)) ([#638](https://github.com/OpenJobDescription/openjd-rs/pull/638))
+
+
+### Features
+
+- [**breaking**] Decode the ENV_PARAMS template fields ([#641](https://github.com/OpenJobDescription/openjd-rs/pull/641)) ([#641](https://github.com/OpenJobDescription/openjd-rs/pull/641))
+
+
 ## [0.7.3](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-cli-v0.7.2...openjd-cli-v0.7.3) - 2026-12-01
 
 ### Bug fixes

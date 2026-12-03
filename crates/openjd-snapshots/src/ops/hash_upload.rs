@@ -202,7 +202,7 @@ async fn hash_upload_manifest<P: Clone + Send + Sync, K: Clone + Send + Sync>(
     struct WorkItem {
         index: usize,
         path: String,
-        mtime: u64,
+        mtime: i64,
         use_chunks: bool,
         file_size: u64,
     }
@@ -799,19 +799,13 @@ mod tests {
     use crate::hash::HashAlgorithm;
     use crate::manifest::{AbsManifest, AbsSnapshot, AbsSnapshotDiff, FileEntry, Manifest};
     use crate::DEFAULT_FILE_CHUNK_SIZE;
-    use std::time::UNIX_EPOCH;
     use tempfile::TempDir;
 
-    fn make_test_file(dir: &Path, name: &str, content: &[u8]) -> (String, u64) {
+    fn make_test_file(dir: &Path, name: &str, content: &[u8]) -> (String, i64) {
         let p = dir.join(name);
         std::fs::write(&p, content).unwrap();
         let meta = std::fs::metadata(&p).unwrap();
-        let mtime = meta
-            .modified()
-            .unwrap()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_micros() as u64;
+        let mtime = crate::mtime::manifest_mtime_from_fs_metadata(&meta, &p).unwrap();
         (p.to_string_lossy().into_owned(), mtime)
     }
 
@@ -975,12 +969,7 @@ mod tests {
         let data = vec![42u8; 1024];
         std::fs::write(&file_path, &data).unwrap();
         let meta = std::fs::metadata(&file_path).unwrap();
-        let mtime = meta
-            .modified()
-            .unwrap()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_micros() as u64;
+        let mtime = crate::mtime::manifest_mtime_from_fs_metadata(&meta, &file_path).unwrap();
 
         let cache_dir = TempDir::new().unwrap();
         let chunk_size = 256i64;

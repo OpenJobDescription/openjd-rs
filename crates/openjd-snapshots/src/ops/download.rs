@@ -12,7 +12,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
 use tracing::debug;
 
 /// Generate a temp file path with a random suffix: `<path>.tmp<random_hex>`.
@@ -196,7 +195,7 @@ fn collect_work_item(
     hash_cache: &Option<Arc<HashCache>>,
     conflict_res: FileConflictResolution,
     stats: &mut DownloadStatistics,
-    work_items: &mut Vec<(usize, bool, u64)>,
+    work_items: &mut Vec<(usize, bool, Option<i64>)>,
 ) {
     let file_size = file.size.unwrap_or(0);
     stats.total_files += 1;
@@ -215,7 +214,7 @@ fn collect_work_item(
                         if cached_hash == *file_hash {
                             stats.skipped_files += 1;
                             stats.skipped_bytes = stats.skipped_bytes.saturating_add(file_size);
-                            work_items.push((index, true, actual_mtime));
+                            work_items.push((index, true, Some(actual_mtime)));
                             return;
                         }
                     }
@@ -247,7 +246,7 @@ fn collect_work_item(
                         if all_cached {
                             stats.skipped_files += 1;
                             stats.skipped_bytes = stats.skipped_bytes.saturating_add(file_size);
-                            work_items.push((index, true, actual_mtime));
+                            work_items.push((index, true, Some(actual_mtime)));
                             return;
                         }
                     }
@@ -261,12 +260,13 @@ fn collect_work_item(
         debug!(path = %file.path, "file exists, skipping per conflict resolution policy");
         stats.skipped_files += 1;
         stats.skipped_bytes = stats.skipped_bytes.saturating_add(file_size);
-        let mtime = get_mtime(path).ok();
-        work_items.push((index, true, mtime.unwrap_or(0)));
+        // An on-disk time that cannot be read leaves the manifest's mtime in
+        // the returned entry; the file was not touched, so that is not an error.
+        work_items.push((index, true, get_mtime(path).ok()));
         return;
     }
 
-    work_items.push((index, false, 0));
+    work_items.push((index, false, None));
 }
 
 async fn download_manifest<P: Clone + Send + Sync + 'static, K: Clone + Send + Sync + 'static>(
@@ -471,7 +471,7 @@ async fn download_manifest<P: Clone + Send + Sync + 'static, K: Clone + Send + S
 
     // Apply skipped mtime updates
     for &(i, skipped, mtime) in &work_items {
-        if skipped && mtime != 0 {
+        if let (true, Some(mtime)) = (skipped, mtime) {
             result.files[i].mtime = Some(mtime);
         }
     }
@@ -758,9 +758,13 @@ async fn download_manifest<P: Clone + Send + Sync + 'static, K: Clone + Send + S
         let file = &mut result.files[index];
 
         // 1. Set the file's mtime to the manifest value
-        if let Some(manifest_mtime) = file.mtime {
-            let system_time = UNIX_EPOCH + std::time::Duration::from_micros(manifest_mtime);
+        if let Some(system_time) = file
+            .mtime
+            .and_then(crate::mtime::system_time_from_manifest_mtime)
+        {
             // Opening with write(true) is required on Windows for set_modified to succeed.
+            // A failure is dropped on purpose: step 2 reads the time back, so the
+            // returned manifest has whatever time the file has on disk.
             let _ = std::fs::OpenOptions::new()
                 .write(true)
                 .open(&target_path)
@@ -938,14 +942,8 @@ fn handle_symlink(file: &mut FileEntry, symlink_policy: SymlinkPolicy) -> crate:
     Ok(())
 }
 
-fn get_mtime(path: &Path) -> crate::Result<u64> {
-    let meta = std::fs::metadata(path)?;
-    let mtime = meta
-        .modified()?
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| crate::SnapshotError::Task(e.to_string()))?
-        .as_micros() as u64;
-    Ok(mtime)
+fn get_mtime(path: &Path) -> crate::Result<i64> {
+    crate::mtime::manifest_mtime_from_fs_metadata(&std::fs::metadata(path)?, path)
 }
 
 fn create_copy_path(path: &Path) -> std::path::PathBuf {
