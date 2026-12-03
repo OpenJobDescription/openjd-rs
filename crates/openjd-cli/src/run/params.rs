@@ -182,17 +182,11 @@ pub fn parse_tasks_arg(
             || format!("Provided tasks file '{}' does not exist.", path.display()),
             || format!("Cannot read tasks file '{}'", path.display()),
         )?;
-        if crate::common::document_type(path) == openjd_model::template::parse::DocumentType::Json {
-            serde_json::from_str(&content)?
-        } else {
-            // Preserve non-finite scalars for downstream task-parameter validation.
-            let options = serde_saphyr::options! {
-                strict_booleans: true,
-                non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::AsString,
-            };
-            let v: serde_json::Value = serde_saphyr::from_str_with_options(&content, options)?;
-            v
-        }
+        openjd_model::template::parse::document_string_to_value(
+            &content,
+            crate::common::document_type(path),
+            &openjd_model::CallerLimits::default(),
+        )?
     } else {
         serde_json::from_str(arg)
             .map_err(|_| "--tasks argument must be a JSON encoded list of maps or a string with the file:// prefix.")?
@@ -426,13 +420,14 @@ mod tests {
         for (value, expected) in [
             (
                 "!!bool tRUE",
-                "error: line 1 column 17: invalid boolean (strict mode expects true/false)\n \
-                 --> <input>:1:17\n  |\n1 | - Value: !!bool tRUE\n  |                 ^ \
+                "Validation error: The document is not a valid YAML document. error: line 1 \
+                 column 17: invalid boolean (strict mode expects true/false)\n --> <input>:1:17\n  |\n1 | - Value: !!bool tRUE\n  |                 ^ \
                  invalid boolean (strict mode expects true/false)",
             ),
             (
                 "!!float .NAn",
-                "error: line 1 column 18: invalid floating point\n --> <input>:1:18\n  |\n1 \
+                "Validation error: The document is not a valid YAML document. error: line 1 \
+                 column 18: invalid floating point\n --> <input>:1:18\n  |\n1 \
                  | - Value: !!float .NAn\n  |                  ^ invalid floating point",
             ),
         ] {
@@ -463,5 +458,94 @@ mod tests {
         for (task, expected) in tasks.iter().zip([".nan", ".inf", "-.inf"]) {
             assert_eq!(task["Value"], expected);
         }
+    }
+
+    /// Write `content` to a temporary file with `suffix` and return it with
+    /// its `--tasks` argument.
+    fn tasks_file(suffix: &str, content: &str) -> (tempfile::NamedTempFile, String) {
+        let mut file = tempfile::NamedTempFile::with_suffix(suffix).unwrap();
+        file.write_all(content.as_bytes()).unwrap();
+        let arg = format!("file://{}", file.path().display());
+        (file, arg)
+    }
+
+    /// Run `f` on a thread with a stack large enough for the parser and
+    /// `serde_json::Value` to recurse to the depth budget in a debug build.
+    fn with_large_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn yaml_tasks_accept_one_anchor_aliased_by_every_task() {
+        // A YAML writer emits one anchor for a parameter set that many tasks
+        // share; 150 aliases of it are 151 tasks.
+        let mut content = String::from("- &t {Frame: 1}\n");
+        for _ in 0..150 {
+            content.push_str("- *t\n");
+        }
+        let (_file, arg) = tasks_file(".yaml", &content);
+
+        let tasks = parse_tasks_arg(&arg).unwrap();
+
+        assert_eq!(tasks.len(), 151);
+        assert!(tasks.iter().all(|task| task["Frame"] == "1"));
+    }
+
+    #[test]
+    fn tasks_files_nested_within_the_depth_limits_are_not_task_lists() {
+        // A task list is a list of maps of scalars, two levels deep. A deeper
+        // document parses up to the parser's depth limit, 127 levels for JSON
+        // and MAX_DOCUMENT_DEPTH (128) for YAML, and is then refused for its
+        // shape.
+        let cases = [3, 64, 65, 127]
+            .into_iter()
+            .flat_map(|depth| [(depth, ".json"), (depth, ".yaml")])
+            .chain([(128, ".yaml")]);
+        for (depth, suffix) in cases {
+            let content = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+            let err = with_large_stack(move || {
+                let (_file, arg) = tasks_file(suffix, &content);
+                parse_tasks_arg(&arg).unwrap_err().to_string()
+            });
+            assert_eq!(
+                err, "--tasks argument must be a list of maps from string to string when decoded.",
+                "{depth} levels, {suffix}"
+            );
+        }
+    }
+
+    #[test]
+    fn tasks_files_nested_past_the_depth_limits_fail_to_parse() {
+        let (json_err, yaml_err) = with_large_stack(|| {
+            let (_json, json_arg) =
+                tasks_file(".json", &format!("{}{}", "[".repeat(128), "]".repeat(128)));
+            let (_yaml, yaml_arg) =
+                tasks_file(".yaml", &format!("{}{}", "[".repeat(129), "]".repeat(129)));
+            (
+                parse_tasks_arg(&json_arg).unwrap_err().to_string(),
+                parse_tasks_arg(&yaml_arg).unwrap_err().to_string(),
+            )
+        });
+        assert_eq!(
+            json_err,
+            "Validation error: The document is not a valid JSON document. recursion limit \
+             exceeded at line 1 column 128"
+        );
+        assert_eq!(
+            yaml_err,
+            concat!(
+                "Validation error: The document is not a valid YAML document. error: line 1 ",
+                "column 129: budget breached: Depth { depth: 129 }\n",
+                " --> <input>:1:66\n",
+                "  |\n",
+                "1 | …[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]…\n",
+                "  |                                                                  ^ budget breached: Depth { depth: 129 }",
+            )
+        );
     }
 }

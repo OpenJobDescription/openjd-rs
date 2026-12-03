@@ -30,7 +30,7 @@ pub enum DocumentType {
     Yaml,
 }
 
-/// Maximum structural nesting depth for YAML template documents.
+/// Maximum structural nesting depth for YAML documents.
 ///
 /// A valid OpenJD template reaches at most ~8 levels of nesting
 /// (e.g. `steps[0].script.embeddedFiles[0].data`). 128 is generous
@@ -46,14 +46,75 @@ pub enum DocumentType {
 /// somewhat less.
 pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
-/// Parse a string into a generic YAML/JSON object.
+/// Parse a JSON or YAML document into a [`serde_json::Value`] of any shape.
 ///
-/// When `caller_limits.max_template_size` is set, the document is rejected
-/// if its byte length exceeds the limit (checked before parsing).
+/// Every OpenJD document read from text goes through this parser: templates
+/// and job parameter files through [`document_string_to_object`], and other
+/// documents, such as the CLI's `--tasks` files, directly.
+///
+/// JSON is parsed by `serde_json`, whose recursion limit lets a document
+/// nest 127 levels. YAML is parsed with strict booleans, non-finite floats
+/// kept as strings, and a nesting budget of [`MAX_DOCUMENT_DEPTH`]. Aliases
+/// are expanded during parsing, and the YAML parser's budgets of 250,000
+/// nodes, 1,000,000 events, 64 MiB of scalar text, 50,000 aliases, 50,000
+/// anchors and 1,000,000 replayed alias events apply to the expanded
+/// document. An anchor may be aliased any number of times within those
+/// budgets.
+///
+/// # Errors
+///
+/// * [`ModelError::ModelValidation`] when `caller_limits.max_template_size`
+///   is set and the document is longer than it, checked before parsing:
+///   `"Template document size (<N> bytes) exceeds caller limit of <M> bytes."`
+/// * [`ModelError::DecodeValidation`] when the document does not parse or
+///   breaches a budget: `"The document is not a valid JSON document. <error>"`
+///   or `"The document is not a valid YAML document. <error>"`.
+pub fn document_string_to_value(
+    document: &str,
+    doc_type: DocumentType,
+    caller_limits: &CallerLimits,
+) -> Result<serde_json::Value, ModelError> {
+    parse_document(document, doc_type, caller_limits, "")
+}
+
+/// Parse a JSON or YAML document whose top level is a mapping into a
+/// [`serde_json::Value`] object.
+///
+/// Parses as [`document_string_to_value`] does. The parse-error message
+/// says the document must consist of key-value pairs: `"The document is not
+/// a valid YAML document consisting of key-value pairs. <error>"`. A
+/// document that parses to anything other than a mapping is a
+/// [`ModelError::DecodeValidation`] error, `"The document is not a valid
+/// Yaml document consisting of key-value pairs."` (or `Json`).
 pub fn document_string_to_object(
     document: &str,
     doc_type: DocumentType,
     caller_limits: &CallerLimits,
+) -> Result<serde_json::Value, ModelError> {
+    let parsed = parse_document(
+        document,
+        doc_type,
+        caller_limits,
+        " consisting of key-value pairs",
+    )?;
+
+    if !parsed.is_object() {
+        return Err(ModelError::DecodeValidation(format!(
+            "The document is not a valid {doc_type:?} document consisting of key-value pairs."
+        )));
+    }
+
+    Ok(parsed)
+}
+
+/// The parser behind [`document_string_to_value`] and
+/// [`document_string_to_object`]. `expected_shape` is appended to the
+/// document kind in the parse-error message.
+fn parse_document(
+    document: &str,
+    doc_type: DocumentType,
+    caller_limits: &CallerLimits,
+    expected_shape: &str,
 ) -> Result<serde_json::Value, ModelError> {
     if let Some(max) = caller_limits.max_template_size {
         if document.len() > max {
@@ -66,36 +127,42 @@ pub fn document_string_to_object(
         }
     }
 
-    let parsed: serde_json::Value = match doc_type {
+    match doc_type {
         DocumentType::Json => serde_json::from_str(document).map_err(|e| {
             ModelError::DecodeValidation(format!(
-                "The document is not a valid JSON document consisting of key-value pairs. {e}"
+                "The document is not a valid JSON document{expected_shape}. {e}"
             ))
-        })?,
-        DocumentType::Yaml => {
-            let options = serde_saphyr::options! {
-                strict_booleans: true,
-                // Keep non-finite scalars as strings for field-specific model validation.
-                non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::AsString,
-                budget: serde_saphyr::budget! {
-                    max_depth: MAX_DOCUMENT_DEPTH,
-                },
-            };
-            serde_saphyr::from_str_with_options(document, options).map_err(|e| {
+        }),
+        DocumentType::Yaml => serde_saphyr::from_str_with_options(document, yaml_parser_options())
+            .map_err(|e| {
                 ModelError::DecodeValidation(format!(
-                    "The document is not a valid YAML document consisting of key-value pairs. {e}"
+                    "The document is not a valid YAML document{expected_shape}. {e}"
                 ))
-            })?
-        }
-    };
-
-    if !parsed.is_object() {
-        return Err(ModelError::DecodeValidation(format!(
-            "The document is not a valid {doc_type:?} document consisting of key-value pairs."
-        )));
+            }),
     }
+}
 
-    Ok(parsed)
+/// The YAML parser settings for every OpenJD document.
+///
+/// The budget is serde-saphyr's default with two changes. `max_depth` is
+/// [`MAX_DOCUMENT_DEPTH`]. `enforce_alias_anchor_ratio` is off, so an anchor
+/// can be aliased any number of times: that heuristic rejects a document
+/// with at least 100 aliases and more than ten per anchor only after the
+/// whole document has been parsed and expanded, so it limits no work, and
+/// YAML writers such as PyYAML's `safe_dump` emit one anchor for an object
+/// that many steps share. The absolute budgets (nodes, events, scalar bytes,
+/// depth, aliases and anchors, and replayed alias events) are charged while
+/// aliases are expanded, and they bound the parse.
+fn yaml_parser_options() -> serde_saphyr::Options {
+    serde_saphyr::options! {
+        strict_booleans: true,
+        // Keep non-finite scalars as strings for field-specific model validation.
+        non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::AsString,
+        budget: serde_saphyr::budget! {
+            max_depth: MAX_DOCUMENT_DEPTH,
+            enforce_alias_anchor_ratio: false,
+        },
+    }
 }
 
 /// Validate a template's `extensions` list against the library's known

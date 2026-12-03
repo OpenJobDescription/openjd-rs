@@ -160,9 +160,15 @@ openjd run template.yaml --tasks file://tasks.yaml
 ```
 
 The file or inline string must parse to a JSON array of objects. Each object maps parameter
-names to string or numeric values. Numeric values are stringified. YAML task files resolve
+names to string or numeric values. Numeric values are stringified. A task file is parsed by
+`openjd_model::template::parse::document_string_to_value`, the parser templates use, with the
+same nesting limits (127 levels for JSON, `MAX_DOCUMENT_DEPTH` (128) for YAML) and YAML
+budgets, and any number of aliases per anchor (see
+[parsing.md](../model/parsing.md#pass-1-raw-parsing)). A file that doesn't parse fails with
+that function's error, for example `"Validation error: The document is not a valid YAML
+document. error: line 1 column 17: invalid boolean ..."`. YAML task files resolve
 booleans, nulls and non-finite floats by the YAML 1.2 Core schema with strict booleans, as
-templates do (see [parsing.md](../model/parsing.md#pass-1-raw-parsing)). Only `true`, `True`, `TRUE`, `false`,
+templates do. Only `true`, `True`, `TRUE`, `false`,
 `False` and `FALSE` are booleans, and a boolean value is rejected. Shorthand words such as
 `yes`, `no`, `on`, and `off`, and other casings such as `tRUE`, remain strings.
 

@@ -40,10 +40,10 @@ use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
     capabilities, create_job, decode_environment_template, decode_job_template, decode_template,
     evaluate_let_bindings, merge_job_parameter_definitions, preprocess_job_parameters,
-    template::parse::document_string_to_object, CallerLimits, DocumentType,
-    JobParameterInputValues, JobParameterType, JobParameterValues, ModelError, ModelExtension,
-    PathParameterOptions, StepDependencyGraph, StepParameterSpaceIterator, TaskParameterSet,
-    TemplateSpecificationVersion,
+    template::parse::{document_string_to_object, document_string_to_value},
+    CallerLimits, DocumentType, JobParameterInputValues, JobParameterType, JobParameterValues,
+    ModelError, ModelExtension, PathParameterOptions, StepDependencyGraph,
+    StepParameterSpaceIterator, TaskParameterSet, TemplateSpecificationVersion,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -870,7 +870,8 @@ fn decode_any(value: serde_json::Value, u: &mut Unstructured<'_>) {
 }
 
 /// `document_string_to_object` (YAML and JSON) + `decode_template` +
-/// the full pipeline, on arbitrary text.
+/// the full pipeline, on arbitrary text. `document_string_to_value` must
+/// parse the same text to the same value, so the two share one parser.
 pub fn decode_text(data: &[u8]) {
     let Some((text, ctl)) = text_and_control(data) else {
         return;
@@ -878,7 +879,13 @@ pub fn decode_text(data: &[u8]) {
     let mut u = Unstructured::new(ctl);
     let lim = limits();
     for doc_type in [DocumentType::Yaml, DocumentType::Json] {
-        if let Ok(v) = document_string_to_object(text, doc_type, &lim) {
+        let object = document_string_to_object(text, doc_type, &lim);
+        let value = document_string_to_value(text, doc_type, &lim);
+        oracle!(
+            object.as_ref().ok() == value.as_ref().ok().filter(|v| v.is_object()),
+            "document_string_to_object and document_string_to_value disagree on {doc_type:?}:\n{text}"
+        );
+        if let Ok(v) = object {
             decode_any(v, &mut u);
         }
     }

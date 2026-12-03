@@ -4780,3 +4780,97 @@ mod env_params_gate {
         );
     }
 }
+
+/// Every YAML document the CLI reads takes an anchor aliased any number of
+/// times, as `openjd_model::template::parse::document_string_to_value`
+/// parses it (specs/model/parsing.md, "Pass 1: Raw Parsing"): templates,
+/// environment templates and job parameter files here, and `--tasks` files
+/// in `run::params`' unit tests.
+mod yaml_aliases {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    fn yaml_file(content: &str) -> NamedTempFile {
+        let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+        f.write_all(content.as_bytes()).unwrap();
+        f
+    }
+
+    /// The shape PyYAML `safe_dump` writes for openjd-rs#451: 200 steps
+    /// share one `stepEnvironments` list through one anchor and 199 aliases.
+    #[test]
+    fn check_accepts_a_job_template_with_one_anchor_aliased_by_199_steps() {
+        let mut doc = String::from("name: J\nspecificationVersion: jobtemplate-2023-09\nsteps:\n");
+        for i in 0..200 {
+            doc.push_str(&format!(
+                "- name: S{i}\n  script:\n    actions:\n      onRun:\n        command: 'true'\n"
+            ));
+            doc.push_str(if i == 0 {
+                "  stepEnvironments: &id001\n  - name: E\n    script:\n      actions:\n        \
+                 onEnter:\n          command: 'true'\n"
+            } else {
+                "  stepEnvironments: *id001\n"
+            });
+        }
+        let template = yaml_file(&doc);
+        let path = template.path().to_str().unwrap();
+        let (code, stdout, stderr) = run_cli(&["check", path]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert_eq!(
+            stdout.trim(),
+            format!("Template at '{path}' passes validation checks.")
+        );
+    }
+
+    #[test]
+    fn check_accepts_an_environment_template_with_one_anchor_aliased_150_times() {
+        let mut doc = String::from(
+            "specificationVersion: environment-2023-09\nenvironment:\n  name: E\n  variables:\n    \
+             V0: &v shared\n",
+        );
+        for i in 1..=150 {
+            doc.push_str(&format!("    V{i}: *v\n"));
+        }
+        let template = yaml_file(&doc);
+        let path = template.path().to_str().unwrap();
+        let (code, stdout, stderr) = run_cli(&["check", path]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert_eq!(
+            stdout.trim(),
+            format!("Template at '{path}' passes validation checks.")
+        );
+    }
+
+    #[test]
+    fn run_accepts_a_job_parameter_file_with_one_anchor_aliased_150_times() {
+        let template = yaml_file(
+            r#"specificationVersion: "jobtemplate-2023-09"
+extensions: [EXPR]
+name: test
+parameterDefinitions:
+  - {name: L, type: "LIST[STRING]"}
+steps:
+  - name: s1
+    script:
+      actions:
+        onRun:
+          command: echo
+          args: ["N={{ len(Param.L) }} L0={{ Param.L[0] }} L150={{ Param.L[150] }}"]
+"#,
+        );
+        let mut params = String::from("L:\n- &v shared\n");
+        for _ in 0..150 {
+            params.push_str("- *v\n");
+        }
+        let params = yaml_file(&params);
+        let params_arg = format!("file://{}", params.path().display());
+        let (code, stdout, stderr) =
+            run_cli(&["run", template.path().to_str().unwrap(), "-p", &params_arg]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(
+            stdout.contains("N=151 L0=shared L150=shared"),
+            "stdout: {stdout}"
+        );
+    }
+}
