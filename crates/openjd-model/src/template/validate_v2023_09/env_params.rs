@@ -74,7 +74,8 @@ use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::expr_parameters::BoolValue;
 use crate::template::{
     DisabledEntryEffect, Environment, EnvironmentParameterDefinition, EnvironmentParameterValue,
-    EnvironmentTemplate, FlexFloat, FlexInt, JobTemplate, KnownApplicability, KnownEntry, StepDependency,
+    EnvironmentTemplate, FlexFloat, FlexInt, JobTemplate, KnownApplicability, KnownEntry,
+    StepDependency,
 };
 use crate::types::{JobParameterType, ModelExtension, ValidationContext};
 
@@ -387,7 +388,7 @@ impl<'a> SuppliedKeys<'a> {
     /// order, which is sorted) to an Environment that declares no
     /// parameters. `true` when it did, so the
     /// caller checks no key: every key would repeat the error.
-    pub(crate) fn none_declared<'k>(
+    pub(crate) fn report_if_none_declared<'k>(
         &self,
         keys: impl ExactSizeIterator<Item = &'k str>,
         errors: &mut ValidationErrors,
@@ -415,7 +416,7 @@ impl<'a> SuppliedKeys<'a> {
     }
 
     /// Report `key`, which names no declared parameter.
-    pub(crate) fn undeclared(&mut self, key: &str, errors: &mut ValidationErrors) {
+    pub(crate) fn report_undeclared(&mut self, key: &str, errors: &mut ValidationErrors) {
         let problem = format!(
             "Step '{}' supplies parameter '{key}' to Environment {}, which declares no such \
              parameter.",
@@ -735,7 +736,7 @@ fn check_definition(
         // §4.5 item 2: a literal `default` is checked at template
         // validation against the type and constraints.
         EnvironmentParameterValue::Literal(lit) => {
-            convert_literal_value(def, lit, &default_path, errors);
+            convert_and_check_literal_value(def, lit, &default_path, errors);
         }
         // §4.5 item 1: a list type has no string form.
         EnvironmentParameterValue::FormatString(fs) => {
@@ -793,7 +794,7 @@ fn check_environment_entry<'a>(
     });
     if keys
         .as_ref()
-        .is_some_and(|k| k.none_declared(params.0.keys().map(String::as_str), errors))
+        .is_some_and(|k| k.report_if_none_declared(params.0.keys().map(String::as_str), errors))
     {
         return;
     }
@@ -806,7 +807,7 @@ fn check_environment_entry<'a>(
             continue;
         };
         let Some(def) = job_env.defs.get(key.as_str()) else {
-            keys.undeclared(key, errors);
+            keys.report_undeclared(key, errors);
             continue;
         };
         // Constraint 6, against literal values, and the single-expression
@@ -818,7 +819,7 @@ fn check_environment_entry<'a>(
         }
         match value {
             EnvironmentParameterValue::Literal(lit) => {
-                convert_literal_value(def, lit, &value_path, errors);
+                convert_and_check_literal_value(def, lit, &value_path, errors);
             }
             EnvironmentParameterValue::FormatString(fs) => {
                 check_list_format_string(def.job_param_type(), fs, &value_path, errors);
@@ -979,7 +980,9 @@ fn check_required_parameters_supplied(
         let mut disabled: HashSet<&str> = HashSet::new();
         for (index, label, names) in &required {
             let entry = entries.get(index.env.name.as_str());
-            let state = entry.map_or(KnownEntry::Absent, |(_, k)| KnownEntry::from_known_enable_if(*k));
+            let state = entry.map_or(KnownEntry::Absent, |(_, k)| {
+                KnownEntry::from_known_enable_if(*k)
+            });
             if index.env.applies(true, state) != KnownApplicability::Applies {
                 continue;
             }
@@ -1142,7 +1145,7 @@ fn check_no_object_or_null(
 /// constraints (a violation is reported). Job creation needs the converted
 /// value either way, since it is known to an Environment's `enableIf`
 /// whether or not it meets its constraints (§3.2.2).
-pub(crate) fn convert_literal_value(
+pub(crate) fn convert_and_check_literal_value(
     def: &EnvironmentParameterDefinition,
     lit: &serde_json::Value,
     path: &[PathElement],
@@ -1345,9 +1348,9 @@ mod tests {
         let path = path_field(&[], "parameters");
         let keys = SuppliedKeys::new("S", "'E'", &[], &list, path);
         let mut errors = ValidationErrors::default();
-        assert!(!keys.none_declared([].into_iter(), &mut errors));
+        assert!(!keys.report_if_none_declared([].into_iter(), &mut errors));
         assert!(errors.errors.is_empty());
-        assert!(keys.none_declared(["A", "B"].into_iter(), &mut errors));
+        assert!(keys.report_if_none_declared(["A", "B"].into_iter(), &mut errors));
         assert_eq!(
             messages(&errors),
             [
@@ -1358,16 +1361,16 @@ mod tests {
     }
 
     /// Only the first undeclared key lists the declared names; an
-    /// Environment that declares some takes any keys past `none_declared`.
+    /// Environment that declares some takes any keys past `report_if_none_declared`.
     #[test]
     fn only_the_first_undeclared_key_lists_the_declared_names() {
         let list = OnceCell::new();
         let names = ["X", "Y"];
         let mut keys = SuppliedKeys::new("S", "'E' (t.yaml)", &names, &list, vec![]);
         let mut errors = ValidationErrors::default();
-        assert!(!keys.none_declared(["Z"].into_iter(), &mut errors));
-        keys.undeclared("Z", &mut errors);
-        keys.undeclared("W", &mut errors);
+        assert!(!keys.report_if_none_declared(["Z"].into_iter(), &mut errors));
+        keys.report_undeclared("Z", &mut errors);
+        keys.report_undeclared("W", &mut errors);
         assert_eq!(
             messages(&errors),
             [

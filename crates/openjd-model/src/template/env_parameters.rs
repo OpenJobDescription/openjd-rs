@@ -152,7 +152,7 @@ impl EnvironmentParameterDefinition {
         value: &openjd_expr::ExprValue,
     ) -> Result<(), String> {
         self.definition
-            .check_constraints_and_canonical_form(value)?;
+            .check_environment_parameter_constraints(value)?;
         check_value_length(self.name(), self.job_param_type(), value)
     }
 }

@@ -1299,7 +1299,9 @@ impl PathResolver<'_> {
 /// URIs are exempt, since `ENV_PARAMS` requires `EXPR`. Returns one message per bad
 /// element: the one for POSIX paths when the element breaks the rules with them, and
 /// otherwise the one for Windows paths.
-pub(crate) fn path_default_errors_in_every_format(param: &JobParameterDefinition) -> Vec<String> {
+pub(crate) fn path_default_errors_in_both_path_formats(
+    param: &JobParameterDefinition,
+) -> Vec<String> {
     use openjd_expr::path_mapping::PathFormat;
     let (name, elements): (&str, Vec<(Option<usize>, &str)>) = match param {
         JobParameterDefinition::PATH(p) => (

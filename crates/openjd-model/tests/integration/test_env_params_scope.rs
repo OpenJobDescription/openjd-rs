@@ -519,8 +519,12 @@ fn constraints_5_to_7() {
         "steps[0] -> dependencies[0] -> parameters -> Q:\n\tStep 'S' supplies parameter 'Q' to Environment 'E', which declares no such parameter. Declared: {}, and 1 more.",
         first_50.join(", ")
     );
-    let missing =
-        |index: usize, step: &str, what: &str| format!("steps[{index}]:\n\t{}", c7(step, what));
+    let missing = |index: usize, step: &str, what: &str| {
+        format!(
+            "steps[{index}]:\n\t{}",
+            missing_parameters_message(step, what)
+        )
+    };
     let twenty_each: Vec<String> = (0..3)
         .map(|e| {
             let defs: Vec<String> = (0..20)
@@ -748,7 +752,7 @@ steps:
                 &[
                     "jobEnvironments[0] -> envParameterDefinitions[1]:\n\tduplicate parameter name: 'P'",
                     &undeclared("steps[0] -> dependencies[0]", "S", "Q", "'E'", "P"),
-                    &format!("steps[0]:\n\t{}", c7("S", "'P' of Environment 'E'")),
+                    &format!("steps[0]:\n\t{}", missing_parameters_message("S", "'P' of Environment 'E'")),
                 ],
             ),
         ),
@@ -930,7 +934,10 @@ fn spec_samples_and_rfc_examples() {
                 false,
                 vec![format!(
                     "steps[0]:\n\t{}",
-                    c7("BeautyPass", "'Product' of Environment 'RenderLicense'")
+                    missing_parameters_message(
+                        "BeautyPass",
+                        "'Product' of Environment 'RenderLicense'"
+                    )
                 )],
             ),
         ),

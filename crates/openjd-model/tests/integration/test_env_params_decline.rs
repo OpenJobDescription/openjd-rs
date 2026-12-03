@@ -7,7 +7,7 @@
 //! constraint 7 does not list the parameters it would need (Template Schemas
 //! §3.2 item 3.2, constraint 7).
 
-use crate::env_params_common::{at, c7, job_err, HEAD};
+use crate::env_params_common::{at, job_err, missing_parameters_message, HEAD};
 
 /// The rest of a Job Template with one Job Environment `Lic` of
 /// `activation` `ACTIVATION` declaring `Product` (STRING, `allowedValues:
@@ -58,6 +58,9 @@ fn a_declined_environments_parameters_are_not_listed_as_missing() {
     );
     job_err(
         &src,
-        &[&at("steps[0]", &c7("A", "'Seat' of Environment 'Other'"))],
+        &[&at(
+            "steps[0]",
+            &missing_parameters_message("A", "'Seat' of Environment 'Other'"),
+        )],
     );
 }

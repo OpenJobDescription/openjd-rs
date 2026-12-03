@@ -353,7 +353,7 @@ pub(crate) fn validate_job_parameter_definition(
         }
     }
     if ctx.profile.has_extension(ModelExtension::EnvParams) {
-        for e in crate::job::create_job::parameters::path_default_errors_in_every_format(p) {
+        for e in crate::job::create_job::parameters::path_default_errors_in_both_path_formats(p) {
             errors.add(p_path, e);
         }
     }

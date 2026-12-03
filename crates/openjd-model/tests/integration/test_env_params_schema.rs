@@ -1485,7 +1485,7 @@ fn null_default_means_no_default() {
         &jt_step(env),
         &[&format!(
             "steps[0]:\n\t{}",
-            c7("S", "'A' of Environment 'E'")
+            missing_parameters_message("S", "'A' of Environment 'E'")
         )],
     );
 }
@@ -2038,7 +2038,7 @@ steps:
                 ),
                 &[
                     "jobEnvironments[1]:\n\tduplicate environment name: 'E'",
-                    &format!("steps[0]:\n\t{}", c7("S", "'X' of Environment 'E'")),
+                    &format!("steps[0]:\n\t{}", missing_parameters_message("S", "'X' of Environment 'E'")),
                 ],
             ),
         ),
@@ -2111,7 +2111,7 @@ fn each_entry_is_checked_with_its_own_enable_if() {
             "constraint 7 reads the second entry's enableIf",
             decoding(
                 &doc("[{environment: F, enableIf: false}, {environment: E, enableIf: true}]"),
-                &[&format!("steps[0]:\n\t{}", c7("S", "'P' of Environment 'E'"))],
+                &[&format!("steps[0]:\n\t{}", missing_parameters_message("S", "'P' of Environment 'E'"))],
             ),
         ),
         (

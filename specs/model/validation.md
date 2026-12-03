@@ -126,7 +126,7 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
     [parameters.md](parameters.md#constraint-checking-vs-definition-validation))
   - In a document that lists `ENV_PARAMS`, a PATH `default` and each element of a LIST[PATH]
     `default` follow the default rules of §2.2 with both POSIX and Windows paths (§2.2,
-    §2.12): `path_default_errors_in_every_format` runs job creation's `PathResolver::resolve`
+    §2.12): `path_default_errors_in_both_path_formats` runs job creation's `PathResolver::resolve`
     with stand-in template directories, walk-up not permitted and URIs exempt, and reports one
     error per bad element (see [parameters.md](parameters.md#path-parameter-handling) item 5).
     Without `ENV_PARAMS`, template validation does not check them.

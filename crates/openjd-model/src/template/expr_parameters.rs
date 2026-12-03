@@ -253,7 +253,7 @@ impl RangeExprLengthCheck {
 /// ([`JobRangeExprParameterDefinition::validate_definition_with`]), a
 /// merged definition's values (`MergedParameterDefinition::check_range_expr`)
 /// and an Environment parameter's value
-/// (`JobParameterDefinition::check_constraints_and_canonical_form`) all apply
+/// (`JobParameterDefinition::check_environment_parameter_constraints`) all apply
 /// it.
 pub(crate) fn check_range_expr_lengths(
     name: &str,

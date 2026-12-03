@@ -663,7 +663,7 @@ impl JobParameterDefinition {
     /// creation and template validation also apply the 1024-character limit
     /// of §4.5 item 5 on a STRING or PATH value and each element of a
     /// `LIST[STRING]` or `LIST[PATH]` one, which this method does not.
-    pub(crate) fn check_constraints_and_canonical_form(
+    pub(crate) fn check_environment_parameter_constraints(
         &self,
         value: &openjd_expr::ExprValue,
     ) -> Result<(), String> {

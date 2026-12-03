@@ -218,7 +218,7 @@ pub fn env(body: &str) -> String {
 }
 
 /// Job Environment `E` with `X` without a default, and a Step with no entry.
-pub fn repro(enable_if: &str) -> String {
+pub fn job_environment_without_default_and_plain_step(enable_if: &str) -> String {
     format!(
         "{HEAD}parameterDefinitions:\n  - {{name: F, type: BOOL, default: true}}\n\
          jobEnvironments:\n  - name: E\n    enableIf: \"{enable_if}\"\n    \
@@ -275,7 +275,7 @@ pub fn must_supply(step: &str, why: &str, missing: &str) -> String {
 }
 
 /// [`must_supply`] for the Job Template's own Environments.
-pub fn c7(step: &str, missing: &str) -> String {
+pub fn missing_parameters_message(step: &str, missing: &str) -> String {
     must_supply(step, EVERY_JOB_ENVIRONMENT, missing)
 }
 

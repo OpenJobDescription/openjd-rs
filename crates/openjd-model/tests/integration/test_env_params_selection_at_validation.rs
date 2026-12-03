@@ -10,14 +10,15 @@
 //! `<nonnegativefloatstring>` erratum (§3.3.1).
 //!
 //! Job creation of the same features is in
-//! `test_env_params_selection_job.rs`.
+//! `test_env_params_selection_at_job_creation.rs`.
 
 use openjd_model::template::{EnvironmentActivation, ExprField};
 use openjd_model::{decode_job_template, CallerLimits};
 
 use crate::env_params_common::{
-    always_disabled, at, c7, decode_table, decoding, doc_expect, gate, job_ok, jt, table,
-    two_wrap_layers, wrap_env, wrap_job, yaml, ALLOW, DISABLED_NOTE, HEAD, PLAIN_HEAD, RUN,
+    always_disabled, at, decode_table, decoding, doc_expect, gate, job_ok, jt,
+    missing_parameters_message, table, two_wrap_layers, wrap_env, wrap_job, yaml, ALLOW,
+    DISABLED_NOTE, HEAD, PLAIN_HEAD, RUN,
 };
 
 /// Job Environment `Lic`, `ON_REQUEST` with `Product` without a default;
@@ -186,7 +187,9 @@ fn activation_is_rejected_where_not_permitted() {
 /// validation is not listed; and the first of duplicate entries supplies.
 #[test]
 fn constraint_7_over_each_steps_set() {
-    let missing = |path: &str, step: &str, list: &str| vec![at(path, &c7(step, list))];
+    let missing = |path: &str, step: &str, list: &str| {
+        vec![at(path, &missing_parameters_message(step, list))]
+    };
     table(
         &[
             (
@@ -529,7 +532,7 @@ fn an_entry_as_written_and_a_literal_false_one() {
                         always_disabled(ENTRY_ENABLE_IF, "S", "'Conda'"),
                         at(
                             "steps[0]",
-                            &c7("S", &format!("'Packages' of Environment 'Conda'{DISABLED_NOTE}")),
+                            &missing_parameters_message("S", &format!("'Packages' of Environment 'Conda'{DISABLED_NOTE}")),
                         ),
                     ],
                 ),

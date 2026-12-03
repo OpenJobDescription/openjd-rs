@@ -949,17 +949,17 @@ fn test_public_parameter_checks_use_the_rule_without_env_params() {
     let value = ExprValue::String("1-3:2".into());
     assert_eq!(def.check_constraints(&value), Ok(()));
     assert_eq!(
-        def.check_constraints_and_canonical_form(&value),
+        def.check_environment_parameter_constraints(&value),
         Err(canonical.to_string())
     );
     // A string that is not a range expression is reported as one.
     let bogus = ExprValue::String("bogus".into());
     assert_eq!(
-        def.check_constraints_and_canonical_form(&bogus),
+        def.check_environment_parameter_constraints(&bogus),
         def.check_constraints(&bogus)
     );
     assert!(def
-        .check_constraints_and_canonical_form(&bogus)
+        .check_environment_parameter_constraints(&bogus)
         .unwrap_err()
         .contains("is not a valid range expression"));
     // Every other type is checked by the public method under either rule.

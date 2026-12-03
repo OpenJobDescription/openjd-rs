@@ -10,14 +10,15 @@
 //! operands give it a value (§7.6 rule 5, Expression Language §2.1.6).
 
 use crate::env_params_common::{
-    always_disabled, always_false, c7, env, repro, table, Stages, DISABLED_NOTE, HEAD, RUN,
+    always_disabled, always_false, env, job_environment_without_default_and_plain_step,
+    missing_parameters_message, table, Stages, DISABLED_NOTE, HEAD, RUN,
 };
 
 /// The constraint 7 error for Step 0, `A`, missing `names` of Job Environment `env`.
 fn missing_job(names: &str, env: &str) -> String {
     format!(
         "steps[0]:\n\t{}",
-        c7("A", &format!("{names} of Environment '{env}'"))
+        missing_parameters_message("A", &format!("{names} of Environment '{env}'"))
     )
 }
 
@@ -65,20 +66,34 @@ fn a_missing_parameter_is_an_error_whatever_the_enable_if() {
             // X is, but A does not supply X.
             (
                 "Param.F and X",
-                Stages::of(repro("not Param.F and Env.Param.X == 'a'")).rejects(&[&missing_x]),
+                Stages::of(job_environment_without_default_and_plain_step(
+                    "not Param.F and Env.Param.X == 'a'",
+                ))
+                .rejects(&[&missing_x]),
             ),
             (
                 "X and false",
-                Stages::of(repro("Env.Param.X == 'a' and false")).rejects(&[&missing_x]),
+                Stages::of(job_environment_without_default_and_plain_step(
+                    "Env.Param.X == 'a' and false",
+                ))
+                .rejects(&[&missing_x]),
             ),
             (
                 "X or true",
-                Stages::of(repro("Env.Param.X == 'a' or true")).rejects(&[&missing_x]),
+                Stages::of(job_environment_without_default_and_plain_step(
+                    "Env.Param.X == 'a' or true",
+                ))
+                .rejects(&[&missing_x]),
             ),
-            ("false", Stages::of(repro("false")).rejects(&[&missing_x])),
+            (
+                "false",
+                Stages::of(job_environment_without_default_and_plain_step("false"))
+                    .rejects(&[&missing_x]),
+            ),
             (
                 "Param.F",
-                Stages::of(repro("Param.F")).rejects(&[&missing_x]),
+                Stages::of(job_environment_without_default_and_plain_step("Param.F"))
+                    .rejects(&[&missing_x]),
             ),
             // A's entry for the ALWAYS Lic has an enableIf that is not
             // known. If it is enabled, it leaves Product missing; if it is
@@ -112,7 +127,7 @@ fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operand
     let missing_product = missing_job("'Product'", "Lic");
     // §3.2 constraint 5: `w` makes the entry known to be enabled, so its
     // undeclared key is an error at template validation.
-    let let_bound = repro("true").replace(
+    let let_bound = job_environment_without_default_and_plain_step("true").replace(
         "  - name: A\n",
         "  - name: A\n    let: [\"w = 1 > 0\"]\n    \
          dependencies: [{environment: E, enableIf: w, parameters: {X: a, Nope: b}}]\n",
@@ -122,7 +137,7 @@ fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operand
     let lic_disabled = always_disabled("steps[0] -> dependencies[0] -> enableIf", "A", "'Lic'");
     let lic_c7 = format!(
         "steps[0]:\n\t{}",
-        c7(
+        missing_parameters_message(
             "A",
             &format!("'Product' of Environment 'Lic'{DISABLED_NOTE}")
         )
