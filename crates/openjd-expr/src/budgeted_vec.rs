@@ -41,7 +41,21 @@ impl BudgetedVec {
         ctx: &mut dyn EvalContext,
         value: ExprValue,
     ) -> Result<(), ExpressionError> {
-        let value_bytes = self.value_bytes.saturating_add(value.memory_size());
+        let bytes = value.memory_size();
+        self.check_push(ctx, bytes)?;
+        self.push_checked(value, bytes);
+        Ok(())
+    }
+
+    /// Check, before the value is built, that pushing a value of `bytes`
+    /// heap bytes fits: its bytes, the values already pushed, and the
+    /// projected capacity slack.
+    pub(crate) fn check_push(
+        &self,
+        ctx: &mut dyn EvalContext,
+        bytes: usize,
+    ) -> Result<(), ExpressionError> {
+        let value_bytes = self.value_bytes.saturating_add(bytes);
         // Vec growth doubles a full allocation, with a minimum non-zero
         // capacity of four for ExprValue-sized elements.
         let projected_capacity = if self.values.len() == self.values.capacity() {
@@ -52,10 +66,24 @@ impl BudgetedVec {
         let slack = projected_capacity.saturating_sub(self.values.len() + 1);
         let projected_bytes =
             value_bytes.saturating_add(slack.saturating_mul(size_of::<ExprValue>()));
-        ctx.check_memory(projected_bytes)?;
+        ctx.check_memory(projected_bytes)
+    }
 
+    /// Push a value [`Self::check_push`] checked at `bytes`, which must be
+    /// at least its heap size.
+    pub(crate) fn push_checked(&mut self, value: ExprValue, bytes: usize) {
         self.values.push(value);
-        self.value_bytes = value_bytes;
+        self.value_bytes = self.value_bytes.saturating_add(bytes);
+    }
+
+    /// Push a copy of `s` as a string, checked before it is copied.
+    pub(crate) fn push_str(
+        &mut self,
+        ctx: &mut dyn EvalContext,
+        s: &str,
+    ) -> Result<(), ExpressionError> {
+        self.check_push(ctx, s.len())?;
+        self.push_checked(ExprValue::String(s.to_string()), s.len());
         Ok(())
     }
 

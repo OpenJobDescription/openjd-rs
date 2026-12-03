@@ -385,7 +385,8 @@ pub trait EvalContext {
     /// Compile `pattern` for a host function, unvalidated. The default is
     /// `compile_regex`. The hook for host functions' regexes; the built-in
     /// regex functions don't call it. An override that caches compiles
-    /// each miss with `compile_regex` and charges nothing on a hit.
+    /// each miss with `compile_regex` and charges nothing on a hit; the
+    /// entries it keeps are its own memory, outside the budget.
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError>;
     /// Validate `pattern` against the expression language's regex dialect
     /// and compile it (as `^(?:pattern)` with `anchored`). The built-in
@@ -405,10 +406,11 @@ pub trait EvalContext {
 }
 
 /// Compile `pattern` for a host function with a 1 MiB compiled-program
-/// size limit, charging `count_ops` and `check_memory` for its parse and
+/// size limit, charging `count_ops` and `check_memory` for its parse,
 /// `count_ops` an estimate of the compile's cost from the pattern's HIR
 /// (64 plus its compiled program size, capped at 65,536 and at least the
-/// pattern's length) first. The default `get_or_compile_regex`.
+/// pattern's length), and `check_memory` the compiled regex's estimated
+/// size (at least 1 MiB) first. The default `get_or_compile_regex`.
 pub fn compile_regex<C: EvalContext + ?Sized>(ctx: &mut C, pattern: &str)
     -> Result<regex::Regex, ExpressionError>;
 
@@ -429,6 +431,11 @@ impl PortableRegex {
         -> Result<PortableRegex, ExpressionError>;
     /// The pattern as compiled: the validated pattern, or `^(?:pattern)`.
     pub fn as_str(&self) -> &str;
+    /// The memory to charge while the regex is retained: an estimate of its
+    /// heap, at least 1 MiB, plus the pattern. `compile` projects it before
+    /// building; a custom portable cache charges it per kept entry, admits
+    /// an entry only when it fits, and releases it on dropping the entry.
+    pub fn estimated_entry_bytes(&self) -> usize;
 }
 
 /// Arc-boxed function implementation. `Arc` (rather than `Box`) keeps
@@ -1859,12 +1866,18 @@ merely recommendations:
    `ceil(len / 256)` ops; compiling a regex adds 64 plus its estimated
    program size (capped at 65,536, and at least the compiled pattern's
    length, which for `re_match` includes its `^(?:...)` wrapper)
-   plus its translation's estimated cost.
+   plus its translation's estimated cost, and for a built-in function's
+   pattern with a capture group its program units again; and each search
+   with such a pattern adds its capture-slot copies (see
+   `specs/expr/regex.md`). Many-match iterations of a capture pattern can
+   reach the limit even when the search itself is fast.
    `OperationLimitExceeded` surfaces at the first op that crosses the
    limit.
 4. **Deterministic evaluation** — no mutable globals in the dispatch
    path; regex caches are local to each `Evaluator` instance, bounded to
-   32 entries, and charged to the memory budget.
+   32 entries, and charged to the memory budget. Every compiled regex a
+   built-in or host function holds is charged while it is live, at least
+   1 MiB, so a regex function needs a memory limit above that.
 5. **No user-defined functions** — `FunctionLibrary::register` exists
    but is a *host-side* API for building custom libraries; the language
    itself has no function-definition syntax. The OpenJD subset of

@@ -2580,3 +2580,42 @@ fn capture_search_default_budget_boundary() {
         );
     }
 }
+
+/// Past the 32-entry cap, a new pattern evicts the releasable entry cached
+/// first, so a pattern used over and over after 32 others is cached and its
+/// hits are free, at every memory limit.
+#[test]
+fn a_full_cache_makes_room_for_a_reused_pattern() {
+    let expr = "[len([re_search('x', 'y' + string(i)) == null for i in range(32)]), \
+                len([re_search('x', '(?:a{100}){100}') == null for j in range(1000)])]";
+    let ops: Vec<usize> = [20_000_000, 100_000_000]
+        .into_iter()
+        .map(|mem| eval_bounded(expr, mem).unwrap().operation_count)
+        .collect();
+    assert_eq!(ops[0], ops[1]);
+}
+
+/// The built-in regex functions charge their output before building it:
+/// each copied piece, match or group, and each replacement appended.
+#[test]
+fn regex_function_output_is_charged_before_it_is_built() {
+    let nested = format!("{}a*{}", "(".repeat(50), ")".repeat(50));
+    for (expr, used) in [
+        (
+            "re_sub('a' * 5000, 'x?', 'y' * 5000)".to_string(),
+            6_168_578,
+        ),
+        ("re_findall('a' * 400000, 'x?')".to_string(), 5_242_818),
+        ("re_split('a' * 400000, 'x?')".to_string(), 5_308_354),
+        (format!("re_search('a' * 100000, '{nested}')"), 6_151_942),
+        (format!("re_match('a' * 100000, '{nested}')"), 6_151_947),
+        (format!("re_findall('a' * 100000, '{nested}')"), 6_052_070),
+    ] {
+        let e = eval_bounded(&expr, 4_000_000).unwrap_err();
+        assert_eq!(
+            e.to_string().lines().next().unwrap(),
+            format!("Expression memory usage ({used} bytes) exceeded limit (4000000 bytes)"),
+            "{expr}"
+        );
+    }
+}

@@ -50,7 +50,7 @@ estimate below, they bound the cache and its compiles in four ways:
 2. **Memory charging** — every compiled regex is charged its estimated `entry_bytes`
    (see [Compile Cost](#compile-cost)) for as long as it is live, on top of the values'
    `current_memory`: the budget is checked against the sum, and `peak_memory` includes
-   it. The estimate is projected with `check_memory` before the regex is built. A
+   it, taken after any eviction the check makes. The estimate is projected with `check_memory` before the regex is built. A
    cached entry carries the charge while it is cached. A regex compiled when the cache
    is full is charged while the function that asked for it runs, and released when
    that function returns. So a regex function needs at least one entry's charge, 1 MiB
@@ -264,7 +264,10 @@ The bound rests on four lemmas about regex-automata 0.4.19.
    (`meta/strategy.rs`). One-pass DFA and lazy-DFA searches copy at most s
    slots per position. Iteration runs one search per match from the previous match's
    end, each up to the haystack's end, which the per-search charge covers
-   (`capture_search_iterations_are_charged_per_search`).
+   (`capture_search_iterations_are_charged_per_search`). An empty match that would
+   split a codepoint makes the engine search again (`util/empty.rs`,
+   `skip_splits_fwd`) from inside the codepoint, where the UTF-8 automaton's threads
+   die within 3 bytes, so those searches add a constant per match.
 4. **Engine coverage.** With the backtracker disabled, a meta cache (`meta/strategy.rs`,
    `Core::create_cache`) holds `capmatches`, the PikeVM cache, the one-pass cache, and
    the forward, reverse and reverse-inner lazy-DFA caches. Each lazy-DFA cache is
@@ -274,7 +277,18 @@ The bound rests on four lemmas about regex-automata 0.4.19.
    the parse's stack. The one-pass DFA itself is built at compile and charged in
    `entry_bytes`. For a pattern without an explicit capture group, s = 2 and q is
    bounded by the size limit (a pattern of 30,005 states compiled; 40,005 didn't), so
-   its PikeVM state is at most about 1.5 MB, also uncharged.
+   its PikeVM state, with its stack, measured up to 3.42 MiB, also uncharged. Where
+   `dfa-build` is enabled (in this workspace, through a dependency of the CLI), `Core`
+   also builds a full DFA for an NFA of up to 30 states, at most 40 KiB, at compile;
+   it has no search cache.
+
+**False positives of the per-search charge.** Each search is charged as if the PikeVM
+ran to the haystack's end, so iterating over many matches of a capture pattern is
+charged quadratically, even when the lazy DFA confines each search to its match:
+`len(re_findall('k=v;' * 2000, '(\w+)=(\w+)'))`, an 8 KB key=value list that the
+engine scans in about 3 ms, is refused with "Expression operation count (10002139)
+exceeded limit (10000000)"; `re_sub('ab' * 20000, '(a)', 'x')` is charged 7,042,655
+operations, and `'ab' * 24000` is refused.
 
 **Not bounded: the PikeVM's per-state work.** The charges bound a search's capture
 state and capture-slot copies. They don't charge the PikeVM's stepping of each active

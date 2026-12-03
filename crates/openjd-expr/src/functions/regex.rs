@@ -150,7 +150,7 @@ impl RegexSearchCost {
     /// frame (each union alternate and each capture state), saturating.
     ///
     /// The search state is [`PIKEVM_BYTES_PER_STATE_SLOT`] × ((`states` +
-    /// 2) × (`slots` + 1) + 2 × (`edges` + 2)) bytes: the PikeVM's two slot
+    /// 2) × (`slots` + 2) + 2 × (`edges` + 2)) bytes: the PikeVM's two slot
     /// tables of (`states` + 1) × `slots` 8-byte slots and its two sparse
     /// sets of 8 bytes per state, a stack of at most `edges` + 1 16-byte
     /// frames whose capacity may double, and the meta engine's and the
@@ -171,16 +171,15 @@ impl RegexSearchCost {
 
     /// The operations a search over `haystack_len` bytes is charged: its
     /// `haystack_len` + 1 positions × [`Self::slot_copies_per_byte`] /
-    /// [`REGEX_SLOT_COPIES_PER_OP`], rounded up; `usize::MAX`, which no
-    /// operation limit admits, when the product overflows. 0 for a cost
-    /// with no slot copies.
+    /// [`REGEX_SLOT_COPIES_PER_OP`], rounded up. The product is computed in
+    /// `u128`, which holds it for any `usize` operands, so only a quotient
+    /// past `usize::MAX` saturates. 0 for a cost with no slot copies.
     pub(crate) fn ops(&self, haystack_len: usize) -> usize {
-        haystack_len
+        let wide = |n: usize| u128::try_from(n).unwrap_or(u128::MAX);
+        let copies = wide(haystack_len)
             .saturating_add(1)
-            .checked_mul(self.slot_copies_per_byte)
-            .map_or(usize::MAX, |copies| {
-                copies.div_ceil(REGEX_SLOT_COPIES_PER_OP)
-            })
+            .saturating_mul(wide(self.slot_copies_per_byte));
+        usize::try_from(copies.div_ceil(wide(REGEX_SLOT_COPIES_PER_OP))).unwrap_or(usize::MAX)
     }
 }
 
@@ -197,6 +196,9 @@ pub(crate) struct PortableEntry {
     pub(crate) pattern: String,
     pub(crate) regex: regex_automata::meta::Regex,
     pub(crate) search: RegexSearchCost,
+    /// The memory a cache holding the entry is charged for it
+    /// ([`RegexCompileCost::entry_bytes`]).
+    pub(crate) entry_bytes: usize,
 }
 
 /// The searches of one built-in function call over `haystack`, each
@@ -1222,7 +1224,7 @@ pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
     let (cost, search) = charge_compile(ctx, &compiled, hir, length_ops, true)?;
     let regex = build_portable(&compiled)?;
     Ok((
-        PortableRegex::new(compiled.into_owned(), regex, search),
+        PortableRegex::new(compiled.into_owned(), regex, search, cost.entry_bytes),
         cost,
     ))
 }
@@ -1722,6 +1724,42 @@ pub fn re_escape_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     Ok(ExprValue::String(regex::escape(&s)))
 }
 
+/// The capture groups `groups` of `caps` as strings (an empty string for a
+/// group that took no part), after charging `check_memory` their total size
+/// before copying any: groups can overlap or nest, so their total can pass
+/// the haystack's length many times over.
+fn group_strings(
+    ctx: Ctx,
+    haystack: &str,
+    caps: &regex_automata::util::captures::Captures,
+    groups: std::ops::Range<usize>,
+) -> Result<Vec<ExprValue>, ExpressionError> {
+    let bytes = group_bytes(caps, groups.clone());
+    ctx.check_memory(bytes)?;
+    Ok(groups
+        .map(|i| {
+            ExprValue::String(
+                caps.get_group(i)
+                    .map_or_else(String::new, |g| haystack[g.range()].to_string()),
+            )
+        })
+        .collect())
+}
+
+/// The heap a list of `groups` strings of `caps` will hold, as
+/// [`group_strings`] charges it.
+fn group_bytes(
+    caps: &regex_automata::util::captures::Captures,
+    groups: std::ops::Range<usize>,
+) -> usize {
+    groups.clone().fold(
+        groups
+            .len()
+            .saturating_mul(std::mem::size_of::<ExprValue>()),
+        |n, i| n.saturating_add(caps.get_group(i).map_or(0, |g| g.len())),
+    )
+}
+
 #[allow(
     missing_docs,
     reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
@@ -1734,14 +1772,7 @@ pub fn re_match_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     match searches.next_captures(ctx)? {
         None => Ok(ExprValue::Null),
         Some(caps) => {
-            let groups: Vec<ExprValue> = (0..caps.group_len())
-                .map(|i| {
-                    ExprValue::String(
-                        caps.get_group(i)
-                            .map_or_else(String::new, |g| s[g.range()].to_string()),
-                    )
-                })
-                .collect();
+            let groups = group_strings(ctx, &s, caps, 0..caps.group_len())?;
             Ok(ExprValue::make_list_checked(ctx, groups, ExprType::STRING)?)
         }
     }
@@ -1759,14 +1790,7 @@ pub fn re_search_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     match searches.next_captures(ctx)? {
         None => Ok(ExprValue::Null),
         Some(caps) => {
-            let groups: Vec<ExprValue> = (0..caps.group_len())
-                .map(|i| {
-                    ExprValue::String(
-                        caps.get_group(i)
-                            .map_or_else(String::new, |g| s[g.range()].to_string()),
-                    )
-                })
-                .collect();
+            let groups = group_strings(ctx, &s, caps, 0..caps.group_len())?;
             Ok(ExprValue::make_list_checked(ctx, groups, ExprType::STRING)?)
         }
     }
@@ -1781,44 +1805,39 @@ pub fn re_findall_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     ctx.count_string_ops(s.len())?;
     let portable = ctx.get_or_compile_portable_regex(&pat, false)?;
     let mut searches = Searches::new(ctx, &portable, &s)?;
-    let group = |caps: &regex_automata::util::captures::Captures, i: usize| {
-        ExprValue::String(
-            caps.get_group(i)
-                .map_or_else(String::new, |g| s[g.range()].to_string()),
-        )
-    };
     let num_groups = portable.entry().regex.captures_len() - 1;
-    let mut matches = Vec::new();
+    // Each match, or row of groups, is charged before it is copied.
+    let mut matches = crate::budgeted_vec::BudgetedVec::new();
     if num_groups == 0 {
         while let Some(m) = searches.next_match(ctx)? {
-            matches.push(ExprValue::String(s[m.range()].to_string()));
+            matches.push_str(ctx, &s[m.range()])?;
         }
         Ok(ExprValue::make_list_checked(
             ctx,
-            matches,
+            matches.into_vec(),
             ExprType::STRING,
         )?)
     } else if num_groups == 1 {
         while let Some(caps) = searches.next_captures(ctx)? {
-            matches.push(group(caps, 1));
+            matches.push_str(ctx, caps.get_group(1).map_or("", |g| &s[g.range()]))?;
         }
         Ok(ExprValue::make_list_checked(
             ctx,
-            matches,
+            matches.into_vec(),
             ExprType::STRING,
         )?)
     } else {
-        // Build inner lists without per-element ctx-checking: each captures
-        // row has a bounded number of groups (num_groups, fixed by the
-        // pattern), so the inner allocations are small. The outer list is
-        // the one that scales with the input; check memory on it.
         while let Some(caps) = searches.next_captures(ctx)? {
-            let groups: Vec<ExprValue> = (1..=num_groups).map(|i| group(caps, i)).collect();
-            matches.push(ExprValue::make_list(groups, ExprType::STRING)?);
+            let bytes = group_bytes(caps, 1..num_groups + 1);
+            matches.check_push(ctx, bytes)?;
+            let groups = group_strings(ctx, &s, caps, 1..num_groups + 1)?;
+            let row = ExprValue::make_list(groups, ExprType::STRING)?;
+            let row_bytes = row.memory_size().max(bytes);
+            matches.push_checked(row, row_bytes);
         }
         Ok(ExprValue::make_list_checked(
             ctx,
-            matches,
+            matches.into_vec(),
             ExprType::fixed(ExprType::list(ExprType::STRING)),
         )?)
     }
@@ -1854,11 +1873,11 @@ pub fn re_replace_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     let mut result = String::new();
     let mut last_match = 0;
     while let Some(m) = searches.next_match(ctx)? {
-        result.push_str(&s[last_match..m.start]);
-        result.push_str(&repl);
+        push_charged(ctx, &mut result, &s[last_match..m.start])?;
+        push_charged(ctx, &mut result, &repl)?;
         last_match = m.end;
     }
-    result.push_str(&s[last_match..]);
+    push_charged(ctx, &mut result, &s[last_match..])?;
     Ok(ExprValue::String(result))
 }
 
@@ -1872,6 +1891,20 @@ pub fn re_replace_fn(ctx: Ctx, a: &[ExprValue]) -> R {
 /// decodes to U+0001 before it gets here, so the group-reference scan
 /// can't see it (#311). Tab, newline and carriage return are allowed because
 /// replacements commonly need them.
+/// Append `add` to `out`, charging `check_memory` first for the capacity
+/// `out` grows to: when it must grow, the larger of what it needs and twice
+/// its capacity, as `String` grows, reserved exactly.
+fn push_charged(ctx: Ctx, out: &mut String, add: &str) -> Result<(), ExpressionError> {
+    let needed = out.len().saturating_add(add.len());
+    if needed > out.capacity() {
+        let capacity = needed.max(out.capacity().saturating_mul(2));
+        ctx.check_memory(capacity)?;
+        out.reserve_exact(capacity - out.len());
+    }
+    out.push_str(add);
+    Ok(())
+}
+
 fn validate_regex_replacement(repl: &str) -> Result<(), ExpressionError> {
     let bytes = repl.as_bytes();
     for i in 0..bytes.len() {
@@ -1943,14 +1976,14 @@ pub fn re_split_fn(ctx: Ctx, a: &[ExprValue]) -> R {
         _ => None,
     };
     let mut searches = Searches::new(ctx, &portable, &s)?;
-    let mut parts = Vec::new();
+    let mut parts = crate::budgeted_vec::BudgetedVec::new();
     let mut last = 0;
     loop {
         if let Some(n) = limit.as_mut() {
             *n -= 1;
             if *n == 0 {
                 if last <= s.len() {
-                    parts.push(ExprValue::String(s[last..].to_string()));
+                    parts.push_str(ctx, &s[last..])?;
                 }
                 break;
             }
@@ -1958,17 +1991,17 @@ pub fn re_split_fn(ctx: Ctx, a: &[ExprValue]) -> R {
         match searches.next_match(ctx)? {
             None => {
                 if last <= s.len() {
-                    parts.push(ExprValue::String(s[last..].to_string()));
+                    parts.push_str(ctx, &s[last..])?;
                 }
                 break;
             }
             Some(m) => {
-                parts.push(ExprValue::String(s[last..m.start].to_string()));
+                parts.push_str(ctx, &s[last..m.start])?;
                 last = m.end;
             }
         }
     }
-    ExprValue::make_list_checked(ctx, parts, ExprType::STRING)
+    ExprValue::make_list_checked(ctx, parts.into_vec(), ExprType::STRING)
 }
 
 #[cfg(test)]
@@ -2291,11 +2324,15 @@ mod tests {
         PARSES.with(|n| n.set(0));
         eval(r"[re_search('a', r'\W') == null for i in range(10)]");
         assert_eq!(PARSES.with(|n| n.get()), 1);
-        // Past the cache cap every call validates and compiles: 40
-        // patterns twice over, the first 32 cached.
+        // Past the cache cap a miss evicts the entry cached first, so 40
+        // patterns in turn, twice over, miss every time.
         PARSES.with(|n| n.set(0));
         eval(r"[re_search('a', r'\W' + string(i % 40)) == null for i in range(80)]");
-        assert_eq!(PARSES.with(|n| n.get()), 32 + 2 * 8);
+        assert_eq!(PARSES.with(|n| n.get()), 80);
+        // 32 patterns in turn fit, and hit the second time.
+        PARSES.with(|n| n.set(0));
+        eval(r"[re_search('a', r'\W' + string(i % 32)) == null for i in range(64)]");
+        assert_eq!(PARSES.with(|n| n.get()), 32);
     }
 
     fn cost(pattern: &str) -> (usize, usize) {
@@ -2596,9 +2633,9 @@ mod tests {
     fn search_cost_arithmetic_saturates() {
         let max = RegexSearchCost::of(usize::MAX, 2, 0);
         assert_eq!(max, RegexSearchCost::SATURATED);
-        // A product that overflows is charged `usize::MAX` operations,
-        // which no limit admits, not `usize::MAX` / 2048.
-        assert_eq!(max.ops(1), usize::MAX);
+        // The product is exact past `usize::MAX`: the quotient is charged
+        // unless it too passes `usize::MAX`.
+        assert_eq!(max.ops(1), usize::MAX.div_ceil(1024));
         assert_eq!(RegexSearchCost::of(0, 2048, 0).ops(usize::MAX), usize::MAX);
         let wide = RegexSearchCost::of(1 << 16, (1 << 16) + 2, 0);
         assert_eq!(
@@ -2607,17 +2644,13 @@ mod tests {
         );
         assert_eq!(wide.ops(usize::MAX / 2), usize::MAX);
         // At 32-bit sizes: 2^16 positions × 2^16 copies is 2^32, which a
-        // 32-bit target can't hold, and charges 2^21 operations on 64 bits.
+        // 32-bit `usize` can't hold, and charges 2^21 operations on any
+        // target.
         let copies = RegexSearchCost {
             slot_table_bytes: 0,
             slot_copies_per_byte: 1 << 16,
         };
-        let expected = if usize::BITS == 32 {
-            usize::MAX
-        } else {
-            1 << 21
-        };
-        assert_eq!(copies.ops((1 << 16) - 1), expected);
+        assert_eq!(copies.ops((1 << 16) - 1), 1 << 21);
         assert_eq!(
             RegexSearchCost::of(usize::MAX, 0, usize::MAX).slot_table_bytes,
             usize::MAX

@@ -1297,3 +1297,32 @@ fn capture_search_iterations_are_charged_per_search() {
     }
     assert!(charges(3000) > 8 * charges(1000));
 }
+
+/// The per-search charge assumes each search may scan to the haystack's
+/// end, so many matches of a capture pattern are charged quadratically,
+/// even where the lazy DFA confines each search to its match.
+#[test]
+fn many_match_capture_iterations_are_charged_quadratically() {
+    let e = eval_bounded(
+        r"len(re_findall('k=v;' * 2000, '(\w+)=(\w+)'))",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.to_string().lines().next().unwrap(),
+        "Expression operation count (10002139) exceeded limit (10000000)"
+    );
+    let sub = |n: usize| {
+        eval_bounded(
+            &format!("len(re_sub('ab' * {n}, '(a)', 'x'))"),
+            100_000_000,
+            10_000_000,
+        )
+    };
+    assert_eq!(sub(20_000).unwrap().operation_count, 7_042_655);
+    assert_eq!(
+        sub(24_000).unwrap_err().to_string().lines().next().unwrap(),
+        "Expression operation count (10000005) exceeded limit (10000000)"
+    );
+}
