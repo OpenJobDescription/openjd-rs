@@ -118,7 +118,7 @@ formats, and requires:
   statically with `Cannot iterate over T` exactly when the expression's static
   type cannot be iterated: a concrete value that is not a list or a
   `range_expr`, or an unresolved one whose type has no member that is a list,
-  a `range_expr`, `nulltype`, or of unknown type
+  a `range_expr`, or of unknown type (`nulltype` cannot be iterated)
   (`check_comprehension_rejects_exactly_non_iterable_types`, which classifies
   the type itself, apart from the library's `types::comprehension_var`);
 - determinism; evaluation metrics within their limits; a target-typed result

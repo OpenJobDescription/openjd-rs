@@ -1559,6 +1559,26 @@ environment:
             "Cannot iterate over float\n  [x for x in Param.F]\n  ^~~~~~~~~~~~~~~~~~~~",
         ],
     );
+    // `null` cannot be iterated either: an iterable that is a Task
+    // parameter or `null` fails every run.
+    assert_message(
+        &[],
+        r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR]
+name: Test
+parameterDefinitions: [{name: C, type: BOOL, default: false}]
+steps:
+- name: S
+  parameterSpace: {taskParameterDefinitions: [{name: I, type: INT, range: "1-3"}]}
+  script: {actions: {onRun: {command: echo, args: ["{{ [x for x in (Task.Param.I if Param.C else None)] }}"]}}}
+"#,
+        "Model validation error: 1 validation error for JobTemplate\n\
+         steps[0] -> script -> actions -> onRun -> args[0]:\n\tFailed to parse interpolation \
+         expression at [0, 54]. Cannot iterate over int?\n  \
+         [x for x in (Task.Param.I if Param.C else None)]\n  \
+         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+    );
 }
 
 /// A comprehension over a value of a type that cannot be iterated, in a
@@ -1588,6 +1608,9 @@ steps:
         - "{{ [x for x in Task.Param.I] if Param.C else [1] }}"
         - "{{ [x for x in Param.L] + [x for x in Param.R] + [x for x in Task.Param.F] }}"
         - "{{ [x for x in (Task.Param.I if Param.C else Param.L)] }}"
+        - "{{ [x for x in (Task.Param.I if Param.C else [])] }}"
+        - "{{ [x for x in (Param.L if Param.C else None)] }}"
+        - "{{ [x for x in (Task.Param.I if Param.C else None)] if Param.C else [] }}"
 "#;
     decode_job_template(
         yaml_val(yaml),

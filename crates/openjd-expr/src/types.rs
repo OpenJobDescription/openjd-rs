@@ -750,19 +750,17 @@ where
 pub(crate) enum ComprehensionVar {
     /// The loop variable has this type.
     Typed(ExprType),
-    /// The iterable can only be the empty list, or `null` (which fails
-    /// every run): the body never runs.
+    /// The iterable can only be the empty list: the body never runs.
     EmptyOnly,
     /// No run binds the loop variable, and some run fails to iterate the
-    /// iterable: each member of its type is the empty list, `null`, or a
-    /// type that cannot be iterated, and at least one cannot be iterated.
+    /// iterable: each member of its type is the empty list or a type that
+    /// cannot be iterated (`null` among them), and at least one cannot be
+    /// iterated.
     NeverBound {
         /// The static pass reports [`cannot_iterate_error`]: no member is a
-        /// list or `null`, so every run fails with it. When one is, the
-        /// comprehension is the empty list: a run whose iterable is the
-        /// empty list succeeds, and a `null` iterable, which fails a run
-        /// too, is accepted as the static pass accepts an iterable that can
-        /// only be `null` (§1.3.7).
+        /// list, so every run fails with it. When one is, the comprehension
+        /// is the empty list, which a run whose iterable is the empty list
+        /// gives (§1.3.7).
         reports_cannot_iterate: bool,
     },
 }
@@ -784,11 +782,10 @@ pub(crate) fn cannot_iterate_error(t: &ExprType) -> ExpressionError {
 /// `any` for `any`, a type variable, a list whose element is one (or a
 /// bare `unresolved`), or `noreturn` (such an iterable fails the run
 /// itself). A `nulltype` list element contributes nothing (§1.2.1: it marks
-/// the list as possibly empty), nor does a `nulltype` iterable or union
-/// member (a `null` iterable fails every run), nor a member whose type
-/// cannot be iterated (`bool`, `int`, `float`, `string`, `path`, or a
-/// function signature: a run that takes it fails). `unresolved[T]` is read as `T`: the value is not known,
-/// but its type is.
+/// the list as possibly empty), nor does a member whose type cannot be
+/// iterated (`nulltype`, `bool`, `int`, `float`, `string`, `path`, or a
+/// function signature: a run that takes it fails). `unresolved[T]` is read
+/// as `T`: the value is not known, but its type is.
 ///
 /// When nothing contributes, the result is [`ComprehensionVar::EmptyOnly`]
 /// if no member cannot be iterated, and [`ComprehensionVar::NeverBound`]
@@ -808,14 +805,13 @@ pub(crate) fn comprehension_var(t: &ExprType) -> Result<ComprehensionVar, Expres
     };
     let mut elems = Vec::new();
     // Whether a member is a type that cannot be iterated, and whether one is
-    // a list (whose run may be the empty list) or `null` (which the static
-    // pass accepts like the empty list, §1.3.7, though iterating it fails).
+    // a list (whose run may be the empty list).
     let mut cannot_iterate = false;
-    let mut may_be_empty_or_null = false;
+    let mut may_be_empty = false;
     for m in members {
         match m.code {
             TypeCode::List => {
-                may_be_empty_or_null = true;
+                may_be_empty = true;
                 let [elem] = m.params.as_slice() else {
                     // A list built by `ExprType::new` with no element type
                     // (the parser and `ExprType::list` give every list one)
@@ -842,8 +838,6 @@ pub(crate) fn comprehension_var(t: &ExprType) -> Result<ComprehensionVar, Expres
                 }
             }
             TypeCode::RangeExpr => elems.push(ExprType::INT),
-            // A `null` iterable fails every run: it contributes nothing.
-            TypeCode::NullType => may_be_empty_or_null = true,
             // `any`, an unconstrained `unresolved`, a type variable, or
             // `noreturn` (which fails the run itself): only a run, which
             // has the value, can tell.
@@ -856,7 +850,8 @@ pub(crate) fn comprehension_var(t: &ExprType) -> Result<ComprehensionVar, Expres
             | TypeCode::NoReturn => elems.push(ExprType::ANY),
             // A type that cannot be iterated: a run that takes this member
             // fails, so it contributes nothing.
-            TypeCode::Bool
+            TypeCode::NullType
+            | TypeCode::Bool
             | TypeCode::Int
             | TypeCode::Float
             | TypeCode::String
@@ -873,7 +868,7 @@ pub(crate) fn comprehension_var(t: &ExprType) -> Result<ComprehensionVar, Expres
         ComprehensionVar::EmptyOnly
     } else {
         ComprehensionVar::NeverBound {
-            reports_cannot_iterate: !may_be_empty_or_null,
+            reports_cannot_iterate: !may_be_empty,
         }
     })
 }
@@ -2374,23 +2369,29 @@ mod tests {
             ("unresolved[int]", never_bound(true)),
             ("int | string", never_bound(true)),
             ("unresolved[bool | path]", never_bound(true)),
-            // Beside `null` or the empty list, a run may succeed with no
-            // element.
-            ("int?", never_bound(false)),
+            // `null` cannot be iterated either.
+            ("nulltype", never_bound(true)),
+            ("unresolved[nulltype]", never_bound(true)),
+            ("int?", never_bound(true)),
+            ("int | string | nulltype", never_bound(true)),
+            // Beside the empty list, a run may succeed with no element.
             ("int | list[nulltype]", never_bound(false)),
+            ("list[nulltype]?", never_bound(false)),
+            ("int | list[nulltype] | nulltype", never_bound(false)),
             // A member that can be iterated, or a type not known.
             ("list[int]", typed("int")),
             ("range_expr", typed("int")),
             ("int | list[string]", typed("string")),
             ("path | range_expr", typed("int")),
+            ("list[int]?", typed("int")),
+            ("range_expr?", typed("int")),
             ("int | any", typed("any")),
             ("string | T1", typed("any")),
+            ("nulltype | T2", typed("any")),
             ("any", typed("any")),
             ("noreturn", typed("any")),
-            // Only empty or `null`.
-            ("nulltype", ComprehensionVar::EmptyOnly),
+            // Only the empty list.
             ("list[nulltype]", ComprehensionVar::EmptyOnly),
-            ("list[nulltype]?", ComprehensionVar::EmptyOnly),
         ] {
             assert_eq!(var(t), want, "{t}");
         }
@@ -2410,6 +2411,8 @@ mod tests {
             ("int", "int"),
             ("unresolved[int]", "int"),
             ("unresolved[bool | path]", "bool | path"),
+            ("unresolved[nulltype]", "nulltype"),
+            ("unresolved[int?]", "int?"),
         ] {
             let e = cannot_iterate_error(&tp(t));
             assert!(

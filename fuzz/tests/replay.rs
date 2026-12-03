@@ -679,6 +679,10 @@ fn comprehension_oracle_fires() {
     unresolved
         .set("Param.N", un(ExprType::parse("int?").unwrap()))
         .unwrap();
+    let nullable_empty = ExprType::parse("list[nulltype]?").unwrap();
+    unresolved
+        .set("Param.E", un(nullable_empty.clone()))
+        .unwrap();
     let env = Env {
         symbols: Vec::new(),
         concrete: SymbolTable::new(),
@@ -696,11 +700,13 @@ fn comprehension_oracle_fires() {
             .is_err()
             .then(|| LAST_PANIC.with(|p| p.borrow().clone()))
     };
-    // Agreement: rejected over an `int`; accepted over a list, an `int?`
-    // and a concrete list.
+    // Agreement: rejected over an `int` and an `int?` (`null` cannot be
+    // iterated); accepted over a list, a `list[nulltype]?` and a concrete
+    // list.
     assert_eq!(check("Param.I", un(ExprType::INT)), None);
-    assert_eq!(check("Param.L", un(list.clone())), None);
     assert_eq!(check("Param.N", un(ExprType::parse("int?").unwrap())), None);
+    assert_eq!(check("Param.L", un(list.clone())), None);
+    assert_eq!(check("Param.E", un(nullable_empty)), None);
     assert_eq!(check("[1]", ExprValue::ListInt(vec![1])), None);
     // A static type that cannot be iterated, but the comprehension is
     // accepted; and the reverse.
@@ -714,6 +720,13 @@ fn comprehension_oracle_fires() {
     assert!(
         v.as_deref()
             .is_some_and(|m| m.contains("is rejected as not iterable")),
+        "{v:?}"
+    );
+    // A static `int?` whose comprehension is accepted.
+    let v = check("Param.E", un(ExprType::parse("int?").unwrap()));
+    assert!(
+        v.as_deref()
+            .is_some_and(|m| m.contains("is not rejected as not iterable")),
         "{v:?}"
     );
     // A concrete value that is not a list or a range.

@@ -2170,7 +2170,7 @@ fn regex_cache_charge_survives_unresolved_iterable_typing() {
 fn comprehension_whose_loop_variable_no_run_binds_leaves_no_stale_footprint() {
     // A comprehension over an iterable that is an int or the empty list
     // type-checks its body and keeps nothing of it: 40 of them cost what 40
-    // over an iterable that can only be empty or `null` do.
+    // over an iterable that can only be the empty list do.
     let mut st = SymbolTable::new();
     for (name, ty) in [
         ("Task.Param.I", openjd_expr::ExprType::INT),
@@ -2187,6 +2187,6 @@ fn comprehension_whose_loop_variable_no_run_binds_leaves_no_stale_footprint() {
     };
     assert_eq!(
         peak("[x for x in (Task.Param.I if Task.Param.C else [])]"),
-        peak("[x for x in (None if Task.Param.C else [])]")
+        peak("[x for x in ([] if Task.Param.C else [])]")
     );
 }

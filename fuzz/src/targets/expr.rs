@@ -560,10 +560,8 @@ fn static_type(v: &ExprValue) -> ExprType {
 /// exactly when the expression's type cannot be iterated (2026-02
 /// Expression Language §1.3.7): a concrete value that is not a list or a
 /// `range_expr`, or an unresolved one whose type has no member that is a
-/// list, a `range_expr`, `nulltype`, or of unknown type. (A `nulltype`
-/// member fails a run too, but the static pass accepts it as it accepts an
-/// iterable that can only be `null`, and the comprehension is the empty
-/// list.) The library decides this in
+/// list, a `range_expr`, or of unknown type (`nulltype` cannot be iterated
+/// either). The library decides this in
 /// `openjd_expr::types::comprehension_var` (crate-private) and the
 /// evaluator's `eval_listcomp`; this oracle classifies the type on its own,
 /// so a change to either side alone fails here. Whether the static type is
@@ -583,7 +581,8 @@ pub fn check_comprehension_rejects_exactly_non_iterable_types(
             vec![st.clone()]
         };
         members.iter().all(|m| match m.code() {
-            TypeCode::Bool
+            TypeCode::NullType
+            | TypeCode::Bool
             | TypeCode::Int
             | TypeCode::Float
             | TypeCode::String
@@ -591,7 +590,6 @@ pub fn check_comprehension_rejects_exactly_non_iterable_types(
             | TypeCode::Signature => true,
             TypeCode::List
             | TypeCode::RangeExpr
-            | TypeCode::NullType
             | TypeCode::Any
             | TypeCode::Union
             | TypeCode::NoReturn

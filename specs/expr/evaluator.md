@@ -657,7 +657,7 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
 
 - Single generator only (no nested `for` clauses)
 - Creates a local scope per iteration (loop variable doesn't leak)
-- Handles unresolved iterables by evaluating the body once with an unresolved loop variable (`any` when no run binds it, below), unless the iterable can only be `[]` or `null`
+- Handles unresolved iterables by evaluating the body once with an unresolved loop variable (`any` when no run binds it, below), unless the iterable can only be `[]`
 - A filter condition that evaluates to an *unresolved* value on a
   concrete element concludes the same way: per-element inclusion is
   undecidable, so any accumulated elements are abandoned and the
@@ -737,13 +737,11 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
   - The loop variable's type is `types::comprehension_var` of the
     iterable's type: `E` for `list[E]`, `int` for `range_expr`, `any` for
     `any`, and for a union the union of its members' element types (a
-    `nulltype` element or member contributes nothing, as does a `null`
-    iterable, which is typed like an iterable that can only be `[]`, and so
-    does a member whose type cannot be iterated, `bool`, `int`, `float`,
-    `string`, `path` or a function signature, since a run that takes it
-    fails). An iterable that
-    can only be `[]` or `null` gives `list[nulltype]` with the body neither
-    run nor type-checked (`[x * 2 for x in []]`). An iterable typed as a
+    `nulltype` element contributes nothing, and so does a member whose type
+    cannot be iterated, `nulltype`, `bool`, `int`, `float`, `string`, `path`
+    or a function signature, since a run that takes it fails). An iterable
+    that can only be `[]` gives `list[nulltype]` with the body neither run
+    nor type-checked (`[x * 2 for x in []]`). An iterable typed as a
     type variable (`T3`), or a list of one (`list[T1]`, as `flatten` of a
     `list[any]` is typed), binds `any`, as `any` does, and so does one
     typed `noreturn`, which fails the run itself.
@@ -752,7 +750,10 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
     whatever expression gives it (a symbol, a `let` name, an attribute, an
     index, a call, an operation), binds the loop variable in no run
     (`ComprehensionVar::NeverBound`), and so does one whose other members
-    can only be `[]` or `null` (`int?`). Its value is not known, but its
+    can only be `[]` (`int | list[nulltype]`). `nulltype` is such a type:
+    a run whose iterable is `null` fails with "Cannot iterate over
+    nulltype", so `int?`, and an iterable that can only be `null`, are
+    such iterables. Its value is not known, but its
     type is: an operation on values of unknown type is `any` (2026-02
     Expression Language, Static Type Checking via Unresolved Values,
     Operations on Values of Unknown Type), and signatures with the same
@@ -763,11 +764,10 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
     resolves nowhere in them is reported, and then gives the run's error,
     "Cannot iterate over `T`" (`types::cannot_iterate_error`, the message a
     concrete iterable that cannot be iterated fails with, naming the whole
-    type for a union), when no member is a list or `null`, and
-    `list[nulltype]` otherwise. That is the value of a run whose iterable is
-    the empty list (`int | list[nulltype]`); a `null` member (`int?`) fails a
-    run as well, but is accepted as the iterable that can only be `null` is
-    (§1.3.7 types both `list[nulltype]`). The error is located on
+    type for a union, as in "Cannot iterate over int?"), when no member is
+    a list, and `list[nulltype]` otherwise: the value of a run whose
+    iterable is the empty list (`int | list[nulltype]`, `list[nulltype]?`).
+    The error is located on
     the comprehension, as at run time. It is an ordinary type error, so a
     part of the expression that a run may skip absorbs it
     (`[x for x in Task.Param.I] if Param.C else []` passes `check`). Other
@@ -1034,7 +1034,7 @@ Key differences:
    unknown type or a union with such a member. The Rust evaluator follows
    §1.3.7: an iterable of unknown type (`any`, a type variable, `noreturn`)
    or a union with a list or `range_expr` member is typed as above, a union of
-   types that cannot be iterated with the empty list or `null` (`int?`) is
-   `list[nulltype]`, and only an iterable with no other member than types that
-   cannot be iterated is the error, with the run's message
-   (`Cannot iterate over int`).
+   types that cannot be iterated with the empty list (`int | list[nulltype]`)
+   is `list[nulltype]`, and only an iterable with no other member than types
+   that cannot be iterated (`nulltype` among them, as in `int?`) is the
+   error, with the run's message (`Cannot iterate over int`).
