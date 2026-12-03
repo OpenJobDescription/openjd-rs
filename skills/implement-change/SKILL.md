@@ -181,57 +181,65 @@ If a check cannot run locally (no Docker, no test user, no S3 bucket), say so
 in the audit inputs and the final summary, and rely on CI for it.
 
 **Other platforms.** A local run builds and tests one operating system: local
-clippy, `cargo doc`, `check_public_api.sh` and `cargo test` see only the host's
-`cfg`. Check what the change adds for these patterns, which pass on one
+clippy, `cargo doc`, `check_public_api.sh` and `cargo test` see only the
+host's `cfg`. Check what the change adds for these patterns, which pass on one
 platform and fail on another:
 
-- code under `#[cfg(windows)]` or `#[cfg(unix)]`, public items included:
-  compare it with the other platform's half, which the local tools never
-  build;
+- code under a platform `cfg` (`windows`, `unix`, `target_os = "..."`, or
+  their `not(..)`), public items included: compare it with the other
+  platforms' half, which the local tools never build;
 - a text fixture that a test reads with `include_str!` or `read_to_string` and
-  matches on `"\n"`: give it `text eol=lf` in `.gitattributes`, since a Windows
-  checkout gives it CRLF line ends (#650);
+  matches on `"\n"`: give it `text eol=lf` in `.gitattributes`, since a
+  Windows checkout gives it CRLF line ends (#650);
 - a test that builds a path with `ExprValue::new_path(.., PathFormat::Posix)`
   (or `Windows`): evaluate it with `.with_path_format(..)` of the same format,
   since the evaluator defaults to `PathFormat::host()` and rejects a path of
   the other format with "Path format mismatch" (#650);
 - an expected message built from a host path's `display()` or
   `to_string_lossy()`: on Windows that text has `\`, so build the expected
-  text from the value the code under test reports, such as a manifest path
-  it stores with `/` (#617).
+  text from the value the code under test reports, such as a manifest path it
+  stores with `/` (#617).
 
 The local gate lets steps 5 to 7 and their commits go ahead. CI runs only
 after a push, so the change is not done, and the PR is not ready for review,
-until CI's `Build & Test` results at the branch head are green for every
-platform other than the host. Until then, write "local gates pass; CI
-pending" rather than "the CI gates pass", in the commit body and in the PR
-description, and give the hash of the commit the local results are for.
+until every CI job at the branch head that runs on a platform other than the
+host is green: `Build & Test`, `Conformance` and `Public API listings`, and
+`Cross-User Tests (Windows)` when it applies. Until then, write "local gates
+pass; CI pending" rather than "the CI gates pass", in the commit body and in
+the PR description, and give the hash of the commit the local results are for.
 
-**The Python reference and bindings.** For a change to validation,
-evaluation, or rendered values, run its new template inputs through the Python
-reference in the repository and on the branch that the `eval-crate` skill's
-Python Reference Branch table names for the crate. For openjd-expr and
-openjd-model that is `openjd.model` (not `openjd.model._v1`), or `openjd check`
-from openjd-cli. Fix a difference where the spec says which side is right, and
+**The Python reference and bindings.** For a change to validation, evaluation,
+or rendered values, run its new template inputs through the Python reference
+in the repository and on the branch that the `eval-crate` skill's Python
+Reference Branch table names for the crate. For openjd-expr and openjd-model
+that is `openjd.model` (not `openjd.model._v1`), or `openjd check` from
+openjd-cli. Fix a difference where the spec says which side is right, and
 document any other difference in the crate's spec as intentional (Q7). The
-reference evaluates `EXPR` expressions with a released openjd-expr through its
-`openjd._openjd_rs` bindings, built from the openjd-expr release that its
-`rust-bindings/Cargo.toml` pins. For an expression it checks the
-branch against the released crate, which lacks the branch's changes, and not
-against an independent implementation. Where the reference has no support for the feature yet, a
-one-line note in the PR description says so.
+reference evaluates `EXPR` expressions through its `openjd._openjd_rs`
+bindings, built from the openjd-expr release that its
+`rust-bindings/Cargo.toml` pins. For an expression it checks the branch
+against the released crate, which lacks the branch's changes, and not against
+an independent implementation. Where the reference has no support for the
+feature yet, a one-line note in the PR description says so.
 
 openjd-model-for-python's `rust-bindings` depend on openjd-expr, openjd-model,
 and openjd-sessions. When the public API listings remove or change an item, or
 an error variant, a rendered value, or a field type changes, build them
 against the branch: uncomment the `[patch.crates-io]` block of that repo's
 root `Cargo.toml`, point it at this checkout's `crates/`, and run
-`cargo build -p openjd-python`. hatch builds the Python extension only when it
-creates its environment, so rebuild it with `hatch run python
-scripts/maturin_build.py develop --manifest-path rust-bindings/Cargo.toml`
-before `hatch run test`. Then revert the `Cargo.toml` edit and run the rebuild
-again. Report the result with the other gate results. A change
-that only adds items doesn't need this build.
+`cargo build -p openjd-python`. Cargo ignores a patch whose crate version does
+not meet the bindings' requirement and warns "patch ... was not used", so
+check for that warning and that `cargo tree -i openjd-expr` shows the path. hatch builds the
+Python extension only when it creates its environment, so rebuild it before
+`hatch run test`:
+
+```bash
+hatch run python scripts/maturin_build.py develop --manifest-path rust-bindings/Cargo.toml
+```
+
+Then revert the `Cargo.toml` edit and run the rebuild again. Report the result
+with the other gate results. A change that only adds items doesn't need this
+build.
 
 Record each command and its result. They go into the audit inputs, the
 commit message, and the final summary.
