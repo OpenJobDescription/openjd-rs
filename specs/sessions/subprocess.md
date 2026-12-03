@@ -175,7 +175,9 @@ timeout stay selectable for the whole life of the action, including the bounded 
 described under "5-Second Command/Output Grace Time". `Child::wait` is cancel-safe, so
 the pinned `command_wait` future survives other branches winning the select, and
 `read_until` keeps the bytes it buffered before another branch won, so a final
-newline-less line is emitted at EOF or at the drain deadline.
+newline-less line is emitted at whichever exit ends the loop: EOF, the command-exit
+drain deadline, or the cancel drain deadline (`STDOUT_DRAIN_AFTER_KILL`) when a
+descendant outside the process group still holds stdout.
 
 ### Why `biased` in select!
 
@@ -235,9 +237,11 @@ up to 5 seconds (`STDOUT_GRACE_TIME`) for the second one after observing the fir
 Both waits happen inside the select loop, so a cancel or a timeout that lands during
 either of them is acted on at once. A `NotifyThenTerminate` cancel never holds the
 Action open past these bounds: its terminate is scheduled by `spawn_delayed_terminate`
-and fires at the notify deadline whether or not the Action has already ended. The helper
-runners follow the same rule with a detached thread (see
-embedded-cross-user-helper.md).
+as a tokio task and fires at the notify deadline whether or not the Action has already
+ended, provided the runtime is still alive then; a runtime dropped before the deadline
+loses it, and the Python reference does not kill the remaining group after the command
+exited either. The helper runners follow the same rule with a detached thread that
+lives as long as the helper process (see embedded-cross-user-helper.md).
 
 This implements the Template Schemas §5 rule that an Action completes when its command
 exits, and supports environment actions that start background daemons for later actions
@@ -474,7 +478,10 @@ Callers:
   behaves as an unpinned kill, and the delayed kill does not walk the tree at
   all; it logs a warning and returns.
 - The cross-user helper's Windows runner pins the same value at spawn and passes
-  it to every kill (`handle_cancel`, escalation, the EOF grace kill).
+  it to every kill (`handle_cancel`, escalation, the EOF grace kill). Its detached
+  escalation runs after `run_command` dropped the `Child`, so nothing pins the PID
+  then; like the same-user delayed kill, it does not walk the tree at all when the
+  identity is `None` (the helper has no log to warn in).
 
 #### Edge validation
 

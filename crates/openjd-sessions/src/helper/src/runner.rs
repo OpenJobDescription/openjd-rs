@@ -295,8 +295,11 @@ pub fn run_command(
 /// SIGKILL the command's process group at `deadline` from a detached thread.
 ///
 /// Used when an action ends while a notify period is still pending: the remaining
-/// group keeps its notify period, and the helper, which lives for the session,
-/// delivers the escalation without holding the action open.
+/// group keeps its notify period, and the helper delivers the escalation without
+/// holding the action open, provided it is still running at the deadline. A
+/// helper shutdown before then ends this thread with the process and leaves the
+/// group alone, as the same-user `spawn_delayed_terminate` task does when its
+/// runtime is dropped.
 fn spawn_detached_escalation(child_pid: Pid, deadline: std::time::Instant) {
     std::thread::spawn(move || {
         std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));

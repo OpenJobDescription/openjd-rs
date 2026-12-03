@@ -380,8 +380,11 @@ Key details:
   period, without holding the action open: the action ends when the group closes
   stdout or at the 5-second drain deadline, whichever comes first, and a notify period
   still pending at that point is escalated to SIGKILL from a detached thread when it
-  ends. The helper outlives the action, so the escalation is delivered either way, as
-  the same-user loop's `spawn_delayed_terminate` does
+  ends. Delivery depends on the helper still running at the deadline: a shutdown
+  before then (what `Session::cleanup` sends) ends the thread with the process and
+  leaves the group alone, as the same-user loop's `spawn_delayed_terminate` task does
+  when its runtime is dropped. The Python reference does not kill the remaining group
+  after the command exited either
 - Checks `POLLHUP | POLLERR` for direct command stdout close
 - Drains remaining buffered output before returning when the stream closes within the
   grace period
@@ -407,7 +410,11 @@ to exit and then kills its process tree, unless a notify period is pending. A pe
 notify escalation is never dropped by the drain deadline and never holds the action
 open: the action ends when the notified tree closed its pipes or at the drain deadline,
 and an escalation still pending then runs on a detached thread that kills the tree when
-the notify period ends. Every kill passes the
+the notify period ends, if the helper is still running then (see the Unix list above
+for the shutdown case). By then `run_command` has dropped its `Child`, so nothing pins
+the PID; a `None` root identity (creation time unreadable at spawn) skips that kill
+rather than walk whatever process holds the PID, as the same-user
+`spawn_delayed_terminate` does. Every kill passes the
 command's creation time read at spawn as the root identity, so a kill issued after the
 command exited still reaches its descendants (see subprocess.md § Root identity).
 

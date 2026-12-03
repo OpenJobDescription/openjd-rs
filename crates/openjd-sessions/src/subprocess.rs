@@ -721,6 +721,11 @@ pub async fn run_subprocess(
                 biased;
 
                 _ = &mut drain_deadline, if cancel_requested => {
+                    // A descendant outside the process group can still hold stdout
+                    // here; flush the newline-less final line like the other exits.
+                    if !line_buf.is_empty() {
+                        process_buffered_line(&mut line_buf);
+                    }
                     session_log!(info, session_id, LogContent::PROCESS_CONTROL,
                         "Stdout drain grace period expired, stopping read loop");
                     break;
@@ -1611,6 +1616,32 @@ mod tests {
         assert_eq!(result.state, ActionState::Success);
         assert_eq!(result.stdout, "command_done\n");
         assert!(elapsed >= STDOUT_GRACE_TIME, "took {elapsed:?}");
+        terminate(pid);
+    }
+
+    /// A cancel's drain deadline ends the loop while a descendant outside the process
+    /// group still holds stdout: the newline-less line buffered before the cancel is
+    /// flushed at that exit too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_flushes_trailing_output_at_cancel_drain_deadline() {
+        let (result, elapsed, pid) = run_background_script(
+            r#"setsid sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; printf partial_line; sleep 30"#,
+            None,
+            Some(Duration::from_millis(500)),
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert_eq!(
+            result.stdout, "partial_line\n",
+            "the buffered line is flushed when the cancel drain deadline ends the loop"
+        );
+        assert!(
+            elapsed >= STDOUT_DRAIN_AFTER_KILL && elapsed < Duration::from_secs(4),
+            "took {elapsed:?}"
+        );
         terminate(pid);
     }
 

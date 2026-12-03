@@ -572,17 +572,81 @@ fn test_helper_notify_cancel_outlasting_output_drain_escalates_after_action_ends
 /// A notify cancel that arrives after the command exited, but before the helper polled
 /// for that exit, is handled as a post-exit cancel: the remaining group gets its notify
 /// period instead of an immediate kill.
-///
-/// The helper is stopped with SIGSTOP while the command is made to exit, so the exit is
-/// still unobserved (the command is a zombie, visible in /proc) when the cancel is
-/// written; the helper then finds both on the same wakeup.
 #[cfg(target_os = "linux")]
 #[test]
 fn test_helper_notify_cancel_after_unobserved_command_exit_keeps_notify_period() {
     let mut h = Helper::spawn();
     let tempdir = tempfile::tempdir().unwrap();
-    let pid_file = tempdir.path().join("background.pid");
-    let flag_file = tempdir.path().join("exit-now");
+
+    let (resumed, descendant) = cancel_after_unobserved_command_exit(&mut h, tempdir.path(), 2);
+
+    let resp = h.read_until_done();
+    let elapsed = resumed.elapsed();
+
+    assert_eq!(resp.last().unwrap()["exited"], 0, "responses: {resp:?}");
+    assert!(
+        elapsed >= std::time::Duration::from_secs(2) && elapsed < std::time::Duration::from_secs(5),
+        "the remaining group should keep its notify period, took {elapsed:?}"
+    );
+    assert!(
+        !process_is_alive(descendant),
+        "the escalation kills the descendant that ignored SIGTERM"
+    );
+
+    assert!(h.shutdown().success());
+}
+
+/// The same unobserved exit with a notify period longer than the output drain: the
+/// drain deadline armed when the cancel recorded the exit still ends the action, with
+/// the descendant alive, and the detached escalation kills it when the period ends.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_helper_notify_cancel_after_unobserved_command_exit_ends_at_drain_deadline() {
+    let mut h = Helper::spawn();
+    let tempdir = tempfile::tempdir().unwrap();
+
+    let (resumed, descendant) = cancel_after_unobserved_command_exit(&mut h, tempdir.path(), 8);
+
+    let resp = h.read_until_done();
+    let elapsed = resumed.elapsed();
+
+    assert_eq!(resp.last().unwrap()["exited"], 0, "responses: {resp:?}");
+    assert!(
+        elapsed >= std::time::Duration::from_millis(4500)
+            && elapsed < std::time::Duration::from_secs(7),
+        "the action should end at the output drain deadline, took {elapsed:?}"
+    );
+    assert!(
+        process_is_alive(descendant),
+        "the descendant keeps its notify period after the action ended"
+    );
+
+    // The detached escalation fires eight seconds after the cancel.
+    std::thread::sleep(
+        (resumed + std::time::Duration::from_millis(8500))
+            .saturating_duration_since(std::time::Instant::now()),
+    );
+    assert!(
+        !process_is_alive(descendant),
+        "the helper kills the descendant when the notify period ends"
+    );
+
+    assert!(h.shutdown().success());
+}
+
+/// Start a command whose SIGTERM-ignoring descendant holds its output open, stop the
+/// helper with SIGSTOP, make the command exit so that it is a zombie the helper has not
+/// observed (checked in /proc), write a notify cancel with the given period, then resume
+/// the helper, which finds the exit and the cancel on the same wakeup. Returns the resume
+/// instant and the descendant's pid.
+#[cfg(target_os = "linux")]
+fn cancel_after_unobserved_command_exit(
+    h: &mut Helper,
+    tempdir: &std::path::Path,
+    notify_period_in_seconds: u64,
+) -> (std::time::Instant, i32) {
+    let pid_file = tempdir.join("background.pid");
+    let flag_file = tempdir.join("exit-now");
 
     let rest = format!(
         "echo ready; while [ ! -e '{}' ]; do sleep 0.01; done; exit 0",
@@ -600,24 +664,10 @@ fn test_helper_notify_cancel_after_unobserved_command_exit_keeps_notify_period()
     nix::sys::signal::kill(helper_pid, nix::sys::signal::Signal::SIGSTOP).unwrap();
     std::fs::write(&flag_file, b"").unwrap();
     wait_until_zombie(command_pid);
-    h.send(&notify_cancel_msg(2));
+    h.send(&notify_cancel_msg(notify_period_in_seconds));
     let resumed = std::time::Instant::now();
     nix::sys::signal::kill(helper_pid, nix::sys::signal::Signal::SIGCONT).unwrap();
-
-    let resp = h.read_until_done();
-    let elapsed = resumed.elapsed();
-
-    assert_eq!(resp.last().unwrap()["exited"], 0, "responses: {resp:?}");
-    assert!(
-        elapsed >= std::time::Duration::from_secs(2) && elapsed < std::time::Duration::from_secs(5),
-        "the remaining group should keep its notify period, took {elapsed:?}"
-    );
-    assert!(
-        !process_is_alive(descendant),
-        "the escalation kills the descendant that ignored SIGTERM"
-    );
-
-    assert!(h.shutdown().success());
+    (resumed, descendant)
 }
 
 /// A notify cancel is pending when the grace period after output EOF ends: the EOF kill

@@ -281,16 +281,28 @@ fn to_payload(line: &str) -> String {
 /// Kill the command's process tree at `deadline` from a detached thread.
 ///
 /// Used when an action ends while a notify period is still pending: the remaining
-/// tree keeps its notify period, and the helper, which lives for the session,
-/// delivers the escalation without holding the action open.
+/// tree keeps its notify period, and the helper delivers the escalation without
+/// holding the action open, provided it is still running at the deadline. A
+/// helper shutdown before then ends this thread with the process and leaves the
+/// tree alone, as the same-user `spawn_delayed_terminate` task does when its
+/// runtime is dropped.
+///
+/// By the time the thread fires, `run_command` has returned and dropped its
+/// `Child`, so nothing pins the PID: without a creation time read at spawn the
+/// tree is not walked at all, as in the same-user `spawn_delayed_terminate`
+/// (the helper can't log the skip; see specs/sessions/subprocess.md § Root
+/// identity).
 fn spawn_detached_escalation(
     child_pid: u32,
     root_identity: Option<u64>,
     deadline: std::time::Instant,
 ) {
+    let Some(root_ct) = root_identity else {
+        return;
+    };
     std::thread::spawn(move || {
         std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
-        kill_process_tree(child_pid, root_identity);
+        kill_process_tree(child_pid, Some(root_ct));
     });
 }
 
