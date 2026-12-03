@@ -92,9 +92,10 @@ pub trait EvalContext {
     ///
     /// This is the hook for caching the built-in functions' regexes;
     /// [`Self::get_or_compile_regex`] is the one for host functions', and
-    /// neither calls the other. An override that caches compiles each miss
-    /// through [`PortableRegex::compile`], and returns a clone of the
-    /// cached [`PortableRegex`] on a hit, charging nothing. A
+    /// neither calls the other. An override that caches keys its entries by
+    /// both `pattern` and `anchored`, which compile different regexes,
+    /// compiles each miss through [`PortableRegex::compile`], and returns a
+    /// clone of the cached [`PortableRegex`] on a hit, charging nothing. A
     /// `PortableRegex` can only be built by `PortableRegex::compile`.
     ///
     /// # Errors

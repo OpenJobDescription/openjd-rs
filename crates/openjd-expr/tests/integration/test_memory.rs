@@ -1954,35 +1954,34 @@ fn slice_with_unresolved_bound_releases_sliced_value() {
 /// (just over 1 MiB).
 const ONE_REGEX_ENTRY: usize = 1 << 20;
 
-/// When a cache entry's charge does not fit the memory budget, the regex is
-/// compiled, used, and dropped uncached and uncharged, so small memory
-/// limits keep working and the reported peak never includes the entry.
+/// A compiled regex is charged while it is live, cached or not, so a
+/// memory limit below one entry (1 MiB plus the pattern) refuses a regex
+/// function before it compiles.
 #[test]
-fn regex_cache_falls_back_uncached_when_charge_exceeds_budget() {
-    let r = eval_bounded(
+fn regex_functions_need_memory_for_the_regex_they_hold() {
+    let e = eval_bounded(
         "[len(re_findall('x' * (i + 1), 'x+')) for i in range(3)]",
-        500_000, // well below one 1 MiB entry
+        500_000,
     )
-    .unwrap_or_else(|e| panic!("uncached fallback must not fail: {e}"));
-    assert_eq!(r.value.to_display_string(), "[1, 1, 1]");
-    assert!(
-        r.peak_memory < ONE_REGEX_ENTRY,
-        "fallback must not charge the entry: peak {}",
-        r.peak_memory
+    .unwrap_err();
+    assert_eq!(
+        e.to_string().lines().next().unwrap(),
+        "Expression memory usage (1048898 bytes) exceeded limit (500000 bytes)"
     );
 }
 
-/// Distinct patterns past the budget also fall back, and each call still
-/// returns the correct match.
+/// Distinct patterns that don't fit beside each other evict each other, and
+/// each call still returns the correct match.
 #[test]
-fn regex_cache_fallback_distinct_patterns_correct_results() {
+fn regex_cache_distinct_patterns_evict_each_other() {
     let r = eval_bounded(
         "[re_findall('a' + string(i), 'a' + string(i)) for i in range(3)]",
-        500_000,
+        1_500_000,
     )
-    .unwrap_or_else(|e| panic!("uncached fallback must not fail: {e}"));
+    .unwrap_or_else(|e| panic!("eviction must make room: {e}"));
     assert_eq!(r.value.to_display_string(), r#"[["a0"], ["a1"], ["a2"]]"#);
-    assert!(r.peak_memory < ONE_REGEX_ENTRY, "peak {}", r.peak_memory);
+    assert!(r.peak_memory <= 1_500_000, "peak {}", r.peak_memory);
+    assert!(r.peak_memory > ONE_REGEX_ENTRY, "peak {}", r.peak_memory);
 }
 
 /// A single repeated pattern should hit the cache and NOT be re-charged.
@@ -2027,10 +2026,11 @@ fn regex_cache_cap_bounds_memory() {
         "peak memory with 50 patterns ({peak}) should be bounded near 32 patterns ({peak_at_cap}), \
          not proportional to 50. The cache cap is not working."
     );
-    // The 18 patterns past the cap add less than one entry's charge.
+    // The 18 patterns past the cap are charged only while in use, one at a
+    // time: at most one more entry's charge.
     assert!(
-        peak - peak_at_cap < ONE_REGEX_ENTRY,
-        "patterns past the cap must not be charged: 50 = {peak}, 32 = {peak_at_cap}"
+        peak - peak_at_cap < ONE_REGEX_ENTRY + 2_000,
+        "patterns past the cap are charged one at a time: 50 = {peak}, 32 = {peak_at_cap}"
     );
     // At the cap, all 32 entries are charged at once.
     assert!(
@@ -2403,15 +2403,56 @@ fn regex_cache_entries_are_evicted_for_a_later_compile() {
     }
 }
 
+/// Whether `expr` succeeds is monotonic in the memory limit over
+/// `limits`: once it succeeds, it succeeds at every larger limit. Returns
+/// the first limit it succeeds at.
+fn first_success_is_monotonic(expr: &str, limits: impl Iterator<Item = usize>) -> Option<usize> {
+    let mut first = None;
+    for mem in limits {
+        match (eval_bounded(expr, mem), first) {
+            (Ok(_), None) => first = Some(mem),
+            (Err(e), Some(at)) => panic!("{expr}: succeeds at {at} but fails at {mem}: {e}"),
+            _ => {}
+        }
+    }
+    first
+}
+
 /// Whether an expression succeeds is monotonic in the memory limit: a
 /// limit that admits a cache entry never fails where a smaller limit,
-/// which leaves the regex uncached, succeeds.
+/// which leaves the regex uncached, succeeds, since both charge the live
+/// regex.
 #[test]
 fn regex_cache_admission_keeps_success_monotonic_in_the_memory_limit() {
     let expr = "len([string(re_search('a', '(?:a{100}){100}') == null), 'x' * 500000])";
-    for mem in (900_000..=2_400_000).step_by(100_000) {
-        let r = eval_bounded(expr, mem).unwrap_or_else(|e| panic!("limit {mem}: {e}"));
-        assert_eq!(r.value.to_display_string(), "2", "limit {mem}");
+    assert_eq!(
+        first_success_is_monotonic(expr, (100_000..=3_000_000).step_by(10_000)),
+        Some(1_620_000)
+    );
+    for (expr, first) in [
+        // The capture search's state is charged beside the leased entry.
+        (
+            format!(
+                "re_search('{}', '{}') == null",
+                "a".repeat(90),
+                "(a)".repeat(90)
+            ),
+            1_880_000,
+        ),
+        // Past the 32-entry cap, each pattern is charged while in use.
+        (
+            "len([re_search('x', 'y' + string(i)) == null for i in range(40)])".to_string(),
+            1_060_000,
+        ),
+        // Result growth after the cache filled.
+        (
+            "len(re_findall('ab' * 20000, '(a)b'))".to_string(),
+            2_360_000,
+        ),
+    ] {
+        let at = first_success_is_monotonic(&expr, (100_000..=4_000_000).step_by(20_000));
+        println!("FIRST {expr:.60}: {at:?} {first}");
+        assert_eq!(at, Some(first), "{expr}");
     }
 }
 
@@ -2473,7 +2514,7 @@ fn capture_search_state_is_refused_before_the_search() {
 /// (1,048,576 bytes plus the 900-byte pattern) plus the search state for
 /// 905 automaton states, 602 slots and 604 stack-frame edges (a capture
 /// state each, and the unanchored prefix's union),
-/// 16 × ((905 + 2) × (602 + 1) + 2 × (604 + 2)) bytes. `re_match`
+/// 16 × ((905 + 2) × (602 + 2) + 2 × (604 + 2)) bytes. `re_match`
 /// compiles the 905-byte `^(?:P)`, with 904 states and no prefix. The
 /// entry is not evicted for the projection, because the search holds it.
 #[test]
@@ -2482,9 +2523,9 @@ fn capture_search_state_is_charged_to_the_memory_limit() {
     let subject = "a".repeat(300);
     for expr in SEARCHES {
         let used = if expr.starts_with("re_match") {
-            1_049_481 + 16 * (906 * 603 + 2 * 604)
+            1_049_481 + 16 * (906 * 604 + 2 * 604)
         } else {
-            1_049_476 + 16 * (907 * 603 + 2 * 606)
+            1_049_476 + 16 * (907 * 604 + 2 * 606)
         };
         let e = eval_search(expr, &pattern, &subject, 8_000_000)
             .err()
@@ -2501,9 +2542,8 @@ fn capture_search_state_is_charged_to_the_memory_limit() {
 }
 
 /// The first number of `(a)` groups the default budgets refuse, searching
-/// as many `a`s: 1,013 (1,014 for `re_match`, whose anchored automaton has
-/// no unanchored prefix), when the search state's projection passes
-/// 100,000,000 bytes. Some refused inputs are ones the lazy DFA searches
+/// as many `a`s: 1,013, when the compiled regex's charge and its search
+/// state's projection pass 100,000,000 bytes. Some refused inputs are ones the lazy DFA searches
 /// in a few milliseconds, as the projection is the PikeVM's bound: 1,000
 /// groups of `([a-z]+-)` are refused, and `re_sub` and `re_split` searched
 /// them with 2.5 MB before the projection.
@@ -2525,17 +2565,8 @@ fn capture_search_default_budget_boundary() {
         .is_err()
     };
     for expr in SEARCHES {
-        let first = if expr.starts_with("re_match") {
-            1014
-        } else {
-            1013
-        };
-        assert!(
-            !refused(first - 1, expr),
-            "{expr} with {} groups",
-            first - 1
-        );
-        for groups in [first, first + 1, 1100] {
+        assert!(!refused(1012, expr), "{expr} with 1,012 groups");
+        for groups in [1013, 1014, 1100] {
             assert!(refused(groups, expr), "{expr} with {groups} groups");
         }
     }

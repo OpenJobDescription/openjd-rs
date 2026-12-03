@@ -318,11 +318,16 @@ fn exact_regex_search_long_pattern() {
     assert_eq!(r.operation_count, 78);
 }
 #[test]
-fn exact_regex_search_long_pattern_fallback() {
-    // Same expression with a memory limit too small for a cache entry: the
-    // uncached fallback still charges the compile's 76 ops.
-    let r = eval_bounded("re_search('abc', r'abcdefghijkl')", 500_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 78);
+fn exact_regex_search_needs_memory_for_its_regex() {
+    // Same expression with a memory limit too small for the compiled regex:
+    // its estimated 1 MiB plus the 12-byte pattern is projected before the
+    // compile, cached or not, and refused.
+    let e = eval_bounded("re_search('abc', r'abcdefghijkl')", 500_000, 10_000_000).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "Expression memory usage (1048588 bytes) exceeded limit (500000 bytes)\n  \
+         re_search('abc', r'abcdefghijkl')\n  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
 }
 #[test]
 fn exact_regex_search_counted_repetition() {
@@ -1240,14 +1245,9 @@ fn capture_search_slot_copies_are_charged() {
             // `(a)(b)` has 8 program units against 2 for `ab` (each longer
             // than its pattern), so its compile costs 6 more, and its
             // automaton 8.
-            // `re_sub` and `re_split` search for the whole match only, so
-            // they copy its 2 slots.
-            let copied = if with.starts_with("re_sub") || with.starts_with("re_split") {
-                2
-            } else {
-                slots
-            };
-            let copies = ((n + 1) * (states + 1) * copied).div_ceil(2048);
+            // `re_sub` and `re_split` search for the whole match, but the
+            // PikeVM still copies every slot.
+            let copies = ((n + 1) * (states + 1) * slots).div_ceil(2048);
             assert_eq!(
                 ops(with, n),
                 ops(without, n) + 6 + 8 + copies,

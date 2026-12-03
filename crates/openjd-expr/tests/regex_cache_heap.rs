@@ -165,8 +165,9 @@ impl EvalContext for SearchHeapCtx {
     }
 }
 
-/// The lazy-DFA caches a search can fill, which the projection leaves out.
-const LAZY_DFA_CACHES: usize = 3 * (2 << 20);
+/// The lazy-DFA caches a search can fill, which the projection leaves out:
+/// three caches of 2 MiB, each of whose heap can be up to twice that.
+const LAZY_DFA_CACHES: usize = 12 << 20;
 
 /// A deterministic generator of capture patterns.
 fn capture_patterns() -> Vec<String> {
@@ -284,16 +285,34 @@ fn regex_cache_and_search_heap() {
     let peak = PEAK.load(Relaxed) - base;
     assert_eq!(r.value, ExprValue::Bool(true));
     let table = 16 * 3005 * 2002;
-    // 16 × ((3,005 + 2) × (2,002 + 1) + 2 × (2,004 + 2)) bytes.
-    let projection = 16 * (3007 * 2003 + 2 * 2006);
+    // 16 × ((3,005 + 2) × (2,002 + 2) + 2 × (2,004 + 2)) bytes.
+    let projection = 16 * (3007 * 2004 + 2 * 2006);
     assert!(
         peak >= table,
         "the search allocates its slot table: peak {peak}"
     );
     assert!(
-        peak <= projection + (4 << 20),
+        peak <= projection + LAZY_DFA_CACHES,
         "the projection and the regex's fixed caches cover the search: peak {peak}"
     );
+
+    // A search the operation budget can't pay for never runs: with room
+    // for the compile but not the slot copies, the 96.2 MB table is not
+    // allocated.
+    let base = CUR.load(Relaxed);
+    PEAK.store(base, Relaxed);
+    let e = ParsedExpression::new(&expr)
+        .unwrap()
+        .with_memory_limit(usize::MAX)
+        .with_operation_limit(r.operation_count / 2)
+        .evaluate_with_metrics(&[&st])
+        .unwrap_err();
+    assert!(
+        e.to_string().starts_with("Expression operation count ("),
+        "{e}"
+    );
+    let peak = PEAK.load(Relaxed) - base;
+    assert!(peak < table / 10, "a refused search allocated {peak} bytes");
 
     // Generated capture patterns: each built-in search's heap stays within
     // its projection plus the lazy-DFA caches.

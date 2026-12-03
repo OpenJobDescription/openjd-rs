@@ -111,7 +111,7 @@ pub(crate) const PIKEVM_BYTES_PER_STATE_SLOT: usize = 16;
 /// Capture-slot copies charged as one operation. The PikeVM copies at most
 /// one row of capture slots per automaton state per haystack byte, so a
 /// search of `n` bytes copies at most `n` × states × slots slots. A copy is
-/// an 8-byte move; this host measured 0.073 ns per copy for a search that
+/// an 8-byte move; an aarch64 Linux host measured 0.073 ns per copy for a search that
 /// copied 3.8 × 10¹¹ slots, and the evaluator spends 0.2 to 0.3 µs per
 /// operation, so one operation is worth about 3,400 copies. The constant
 /// is the next power of two below, leaving room for slower hosts.
@@ -133,12 +133,8 @@ pub(crate) struct RegexSearchCost {
     /// Memory a search can allocate for its capture slots, projected with
     /// `check_memory` before the search.
     pub(crate) slot_table_bytes: usize,
-    /// Capture slots a search for the capture groups can copy per haystack
-    /// position.
+    /// Capture slots a search can copy per haystack position.
     pub(crate) slot_copies_per_byte: usize,
-    /// Slots a search for the whole match only can copy per haystack
-    /// position: the PikeVM then copies the two slots of the whole match.
-    pub(crate) match_copies_per_byte: usize,
 }
 
 impl RegexSearchCost {
@@ -147,7 +143,6 @@ impl RegexSearchCost {
     const SATURATED: RegexSearchCost = RegexSearchCost {
         slot_table_bytes: usize::MAX,
         slot_copies_per_byte: usize::MAX,
-        match_copies_per_byte: usize::MAX,
     };
 
     /// The cost of an automaton of `states` states with `slots` capture
@@ -166,30 +161,26 @@ impl RegexSearchCost {
         let rows = states.saturating_add(1);
         let units = rows
             .saturating_add(1)
-            .saturating_mul(slots.saturating_add(1))
+            .saturating_mul(slots.saturating_add(2))
             .saturating_add(edges.saturating_add(2).saturating_mul(2));
         RegexSearchCost {
             slot_table_bytes: units.saturating_mul(PIKEVM_BYTES_PER_STATE_SLOT),
             slot_copies_per_byte: rows.saturating_mul(slots),
-            match_copies_per_byte: rows.saturating_mul(slots.min(2)),
         }
     }
 
     /// The operations a search over `haystack_len` bytes is charged: its
-    /// `haystack_len` + 1 positions × the slot copies per position (with
-    /// `captures`, [`Self::slot_copies_per_byte`], else
-    /// [`Self::match_copies_per_byte`]) / [`REGEX_SLOT_COPIES_PER_OP`],
-    /// rounded up and saturating; 0 for a cost with no slot copies.
-    pub(crate) fn ops(&self, haystack_len: usize, captures: bool) -> usize {
-        let copies = if captures {
-            self.slot_copies_per_byte
-        } else {
-            self.match_copies_per_byte
-        };
+    /// `haystack_len` + 1 positions × [`Self::slot_copies_per_byte`] /
+    /// [`REGEX_SLOT_COPIES_PER_OP`], rounded up; `usize::MAX`, which no
+    /// operation limit admits, when the product overflows. 0 for a cost
+    /// with no slot copies.
+    pub(crate) fn ops(&self, haystack_len: usize) -> usize {
         haystack_len
             .saturating_add(1)
-            .saturating_mul(copies)
-            .div_ceil(REGEX_SLOT_COPIES_PER_OP)
+            .checked_mul(self.slot_copies_per_byte)
+            .map_or(usize::MAX, |copies| {
+                copies.div_ceil(REGEX_SLOT_COPIES_PER_OP)
+            })
     }
 }
 
@@ -266,11 +257,9 @@ impl<'r, 'h> Searches<'r, 'h> {
         } = self;
         let mut charged = Ok(());
         let found = it.try_advance(|input| {
-            if let Err(e) = ctx.count_ops(
-                entry
-                    .search
-                    .ops(input.end().saturating_sub(input.start()), captures),
-            ) {
+            if let Err(e) =
+                ctx.count_ops(entry.search.ops(input.end().saturating_sub(input.start())))
+            {
                 charged = Err(e);
                 return Ok(None);
             }
@@ -1103,7 +1092,8 @@ fn parse_charged<C: EvalContext + ?Sized>(
 }
 
 /// Charge the rest of a compile's estimated operations, past the
-/// `length_ops` already charged, then, with `search`, the search cost's
+/// `length_ops` already charged, then project the compiled regex's
+/// estimated memory to `check_memory`, then, with `search`, the search cost's
 /// automaton ([`regex_search_cost`]). The HIR is dropped before returning,
 /// so it is not live while the regex builder translates the pattern again.
 fn charge_compile<C: EvalContext + ?Sized>(
@@ -1115,6 +1105,7 @@ fn charge_compile<C: EvalContext + ?Sized>(
 ) -> Result<(RegexCompileCost, RegexSearchCost), ExpressionError> {
     let cost = regex_compile_cost(hir.as_ref(), compiled.len());
     ctx.count_ops(cost.ops.saturating_sub(length_ops))?;
+    ctx.check_memory(cost.entry_bytes)?;
     let search = match (&hir, search) {
         (Some(hir), true) => regex_search_cost(ctx, hir, cost.units)?,
         _ => RegexSearchCost::default(),
@@ -2556,9 +2547,8 @@ mod tests {
             assert_eq!(
                 search(&"(a)".repeat(groups)),
                 RegexSearchCost {
-                    slot_table_bytes: 16 * ((states + 2) * (slots + 1) + 2 * (edges + 2)),
+                    slot_table_bytes: 16 * ((states + 2) * (slots + 2) + 2 * (edges + 2)),
                     slot_copies_per_byte: (states + 1) * slots,
-                    match_copies_per_byte: (states + 1) * 2,
                 },
                 "{groups} groups"
             );
@@ -2568,7 +2558,7 @@ mod tests {
     #[test]
     fn search_cost_counts_union_alternates_as_stack_edges() {
         let edges = |cost: RegexSearchCost, states: usize, slots: usize| {
-            (cost.slot_table_bytes / 16 - (states + 2) * (slots + 1)) / 2 - 2
+            (cost.slot_table_bytes / 16 - (states + 2) * (slots + 2)) / 2 - 2
         };
         // `(a|b|c)` compiles as a class: the unanchored prefix's binary
         // union (2) and 4 capture states.
@@ -2606,42 +2596,42 @@ mod tests {
     fn search_cost_arithmetic_saturates() {
         let max = RegexSearchCost::of(usize::MAX, 2, 0);
         assert_eq!(max, RegexSearchCost::SATURATED);
-        assert_eq!(
-            max.ops(1, true),
-            usize::MAX.div_ceil(REGEX_SLOT_COPIES_PER_OP)
-        );
-        assert_eq!(
-            max.ops(1, false),
-            usize::MAX.div_ceil(REGEX_SLOT_COPIES_PER_OP)
-        );
-        // A product past 2^32, as a 32-bit target would overflow on.
+        // A product that overflows is charged `usize::MAX` operations,
+        // which no limit admits, not `usize::MAX` / 2048.
+        assert_eq!(max.ops(1), usize::MAX);
+        assert_eq!(RegexSearchCost::of(0, 2048, 0).ops(usize::MAX), usize::MAX);
         let wide = RegexSearchCost::of(1 << 16, (1 << 16) + 2, 0);
         assert_eq!(
             wide.slot_copies_per_byte,
             ((1usize << 16) + 1).saturating_mul((1 << 16) + 2)
         );
+        assert_eq!(wide.ops(usize::MAX / 2), usize::MAX);
+        // At 32-bit sizes: 2^16 positions × 2^16 copies is 2^32, which a
+        // 32-bit target can't hold, and charges 2^21 operations on 64 bits.
+        let copies = RegexSearchCost {
+            slot_table_bytes: 0,
+            slot_copies_per_byte: 1 << 16,
+        };
+        let expected = if usize::BITS == 32 {
+            usize::MAX
+        } else {
+            1 << 21
+        };
+        assert_eq!(copies.ops((1 << 16) - 1), expected);
         assert_eq!(
             RegexSearchCost::of(usize::MAX, 0, usize::MAX).slot_table_bytes,
             usize::MAX
         );
         // An empty haystack is one position: (3 + 1) × 4 copies, 1 op.
-        assert_eq!(RegexSearchCost::of(3, 4, 0).ops(0, true), 1);
-        assert_eq!(RegexSearchCost::of(0, 1024, 0).ops(1, true), 1);
-        assert_eq!(RegexSearchCost::of(0, 1025, 0).ops(1, true), 2);
-        assert_eq!(
-            RegexSearchCost::of(0, 2048, 0).ops(usize::MAX, true),
-            usize::MAX.div_ceil(2048)
-        );
+        assert_eq!(RegexSearchCost::of(3, 4, 0).ops(0), 1);
+        assert_eq!(RegexSearchCost::of(0, 1024, 0).ops(1), 1);
+        assert_eq!(RegexSearchCost::of(0, 1025, 0).ops(1), 2);
         assert_eq!(
             RegexSearchCost::of(0, 2, 0).slot_table_bytes,
-            16 * (2 * 3 + 4)
+            16 * (2 * 4 + 4)
         );
-        // A search for the whole match copies its two slots per state.
-        assert_eq!(RegexSearchCost::of(1023, 6, 0).ops(0, false), 1);
-        assert_eq!(RegexSearchCost::of(1024, 6, 0).ops(0, false), 2);
-        assert_eq!(RegexSearchCost::of(1023, 6, 0).ops(0, true), 3);
         assert_eq!(
-            RegexSearchCost::default().ops(usize::MAX, true),
+            RegexSearchCost::default().ops(usize::MAX),
             0,
             "a pattern without capture groups is charged no slot copies"
         );
