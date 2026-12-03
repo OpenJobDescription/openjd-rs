@@ -81,8 +81,8 @@ default `Budget` and `AliasLimits`, except `max_depth`, which `yaml_parser_optio
 | Nodes (mappings, sequences and scalars), replayed ones included | 250,000 | `Nodes { nodes: 250001 }` |
 | Events, comments and replayed events included | 1,000,000 | `Events { events: 1000001 }` |
 | Scalar text, replayed scalars included | 64 MiB | `ScalarBytes { total_scalar_bytes: ... }` |
-| Events recorded for open anchors, counted once per enclosing anchor | 1,000,000 | `RecordedAnchorEvents { recorded_anchor_events: 1000001 }` |
-| Bytes of scalars the parser copies, recorded for open anchors | 64 MiB | `RecordedAnchorBytes { recorded_anchor_bytes: ... }` |
+| Events copied into open anchors, in total for the document, counted once per enclosing anchor | 1,000,000 | `RecordedAnchorEvents { recorded_anchor_events: 1000001 }` |
+| Bytes of scalars the parser copies into open anchors, in total for the document | 64 MiB | `RecordedAnchorBytes { recorded_anchor_bytes: ... }` |
 | Aliases (`*a` in the text) | 50,000 | `Aliases { aliases: 50001 }` |
 | Anchors (`&a` in the text) | 50,000 | `Anchors { anchors: 50001 }` |
 | Merge keys (`<<`) | 10,000 | `MergeKeys { merge_keys: 10001 }` |

@@ -4949,6 +4949,37 @@ mod yaml_aliases {
         );
     }
 
+    /// A job parameter file takes the templates' depth budget: its mapping
+    /// built from 127 nested merge keys is 128 levels and runs, and 128
+    /// merges breach the budget, which the CLI reports as a file that is not
+    /// a dictionary.
+    #[test]
+    fn run_job_parameter_file_with_nested_merge_keys_up_to_the_depth_budget() {
+        let template = templates_dir().join("simple_with_j_param.yaml");
+        let template = template.to_str().unwrap();
+        let params = |merges: usize| {
+            yaml_file(&format!(
+                "{}{{J: Merged}}{}\n",
+                "{<<: ".repeat(merges),
+                "}".repeat(merges)
+            ))
+        };
+        let within = params(127);
+        let arg = format!("file://{}", within.path().display());
+        let (code, stdout, stderr) = run_cli(&["run", template, "-p", &arg]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("DoTask Merged"), "stdout: {stdout}");
+
+        let past = params(128);
+        let arg = format!("file://{}", past.path().display());
+        let (code, _stdout, stderr) = run_cli(&["run", template, "-p", &arg]);
+        assert_ne!(code, 0);
+        assert_eq!(
+            stderr.trim(),
+            format!("ERROR: Job parameter file '{arg}' should contain a dictionary.")
+        );
+    }
+
     #[test]
     fn run_accepts_a_job_parameter_file_with_one_anchor_aliased_150_times() {
         let template = yaml_file(

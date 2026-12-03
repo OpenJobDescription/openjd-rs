@@ -58,9 +58,11 @@ pub const MAX_DOCUMENT_DEPTH: usize = 128;
 /// serde-saphyr's other default budgets. Aliases are expanded while the
 /// document is parsed, and the budgets on nodes (250,000), events
 /// (1,000,000), scalar text (64 MiB) and replayed alias events (1,000,000)
-/// are charged for the expanded document. The events and bytes kept for
-/// each open anchor are limited to 1,000,000 and 64 MiB, the aliases and
-/// anchors written in the text to 50,000 each, and merge keys to 10,000. An
+/// are charged for the expanded document. The events and scalar bytes
+/// copied into open anchors are limited to 1,000,000 and 64 MiB in total
+/// for the document, each copy counted once per enclosing anchor; the
+/// aliases and anchors written in the text to 50,000 each; and merge keys
+/// to 10,000. An
 /// anchor may be aliased any number of times within these budgets. The
 /// full list is in `specs/model/parsing.md`, "Pass 1: Raw Parsing".
 ///
