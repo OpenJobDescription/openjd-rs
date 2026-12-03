@@ -151,14 +151,54 @@ pub fn write_embedded_file_with_options(
 }
 
 // Open a path without following a symbolic link in its final component.
+//
+// A path created under a restrictive umask may lack owner-read permission.
+// Temporarily add that bit with a no-follow chmod, open the descriptor, then
+// restore the original mode through the descriptor before returning it.
 #[cfg(unix)]
 fn open_path_no_follow(path: &Path) -> Result<File, std::io::Error> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use nix::fcntl::AT_FDCWD;
+    use nix::sys::stat::{fchmodat, FchmodatFlags, Mode};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    OpenOptions::new()
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        return Err(std::io::Error::from_raw_os_error(nix::libc::ELOOP));
+    }
+    let original_mode = metadata.permissions().mode();
+    let needs_owner_read = original_mode & 0o400 == 0;
+    if needs_owner_read {
+        fchmodat(
+            AT_FDCWD,
+            path,
+            Mode::from_bits_truncate(original_mode | 0o400),
+            FchmodatFlags::NoFollowSymlink,
+        )
+        .map_err(std::io::Error::from)?;
+    }
+
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(path)
+        .open(path);
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) => {
+            if needs_owner_read {
+                let _ = fchmodat(
+                    AT_FDCWD,
+                    path,
+                    Mode::from_bits_truncate(original_mode),
+                    FchmodatFlags::NoFollowSymlink,
+                );
+            }
+            return Err(error);
+        }
+    };
+    if needs_owner_read {
+        file.set_permissions(fs::Permissions::from_mode(original_mode))?;
+    }
+    Ok(file)
 }
 
 #[cfg(unix)]
@@ -793,6 +833,39 @@ mod tests {
     fn validate_accepts_colon_on_posix() {
         // A colon is an ordinary filename character on POSIX.
         assert!(validate_resolved_filename("a:b").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chown_file_then_widen_uses_the_opened_inode() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let original_path = tmp.path().join("embedded.txt");
+        let held_path = tmp.path().join("held.txt");
+        let target_path = tmp.path().join("target.txt");
+        fs::write(&original_path, "original").unwrap();
+        fs::write(&target_path, "target").unwrap();
+        fs::set_permissions(&original_path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let opened = open_path_no_follow(&original_path).unwrap();
+        fs::rename(&original_path, &held_path).unwrap();
+        symlink(&target_path, &original_path).unwrap();
+        let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+            .unwrap()
+            .expect("the process group must have a name");
+        let user = crate::session_user::FakeSessionUser::with_group(&group.name);
+
+        chown_file_then_widen(&opened, &original_path, &user, 0o660).unwrap();
+
+        assert_eq!(
+            fs::metadata(&held_path).unwrap().permissions().mode() & 0o777,
+            0o660
+        );
+        assert_eq!(
+            fs::metadata(&target_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[cfg(unix)]

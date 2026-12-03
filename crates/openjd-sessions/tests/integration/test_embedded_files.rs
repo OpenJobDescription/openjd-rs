@@ -106,6 +106,28 @@ fn test_chown_regular_file_updates_group_and_permissions() {
     assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
 }
 
+#[cfg(unix)]
+#[test]
+fn test_chown_mode_zero_file_updates_group_and_permissions() {
+    use openjd_sessions::session_user::PosixSessionUser;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("embedded.txt");
+    fs::write(&path, "data").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = PosixSessionUser::new("test-user", Some(&group.name));
+
+    chown_for_user(&path, &user, false).unwrap();
+
+    let metadata = fs::metadata(&path).unwrap();
+    assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
+}
+
 /// Mirrors Python TestMaterializeFilePosix::test_writes_file uid/gid assertions.
 #[cfg(unix)]
 #[test]

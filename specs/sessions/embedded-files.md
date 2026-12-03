@@ -238,9 +238,16 @@ by `chown_for_user()`. The implementation:
 
 `chown_for_user()` and the shared `chown_group_then_widen()` entry point open
 their path with `O_NOFOLLOW` and then run both operations on the resulting
-descriptor. Each step fails closed: an open or group-ownership error aborts
-the sequence, so permissions are never widened unless the path is a regular
-file or directory whose group was set successfully.
+descriptor. A restrictive `umask` can create a path without owner-read
+permission. In that case the open helper uses `fchmodat` with
+`AT_SYMLINK_NOFOLLOW` to add owner-read temporarily, opens the descriptor, and
+restores the original mode through the descriptor before changing the group.
+The temporary step cannot change the target referenced by a symbolic link, and the final
+`fchown` and `fchmod` still apply to one opened inode.
+
+Each step fails closed: an open or group-ownership error aborts the sequence,
+so permissions are never widened unless the path is a regular file or
+directory whose group was set successfully.
 
 The cross-user subprocess can read embedded files written by the session
 process. A symbolic link cannot redirect ownership or mode changes made by
