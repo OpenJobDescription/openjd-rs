@@ -385,6 +385,22 @@ fn name_that_resolves_nowhere_is_reported_where_no_run_binds_the_loop_variable()
             "[x.uper() for x in (Task.Param.I if Task.Param.C else [])]",
             ["Unknown function: 'uper'\n", "   ~~^~~~~~"],
         ),
+        // Names on the loop variable are checked with it `any`: no type
+        // has `uper` or `nope`.
+        (
+            "[x for x in Task.Param.I if x.uper()] if Task.Param.C else []",
+            [
+                "Unknown function: 'uper'\n",
+                "                              ~~^~~~~~",
+            ],
+        ),
+        (
+            "[x.parent.nope for x in Task.Param.I] if Task.Param.C else []",
+            [
+                "Cannot access attribute 'nope' on any\n",
+                "   ~~~~~~~~~^~~~",
+            ],
+        ),
         (
             "[x for x in Task.Param.I if Task.Param.Nope]",
             [
@@ -430,9 +446,16 @@ fn iterable_that_cannot_be_iterated_or_is_empty_gives_the_empty_list() {
         }
         assert_eq!(eval(expr, &rt).to_display_string(), value, "{expr}");
     }
+    // An iterable that can only be empty or `null` is not type-checked
+    // (§1.3.7), unlike one that may be an int.
+    assert_eq!(
+        eval("[strr(x) for x in (None if Task.Param.C else [])]", &p8).expr_type(),
+        tp("unresolved[list[nulltype]]")
+    );
     // Indexing it fails every run: the iterable is an int, or it is empty.
     // No run keeps an element, so the error does not name a failure of the
-    // body (`1 // 0`) as the reason.
+    // body (`1 // 0`) as the reason; an enclosing comprehension's failure
+    // still is.
     for expr in [
         "[x for x in (Task.Param.I if Task.Param.C else [])][0]",
         "[1 // 0 for x in (Task.Param.I if Task.Param.C else [])][0]",
@@ -447,6 +470,18 @@ fn iterable_that_cannot_be_iterated_or_is_empty_gives_the_empty_list() {
             ],
         );
     }
+    let expr =
+        "[1 // 0 for y in Param.L][len([x for x in (Task.Param.I if Task.Param.C else [])])]";
+    assert_err_in(
+        expr,
+        &p8,
+        "pass 8",
+        &[
+            "Index out of bounds: the list is always empty, since a run that keeps an element \
+             fails: Division by zero\n",
+            &format!("  {expr}\n"),
+        ],
+    );
 }
 
 #[test]

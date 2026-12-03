@@ -207,7 +207,8 @@ impl FunctionLibrary {
     /// signature satisfies `matches` with one that returns
     /// `unresolved[R]`, `R` being that overload's return type. Use it only
     /// for overloads with a concrete return type: a type variable in `R`
-    /// would not be bound. The
+    /// would not be bound. `R` is joined with the return types of the
+    /// overloads with the same parameters, as static typing joins them. The
     /// signatures stay as they are, so type checking is unchanged; only a
     /// call with concrete arguments, which would otherwise be evaluated,
     /// gives an unresolved value instead. A name with no overloads is left
@@ -219,9 +220,17 @@ impl FunctionLibrary {
         if !entries.iter().any(|e| matches(&e.signature)) {
             return;
         }
-        for entry in Arc::make_mut(entries) {
-            if matches(&entry.signature) {
-                let ret = entry.signature.sig_return().clone();
+        let returns: Vec<Option<ExprType>> = entries
+            .iter()
+            .map(|e| {
+                matches(&e.signature).then(|| {
+                    same_parameters_overloads_return_type(entries.iter(), e, &HashMap::new())
+                        .expect("a concrete return type substitutes without deepening")
+                })
+            })
+            .collect();
+        for (entry, ret) in Arc::make_mut(entries).iter_mut().zip(returns) {
+            if let Some(ret) = ret {
                 entry.implementation = Arc::new(move |_, _| Ok(ExprValue::unresolved(ret.clone())));
             }
         }
@@ -576,7 +585,8 @@ impl FunctionLibrary {
                     continue;
                 }
                 if let Some(bindings) = entry.signature.match_call(arg_types) {
-                    return same_parameter_return_type(entries, entry, &bindings).map(Some);
+                    return same_parameters_overloads_return_type(entries, entry, &bindings)
+                        .map(Some);
                 }
             }
             // Try coercion
@@ -588,7 +598,8 @@ impl FunctionLibrary {
                     try_coerce_types(arg_types, entry.signature.sig_params(), false)
                 {
                     if let Some(bindings) = entry.signature.match_call(&coerced) {
-                        return same_parameter_return_type(entries, entry, &bindings).map(Some);
+                        return same_parameters_overloads_return_type(entries, entry, &bindings)
+                            .map(Some);
                     }
                 }
             }
@@ -953,7 +964,8 @@ fn empty_list_overload_mismatch(entry: &FunctionEntry, arg_types: &[ExprType]) -
 }
 
 /// The return type of the first signature the dispatch phases match for
-/// `arg_types`, applied to types.
+/// `arg_types`, applied to types, joined with those of the signatures with
+/// the same parameters ([`same_parameters_overloads_return_type`]).
 fn phase_return_type(
     entries: &[FunctionEntry],
     arg_types: &[ExprType],
@@ -968,8 +980,12 @@ fn phase_return_type(
     // Phase 1: exact match (non-generic)
     for entry in entries {
         if !entry.signature.is_symbolic() && entry.signature.match_call(arg_types).is_some() {
-            return same_parameter_return_type(entries.iter().copied(), entry, &no_bindings)
-                .map(Some);
+            return same_parameters_overloads_return_type(
+                entries.iter().copied(),
+                entry,
+                &no_bindings,
+            )
+            .map(Some);
         }
     }
     // Phase 2: coerced match (non-generic)
@@ -982,8 +998,12 @@ fn phase_return_type(
             )
             .is_some()
         {
-            return same_parameter_return_type(entries.iter().copied(), entry, &no_bindings)
-                .map(Some);
+            return same_parameters_overloads_return_type(
+                entries.iter().copied(),
+                entry,
+                &no_bindings,
+            )
+            .map(Some);
         }
     }
     // Phase 3: generic match, then generic with coercion
@@ -992,7 +1012,12 @@ fn phase_return_type(
             continue;
         }
         if let Some(bindings) = entry.signature.match_call(arg_types) {
-            return same_parameter_return_type(entries.iter().copied(), entry, &bindings).map(Some);
+            return same_parameters_overloads_return_type(
+                entries.iter().copied(),
+                entry,
+                &bindings,
+            )
+            .map(Some);
         }
         if let Some(coerced) = try_coerce_types(
             arg_types,
@@ -1000,8 +1025,12 @@ fn phase_return_type(
             skip_receiver_coercion,
         ) {
             if let Some(bindings) = entry.signature.match_call(&coerced) {
-                return same_parameter_return_type(entries.iter().copied(), entry, &bindings)
-                    .map(Some);
+                return same_parameters_overloads_return_type(
+                    entries.iter().copied(),
+                    entry,
+                    &bindings,
+                )
+                .map(Some);
             }
         }
     }
@@ -1014,12 +1043,14 @@ fn phase_return_type(
 /// so a run may return any of them: `re_findall` gives a `list[string]` or a
 /// `list[list[string]]` depending on the pattern's groups (2026-02 §2.2.5,
 /// which types it `list[string] | list[list[string]]`). Static typing of a
-/// call takes the first overload that matches, here and in
-/// [`FunctionLibrary::derive_return_type`]; both join through this.
+/// call takes the first overload that matches, in [`phase_return_type`] and
+/// in [`FunctionLibrary::derive_return_type`], and
+/// [`FunctionLibrary::make_unresolved`] types a concrete call by its
+/// overload; all three join through this.
 ///
 /// Returns [`ExpressionErrorKind::TypeTooDeep`] if a return type would be
 /// deeper than [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH).
-fn same_parameter_return_type<'e>(
+fn same_parameters_overloads_return_type<'e>(
     entries: impl IntoIterator<Item = &'e FunctionEntry>,
     chosen: &FunctionEntry,
     bindings: &HashMap<crate::types::TypeCode, ExprType>,
@@ -1350,6 +1381,10 @@ mod tests {
             .unwrap();
         lib.register_sig("g", "(list[T1]) -> list[T1]", dummy_impl)
             .unwrap();
+        lib.register_sig("h", "(list[T1], string) -> T1", dummy_impl)
+            .unwrap();
+        lib.register_sig("h", "(list[T1], string) -> list[T1]", dummy_impl)
+            .unwrap();
         let both = ExprType::parse("list[string] | list[list[string]]").unwrap();
         for args in [
             [ExprType::STRING, ExprType::STRING],
@@ -1383,10 +1418,50 @@ mod tests {
             Some(generic.clone())
         );
         assert_eq!(
-            lib.call("g", &[ExprValue::unresolved(list_int)], &mut MockCtx)
+            lib.call(
+                "g",
+                &[ExprValue::unresolved(list_int.clone())],
+                &mut MockCtx
+            )
+            .unwrap()
+            .expr_type(),
+            ExprType::fixed(ExprType::unresolved(generic.clone()))
+        );
+        // Generic with a coercion (`path` to `string`).
+        let h_args = [list_int, ExprType::PATH];
+        assert_eq!(
+            lib.derive_return_type("h", &h_args).unwrap(),
+            Some(generic.clone())
+        );
+        let unresolved: Vec<ExprValue> =
+            h_args.iter().cloned().map(ExprValue::unresolved).collect();
+        assert_eq!(
+            lib.call("h", &unresolved, &mut MockCtx)
                 .unwrap()
                 .expr_type(),
             ExprType::fixed(ExprType::unresolved(generic))
+        );
+    }
+
+    #[test]
+    fn make_unresolved_joins_overloads_with_the_same_parameters() {
+        let mut lib = FunctionLibrary::new();
+        lib.register_sig("f", "(string) -> list[string]", dummy_impl)
+            .unwrap();
+        lib.register_sig("f", "(string) -> list[list[string]]", dummy_impl)
+            .unwrap();
+        lib.register_sig("f", "(int) -> int", dummy_impl).unwrap();
+        lib.make_unresolved("f", |_| true);
+        let call = |arg: ExprValue| lib.call("f", &[arg], &mut MockCtx).unwrap().expr_type();
+        assert_eq!(
+            call(ExprValue::String("a".into())),
+            ExprType::fixed(ExprType::unresolved(
+                ExprType::parse("list[string] | list[list[string]]").unwrap()
+            ))
+        );
+        assert_eq!(
+            call(ExprValue::Int(1)),
+            ExprType::fixed(ExprType::unresolved(ExprType::INT))
         );
     }
 

@@ -2147,7 +2147,9 @@ impl<'a> Evaluator<'a> {
     /// (2026-02 Static Type Checking, Names that Resolve Nowhere); their other
     /// failures and their type say nothing of a run. The result is
     /// `cannot_iterate`, the error every run reports, or else the empty list
-    /// (`list[nulltype]`), the only value a run can give.
+    /// (`list[nulltype]`): the value a run whose iterable is the empty list
+    /// gives, and the type the static pass gives an iterable that can only be
+    /// `null` (§1.3.7), whose run fails.
     fn eval_listcomp_never_bound(
         &mut self,
         lc: &ast::ExprListComp,

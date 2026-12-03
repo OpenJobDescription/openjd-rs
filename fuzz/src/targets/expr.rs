@@ -351,6 +351,15 @@ fn is_value_independent_error(e: &ExpressionError) -> bool {
     ) || e.sub_errors().iter().any(is_value_independent_error)
 }
 
+/// Is `e` (or a compound sub-error of it) an expression or type nested past
+/// its depth limit?
+fn is_depth_error(e: &ExpressionError) -> bool {
+    matches!(
+        e.kind(),
+        ExpressionErrorKind::ExpressionTooDeep { .. } | ExpressionErrorKind::TypeTooDeep { .. }
+    ) || e.sub_errors().iter().any(is_depth_error)
+}
+
 /// Is `e` (or a compound sub-error of it) a memory or operation budget
 /// exceedance?
 fn is_budget_error(e: &ExpressionError) -> bool {
@@ -610,8 +619,9 @@ pub fn check_comprehension_rejects_exactly_non_iterable_types(
         .with_path_format(PathFormat::host())
         .evaluate(&[&env.unresolved]);
     let refused = match &result {
-        // A budget error says nothing about iteration.
-        Err(e) if is_budget_error(e) => return,
+        // A budget error, or the probe's own nesting past a depth limit,
+        // says nothing about iteration.
+        Err(e) if is_budget_error(e) || is_depth_error(e) => return,
         Err(e) => matches!(
             e.kind(),
             ExpressionErrorKind::TypeError { message } if message.starts_with("Cannot iterate over ")

@@ -2165,3 +2165,28 @@ fn regex_cache_charge_survives_unresolved_iterable_typing() {
         r.peak_memory
     );
 }
+
+#[test]
+fn comprehension_no_run_binds_leaves_no_stale_footprint() {
+    // A comprehension over an iterable that is an int or the empty list
+    // type-checks its body and keeps nothing of it: 40 of them cost what 40
+    // over an iterable that can only be empty or `null` do.
+    let mut st = SymbolTable::new();
+    for (name, ty) in [
+        ("Task.Param.I", openjd_expr::ExprType::INT),
+        ("Task.Param.C", openjd_expr::ExprType::BOOL),
+    ] {
+        st.set(name, ExprValue::unresolved(ty)).unwrap();
+    }
+    let peak = |one: &str| {
+        let expr = format!("[{}]", vec![one; 40].join(", "));
+        ParsedExpression::new(&expr)
+            .and_then(|p| p.evaluate_with_metrics(&[&st]))
+            .unwrap()
+            .peak_memory
+    };
+    assert_eq!(
+        peak("[x for x in (Task.Param.I if Task.Param.C else [])]"),
+        peak("[x for x in (None if Task.Param.C else [])]")
+    );
+}

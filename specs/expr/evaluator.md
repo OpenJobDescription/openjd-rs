@@ -657,7 +657,7 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
 
 - Single generator only (no nested `for` clauses)
 - Creates a local scope per iteration (loop variable doesn't leak)
-- Handles unresolved iterables by evaluating the body once with an unresolved loop variable, unless no run binds it (below)
+- Handles unresolved iterables by evaluating the body once with an unresolved loop variable (`any` when no run binds it, below), unless the iterable can only be `[]` or `null`
 - A filter condition that evaluates to an *unresolved* value on a
   concrete element concludes the same way: per-element inclusion is
   undecidable, so any accumulated elements are abandoned and the
@@ -740,7 +740,8 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
     `nulltype` element or member contributes nothing, as does a `null`
     iterable, which is typed like an iterable that can only be `[]`, and so
     does a member whose type cannot be iterated, `bool`, `int`, `float`,
-    `string` or `path`, since a run that takes it fails). An iterable that
+    `string`, `path` or a function signature, since a run that takes it
+    fails). An iterable that
     can only be `[]` or `null` gives `list[nulltype]` with the body neither
     run nor type-checked (`[x * 2 for x in []]`). An iterable typed as a
     type variable (`T3`), or a list of one (`list[T1]`, as `flatten` of a
@@ -761,8 +762,12 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
     the filter and body with the loop variable `any`, so that a name that
     resolves nowhere in them is reported, and then gives the run's error,
     "Cannot iterate over `T`" (`types::cannot_iterate_error`, the message a
-    concrete iterable that cannot be iterated fails with), when no member is
-    `[]` or `null`, and `list[nulltype]` otherwise. The error is located on
+    concrete iterable that cannot be iterated fails with, naming the whole
+    type for a union), when no member is a list or `null`, and
+    `list[nulltype]` otherwise. That is the value of a run whose iterable is
+    the empty list (`int | list[nulltype]`); a `null` member (`int?`) fails a
+    run as well, but is accepted as the iterable that can only be `null` is
+    (§1.3.7 types both `list[nulltype]`). The error is located on
     the comprehension, as at run time. It is an ordinary type error, so a
     part of the expression that a run may skip absorbs it
     (`[x for x in Task.Param.I] if Param.C else []` passes `check`). Other
@@ -1020,3 +1025,13 @@ Key differences:
    `list[T | nulltype]` rather than `list[T]`, and a filter or body that fails to
    type gives `list[nulltype]` rather than an error. The Python mainline is moving
    to these Rust bindings rather than being changed.
+6. **List comprehension iterable type** — The Python `expr` branch rejects a
+   comprehension whose iterable's static type is not a list or a `range_expr`
+   ("List comprehension requires list or range_expr"), including one of
+   unknown type or a union with such a member. The Rust evaluator follows
+   §1.3.7: an iterable of unknown type (`any`, a type variable, `noreturn`)
+   or a union with a list or `range_expr` member is typed as above, a union of
+   types that cannot be iterated with the empty list or `null` (`int?`) is
+   `list[nulltype]`, and only an iterable with no other member than types that
+   cannot be iterated is the error, with the run's message
+   (`Cannot iterate over int`).
