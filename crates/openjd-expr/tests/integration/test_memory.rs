@@ -2824,3 +2824,17 @@ fn re_match_and_re_split_output_is_charged_beside_the_search_state() {
         assert!(run(first).is_ok(), "{expr}");
     }
 }
+
+/// A list of bools is collected into a buffer of its own, which can grow
+/// to twice its length, beside the elements it is built from: the
+/// projection charges it, so the first passing limit pins it.
+#[test]
+fn a_list_of_bools_is_charged_for_its_collected_buffer() {
+    let expr = "len([True] * 1000000)";
+    let e = eval_bounded(expr, 66_000_135).unwrap_err();
+    assert!(
+        e.to_string().starts_with("Expression memory usage ("),
+        "{e}"
+    );
+    assert!(eval_bounded(expr, 66_000_136).is_ok());
+}

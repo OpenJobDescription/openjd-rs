@@ -444,6 +444,9 @@ impl PortableRegex {
     /// compiler's working state, before
     /// building; a custom portable cache charges it per kept entry, admits
     /// an entry only when it fits, and releases it on dropping the entry.
+    /// `compile` also holds it for the rest of the call, so a cache that
+    /// keeps the entry takes that hold over as the entry's charge, rather
+    /// than charging the entry beside it.
     pub fn estimated_entry_bytes(&self) -> usize;
     /// The operations `compile` charged; every lookup that returns this
     /// regex is charged them, so a custom cache charges them on a hit.

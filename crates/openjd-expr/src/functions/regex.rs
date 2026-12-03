@@ -275,9 +275,13 @@ impl<'r, 'h> Searches<'r, 'h> {
         } = self;
         let mut charged = Ok(());
         let found = it.try_advance(|input| {
-            if let Err(e) =
-                ctx.count_ops(entry.search.ops(input.end().saturating_sub(input.start())))
-            {
+            // Each search is charged at least one operation, so the
+            // operation budget bounds how many an iteration runs.
+            let ops = entry
+                .search
+                .ops(input.end().saturating_sub(input.start()))
+                .max(1);
+            if let Err(e) = ctx.count_ops(ops) {
                 charged = Err(e);
                 return Ok(None);
             }
