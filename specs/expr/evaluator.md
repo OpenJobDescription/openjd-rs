@@ -750,11 +750,11 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
     whatever expression gives it (a symbol, a `let` name, an attribute, an
     index, a call, an operation), binds the loop variable in no run
     (`ComprehensionVar::NeverBound`), and so does one whose other members
-    can only be `[]` (`int | list[nulltype]`). `nulltype` is such a type:
-    a run whose iterable is `null` fails with "Cannot iterate over
-    nulltype", so `int?`, and an iterable that can only be `null`, are
-    such iterables. Its value is not known, but its
-    type is: an operation on values of unknown type is `any` (2026-02
+    can only be `[]` (`int | list[nulltype]`). `nulltype` is a type that
+    cannot be iterated (a run whose iterable is `null` fails with "Cannot
+    iterate over nulltype"), so this covers `int?` and an iterable that can
+    only be `null`. The iterable's value is not known, but its type is: an
+    operation on values of unknown type is `any` (2026-02
     Expression Language, Static Type Checking via Unresolved Values,
     Operations on Values of Unknown Type), and signatures with the same
     parameters type a call with all their return types
@@ -1036,5 +1036,6 @@ Key differences:
    or a union with a list or `range_expr` member is typed as above, a union of
    types that cannot be iterated with the empty list (`int | list[nulltype]`)
    is `list[nulltype]`, and only an iterable with no other member than types
-   that cannot be iterated (`nulltype` among them, as in `int?`) is the
-   error, with the run's message (`Cannot iterate over int`).
+   that cannot be iterated (`nulltype` among them) is the error, in the
+   form a run reports, naming the whole type: `Cannot iterate over int` for
+   `int`, `Cannot iterate over int?` for `int?`.
