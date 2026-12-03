@@ -91,6 +91,14 @@ impl BudgetedVec {
         Ok(())
     }
 
+    /// The bytes the values pushed so far hold, as [`Self::check_push`]
+    /// charged them, and the vector's empty slots.
+    pub(crate) fn held_bytes(&self) -> usize {
+        let empty = self.values.capacity().saturating_sub(self.values.len());
+        self.value_bytes
+            .saturating_add(empty.saturating_mul(size_of::<ExprValue>()))
+    }
+
     /// Consume the wrapper and return the collected values.
     pub(crate) fn into_vec(self) -> Vec<ExprValue> {
         self.values

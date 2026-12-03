@@ -2460,6 +2460,12 @@ impl<'a> Evaluator<'a> {
             let mut combined = base_symtabs.clone();
             combined.push(&tmp);
             let mut child = self.child_evaluator(&combined);
+            // The result built so far is live while the body runs, so the
+            // body's checks see it. The parent's footprint doesn't hold it,
+            // and resets to `memory_baseline` when the child settles, so it
+            // is charged once: here for the body, and by `result`'s own
+            // check for the push.
+            child.current_memory = child.current_memory.saturating_add(result.held_bytes());
             self.lend_regex_cache(&mut child);
             let mut include = true;
             if let Some(if_clause) = gen.ifs.first() {

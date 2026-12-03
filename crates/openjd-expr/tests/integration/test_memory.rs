@@ -1227,11 +1227,10 @@ fn comprehension_push_precheck_charges_each_element_once() {
 }
 
 /// The reported `used` for a large-element exceedance is the honest
-/// figure: at the third push, two 600 KB elements are held plus the
-/// third being pushed plus the Vec's projected slack — ~1.8 MB. A
-/// double-charge of the pushed element would have reported the same
-/// ~1.8 MB one push *earlier*, at the second element, when only ~1.2 MB
-/// was live (pinned here indirectly: the two-element variant fits).
+/// figure: the third body builds its 600 KB string beside the two elements
+/// already in the result and their list's empty slots — ~1.8 MB, so it
+/// fails at the body, before the string exists. The two-element variant
+/// fits.
 #[test]
 fn large_element_comprehension_exceedance_reports_true_usage() {
     let st = SymbolTable::new();
@@ -1245,12 +1244,11 @@ fn large_element_comprehension_exceedance_reports_true_usage() {
     assert_eq!(
         e,
         [
-            // 1800576 = the `[1, 2, 3]` iterable (charged once) plus two
-            // held 600 KB elements, the third being pushed, and the Vec's
-            // projected slack.
-            "Expression memory usage (1800576 bytes) exceeded limit (1500000 bytes)\n",
+            // 1800712 = the `[1, 2, 3]` iterable plus the result's two
+            // 600 KB elements and its slots, and the third body's string.
+            "Expression memory usage (1800712 bytes) exceeded limit (1500000 bytes)\n",
             "  ['A' * 600000 for x in [1, 2, 3]]\n",
-            "  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+            "   ~~~~^~~~~~~~",
         ]
         .concat()
     );
@@ -1947,7 +1945,7 @@ fn slice_with_unresolved_bound_releases_sliced_value() {
 }
 
 // ══════════════════════════════════════════════════════════════
-// Regex cache — entry cap, memory charge, and budget fallback
+// Regex cache — entry cap, memory charge, and eviction
 // ══════════════════════════════════════════════════════════════
 
 /// One cache entry charges at least `REGEX_SIZE_LIMIT + pattern.len()`
@@ -2513,7 +2511,7 @@ fn capture_search_state_is_refused_before_the_search() {
 /// (1,048,576 bytes plus the 900-byte pattern) plus the search state for
 /// 905 automaton states, 602 slots and 604 stack-frame edges (a capture
 /// state each, and the unanchored prefix's union),
-/// 16 × ((905 + 2) × (602 + 2) + 2 × (604 + 2)) bytes. `re_match`
+/// 16 × ((905 + 3) × (602 + 2) + 2 × (604 + 2)) bytes. `re_match`
 /// compiles the 905-byte `^(?:P)`, with 904 states and no prefix. The
 /// entry is not evicted for the projection, because the search holds it.
 #[test]
@@ -2522,9 +2520,9 @@ fn capture_search_state_is_charged_to_the_memory_limit() {
     let subject = "a".repeat(300);
     for expr in SEARCHES {
         let used = if expr.starts_with("re_match") {
-            1_049_481 + 16 * (906 * 604 + 2 * 604)
+            1_049_481 + 16 * (907 * 604 + 2 * 604)
         } else {
-            1_049_476 + 16 * (907 * 604 + 2 * 606)
+            1_049_476 + 16 * (908 * 604 + 2 * 606)
         };
         let e = eval_search(expr, &pattern, &subject, 8_000_000)
             .err()
@@ -2649,8 +2647,8 @@ fn re_sub_reserves_its_result_only_to_grow() {
 #[test]
 fn re_findall_rows_are_charged_with_their_groups() {
     let expr = "len(re_findall('abcd' * 2000, '(ab)(cd)'))";
-    assert!(eval_bounded(expr, 1_445_896 - 1).is_err());
-    assert!(eval_bounded(expr, 1_445_896).is_ok());
+    assert!(eval_bounded(expr, 1_446_024 - 1).is_err());
+    assert!(eval_bounded(expr, 1_446_024).is_ok());
 }
 
 /// `re_sub` grows its result as `String` does and reserves exactly what it
@@ -2660,4 +2658,45 @@ fn re_sub_growth_is_charged_as_reserved() {
     let expr = "len(re_sub('a' * 500000, 'a', 'bbbb'))";
     assert!(eval_bounded(expr, 3_145_729 - 1).is_err());
     assert!(eval_bounded(expr, 3_145_729).is_ok());
+}
+
+/// A comprehension's body sees the result built so far: its checks are
+/// made beside the elements already pushed, so the real heap of building
+/// the list stays within the limit. Pinned by the first limit that runs,
+/// for plain strings, regex calls (cache hits, misses and evictions) and a
+/// nested comprehension.
+#[test]
+fn comprehension_bodies_see_the_result_built_so_far() {
+    for (expr, first) in [
+        (
+            "len([('y' * 600000)[0:0] + 'x' * 400000 for i in range(4)])",
+            1_800_832,
+        ),
+        (
+            "len([string(len(re_findall('ab' * 300, '(a)b'))) + 'x' * 400000 for i in range(4)])",
+            2_283_641,
+        ),
+        (
+            "len([re_sub('a' * 200000, '(a)', 'bb') for i in range(5)])",
+            3_672_163,
+        ),
+        (
+            "len([re_search('a' * 200000, '(a)' * (1 + i % 3)) for i in range(5)])",
+            1_052_909,
+        ),
+        (
+            "len([[re_sub('ab' * 50000, '(a)', 'x') for j in range(2)] for i in range(3)])",
+            1_713_283,
+        ),
+    ] {
+        let run = |mem: usize| {
+            ParsedExpression::new(expr).and_then(|p| {
+                p.with_memory_limit(mem)
+                    .with_operation_limit(usize::MAX)
+                    .evaluate_with_metrics(&[&SymbolTable::new()])
+            })
+        };
+        assert!(run(first - 1).is_err(), "{expr}");
+        assert!(run(first).is_ok(), "{expr}");
+    }
 }
