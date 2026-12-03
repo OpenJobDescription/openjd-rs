@@ -60,7 +60,7 @@ methods on `ParsedExpression`):
 |--------|---------|---------|-------|
 | `with_library(&FunctionLibrary)` | `FunctionLibrary::for_profile(&ExprProfile::current())` | Custom function library | Add host-context functions or restrict operations |
 | `with_memory_limit(usize)` | 100,000,000 (100 MB) | Memory bound | Tracks all intermediate values; returns `MemoryLimitExceeded` |
-| `with_operation_limit(usize)` | 10,000,000 (10M) | Operation bound | Each call=1, list iteration=N, string ops=ceil(len/256), regex compile=64+estimated program size+translation (see [Operation Counting](#operation-counting)) |
+| `with_operation_limit(usize)` | 10,000,000 (10M) | Operation bound | Each call=1, list iteration=N, string ops=ceil(len/256), regex lookup=64+estimated program size+translation (see [Operation Counting](#operation-counting)) |
 | `with_path_format(PathFormat)` | Host native | Path normalization format | Also validates that `Path` values in symbol table match |
 | `with_target_type(&ExprType)` | None | Final-result coercion + per-node hint | Operators evaluate operands unconstrained per RFC 0005 (see [Target Type Propagation](#target-type-propagation)) |
 
@@ -107,7 +107,7 @@ Every function call increments the operation counter:
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
 | Regex search, by a built-in function | max(1, its slot copies) per search; a pattern without a capture group has no slot copies (see [Capture Search](regex.md#capture-search)) |
-| Regex lookup (cache hit or miss; the compile on a miss) | +64 + max(min(program units, 65,536), compiled pattern length) + the translation (see [Translation Cost](regex.md#translation-cost)), + the program units again for a built-in function's pattern with a capture group (see [Capture Search](regex.md#capture-search)) |
+| Regex lookup (cache hit or miss; the compile on a miss) | +64 + max(min(program units, 65,536), compiled pattern length) + k² / 128 for k named groups + the translation (see [Translation Cost](regex.md#translation-cost)), + the program units again for a built-in function's pattern with a capture group (see [Capture Search](regex.md#capture-search)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.

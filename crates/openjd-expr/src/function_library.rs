@@ -128,7 +128,9 @@ pub trait EvalContext {
     /// context that wraps another forwards `hold_call_memory`. A built-in function holds the
     /// returned `PortableRegex` for the rest of its call and makes further
     /// memory checks, so a cache drops an entry, and releases its charge,
-    /// only between function calls. A `PortableRegex` can only be
+    /// only between function calls. In the evaluator, a `PortableRegex` a
+    /// host function keeps after it returns keeps its entry cached and
+    /// charged for the rest of the evaluation. A `PortableRegex` can only be
     /// built by `PortableRegex::compile`.
     ///
     /// # Errors
