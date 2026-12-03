@@ -1547,18 +1547,54 @@ mod tests {
         (result, elapsed, pid)
     }
 
-    /// Whether `pid` is alive. A killed descendant is reaped by init within
-    /// milliseconds, so poll briefly before concluding it survived.
+    /// Read the state field from `/proc/<pid>/stat` on Linux.
+    #[cfg(target_os = "linux")]
+    fn linux_process_state(pid: i32) -> Option<char> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // "pid (comm) S ...": read after ')' because comm can contain spaces.
+        stat.rsplit(')')
+            .next()
+            .and_then(|rest| rest.trim_start().chars().next())
+    }
+
+    /// Whether `pid` is running. A container's PID 1 may leave a killed orphan as a
+    /// zombie, so Linux treats `Z` as exited instead of waiting for the pid to disappear.
     #[cfg(unix)]
     fn process_is_alive(pid: i32) -> bool {
-        let pid = nix::unistd::Pid::from_raw(pid);
+        let nix_pid = nix::unistd::Pid::from_raw(pid);
         for _ in 0..40 {
-            if nix::sys::signal::kill(pid, None).is_err() {
+            if nix::sys::signal::kill(nix_pid, None).is_err() {
+                return false;
+            }
+            #[cfg(target_os = "linux")]
+            if linux_process_state(pid) == Some('Z') {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
         true
+    }
+
+    /// A zombie still responds to signal 0 but is not running; this is the state a
+    /// container can leave a killed orphan in when PID 1 does not reap promptly.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_process_is_alive_treats_zombie_as_exited() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawn child");
+        let pid = child.id() as i32;
+        for _ in 0..100 {
+            if linux_process_state(pid) == Some('Z') {
+                assert!(!process_is_alive(pid));
+                child.wait().expect("reap child");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = child.wait();
+        panic!("child {pid} did not become a zombie before being reaped");
     }
 
     #[cfg(unix)]

@@ -125,21 +125,41 @@ fn background_inheriting_output_cmd(
     descendant_tail: bool,
 ) -> String {
     if cfg!(windows) {
+        // Write command files instead of nesting `cmd /c` strings. Nested quoting is
+        // interpreted differently by cmd.exe once `start` and another `cmd /c` are
+        // involved, while command files also make the no-newline output exact.
+        let descendant_script = pid_file.with_extension("descendant.cmd");
+        let direct_script = pid_file.with_extension("direct.cmd");
+        let descendant_body = if descendant_tail {
+            "@echo off\r\nping -n 2 127.0.0.1 >nul\r\necho descendant_tail\r\nping -n 31 127.0.0.1 >nul\r\n"
+        } else {
+            "@echo off\r\nping -n 31 127.0.0.1 >nul\r\n"
+        };
+        std::fs::write(&descendant_script, descendant_body)
+            .expect("write background descendant command file");
+
         let tail = if newline {
             "echo command_done"
         } else {
-            "<nul set /p =command_done"
+            r#"<nul set /p "=command_done""#
         };
-        // ping -n 2 waits about one second before the descendant's optional line.
-        let descendant = if descendant_tail {
-            r#"start /b cmd /c \"ping -n 2 127.0.0.1 >nul & echo descendant_tail & ping -n 31 127.0.0.1 >nul\""#
-        } else {
-            "start /b ping -n 31 127.0.0.1 >nul"
-        };
-        format!(
-            r#"{{"token": "{TEST_TOKEN}", "command": "cmd", "args": ["/c", "{descendant} & {tail} & exit /b {exit_code}"], "env": {{}}, "cwd": "{}"}}"#,
-            tmp_cwd().replace('\\', "\\\\")
+        std::fs::write(
+            &direct_script,
+            format!(
+                "@echo off\r\nstart \"\" /b cmd.exe /d /c call \"{}\"\r\n{tail}\r\nexit /b {exit_code}\r\n",
+                descendant_script.display()
+            ),
         )
+        .expect("write direct command file");
+
+        serde_json::json!({
+            "token": TEST_TOKEN,
+            "command": "cmd",
+            "args": ["/d", "/c", format!("call \"{}\"", direct_script.display())],
+            "env": {},
+            "cwd": tmp_cwd(),
+        })
+        .to_string()
     } else {
         let tail = if newline {
             "echo command_done"
@@ -169,15 +189,19 @@ fn recorded_pid(pid_file: &std::path::Path) -> i32 {
         .unwrap()
 }
 
-/// A command that starts a background `python3` which ignores SIGTERM and holds the
-/// command's inherited output open for about 30 seconds, records that descendant's pid
-/// in `pid_file`, then runs `rest` as the remainder of the direct command's script.
+/// A command that starts a background `python3` which installs handlers for the shell's
+/// SIGHUP and cancellation's SIGTERM, signals that it is ready, then holds the command's
+/// inherited output open for about 30 seconds. The command records that descendant's pid
+/// in `pid_file`, waits for the handlers, then runs `rest` as the remainder of its script.
 /// `rest` is embedded in a JSON string and must not contain double quotes or backslashes.
 #[cfg(unix)]
 fn sigterm_ignoring_descendant_cmd(pid_file: &std::path::Path, rest: &str) -> String {
+    let ready_file = pid_file.with_extension("ready");
     let script = format!(
-        "python3 -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)' & echo $! > '{}'; {rest}",
-        pid_file.display()
+        "python3 -c 'import pathlib, signal, sys, time; signal.signal(signal.SIGHUP, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(sys.argv[1]).touch(); time.sleep(30)' '{}' & echo $! > '{}'; while [ ! -e '{}' ]; do sleep 0.01; done; {rest}",
+        ready_file.display(),
+        pid_file.display(),
+        ready_file.display(),
     );
     format!(
         r#"{{"token": "{TEST_TOKEN}", "command": "sh", "args": ["-c", "{script}"], "env": {{}}, "cwd": "{}"}}"#,
@@ -193,33 +217,39 @@ fn notify_cancel_msg(notify_period_in_seconds: u64) -> String {
     )
 }
 
+/// Read the state field from `/proc/<pid>/stat` on Linux.
+#[cfg(target_os = "linux")]
+fn linux_process_state(pid: u32) -> Option<char> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // "pid (comm) S ...": comm may contain spaces, so read past the last ')'.
+    stat.rsplit(')')
+        .next()
+        .and_then(|rest| rest.trim_start().chars().next())
+}
+
 /// Wait until `pid` is a zombie: it has exited but its parent has not reaped it yet.
 #[cfg(target_os = "linux")]
 fn wait_until_zombie(pid: u32) {
-    let stat_path = format!("/proc/{pid}/stat");
     for _ in 0..200 {
-        if let Ok(stat) = std::fs::read_to_string(&stat_path) {
-            // "pid (comm) S ...": comm may contain spaces, so read past the last ')'.
-            let state = stat
-                .rsplit(')')
-                .next()
-                .and_then(|rest| rest.trim_start().chars().next());
-            if state == Some('Z') {
-                return;
-            }
+        if linux_process_state(pid) == Some('Z') {
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     panic!("command {pid} did not exit while its parent was stopped");
 }
 
-/// Whether `pid` is alive. A killed descendant is reaped by init within
-/// milliseconds, so poll briefly before concluding it survived.
+/// Whether `pid` is running. A container's PID 1 may leave a killed orphan as a
+/// zombie, so Linux treats `Z` as exited instead of waiting for the pid to disappear.
 #[cfg(unix)]
 fn process_is_alive(pid: i32) -> bool {
-    let pid = nix::unistd::Pid::from_raw(pid);
+    let nix_pid = nix::unistd::Pid::from_raw(pid);
     for _ in 0..40 {
-        if nix::sys::signal::kill(pid, None).is_err() {
+        if nix::sys::signal::kill(nix_pid, None).is_err() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if linux_process_state(pid as u32) == Some('Z') {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -474,25 +504,13 @@ fn test_helper_notify_cancel_during_output_drain_waits_for_notify_period() {
     let tempdir = tempfile::tempdir().unwrap();
     let pid_file = tempdir.path().join("background.pid");
 
-    // The descendant ignores SIGTERM, so only the escalation to SIGKILL ends it.
-    let script = format!(
-        "python3 -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)' & echo $! > '{}'; echo command_done",
-        pid_file.display()
-    );
-    h.send(&format!(
-        r#"{{"token": "{TEST_TOKEN}", "command": "sh", "args": ["-c", "{script}"], "env": {{}}, "cwd": "{}"}}"#,
-        tmp_cwd()
+    // The readiness handshake ensures the descendant installed its signal handlers
+    // before the direct command exits, even under a heavily loaded macOS runner.
+    h.send(&sigterm_ignoring_descendant_cmd(
+        &pid_file,
+        "echo command_done",
     ));
-    loop {
-        let v = h.read_line();
-        if v.get("out").is_some() {
-            break;
-        }
-        assert!(
-            v.get("exited").is_none(),
-            "command ended before cancel: {v:?}"
-        );
-    }
+    h.read_until_out("command_done");
     std::thread::sleep(std::time::Duration::from_millis(500));
     let pid = recorded_pid(&pid_file);
     assert!(
