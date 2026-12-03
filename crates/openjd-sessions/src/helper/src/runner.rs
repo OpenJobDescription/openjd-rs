@@ -74,24 +74,27 @@ pub fn run_command(
 
     loop {
         if let Some(status) = command_exit_status {
-            // A cancel that arrived after the command exited notified its remaining
-            // process group; hold the return until that group closed stdout or the
-            // notify period ended, and SIGKILL whatever is left either way.
+            // The action ends once the command's output settled: EOF, or the drain
+            // deadline while a descendant still holds stdout. A notify period still
+            // pending at that point continues as a detached escalation, as the
+            // same-user path's delayed terminate does.
             let drain_over =
                 command_exit_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline);
-            if stdout_done || (escalation_deadline.is_none() && (child_killed || drain_over)) {
-                if escalation_deadline.is_some() || child_killed {
-                    let _ = killpg(child_pid, Signal::SIGKILL);
+            if stdout_done || drain_over {
+                if let Some(deadline) = escalation_deadline {
+                    spawn_detached_escalation(child_pid, deadline);
                 }
                 framer.finish(&mut emit_out);
                 return Ok(status.code().unwrap_or(-1));
             }
         }
         if !child_killed
+            && escalation_deadline.is_none()
             && eof_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
         {
             // The command closed its output but is still running past the grace
-            // period. Terminate it rather than wait for it indefinitely.
+            // period, with no notify period pending. Terminate it rather than wait
+            // for it indefinitely.
             let _ = killpg(child_pid, Signal::SIGKILL);
             child_killed = true;
             eof_deadline = None;
@@ -168,6 +171,17 @@ pub fn run_command(
                             error: "invalid token".into(),
                         });
                     } else if let HelperCommand::Cancel { method, .. } = parsed_cmd {
+                        // Record an exit that already happened, so the cancel is handled
+                        // as one that arrived after the command exited even when this
+                        // loop had not yet polled for it.
+                        if command_exit_status.is_none() {
+                            if let Ok(Some(status)) = child.try_wait() {
+                                command_exit_status = Some(status);
+                                command_exit_deadline = Some(
+                                    std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
+                                );
+                            }
+                        }
                         match method {
                             super::protocol::CancelMethod::Terminate => {
                                 let _ = killpg(child_pid, Signal::SIGKILL);
@@ -246,7 +260,7 @@ pub fn run_command(
 
         // After kill or soft signal, poll for child exit even without fd events. An exit
         // recorded before the signal is handled at the loop head instead, so a notify sent
-        // after the command exited gives the remaining group its full notify period.
+        // after the command exited leaves the remaining group its notify period.
         if command_exit_status.is_none() && (child_killed || escalation_deadline.is_some()) {
             if let Ok(Some(status)) = child.try_wait() {
                 // Kill the child's process group first so write ends held by
@@ -276,6 +290,18 @@ pub fn run_command(
             }
         }
     }
+}
+
+/// SIGKILL the command's process group at `deadline` from a detached thread.
+///
+/// Used when an action ends while a notify period is still pending: the remaining
+/// group keeps its notify period, and the helper, which lives for the session,
+/// delivers the escalation without holding the action open.
+fn spawn_detached_escalation(child_pid: Pid, deadline: std::time::Instant) {
+    std::thread::spawn(move || {
+        std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+        let _ = killpg(child_pid, Signal::SIGKILL);
+    });
 }
 
 /// Drain all currently-available buffered child output through the framer,

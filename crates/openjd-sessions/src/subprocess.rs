@@ -692,6 +692,7 @@ pub async fn run_subprocess(
         let eof_grace_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(eof_grace_deadline);
         let mut stdout_done = false;
+        let mut eof_terminate_sent = false;
 
         let mut process_buffered_line = |line_buf: &mut Vec<u8>| {
             // Strip trailing newline (and \r on Windows).
@@ -798,12 +799,18 @@ pub async fn run_subprocess(
                     break;
                 }
 
-                _ = &mut eof_grace_deadline, if stdout_done && command_exit_status.is_none() => {
+                // Fires once: a completed sleep stays ready, so the branch is disabled
+                // after it fires. Skipped while a cancel is pending: the cancel's own
+                // drain deadline ends the loop and the final wait below reaps or
+                // terminates the command, so a notify period is not cut short here.
+                _ = &mut eof_grace_deadline, if stdout_done && command_exit_status.is_none()
+                    && !eof_terminate_sent && !cancel_requested => {
                     session_log!(warn, session_id, LogContent::PROCESS_CONTROL,
                         "Stdout closed but the command is still running after {:?}; terminating it",
                         STDOUT_GRACE_TIME);
                     send_terminate(pid, root_identity);
                     terminate_sent = true;
+                    eof_terminate_sent = true;
                 }
 
                 n = reader.read_until(b'\n', &mut line_buf), if !stdout_done => {
@@ -1719,10 +1726,11 @@ mod tests {
     }
 
     /// The command closes stdout and keeps running with no timeout or cancel: it is
-    /// terminated once the grace period after EOF ends.
+    /// terminated once the grace period after EOF ends, with one warning and one kill.
     #[cfg(unix)]
     #[tokio::test]
     async fn test_run_subprocess_terminates_command_still_running_after_stdout_eof() {
+        testing_logger::setup();
         let (result, elapsed, _) =
             run_background_script("exec >/dev/null 2>&1; sleep 30", None, None).await;
 
@@ -1732,6 +1740,58 @@ mod tests {
             elapsed >= STDOUT_GRACE_TIME && elapsed < STDOUT_GRACE_TIME + Duration::from_secs(3),
             "took {elapsed:?}"
         );
+        testing_logger::validate(|logs| {
+            let terminations = logs
+                .iter()
+                .filter(|log| {
+                    log.body
+                        .contains("Stdout closed but the command is still running")
+                })
+                .count();
+            assert_eq!(terminations, 1, "the EOF grace termination fires once");
+        });
+    }
+
+    /// A notify cancel is pending when the EOF grace deadline passes: the EOF kill is
+    /// skipped, so the command gets to exit on its own in response to the notification
+    /// and the action reports its exit code.
+    ///
+    /// The cancel lands 4.5 s after EOF, inside the one second before the EOF grace
+    /// deadline that the cancel's own drain deadline does not already cover. The
+    /// command exits three seconds after being notified, after the EOF grace deadline.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_eof_grace_defers_to_pending_notify() {
+        testing_logger::setup();
+        let (result, elapsed, _) = run_background_script_with(
+            "exec >/dev/null 2>&1; trap 'sleep 3; exit 3' TERM; while :; do sleep 0.1; done",
+            None,
+            Some(Duration::from_millis(4500)),
+            CancelMethod::NotifyThenTerminate {
+                terminate_delay: Duration::from_secs(20),
+            },
+        )
+        .await;
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert_eq!(
+            result.exit_code,
+            Some(3),
+            "the notified command exits on its own instead of being killed at the EOF grace deadline"
+        );
+        assert!(
+            elapsed >= Duration::from_secs(7) && elapsed < Duration::from_secs(11),
+            "took {elapsed:?}"
+        );
+        testing_logger::validate(|logs| {
+            assert!(
+                !logs.iter().any(|log| {
+                    log.body
+                        .contains("Stdout closed but the command is still running")
+                }),
+                "the EOF grace termination is skipped while a cancel is pending"
+            );
+        });
     }
 
     #[test]

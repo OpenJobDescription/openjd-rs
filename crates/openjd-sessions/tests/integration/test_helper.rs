@@ -169,6 +169,50 @@ fn recorded_pid(pid_file: &std::path::Path) -> i32 {
         .unwrap()
 }
 
+/// A command that starts a background `python3` which ignores SIGTERM and holds the
+/// command's inherited output open for about 30 seconds, records that descendant's pid
+/// in `pid_file`, then runs `rest` as the remainder of the direct command's script.
+/// `rest` is embedded in a JSON string and must not contain double quotes or backslashes.
+#[cfg(unix)]
+fn sigterm_ignoring_descendant_cmd(pid_file: &std::path::Path, rest: &str) -> String {
+    let script = format!(
+        "python3 -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)' & echo $! > '{}'; {rest}",
+        pid_file.display()
+    );
+    format!(
+        r#"{{"token": "{TEST_TOKEN}", "command": "sh", "args": ["-c", "{script}"], "env": {{}}, "cwd": "{}"}}"#,
+        tmp_cwd()
+    )
+}
+
+/// A notify-then-terminate cancel message with the given notify period.
+#[cfg(unix)]
+fn notify_cancel_msg(notify_period_in_seconds: u64) -> String {
+    format!(
+        r#"{{"token": "{TEST_TOKEN}", "cancel": "NOTIFY_THEN_TERMINATE", "notifyPeriodInSeconds": {notify_period_in_seconds}}}"#
+    )
+}
+
+/// Wait until `pid` is a zombie: it has exited but its parent has not reaped it yet.
+#[cfg(target_os = "linux")]
+fn wait_until_zombie(pid: u32) {
+    let stat_path = format!("/proc/{pid}/stat");
+    for _ in 0..200 {
+        if let Ok(stat) = std::fs::read_to_string(&stat_path) {
+            // "pid (comm) S ...": comm may contain spaces, so read past the last ')'.
+            let state = stat
+                .rsplit(')')
+                .next()
+                .and_then(|rest| rest.trim_start().chars().next());
+            if state == Some('Z') {
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("command {pid} did not exit while its parent was stopped");
+}
+
 /// Whether `pid` is alive. A killed descendant is reaped by init within
 /// milliseconds, so poll briefly before concluding it survived.
 #[cfg(unix)]
@@ -265,6 +309,26 @@ impl Helper {
             }
         }
         responses
+    }
+
+    /// Read responses until an `out` line equal to `line`, returning the command pid
+    /// reported before it. Fails if the command ends first.
+    #[cfg(unix)]
+    fn read_until_out(&mut self, line: &str) -> Option<u32> {
+        let mut pid = None;
+        loop {
+            let v = self.read_line();
+            if let Some(reported) = v.get("pid").and_then(|p| p.as_u64()) {
+                pid = Some(reported as u32);
+            }
+            if v.get("out").and_then(|o| o.as_str()) == Some(line) {
+                return pid;
+            }
+            assert!(
+                v.get("exited").is_none() && v.get("error").is_none(),
+                "command ended before printing {line:?}: {v:?}"
+            );
+        }
     }
 
     fn shutdown(mut self) -> std::process::ExitStatus {
@@ -400,7 +464,9 @@ fn test_helper_cancel_during_output_drain_kills_descendant() {
 }
 
 /// A notify cancel that arrives after the command exited gives the remaining process
-/// group its notify period before the hard kill, and ends the action at that deadline.
+/// group its notify period before the hard kill. Here the period ends inside the output
+/// drain window, so the kill closes the descendant's pipe and ends the action at the
+/// notify deadline.
 #[cfg(unix)]
 #[test]
 fn test_helper_notify_cancel_during_output_drain_waits_for_notify_period() {
@@ -452,6 +518,137 @@ fn test_helper_notify_cancel_during_output_drain_waits_for_notify_period() {
     assert!(
         !process_is_alive(pid),
         "the escalation kills the descendant that ignored SIGTERM"
+    );
+
+    assert!(h.shutdown().success());
+}
+
+/// A notify period that outlasts the output drain does not hold the action open: the
+/// action ends at the drain deadline with the command's exit code while the descendant
+/// is still alive, and the helper kills the descendant when the notify period ends.
+#[cfg(unix)]
+#[test]
+fn test_helper_notify_cancel_outlasting_output_drain_escalates_after_action_ends() {
+    let mut h = Helper::spawn();
+    let tempdir = tempfile::tempdir().unwrap();
+    let pid_file = tempdir.path().join("background.pid");
+
+    h.send(&sigterm_ignoring_descendant_cmd(
+        &pid_file,
+        "echo command_done",
+    ));
+    h.read_until_out("command_done");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let pid = recorded_pid(&pid_file);
+
+    let cancel_sent = std::time::Instant::now();
+    h.send(&notify_cancel_msg(8));
+    let resp = h.read_until_done();
+    let elapsed = cancel_sent.elapsed();
+
+    assert_eq!(resp.last().unwrap()["exited"], 0, "responses: {resp:?}");
+    assert!(
+        elapsed >= std::time::Duration::from_secs(4) && elapsed < std::time::Duration::from_secs(7),
+        "the action should end at the output drain deadline, took {elapsed:?}"
+    );
+    assert!(
+        process_is_alive(pid),
+        "the descendant keeps its notify period after the action ended"
+    );
+
+    // The detached escalation fires eight seconds after the cancel.
+    std::thread::sleep(
+        (cancel_sent + std::time::Duration::from_millis(8500))
+            .saturating_duration_since(std::time::Instant::now()),
+    );
+    assert!(
+        !process_is_alive(pid),
+        "the helper kills the descendant when the notify period ends"
+    );
+
+    assert!(h.shutdown().success());
+}
+
+/// A notify cancel that arrives after the command exited, but before the helper polled
+/// for that exit, is handled as a post-exit cancel: the remaining group gets its notify
+/// period instead of an immediate kill.
+///
+/// The helper is stopped with SIGSTOP while the command is made to exit, so the exit is
+/// still unobserved (the command is a zombie, visible in /proc) when the cancel is
+/// written; the helper then finds both on the same wakeup.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_helper_notify_cancel_after_unobserved_command_exit_keeps_notify_period() {
+    let mut h = Helper::spawn();
+    let tempdir = tempfile::tempdir().unwrap();
+    let pid_file = tempdir.path().join("background.pid");
+    let flag_file = tempdir.path().join("exit-now");
+
+    let rest = format!(
+        "echo ready; while [ ! -e '{}' ]; do sleep 0.01; done; exit 0",
+        flag_file.display()
+    );
+    h.send(&sigterm_ignoring_descendant_cmd(&pid_file, &rest));
+    let command_pid = h
+        .read_until_out("ready")
+        .expect("the helper reports the command pid");
+    // Let the helper settle into its poll before stopping it.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let descendant = recorded_pid(&pid_file);
+
+    let helper_pid = nix::unistd::Pid::from_raw(h.child.id() as i32);
+    nix::sys::signal::kill(helper_pid, nix::sys::signal::Signal::SIGSTOP).unwrap();
+    std::fs::write(&flag_file, b"").unwrap();
+    wait_until_zombie(command_pid);
+    h.send(&notify_cancel_msg(2));
+    let resumed = std::time::Instant::now();
+    nix::sys::signal::kill(helper_pid, nix::sys::signal::Signal::SIGCONT).unwrap();
+
+    let resp = h.read_until_done();
+    let elapsed = resumed.elapsed();
+
+    assert_eq!(resp.last().unwrap()["exited"], 0, "responses: {resp:?}");
+    assert!(
+        elapsed >= std::time::Duration::from_secs(2) && elapsed < std::time::Duration::from_secs(5),
+        "the remaining group should keep its notify period, took {elapsed:?}"
+    );
+    assert!(
+        !process_is_alive(descendant),
+        "the escalation kills the descendant that ignored SIGTERM"
+    );
+
+    assert!(h.shutdown().success());
+}
+
+/// A notify cancel is pending when the grace period after output EOF ends: the EOF kill
+/// is skipped, so the command keeps its notify period and is killed when that ends.
+#[cfg(unix)]
+#[test]
+fn test_helper_eof_grace_defers_to_pending_notify() {
+    let mut h = Helper::spawn();
+
+    // The command closes its output, then ignores SIGTERM and keeps running.
+    h.send(&format!(
+        r#"{{"token": "{TEST_TOKEN}", "command": "sh", "args": ["-c", "exec >/dev/null 2>&1; exec python3 -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)'"], "env": {{}}, "cwd": "{}"}}"#,
+        tmp_cwd()
+    ));
+    let pid_resp = h.read_line();
+    assert!(pid_resp.get("pid").is_some(), "got: {pid_resp:?}");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    let start = std::time::Instant::now();
+    h.send(&notify_cancel_msg(7));
+    let resp = h.read_until_done();
+    let elapsed = start.elapsed();
+
+    assert!(
+        resp.last().unwrap().get("exited").is_some(),
+        "responses: {resp:?}"
+    );
+    assert!(
+        elapsed >= std::time::Duration::from_millis(6500)
+            && elapsed < std::time::Duration::from_secs(10),
+        "the EOF grace kill must not cut the notify period short, took {elapsed:?}"
     );
 
     assert!(h.shutdown().success());

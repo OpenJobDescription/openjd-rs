@@ -133,8 +133,12 @@ loop {
         _ = &mut command_exit_drain_deadline, if command_exit_status.is_some() => { break; }
 
         // EOF grace after stdout closed: a command still running is terminated.
-        _ = &mut eof_grace_deadline, if stdout_done && command_exit_status.is_none() => {
+        // Fires once, and not while a cancel is pending (its drain deadline and the
+        // final wait take over then).
+        _ = &mut eof_grace_deadline, if stdout_done && command_exit_status.is_none()
+            && !eof_terminate_sent && !cancel_requested => {
             send_terminate(pid);
+            eof_terminate_sent = true;
         }
 
         // Stdout processing: reads raw bytes, escapes undecodable ones
@@ -221,12 +225,19 @@ up to 5 seconds (`STDOUT_GRACE_TIME`) for the second one after observing the fir
 - If stdout reaches EOF first, it waits up to 5 seconds for the command to exit, then
   terminates a command that is still running (`send_terminate` on its process group).
   The action ends with the command's exit status, or without one when it was killed.
+  This termination fires once, and is skipped while a cancel is pending: the cancel's
+  own drain deadline ends the loop and the final wait reaps or terminates the command,
+  so a notify period is not cut short by the EOF grace.
 - If the command exits first, it drains stdout for up to 5 seconds and then ends the
   Action with the command's exit status. A background descendant that inherited stdout
   is left running; its open stream cannot hold the Action open indefinitely.
 
 Both waits happen inside the select loop, so a cancel or a timeout that lands during
-either of them is acted on at once.
+either of them is acted on at once. A `NotifyThenTerminate` cancel never holds the
+Action open past these bounds: its terminate is scheduled by `spawn_delayed_terminate`
+and fires at the notify deadline whether or not the Action has already ended. The helper
+runners follow the same rule with a detached thread (see
+embedded-cross-user-helper.md).
 
 This implements the Template Schemas §5 rule that an Action completes when its command
 exits, and supports environment actions that start background daemons for later actions

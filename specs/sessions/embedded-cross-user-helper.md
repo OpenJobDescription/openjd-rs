@@ -321,11 +321,15 @@ fn run_command(
 
     loop {
         // The direct command and its output can finish in either order; each is
-        // followed by a bounded 5-second wait for the other.
+        // followed by a bounded 5-second wait for the other. A notify period still
+        // pending when the action ends continues on a detached thread.
         if command_exit is Some && (stdout_done || drain deadline passed) {
+            if escalation pending { spawn_detached_escalation(child_pgid, deadline) }
             framer.finish(); return command_exit.code();
         }
-        if stdout_done && command_exit is None && eof deadline passed { killpg(child_pgid, SIGKILL) }
+        if stdout_done && command_exit is None && no escalation pending && eof deadline passed {
+            killpg(child_pgid, SIGKILL)
+        }
 
         // Check BufReader buffer before poll — data may be buffered from main loop
         let stdin_has_buffered = !stdin_buf.buffer().is_empty();
@@ -334,11 +338,12 @@ fn run_command(
         // After EOF only stdin is polled, so cancels still reach a running command.
         if !stdin_has_buffered { poll(if stdout_done { [stdin_fd] } else { [stdin_fd, child_fd] }, timeout); }
 
-        // Cancel on stdin → parse, verify token, then killpg(child_pgid, signal).
+        // Cancel on stdin → parse, verify token, record an exit that already happened
+        // (try_wait), then killpg(child_pgid, signal).
         // A cancel with a bad token is dropped (send {"error":"invalid token"})
         // so an attacker with write access to the pipe cannot unauthenticatedly
         // cancel a running action.
-        if stdin ready { read line, parse Command::Cancel(sig), verify token, killpg, child_killed = true }
+        if stdin ready { read line, parse Command::Cancel(sig), verify token, try_wait, killpg, child_killed = true }
 
         // Direct command output → send {"out": line}; EOF/HUP → flush the partial
         // line, stdout_done = true, arm the 5-second EOF deadline if still running.
@@ -359,16 +364,24 @@ Key details:
 - After direct command exit, forwards output for at most 5 seconds, then returns the
   direct command's exit code and leaves descendants running for later Actions
 - After output EOF, keeps polling stdin so a cancel still reaches a command that closed
-  its output; a command still running 5 seconds after EOF is killed with its group
+  its output; a command still running 5 seconds after EOF is killed with its group,
+  unless a notify period is pending, in which case the notify escalation decides when
+  the group is killed
 - Polls for at most 50 ms (100 ms after a kill), so the direct command's exit is
   observed within that bound even while a descendant holds stdout open and the poll
   has no fd event to wake on, including while a notify period is pending
+- A cancel handler first calls `try_wait`, so a command that exited before the cancel
+  arrived is handled as a post-exit cancel even when the loop had not yet polled for
+  that exit
 - A notify cancel sent while the command is running: when the command exits in
   response, the rest of its group is SIGKILLed and the action ends (the group's
   members were given the command's notification). A notify cancel sent after the
   command had already exited instead gives the remaining group the whole notify
-  period: the action ends when the group closes stdout or when the period ends,
-  and whatever is left of the group is SIGKILLed at that point
+  period, without holding the action open: the action ends when the group closes
+  stdout or at the 5-second drain deadline, whichever comes first, and a notify period
+  still pending at that point is escalated to SIGKILL from a detached thread when it
+  ends. The helper outlives the action, so the escalation is delivered either way, as
+  the same-user loop's `spawn_delayed_terminate` does
 - Checks `POLLHUP | POLLERR` for direct command stdout close
 - Drains remaining buffered output before returning when the stream closes within the
   grace period
@@ -390,9 +403,11 @@ on every iteration and applies the same two bounded waits as the Unix runner: af
 direct command exits it drains output for at most `OUTPUT_DRAIN_AFTER_COMMAND_EXIT`
 and then returns the command's exit code, detaching reader threads still blocked on a
 descendant's pipe; after both pipes reach EOF it waits the same bound for the command
-to exit and then kills its process tree. A pending notify escalation is never dropped
-by the drain deadline: the return waits until the notified tree closed its pipes or the
-notify period ended, and the tree is killed at that point. Every kill passes the
+to exit and then kills its process tree, unless a notify period is pending. A pending
+notify escalation is never dropped by the drain deadline and never holds the action
+open: the action ends when the notified tree closed its pipes or at the drain deadline,
+and an escalation still pending then runs on a detached thread that kills the tree when
+the notify period ends. Every kill passes the
 command's creation time read at spawn as the root identity, so a kill issued after the
 command exited still reaches its descendants (see subprocess.md § Root identity).
 

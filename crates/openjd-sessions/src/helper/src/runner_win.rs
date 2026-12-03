@@ -130,9 +130,8 @@ pub fn run_command(
     // - output EOF first: `eof_deadline` bounds the wait for the command to exit,
     //   then its tree is terminated;
     // - command exit first: `command_exit_deadline` bounds how long output is
-    //   drained from descendants that inherited a pipe. A notify cancel that
-    //   arrives in this window holds the return until the remaining tree closed
-    //   its pipes or the notify period ended, and the tree is killed either way.
+    //   drained from descendants that inherited a pipe. A notify period still
+    //   pending when the action ends continues as a detached escalation.
     //
     // Kills pass the creation time read at spawn as the root identity, so they
     // still find the command's descendants after the command itself has exited.
@@ -174,25 +173,29 @@ pub fn run_command(
         }
 
         if command_exit_status.is_some() {
+            // The action ends once the command's output settled: both pipes at EOF, or
+            // the drain deadline while a descendant still holds one. A notify period
+            // still pending at that point continues as a detached escalation, as the
+            // same-user path's delayed terminate does. Past the drain deadline the
+            // reader threads stay blocked and are detached below; they exit when that
+            // descendant closes the pipe or next tries to send.
             let drain_over =
                 command_exit_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline);
-            if readers_finished || (escalation_deadline.is_none() && (tree_killed || drain_over)) {
-                if escalation_deadline.is_some() {
-                    // The notified tree closed its pipes; kill whatever is left of it.
-                    kill_process_tree(child_pid, root_identity);
+            if readers_finished || drain_over {
+                if let Some(deadline) = escalation_deadline {
+                    spawn_detached_escalation(child_pid, root_identity, deadline);
                 }
-                // Past the drain deadline a descendant still holds a pipe: the reader
-                // threads stay blocked and are detached below; they exit when that
-                // descendant closes the pipe or next tries to send.
                 break;
             }
         }
 
         if !tree_killed
+            && escalation_deadline.is_none()
             && eof_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
         {
             // The command closed its output but is still running past the grace
-            // period. Terminate its tree rather than wait for it indefinitely.
+            // period, with no notify period pending. Terminate its tree rather than
+            // wait for it indefinitely.
             kill_process_tree(child_pid, root_identity);
             tree_killed = true;
         }
@@ -273,6 +276,22 @@ fn forward_child_output<R: Read>(
 fn to_payload(line: &str) -> String {
     let stripped = line.strip_suffix('\r').unwrap_or(line);
     fit_out_payload(stripped).to_string()
+}
+
+/// Kill the command's process tree at `deadline` from a detached thread.
+///
+/// Used when an action ends while a notify period is still pending: the remaining
+/// tree keeps its notify period, and the helper, which lives for the session,
+/// delivers the escalation without holding the action open.
+fn spawn_detached_escalation(
+    child_pid: u32,
+    root_identity: Option<u64>,
+    deadline: std::time::Instant,
+) {
+    std::thread::spawn(move || {
+        std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+        kill_process_tree(child_pid, root_identity);
+    });
 }
 
 /// Handle a cancel request. Returns an escalation deadline for soft signals
