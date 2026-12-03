@@ -2139,6 +2139,39 @@ impl<'a> Evaluator<'a> {
         self.track(ExprValue::unresolved(list_type))
     }
 
+    /// A comprehension over an unresolved iterable that no run binds the
+    /// loop variable for ([`crate::types::ComprehensionVar::NeverBound`]):
+    /// each run's iterable is empty, `null`, or cannot be iterated. The
+    /// filter and body are still type-checked, with the loop variable bound
+    /// to `any`, so that a name that resolves nowhere in them is reported
+    /// (2026-02 Static Type Checking, Names that Resolve Nowhere); their other
+    /// failures and their type say nothing of a run. The result is
+    /// `cannot_iterate`, the error every run reports, or else the empty list
+    /// (`list[nulltype]`), the only value a run can give.
+    fn eval_listcomp_never_bound(
+        &mut self,
+        lc: &ast::ExprListComp,
+        if_clause: Option<&ast::Expr>,
+        var_name: &str,
+        cannot_iterate: Option<ExpressionError>,
+    ) -> Result<ExprValue, ExpressionError> {
+        let memory_baseline = self.footprint_baseline();
+        self.eval_listcomp_unresolved(lc, if_clause, var_name, ExprType::ANY)?;
+        self.reset_footprint(memory_baseline);
+        // A failure of the body with `any` is not why the list is empty.
+        if matches!(&self.absorbed_listcomp_failure,
+            Some((id, _)) if *id == std::ptr::from_ref(lc) as usize)
+        {
+            self.absorbed_listcomp_failure = None;
+        }
+        match cannot_iterate {
+            Some(e) => Err(e),
+            None => self.track(ExprValue::unresolved(ExprType::fixed(ExprType::list(
+                ExprType::NULLTYPE,
+            )))),
+        }
+    }
+
     /// Type a comprehension's filter (it must be bool-compatible) and then
     /// its body, with the loop variable already bound; the body's type.
     fn listcomp_body_type(
@@ -2160,8 +2193,8 @@ impl<'a> Evaluator<'a> {
 
     /// The loop variable for a comprehension over the unresolved (or
     /// filter-unresolved) `iterable` ([`crate::types::comprehension_var`]).
-    /// An unresolved iterable whose type cannot be iterated fails there with
-    /// the error a run reports (2026-02 §1.3.7); a concrete one fails in
+    /// An unresolved iterable whose type cannot be iterated gives
+    /// `NeverBound` there (2026-02 §1.3.7); a concrete one fails in
     /// `eval_listcomp`.
     fn comprehension_var_of(
         &self,
@@ -2238,9 +2271,14 @@ impl<'a> Evaluator<'a> {
                 }
                 // The iterable can only be `[]`: the body never runs and
                 // is not type-checked (§1.3.7).
-                _ => self.track(ExprValue::unresolved(ExprType::fixed(ExprType::list(
-                    ExprType::NULLTYPE,
-                )))),
+                crate::types::ComprehensionVar::EmptyOnly => self.track(ExprValue::unresolved(
+                    ExprType::fixed(ExprType::list(ExprType::NULLTYPE)),
+                )),
+                crate::types::ComprehensionVar::NeverBound { every_run_fails } => {
+                    let cannot_iterate = every_run_fails
+                        .then(|| crate::types::cannot_iterate_error(&iterable.expr_type()));
+                    self.eval_listcomp_never_bound(lc, gen.ifs.first(), &var_name, cannot_iterate)
+                }
             };
         }
 
@@ -2260,10 +2298,7 @@ impl<'a> Evaluator<'a> {
                 // A type error an enclosing construct may absorb — the
                 // iterable's charge must not outlive the comprehension.
                 self.reset_footprint(comprehension_baseline);
-                return Err(ExpressionError::type_error(format!(
-                    "Cannot iterate over {}",
-                    iterable.expr_type()
-                )));
+                return Err(crate::types::cannot_iterate_error(&iterable.expr_type()));
             };
 
         // Evaluate each element with a child scope. Each iteration's
@@ -2382,12 +2417,14 @@ impl<'a> Evaluator<'a> {
                 crate::types::ComprehensionVar::Typed(elem_type) => {
                     self.eval_listcomp_unresolved(lc, gen.ifs.first(), &var_name, elem_type)
                 }
-                // `EmptyOnly` cannot happen here: an element reached the
-                // filter, so the iterable is not empty-only. The arm keeps
-                // the match total without a panic.
-                _ => self.track(ExprValue::unresolved(ExprType::fixed(ExprType::list(
-                    ExprType::NULLTYPE,
-                )))),
+                // `EmptyOnly` and `NeverBound` cannot happen here: the
+                // iterable is a concrete list or `range_expr` an element of
+                // which reached the filter. The arms keep the match total
+                // without a panic.
+                crate::types::ComprehensionVar::EmptyOnly
+                | crate::types::ComprehensionVar::NeverBound { .. } => self.track(
+                    ExprValue::unresolved(ExprType::fixed(ExprType::list(ExprType::NULLTYPE))),
+                ),
             };
         }
         let result = result.into_vec();

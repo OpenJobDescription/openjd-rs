@@ -1511,7 +1511,7 @@ steps:
 /// `let` binding, or an Environment Template parameter (2026-02 Expression
 /// Language §1.3.7), so template validation reports the run's error.
 #[test]
-fn a_comprehension_over_a_value_that_cannot_be_iterated() {
+fn a_comprehension_over_a_value_that_cannot_be_iterated_is_rejected() {
     assert_message(
         &[],
         r#"

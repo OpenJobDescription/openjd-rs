@@ -448,7 +448,8 @@ impl FunctionLibrary {
     /// With an unresolved argument the call is type-only: an argument
     /// whose type is a union, or a list whose element type is one, is
     /// typed by each of its forms (past 64 combinations, as
-    /// `derive_return_type` types the arguments as they are). A call with
+    /// `derive_return_type` types the arguments as they are), and by every
+    /// signature with the parameters of the one it matches. A call with
     /// an argument of unknown type (`any`, a bare type variable) is `any`,
     /// except a list concatenation, which has the operands' common element
     /// type or `list[any]`. A call that matches no signature is `any`
@@ -472,7 +473,10 @@ impl FunctionLibrary {
     /// union, or a list whose element type is one, is typed by its forms
     /// (`int | string` as `int` and `string`, `list[int | nulltype]` as
     /// `list[int]` and `list[nulltype]`): the result is the union of the
-    /// return types of the combinations that match. A list
+    /// return types of the combinations that match. Signatures with the
+    /// same parameters, between which dispatch cannot choose, give the
+    /// union of their return types (`re_findall` is
+    /// `list[string] | list[list[string]]`). A list
     /// concatenation of known element types (a `range_expr` counting as a
     /// `list[int]`) has their common element type, of unknown ones (or an
     /// operand of unknown type) `list[any]`, and of no common type the

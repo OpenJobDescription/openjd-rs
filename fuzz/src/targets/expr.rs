@@ -548,15 +548,17 @@ fn static_type(v: &ExprValue) -> ExprType {
 
 /// A comprehension over an expression that static checking accepts as `sv`
 /// is rejected statically, with the run's error `Cannot iterate over T`,
-/// exactly when every run fails to iterate it (2026-02 Expression Language
-/// §1.3.7): a concrete value that is not a list or a `range_expr`, or an
-/// unresolved one whose type has no member that is a list, a `range_expr`,
-/// `nulltype`, or of unknown type. The library decides this in
+/// exactly when the expression's type cannot be iterated (2026-02
+/// Expression Language §1.3.7): a concrete value that is not a list or a
+/// `range_expr`, or an unresolved one whose type has no member that is a
+/// list, a `range_expr`, `nulltype`, or of unknown type. (A `nulltype`
+/// member fails a run too, but beside a run that may be empty the
+/// comprehension is the empty list instead.) The library decides this in
 /// `openjd_expr::types::comprehension_var` (crate-private) and the
 /// evaluator's `eval_listcomp`; this oracle classifies the type on its own,
 /// so a change to either side alone fails here. Whether the static type is
 /// right is the `fits` oracle's concern.
-fn check_comprehension_rejects_exactly_non_iterable_types(
+pub fn check_comprehension_rejects_exactly_non_iterable_types(
     src: &str,
     sv: &ExprValue,
     env: &Env,
@@ -1772,9 +1774,8 @@ pub fn function_call(data: &[u8]) {
             // overload run-time dispatch picks first.
             Ok(Some(rt))
                 if !fits(&v, &rt)
-                    && ((name == "__add__"
-                        && arg_types.first().is_some_and(|t| t.to_string().contains("path")))
-                        || name == "re_findall") =>
+                    && name == "__add__"
+                    && arg_types.first().is_some_and(|t| t.to_string().contains("path")) =>
             {
                 known_issue!(
                     "expr-dispatch-derive-mismatch",

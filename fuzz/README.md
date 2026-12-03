@@ -114,6 +114,13 @@ formats, and requires:
   or a rejection about a list's element type after one,
   `expr-flatten-empty-element-type`; and a type error in a generated expression
   through an unbound-return signature, `expr-unbound-return-typevar`;
+- a list comprehension over an expression the static pass accepts is rejected
+  statically with `Cannot iterate over T` exactly when the expression's static
+  type cannot be iterated: a concrete value that is not a list or a
+  `range_expr`, or an unresolved one whose type has no member that is a list,
+  a `range_expr`, `nulltype`, or of unknown type
+  (`check_comprehension_rejects_exactly_non_iterable_types`, which classifies
+  the type itself, apart from the library's `types::comprehension_var`);
 - determinism; evaluation metrics within their limits; a target-typed result
   satisfies its target; the result survives the template → session transport
   boundary unchanged;

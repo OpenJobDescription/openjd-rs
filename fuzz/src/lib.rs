@@ -131,9 +131,7 @@ pub mod known {
             "expr-dispatch-derive-mismatch",
             "`derive_return_type` and run-time dispatch can pick different overloads when an \
              argument coerces: `path + path` derives `string` (via `(string, string)`) but \
-             dispatches `(path, string) -> path`, so validation and run time disagree on the type. \
-             Overloads with identical parameters (`re_findall: (string, string) -> list[string]` \
-             and `-> list[list[string]]`) derive the first but may return the second.",
+             dispatches `(path, string) -> path`, so validation and run time disagree on the type.",
         ),
         (
             "expr-empty-range-transport",

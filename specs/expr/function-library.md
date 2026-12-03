@@ -244,7 +244,12 @@ library.call(name, &args, ctx)
 
 **With an unresolved argument** the call is type-only (`unresolved_return_type`):
 the same phases are applied to the argument types, and the result is
-`unresolved` of the matched signature's return type. An argument whose type is
+`unresolved` of the matched signature's return type, joined with the return
+types of the other signatures with the same parameters
+(`same_parameter_return_type`): dispatch cannot choose between those from the
+argument types, so a run may return any of them. `re_findall`'s
+`(string, string) -> list[string]` and `(string, string) -> list[list[string]]`
+type a call `list[string] | list[list[string]]`, as 2026-02 §2.2.5 does. An argument whose type is
 a union, or a list whose element type is one, stands for one type per form
 ([type-system.md § Lists with union element
 types](type-system.md#lists-with-union-element-types)): `int | string` is an
@@ -433,6 +438,11 @@ in two passes:
    binding type variables (T1, T2, etc.) and checking consistency
 2. **Coerced match** — applies implicit coercions (INT→FLOAT, PATH→STRING) to the
    argument types and retries
+
+The signature a pass matches first gives the return type, joined with those of
+the other signatures with the same parameters (`same_parameter_return_type`,
+which the type-only dispatch above shares). The union path below joins every
+signature that matches the same way.
 
 This is O(S) where S is the number of signatures for the function name.
 

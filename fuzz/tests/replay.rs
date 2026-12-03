@@ -662,6 +662,69 @@ fn expression_oracles_fire() {
     assert!(v.is_none(), "{v:?}");
 }
 
+/// The comprehension oracle of `check_expression` fires when the library's
+/// rejection of a comprehension over an expression disagrees with the
+/// expression's static type: simulated by handing it a static value of
+/// another type than the one the symbol table gives the expression.
+#[test]
+fn comprehension_oracle_fires() {
+    use openjd_expr::{ExprType, ExprValue, SymbolTable};
+    use openjd_fuzz::gen::expr::validation_library;
+    use openjd_fuzz::targets::expr::{check_comprehension_rejects_exactly_non_iterable_types, Env};
+    install_hook();
+    let list = ExprType::list(ExprType::INT).unwrap();
+    let mut unresolved = SymbolTable::new();
+    unresolved.set("Param.L", un(list.clone())).unwrap();
+    unresolved.set("Param.I", un(ExprType::INT)).unwrap();
+    unresolved
+        .set("Param.N", un(ExprType::parse("int?").unwrap()))
+        .unwrap();
+    let env = Env {
+        symbols: Vec::new(),
+        concrete: SymbolTable::new(),
+        unresolved,
+        rules: Vec::new(),
+    };
+    let lib = validation_library();
+    let check = |src: &str, sv: ExprValue| {
+        IN_REPLAY.with(|r| r.set(true));
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            check_comprehension_rejects_exactly_non_iterable_types(src, &sv, &env, &lib)
+        }));
+        IN_REPLAY.with(|r| r.set(false));
+        outcome
+            .is_err()
+            .then(|| LAST_PANIC.with(|p| p.borrow().clone()))
+    };
+    // Agreement: rejected over an `int`; accepted over a list, an `int?`
+    // and a concrete list.
+    assert_eq!(check("Param.I", un(ExprType::INT)), None);
+    assert_eq!(check("Param.L", un(list.clone())), None);
+    assert_eq!(check("Param.N", un(ExprType::parse("int?").unwrap())), None);
+    assert_eq!(check("[1]", ExprValue::ListInt(vec![1])), None);
+    // A static type that cannot be iterated, but the comprehension is
+    // accepted; and the reverse.
+    let v = check("Param.L", un(ExprType::INT));
+    assert!(
+        v.as_deref()
+            .is_some_and(|m| m.contains("is not rejected as not iterable")),
+        "{v:?}"
+    );
+    let v = check("Param.I", un(list));
+    assert!(
+        v.as_deref()
+            .is_some_and(|m| m.contains("is rejected as not iterable")),
+        "{v:?}"
+    );
+    // A concrete value that is not a list or a range.
+    let v = check("Param.L", ExprValue::Int(1));
+    assert!(
+        v.as_deref()
+            .is_some_and(|m| m.contains("is not rejected as not iterable")),
+        "{v:?}"
+    );
+}
+
 /// After static acceptance, a run-time failure is a violation exactly when
 /// the static pass folded a value, or no value could cause it.
 #[test]

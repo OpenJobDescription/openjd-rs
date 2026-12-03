@@ -324,8 +324,7 @@ Session.HasPathMappingRules else Param.F) for x in Param.L]` at job creation is
 list is `list[int]` or `list[float]`.
 
 Crate-internal helpers (`pub(crate)`, not part of the public API). Those
-returning a `Result` fail only with `TypeTooDeep` (see [Depth limit](#depth-limit)),
-except `comprehension_var`, which also fails with the type error its row gives:
+returning a `Result` fail only with `TypeTooDeep` (see [Depth limit](#depth-limit)):
 
 | Method | Purpose |
 |--------|---------|
@@ -333,7 +332,8 @@ except `comprehension_var`, which also fails with the type error its row gives:
 | `erase_type_vars() -> Result<ExprType, ExpressionError>` | Replace every type variable with `any` — the wildcard reading of unbound variables in coercion sources |
 | `types::list_element_contribution(&ExprType) -> Result<Option<ExprType>, ExpressionError>` | The type an element contributes to a built list: unwraps `unresolved[T]`; drops a top-level `nulltype` (union member or bare; `None` if nothing is left); keeps `list[nulltype]` members |
 | `types::join_list_element(&ExprType, &ExprType) -> Result<Option<ExprType>, ExpressionError>` | The list-element join above; `Ok(None)` on a conflict |
-| `types::comprehension_var(&ExprType) -> Result<ComprehensionVar, ExpressionError>` | A list comprehension's loop variable for an unresolved iterable of this type (§1.3.7): `Typed(E)` for `list[E]` (`int` for `range_expr`, the union of the members' element types for a union, `nulltype` elements and members, and members whose type cannot be iterated, contributing nothing, and `any` for `any`, a type variable, a list of one, or `noreturn`), `EmptyOnly` when the iterable can only be `[]` or `null`; a type error `Cannot iterate over T`, the run's error, when no member can be iterated, is `nulltype`, or is of unknown type (`int`, `string \| path`) |
+| `types::comprehension_var(&ExprType) -> Result<ComprehensionVar, ExpressionError>` | A list comprehension's loop variable for an unresolved iterable of this type (§1.3.7): `Typed(E)` for `list[E]` (`int` for `range_expr`, the union of the members' element types for a union, `nulltype` elements and members, and members whose type cannot be iterated, contributing nothing, and `any` for `any`, a type variable, a list of one, or `noreturn`); `EmptyOnly` when the iterable can only be `[]` or `null`; `NeverBound { every_run_fails }` when nothing contributes and a member cannot be iterated (`bool`, `int`, `float`, `string`, `path`), `every_run_fails` when no member is `[]` or `null` either |
+| `types::cannot_iterate_error(&ExprType) -> ExpressionError` | The type error a comprehension over a value of this type, which cannot be iterated, fails with: `Cannot iterate over T`, `unresolved[T]` read as `T`. A concrete iterable and a `NeverBound` one with `every_run_fails` both report it |
 | `types::comprehension_list_type(&ExprType) -> Result<ExprType, ExpressionError>` | The type of a comprehension over an unresolved iterable (or with an unresolved filter) from its body's type (§1.3.7): `T` is the body without `nulltype`, its unions of lists merged; `list[T \| nulltype]`, the run that keeps no element included; `list[nulltype]` if nothing is left, the body is `noreturn`, or `T` is a list of lists (`comprehension_too_deep`) |
 | `types::comprehension_too_deep(&ExprType) -> Result<bool, ExpressionError>` | Is every form of a comprehension element type `T` (each union member's `list_forms`, `nulltype` aside) a list of lists, so the comprehension would nest three levels? |
 | `types::merge_list_union(ExprType) -> Result<ExprType, ExpressionError>` | A union's list members as the one list type they equal (`list[A] \| list[B]` is `list[A \| B]`), at every depth |

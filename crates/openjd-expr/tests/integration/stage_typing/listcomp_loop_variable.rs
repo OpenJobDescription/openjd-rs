@@ -5,7 +5,9 @@
 //! The loop variable of a list comprehension over an unresolved iterable
 //! (2026-02 Expression Language §1.3.7): the element type of a list, `int`
 //! for a `range_expr`, the union of a union's element types, and `any` for an
-//! iterable of unknown type or one that cannot be iterated.
+//! iterable of unknown type. An iterable whose type cannot be iterated binds
+//! it in no run: the comprehension is the run's error, or the empty list when
+//! the iterable may also be empty or `null`.
 
 use super::common::*;
 use openjd_expr::*;
@@ -219,7 +221,7 @@ fn unresolved_iterable_of_a_type_that_cannot_be_iterated_is_an_error() {
 }
 
 #[test]
-fn bare_name_of_a_type_that_cannot_be_iterated_is_an_error() {
+fn let_name_of_a_type_that_cannot_be_iterated_is_rejected_and_a_loop_variable_absorbed() {
     // A bare name, such as a `let` binding or a loop variable, follows its
     // type the same way. A loop variable of `int` in the body of a
     // comprehension over an unresolved list fails only a run that keeps an
@@ -252,7 +254,7 @@ fn bare_name_of_a_type_that_cannot_be_iterated_is_an_error() {
 }
 
 #[test]
-fn comprehension_over_a_type_that_cannot_be_iterated_in_a_part_a_run_skips() {
+fn comprehension_over_a_type_that_cannot_be_iterated_in_a_part_a_run_may_skip_is_accepted() {
     // The error is a type error like any other: in a part of an expression
     // that a run may skip, static type checking absorbs it, since a run
     // that skips it succeeds (Q13).
@@ -355,5 +357,126 @@ fn union_iterable_member_of_unknown_type_binds_any() {
         "unresolved[list[int | nulltype]]",
         "list[int]",
         "[1, 2, 3]",
+    );
+}
+
+#[test]
+fn name_that_resolves_nowhere_is_reported_where_no_run_binds_the_loop_variable() {
+    // A comprehension over an iterable that cannot be iterated, or can only
+    // be that or the empty list, binds its loop variable in no run, but its
+    // filter and body are type-checked (with the variable `any`) for names
+    // that resolve nowhere (Static Type Checking, Names that Resolve
+    // Nowhere), also in a part a run may skip.
+    let [p8, _, _] = states();
+    for (expr, expected) in [
+        (
+            "[strr(x) for x in Task.Param.I] if Task.Param.C else []",
+            ["Unknown function: 'strr'\n", "   ^~~~~~~"],
+        ),
+        (
+            "[Task.Param.Nope for x in Task.Param.I]",
+            [
+                "Undefined variable: 'Task.Param.Nope'. Did you mean one of: Task.Param.C, \
+                 Task.Param.I, Task.Param.U\n",
+                "   ~~~~~~~~~~~^~~~",
+            ],
+        ),
+        (
+            "[x.uper() for x in (Task.Param.I if Task.Param.C else [])]",
+            ["Unknown function: 'uper'\n", "   ~~^~~~~~"],
+        ),
+        (
+            "[x for x in Task.Param.I if Task.Param.Nope]",
+            [
+                "Undefined variable: 'Task.Param.Nope'. Did you mean one of: Task.Param.C, \
+                 Task.Param.I, Task.Param.U\n",
+                "                              ~~~~~~~~~~~^~~~",
+            ],
+        ),
+    ] {
+        assert_err_in(
+            expr,
+            &p8,
+            "pass 8",
+            &[expected[0], &format!("  {expr}\n"), expected[1]],
+        );
+    }
+}
+
+#[test]
+fn iterable_that_cannot_be_iterated_or_is_empty_gives_the_empty_list() {
+    // With `[]` or `null` beside a type that cannot be iterated, a run that
+    // succeeds keeps no element: the comprehension is the empty list, and
+    // its body's other failures are not reported (§1.3.7).
+    let [p8, g2, mut rt] = states();
+    rt.set("Task.Param.C", ExprValue::Bool(false)).unwrap();
+    for (expr, value) in [
+        (
+            "[x.upper() for x in (Task.Param.I if Task.Param.C else [])]",
+            "[]",
+        ),
+        (
+            "[x + 'a' for x in (Task.Param.I if Task.Param.C else [])] + [1]",
+            "[1]",
+        ),
+    ] {
+        for st in [&p8, &g2] {
+            let want = if expr.ends_with("[1]") {
+                "unresolved[list[int]]"
+            } else {
+                "unresolved[list[nulltype]]"
+            };
+            assert_eq!(eval(expr, st).expr_type(), tp(want), "{expr}");
+        }
+        assert_eq!(eval(expr, &rt).to_display_string(), value, "{expr}");
+    }
+    // Indexing it fails every run: the iterable is an int, or it is empty.
+    // No run keeps an element, so the error does not name a failure of the
+    // body (`1 // 0`) as the reason.
+    for expr in [
+        "[x for x in (Task.Param.I if Task.Param.C else [])][0]",
+        "[1 // 0 for x in (Task.Param.I if Task.Param.C else [])][0]",
+    ] {
+        assert_err_in(
+            expr,
+            &p8,
+            "pass 8",
+            &[
+                "Index out of bounds: the list is always empty\n",
+                &format!("  {expr}\n"),
+            ],
+        );
+    }
+}
+
+#[test]
+fn comprehension_over_an_element_of_re_findall_is_accepted() {
+    // `re_findall` gives a `list[list[string]]` for a pattern with groups
+    // (2026-02 §2.2.5), so an element of its result may be a list: a
+    // comprehension over one is accepted, and runs.
+    let [p8, _, rt] = states();
+    for expr in [
+        "[g.upper() for g in re_findall(Param.LS[0], '(a)(b)')[0]]",
+        "[g.upper() for g in Param.LS[0].re_findall('(a)')[0]]",
+    ] {
+        assert_eq!(
+            eval(expr, &p8).expr_type(),
+            tp("unresolved[list[string?]]"),
+            "{expr}"
+        );
+    }
+    let mut ab = rt.clone();
+    ab.set(
+        "Param.LS",
+        ExprValue::make_list(vec![ExprValue::String("ab".into())], ExprType::STRING).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        eval(
+            "[g.upper() for g in re_findall(Param.LS[0], '(a)(b)')[0]]",
+            &ab
+        )
+        .to_display_string(),
+        r#"["A", "B"]"#
     );
 }
