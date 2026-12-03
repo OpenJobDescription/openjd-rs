@@ -1250,7 +1250,7 @@ fn host_regexes_keep_success_monotonic_in_the_memory_limit() {
         ("[hcheck('a', 0), hcheck('a', 600000)]", 1_660_000),
         (
             "len([hbig('a' + string(i), 400000) for i in range(3)])",
-            1_460_000,
+            2_260_000,
         ),
         ("'cd'.hp and len('x' * 2621440) > 0", 2_640_000),
     ] {
@@ -1387,4 +1387,97 @@ fn a_custom_context_is_asked_to_hold_a_compiled_regex() {
         .unwrap()
         .estimated_entry_bytes();
     assert_eq!(ctx.0, estimate);
+}
+
+/// A custom context that accounts memory: holds last until the call
+/// returns (`end_call`), and a cache, when `caching`, keeps entries,
+/// taking over the compile's hold as an entry's charge.
+struct Accounting {
+    limit: usize,
+    held: std::cell::Cell<usize>,
+    cache_bytes: usize,
+    caching: bool,
+    cache: std::collections::HashMap<(String, bool), PortableRegex>,
+}
+impl Accounting {
+    fn new(limit: usize, caching: bool) -> Accounting {
+        Accounting {
+            limit,
+            held: std::cell::Cell::new(0),
+            cache_bytes: 0,
+            caching,
+            cache: std::collections::HashMap::new(),
+        }
+    }
+    fn end_call(&mut self) {
+        self.held.set(0);
+    }
+}
+impl EvalContext for Accounting {
+    fn path_format(&self) -> PathFormat {
+        PathFormat::Posix
+    }
+    fn count_op(&mut self) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn count_ops(&mut self, _n: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn count_string_ops(&mut self, _len: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
+        if self.held.get() + self.cache_bytes + bytes > self.limit {
+            Err(ExpressionError::new("over"))
+        } else {
+            Ok(())
+        }
+    }
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+        self.check_memory(bytes)?;
+        self.held.set(self.held.get() + bytes);
+        Ok(())
+    }
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<PortableRegex, ExpressionError> {
+        let key = (pattern.to_string(), anchored);
+        if let Some(re) = self.cache.get(&key).cloned() {
+            self.count_ops(re.compile_ops())?;
+            return Ok(re);
+        }
+        let re = PortableRegex::compile(self, pattern, anchored)?;
+        if self.caching {
+            // The compile's hold becomes the entry's charge.
+            self.held.set(self.held.get() - re.estimated_entry_bytes());
+            self.cache_bytes += re.estimated_entry_bytes();
+            self.cache.insert(key, re.clone());
+        }
+        Ok(re)
+    }
+}
+
+/// A cache that takes over the compile's hold as its entry's charge needs
+/// the same memory as no cache: each pattern's first limit that runs is
+/// the same.
+#[test]
+fn a_custom_cache_taking_over_the_hold_needs_no_more_memory() {
+    let lib = FunctionLibrary::for_profile(&ExprProfile::current());
+    for pattern in ["(a)", "(a)(b)(c)(d)(e)(f)", "(?:a{100}){100}|(b)"] {
+        let first = |caching: bool| {
+            (1_000_000..=4_000_000).step_by(10_000).find(|&limit| {
+                let mut ctx = Accounting::new(limit, caching);
+                let args = [
+                    ExprValue::String("a".repeat(2000)),
+                    ExprValue::String(pattern.into()),
+                ];
+                let ok = lib.call("re_search", &args, &mut ctx).is_ok();
+                ctx.end_call();
+                ok
+            })
+        };
+        assert_eq!(first(true), first(false), "{pattern}");
+    }
 }

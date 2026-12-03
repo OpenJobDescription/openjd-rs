@@ -113,7 +113,8 @@ The proportional costs prevent DoS via large strings or lists — a million-elem
 comprehension costs 1M operations even if each iteration is trivial.
 
 Each regex cache miss charges the compile's estimated cost before compiling,
-including compiles that are not retained (past the entry cap or the memory budget);
+including compiles that are not retained (past the entry cap, when every entry is
+leased or lent);
 each cache hit is charged the same operations, though nothing is compiled, so the
 operation count doesn't depend on what is cached: a pattern used in a comprehension pays
 its compile's operations on every call. The estimate counts the program the
@@ -802,6 +803,14 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
   push. The absorbing construct keeps evaluating on this evaluator, so
   a stale footprint would charge every later allocation for memory
   that is not live.
+- Each iteration's child starts with the result built so far in its
+  footprint: the parent's footprint plus the bytes the `BudgetedVec`
+  holds (`held_bytes`: the elements pushed and the vector's empty
+  slots). So every check in the filter and body, including a nested
+  comprehension's, sees the result. The parent's own footprint doesn't
+  hold the result, and is reset to its baseline when the child settles,
+  so the result is charged once: in the child for the body, and by the
+  push's own check.
 - The iterable is consumed by the comprehension. The success path
   releases it after the loop; every exit that *abandons* the
   comprehension — an unresolved iterable, a non-iterable value, a

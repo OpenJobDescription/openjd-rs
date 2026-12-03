@@ -80,9 +80,7 @@ estimate below, they bound the cache and its compiles in four ways:
    function returns; a regex it keeps after returning is the host's memory.
 
    These charges are made beside what the evaluator has charged for the expression's
-   values. Inside a comprehension, that footprint doesn't include the list the
-   comprehension has built so far, so a check in its body, a regex's included, doesn't
-   see that list (an evaluator-wide gap, not specific to regexes).
+   values, which inside a comprehension include the list it has built so far.
 
    Because a live regex is charged the same whether or not it is cached, and only what
    can be freed is released, whether an evaluation fits its memory limit does not
@@ -216,7 +214,7 @@ e the number of stack-frame edges (each union alternate, 2 per binary union, and
 capture state), and h the haystack's length in bytes.
 
 **Charges.** These bound a search's capture state and capture-slot copies. Before its searches, a call projects `check_memory` the search state,
-16 × ((q + 2) × (s + 2) + 2 × (e + 2)) bytes. Before each search, including each search
+16 × ((q + 3) × (s + 2) + 2 × (e + 2)) bytes. Before each search, including each search
 an iteration runs after a match or an empty match, it charges `count_ops` the slot
 copies of the positions from the search's start p to its end,
 ⌈(h − p + 1) × (q + 1) × s / 2048⌉, for every search, including `re_sub`'s and
@@ -265,8 +263,9 @@ The bound rests on four lemmas about regex-automata 0.4.19.
    enters each state at most once per closure, so the stack holds at most e + 1 frames,
    and its capacity at most twice that. With the meta cache's `capmatches` and the
    one-pass cache's explicit slots (s each), the total is at most
-   16(q + 1)s + 16q + 32(e + 1) + 24s ≤ 16((q + 2)(s + 2) + 2(e + 2)), with the
-   search's own `Captures` (s more). The slot table
+   16(q + 1)s + 16q + 32(e + 1) + 24s ≤ 16((q + 3)(s + 2) + 2(e + 2)), with the
+   search's own `Captures` (s more); the difference is 16q + 8s + 128, which holds
+   even for slots with no capture state, as a group repeated `{0}` has. The slot table
    is allocated on the PikeVM's first use (`meta/wrappers.rs`, `PikeVMCache::get`).
    `regex_cache_heap.rs` measures it for `(a)` repeated 1,000 times.
 3. **Work.** `search_imp` steps `at` from the search's start to its end inclusive,
@@ -280,11 +279,13 @@ The bound rests on four lemmas about regex-automata 0.4.19.
    (`meta/strategy.rs`). One-pass DFA and lazy-DFA searches copy at most s
    slots per position. Iteration runs one search per match from the previous match's
    end, each up to the haystack's end, which the per-search charge covers
-   (`capture_search_iterations_are_charged_per_search`). The engine's loop that searches
-   again after an empty match inside a codepoint (`util/empty.rs`, `skip_splits_fwd`)
-   never runs for a pattern the dialect admits: no admitted pattern matches empty
-   inside a codepoint, since `-u` is rejected and the Unicode word boundaries are false
-   on an undecodable side.
+   (`capture_search_iterations_are_charged_per_search`). After an empty match, the next search
+   starts one byte later (`util/iter.rs`), which can be inside a codepoint; when the
+   PikeVM finds an empty match there, `skip_splits_fwd` (`util/empty.rs`) searches again
+   from each next byte, up to the next codepoint boundary, at most 3 more times. Every
+   thread a re-search starts inside a codepoint dies at its first byte, since a UTF-8
+   automaton can't consume a continuation byte there, so each re-search is one
+   position, within the h − p + 1 the search is charged.
 4. **Engine coverage.** With the backtracker disabled, a meta cache (`meta/strategy.rs`,
    `Core::create_cache`) holds `capmatches`, the PikeVM cache, the one-pass cache, and
    the forward, reverse and reverse-inner lazy-DFA caches. Each lazy-DFA cache is
@@ -372,19 +373,9 @@ The constants' measurements are on `REGEX_CLASS_RANGES_PER_OP` and the constants
 it. So 200,000 copies of `[\w\W]` are refused before parsing (an AST projection of
 307 MB), and 2,000 copies before translating (261 MB).
 
-The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
-together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,
-and the child's `current_memory` (copied from the parent) already includes the charge.
-
-The cache is cumulative for the whole evaluation, but footprint resets (comprehension
-iteration and abandonment exits, absorbed speculative failures) drop transient values.
-To keep the cache's charge live across every reset, each reset baseline is captured *net*
-of the regex charge (`footprint_baseline` = `current_memory - regex_cache_bytes`), and
-each reset restores `baseline + regex_cache_bytes` as it stands at reset time
-(`reset_footprint`). Entries cached after the baseline therefore stay charged, and
-entries cached before it are counted exactly once. `absorb_spend_and_reset` reclaims the
-cache and its bytes from the child *before* resetting, so the reset sees the child's
-additions. Without this, a reset would uncharge resident entries, later cache hits would
-be free, and an expression could hold up to `MAX_REGEX_CACHE_ENTRIES` regexes while
-reporting the footprint of one.
+The cache's charge is kept apart from the values' `current_memory`, and moves with the
+cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both. Footprint resets
+(comprehension iterations and exits, absorbed speculative failures) reset only the values,
+so cached entries stay charged across them, and entries cached before a reset are counted
+once.
 

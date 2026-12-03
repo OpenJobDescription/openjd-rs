@@ -290,8 +290,8 @@ fn regex_cache_and_search_heap() {
     let peak = PEAK.load(Relaxed) - base;
     assert_eq!(r.value, ExprValue::Bool(true));
     let table = 16 * 3005 * 2002;
-    // 16 × ((3,005 + 2) × (2,002 + 2) + 2 × (2,004 + 2)) bytes.
-    let projection = 16 * (3007 * 2004 + 2 * 2006);
+    // 16 × ((3,005 + 3) × (2,002 + 2) + 2 × (2,004 + 2)) bytes.
+    let projection = 16 * (3008 * 2004 + 2 * 2006);
     assert!(
         peak >= table,
         "the search allocates its slot table: peak {peak}"

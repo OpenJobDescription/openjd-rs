@@ -150,7 +150,7 @@ impl RegexSearchCost {
     /// frame (each union alternate and each capture state), saturating.
     ///
     /// The search state is [`PIKEVM_BYTES_PER_STATE_SLOT`] × ((`states` +
-    /// 2) × (`slots` + 2) + 2 × (`edges` + 2)) bytes: the PikeVM's two slot
+    /// 3) × (`slots` + 2) + 2 × (`edges` + 2)) bytes: the PikeVM's two slot
     /// tables of (`states` + 1) × `slots` 8-byte slots and its two sparse
     /// sets of 8 bytes per state, a stack of at most `edges` + 1 16-byte
     /// frames whose capacity may double, and the meta engine's and the
@@ -160,7 +160,7 @@ impl RegexSearchCost {
     pub(crate) fn of(states: usize, slots: usize, edges: usize) -> RegexSearchCost {
         let rows = states.saturating_add(1);
         let units = rows
-            .saturating_add(1)
+            .saturating_add(2)
             .saturating_mul(slots.saturating_add(2))
             .saturating_add(edges.saturating_add(2).saturating_mul(2));
         RegexSearchCost {
@@ -305,6 +305,10 @@ impl EvalContext for Holding<'_> {
     }
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
         self.ctx.check_memory(bytes.saturating_add(self.held))
+    }
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+        self.ctx.check_memory(bytes.saturating_add(self.held))?;
+        self.ctx.hold_call_memory(bytes)
     }
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
         self.ctx.get_or_compile_regex(pattern)
@@ -2687,7 +2691,7 @@ mod tests {
             assert_eq!(
                 search(&"(a)".repeat(groups)),
                 RegexSearchCost {
-                    slot_table_bytes: 16 * ((states + 2) * (slots + 2) + 2 * (edges + 2)),
+                    slot_table_bytes: 16 * ((states + 3) * (slots + 2) + 2 * (edges + 2)),
                     slot_copies_per_byte: (states + 1) * slots,
                 },
                 "{groups} groups"
@@ -2698,7 +2702,7 @@ mod tests {
     #[test]
     fn search_cost_counts_union_alternates_as_stack_edges() {
         let edges = |cost: RegexSearchCost, states: usize, slots: usize| {
-            (cost.slot_table_bytes / 16 - (states + 2) * (slots + 2)) / 2 - 2
+            (cost.slot_table_bytes / 16 - (states + 3) * (slots + 2)) / 2 - 2
         };
         // `(a|b|c)` compiles as a class: the unanchored prefix's binary
         // union (2) and 4 capture states.
@@ -2764,7 +2768,7 @@ mod tests {
         assert_eq!(RegexSearchCost::of(0, 1025, 0).ops(1), 2);
         assert_eq!(
             RegexSearchCost::of(0, 2, 0).slot_table_bytes,
-            16 * (2 * 4 + 4)
+            16 * (3 * 4 + 4)
         );
         assert_eq!(
             RegexSearchCost::default().ops(usize::MAX),

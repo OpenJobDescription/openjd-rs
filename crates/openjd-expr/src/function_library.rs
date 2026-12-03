@@ -120,7 +120,11 @@ pub trait EvalContext {
     /// owns its entries' memory: to keep them within a memory limit, it
     /// charges each entry's [`PortableRegex::estimated_entry_bytes`] while
     /// it keeps the entry, admits an entry only when that fits, and
-    /// releases the charge when it drops one. A built-in function holds the
+    /// releases the charge when it drops one. [`PortableRegex::compile`]
+    /// also holds the entry's size with [`Self::hold_call_memory`] for the
+    /// rest of the call; a cache that keeps the entry takes that hold over
+    /// as the entry's charge, rather than charging the entry beside it. A
+    /// context that wraps another forwards `hold_call_memory`. A built-in function holds the
     /// returned `PortableRegex` for the rest of its call and makes further
     /// memory checks, so a cache drops an entry, and releases its charge,
     /// only between function calls. A `PortableRegex` can only be
