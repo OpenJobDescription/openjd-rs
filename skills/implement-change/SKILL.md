@@ -183,6 +183,43 @@ clippy, `cargo doc`, and `check_public_api.sh` only see the host's `cfg`, so
 a change that touches `#[cfg(unix)]` or `#[cfg(windows)]` public items also
 needs the other platforms' CI results before the gate counts as passed.
 
+**Other platforms.** A local run covers one operating system. Before the gate
+counts as passed on a host that is not Windows, check what the change adds for
+these patterns, which pass on Linux and macOS and fail on Windows:
+
+- a text fixture that a test reads with `include_str!` or `read_to_string` and
+  matches on `"\n"`: give it `text eol=lf` in `.gitattributes`, since a Windows
+  checkout gives it CRLF line ends (#442, #650);
+- a test that builds a path with `ExprValue::new_path(.., PathFormat::Posix)`
+  (or `Windows`): evaluate it with `.with_path_format(..)` of the same format,
+  since the evaluator defaults to the host's format and rejects a path of the
+  other (#650);
+- an expected message built from a host path's `display()` or
+  `to_string_lossy()`: on Windows it has `\`, which the crate may report as `/`
+  (#617);
+- code under `#[cfg(windows)]` or `#[cfg(unix)]`: compare it with the other
+  platform's half, which the local tools never build.
+
+Then treat CI's Windows and macOS `Build & Test` results at the branch head as
+part of the gate. Until they pass, say "local gates pass; CI pending" rather
+than "the CI gates pass", in the commit body and in the PR description, and
+give the hash of the commit the results are for.
+
+**The Python reference and bindings.** openjd-model-for-python is the
+reference implementation, and its `rust-bindings` build on this crate. When a
+change alters validation, evaluation, or rendered values, run its new template
+inputs through the Python reference (`openjd check` from openjd-cli, or
+`openjd.model` directly) at its current release. Fix each difference that the
+spec does not settle, or record it in the PR description with the spec
+section; where the reference has no support for the feature yet, a one-line
+note says so.
+When the public API listings remove or change an item, or an error variant, a
+rendered value, or a field type changes, build the bindings against the
+branch: in openjd-model-for-python, uncomment the `[patch.crates-io]` block of
+its root `Cargo.toml`, point it at this checkout's `crates/`, and run
+`cargo build -p openjd-python` and its tests, and report the result with the
+other gate results. A change that only adds items doesn't need this build.
+
 Record each command and its result. They go into the audit inputs, the
 commit message, and the final summary.
 
