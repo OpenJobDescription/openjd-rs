@@ -460,6 +460,24 @@ fn regex_cache_and_search_heap() {
         );
     }
 
+    // An unresolved filter drops the elements built so far before the body
+    // is typed, so the typing run's 8 MB string doesn't sit beside them.
+    let mut unresolved = SymbolTable::new();
+    unresolved
+        .set("Task.N", ExprValue::unresolved(openjd_expr::ExprType::INT))
+        .unwrap();
+    let base = CUR.load(Relaxed);
+    PEAK.store(base, Relaxed);
+    ParsedExpression::new(
+        "[('a' * 1000000) if i < 10 else ('x' * 8000000) for i in range(20) if i < 10 or Task.N > 0]",
+    )
+    .unwrap()
+    .with_memory_limit(11_000_000)
+    .evaluate_with_metrics(&[&unresolved])
+    .unwrap();
+    let peak = PEAK.load(Relaxed) - base;
+    assert!(peak <= 11_000_000, "{peak} bytes under an 11 MB limit");
+
     // Generated capture patterns: each built-in search's heap stays within
     // its projection plus the lazy-DFA caches.
     let lib = FunctionLibrary::for_profile(&ExprProfile::current());

@@ -540,12 +540,14 @@ impl ExprValue {
     ) -> Result<Self, crate::error::ExpressionError> {
         // The list is built in `elements`' buffer, which can be larger than
         // its length; a list of strings or paths is then shrunk into a
-        // buffer of its own, with both live while it is copied.
+        // buffer of its own, and a list of bools collected into one (which
+        // can grow to twice its length), with both live while it is copied.
         let spare = elements.capacity().saturating_sub(elements.len());
         let shrunk = match elements.first() {
             Some(Self::String(_) | Self::Path { .. }) => {
                 elements.len().saturating_mul(std::mem::size_of::<String>())
             }
+            Some(Self::Bool(_)) => elements.len().saturating_mul(2),
             _ => 0,
         };
         ctx.check_memory(

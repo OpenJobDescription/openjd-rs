@@ -102,8 +102,9 @@ for the parse (see [Translation Cost](regex.md#translation-cost)), then `count_o
 of the compile's cost from the pattern's HIR: 64 plus the size of the program the
 pattern compiles to (capped at 65,536, and never less than the compiled pattern's length), so
 counted repetition such as `(?:a{100}){100}` costs far more than its length. It then
-projects the compiled regex's estimated size (at least 1 MiB) with `check_memory`. After
-building it, it holds that size with `hold_call_memory` for the rest of the running
+projects the build's memory (the compiled regex's estimated size, at least 1 MiB, plus
+the compiler's working state) with `check_memory`. After building it, it holds the
+regex's size with `hold_call_memory` for the rest of the running
 function. The
 evaluator overrides it with a caching version that charges the same operations on every
 cache miss, charges every live compiled regex's estimated size (at least 1 MiB) to the

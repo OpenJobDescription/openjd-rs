@@ -416,8 +416,9 @@ pub trait EvalContext {
 /// size limit, charging `count_ops` and `check_memory` for its parse,
 /// `count_ops` an estimate of the compile's cost from the pattern's HIR
 /// (64 plus its compiled program size, capped at 65,536 and at least the
-/// pattern's length), and `check_memory` the compiled regex's estimated
-/// size (at least 1 MiB) first. The default `get_or_compile_regex`.
+/// pattern's length), and `check_memory` the build's memory (the compiled
+/// regex's estimated size, at least 1 MiB, plus the compiler's working
+/// state) first. The default `get_or_compile_regex`.
 pub fn compile_regex<C: EvalContext + ?Sized>(ctx: &mut C, pattern: &str)
     -> Result<regex::Regex, ExpressionError>;
 
@@ -439,7 +440,8 @@ impl PortableRegex {
     /// The pattern as compiled: the validated pattern, or `^(?:pattern)`.
     pub fn as_str(&self) -> &str;
     /// The memory to charge while the regex is retained: an estimate of its
-    /// heap, at least 1 MiB, plus the pattern. `compile` projects it before
+    /// heap, at least 1 MiB, plus the pattern. `compile` projects it, with the
+    /// compiler's working state, before
     /// building; a custom portable cache charges it per kept entry, admits
     /// an entry only when it fits, and releases it on dropping the entry.
     pub fn estimated_entry_bytes(&self) -> usize;

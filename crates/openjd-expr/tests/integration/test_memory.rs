@@ -2760,9 +2760,9 @@ fn re_escape_output_is_charged_before_it_is_built() {
     );
 }
 
-/// When a filter's value is unresolved, the elements built so far are
-/// dropped before the body is typed, so the typing run's checks need no
-/// room for them.
+/// When a filter's value is unresolved, the comprehension still types its
+/// body under the limit and concludes unresolved; `regex_cache_heap.rs`
+/// checks the elements built so far are dropped first.
 #[test]
 fn an_unresolved_filter_drops_the_result_before_typing_the_body() {
     let mut st = SymbolTable::new();
@@ -2793,4 +2793,34 @@ fn regex_cache_hits_are_checked_like_misses() {
     );
     let ops = first_success_is_monotonic(&expr, (27_000_000..=45_000_000).step_by(200_000));
     assert!(ops.is_some());
+}
+
+/// `re_match` and `re_split` charge their output beside the search state
+/// they hold: these shapes need room for both, so their first passing
+/// limit is past the state's projection plus the output.
+#[test]
+fn re_match_and_re_split_output_is_charged_beside_the_search_state() {
+    let nested = format!("{}a*{}", "(".repeat(50), ")".repeat(50));
+    let split = format!("{},{}", "(".repeat(50), ")".repeat(50));
+    for (expr, first) in [
+        (
+            format!("len(re_match('a' * 100000, '{nested}'))"),
+            6_337_939usize,
+        ),
+        (format!("len(re_split('a,' * 20000, '{split}'))"), 3_830_621),
+    ] {
+        let run = |mem: usize| {
+            ParsedExpression::new(&expr).and_then(|p| {
+                p.with_memory_limit(mem)
+                    .with_operation_limit(usize::MAX)
+                    .evaluate_with_metrics(&[&SymbolTable::new()])
+            })
+        };
+        let e = run(first - 1).unwrap_err();
+        assert!(
+            e.to_string().starts_with("Expression memory usage ("),
+            "{expr}: {e}"
+        );
+        assert!(run(first).is_ok(), "{expr}");
+    }
 }
