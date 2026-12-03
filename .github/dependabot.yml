@@ -37,7 +37,6 @@ updates:
         patterns:
           - "wasm-bindgen"
           - "js-sys"
-          - "web-sys"
       # Combine all other minor and patch bumps into a single PR. Major bumps
       # do not match this group and so each get their own individual PR.
       cargo-minor-patch:

@@ -6,6 +6,8 @@
 //!
 //! Walks the template and checks every name length, list count, and string length
 //! against `EffectiveLimits`. No extension checks — just enforces computed limits.
+//! A Job Template's `parameterDefinitions` count and name lengths are checked
+//! with their other rules in pass 6.
 
 use super::EffectiveLimits;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
@@ -20,29 +22,6 @@ pub fn enforce_limits(jt: &JobTemplate, limits: &EffectiveLimits, errors: &mut V
             &path_field(&root, "name"),
             format!("exceeds {} characters.", limits.max_job_name_len),
         );
-    }
-
-    // Parameter definitions count
-    if let Some(params) = &jt.parameter_definitions {
-        if params.len() > limits.max_param_count {
-            errors.add(
-                &path_field(&root, "parameterDefinitions"),
-                format!(
-                    "must not contain more than {} elements.",
-                    limits.max_param_count
-                ),
-            );
-        }
-        let pd_path = path_field(&root, "parameterDefinitions");
-        for (i, p) in params.iter().enumerate() {
-            let p_path = path_index(&pd_path, i);
-            if p.name().chars().count() > limits.max_identifier_len {
-                errors.add(
-                    &p_path,
-                    format!("name exceeds {} characters.", limits.max_identifier_len),
-                );
-            }
-        }
     }
 
     // Steps

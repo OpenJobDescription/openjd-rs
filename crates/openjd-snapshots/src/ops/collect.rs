@@ -8,7 +8,6 @@ use crate::path_util::normalize_path;
 use crate::{SnapshotError, DEFAULT_FILE_CHUNK_SIZE};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 use tracing::{debug, warn};
 use walkdir::WalkDir;
 
@@ -33,14 +32,10 @@ impl Default for CollectOptions {
     }
 }
 
-/// Metadata helper: get (size, mtime_micros, runnable) from std::fs::Metadata.
-fn file_meta(meta: &std::fs::Metadata) -> crate::Result<(u64, u64, bool)> {
+/// Metadata helper: get (size, mtime_micros, runnable) from the `std::fs::Metadata` of `path`.
+fn file_meta(meta: &std::fs::Metadata, path: &Path) -> crate::Result<(u64, i64, bool)> {
     let size = meta.len();
-    let mtime = meta
-        .modified()?
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| SnapshotError::Task(e.to_string()))?
-        .as_micros() as u64;
+    let mtime = crate::mtime::manifest_mtime_from_fs_metadata(meta, path)?;
     #[cfg(unix)]
     let runnable = {
         use std::os::unix::fs::PermissionsExt;
@@ -119,7 +114,7 @@ pub fn collect_abs_snapshot(
                 let norm = abs_normalized(path)?;
                 if seen_paths.insert(norm.clone()) {
                     let meta = std::fs::metadata(path)?;
-                    let (size, mtime, runnable) = file_meta(&meta)?;
+                    let (size, mtime, runnable) = file_meta(&meta, path)?;
                     let mut entry = FileEntry::file(norm, size, mtime);
                     entry.runnable = runnable;
                     files.push(entry);
@@ -208,7 +203,7 @@ fn collect_single_file(
     } else {
         let norm = abs_normalized(path)?;
         if seen.insert(norm.clone()) {
-            let (size, mtime, runnable) = file_meta(&sym_meta)?;
+            let (size, mtime, runnable) = file_meta(&sym_meta, path)?;
             let mut entry = FileEntry::file(norm, size, mtime);
             entry.runnable = runnable;
             files.push(entry);
@@ -303,7 +298,7 @@ fn process_symlinks(
                                 fs_path: target_path,
                             });
                         } else if sym_meta.is_file() {
-                            let (size, mtime, runnable) = file_meta(&sym_meta)?;
+                            let (size, mtime, runnable) = file_meta(&sym_meta, &target_path)?;
                             let mut entry = FileEntry::file(abs_target, size, mtime);
                             entry.runnable = runnable;
                             files.push(entry);
@@ -325,7 +320,7 @@ fn process_symlinks(
                                     });
                                 } else if ft.is_file() {
                                     let meta = std::fs::metadata(ep)?;
-                                    let (size, mtime, runnable) = file_meta(&meta)?;
+                                    let (size, mtime, runnable) = file_meta(&meta, ep)?;
                                     let mut entry = FileEntry::file(norm, size, mtime);
                                     entry.runnable = runnable;
                                     files.push(entry);
@@ -388,7 +383,7 @@ fn collapse_symlink(
     };
 
     if target_meta.is_file() {
-        let (size, mtime, runnable) = file_meta(&target_meta)?;
+        let (size, mtime, runnable) = file_meta(&target_meta, symlink_fs_path)?;
         let mut entry = FileEntry::file(symlink_manifest_path.to_string(), size, mtime);
         entry.runnable = runnable;
         files.push(entry);
@@ -445,7 +440,7 @@ fn collapse_symlink(
                 } else if resolved.is_file() {
                     // External file symlink: collapse to file
                     if let Ok(meta) = std::fs::metadata(ep) {
-                        let (size, mtime, runnable) = file_meta(&meta)?;
+                        let (size, mtime, runnable) = file_meta(&meta, ep)?;
                         let mut fe = FileEntry::file(mapped, size, mtime);
                         fe.runnable = runnable;
                         files.push(fe);
@@ -453,7 +448,7 @@ fn collapse_symlink(
                 }
             } else if ft.is_file() {
                 let meta = std::fs::metadata(ep)?;
-                let (size, mtime, runnable) = file_meta(&meta)?;
+                let (size, mtime, runnable) = file_meta(&meta, ep)?;
                 let mut entry = FileEntry::file(mapped, size, mtime);
                 entry.runnable = runnable;
                 files.push(entry);

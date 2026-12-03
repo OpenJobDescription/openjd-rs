@@ -21,7 +21,7 @@ fn snap_diff(files: Vec<FileEntry>, dirs: Vec<DirEntry>) -> SnapshotDiff {
         .with_dirs(dirs)
 }
 
-fn hfile(path: &str, hash: &str, size: u64, mtime: u64) -> FileEntry {
+fn hfile(path: &str, hash: &str, size: u64, mtime: i64) -> FileEntry {
     let mut e = FileEntry::file(path, size, mtime);
     e.hash = Some(hash.into());
     e

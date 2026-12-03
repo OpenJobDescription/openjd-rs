@@ -172,6 +172,72 @@ pub fn validate_env_var_name(name: &str, path: &[PathElement], errors: &mut Vali
     }
 }
 
+/// Where an Environment sits, which decides whether it may declare
+/// parameters and `hostRequirements` (ENV_PARAMS, Template Schemas §4,
+/// after item 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnvPlacement {
+    /// A `jobEnvironments` entry or an Environment Template's
+    /// `environment`.
+    Declaring,
+    /// A `stepEnvironments` entry.
+    Step,
+}
+
+/// §4.1 `<EnvironmentName>` at `path`: 1 to `limits.max_env_name_len`
+/// characters, no Cc characters. Checks an `<Environment>`'s own `name` and
+/// the name an `environment:` dependency entry (ENV_PARAMS) gives.
+pub(crate) fn validate_environment_name(
+    name: &str,
+    path: &[PathElement],
+    limits: &super::EffectiveLimits,
+    errors: &mut ValidationErrors,
+) {
+    if name.is_empty() {
+        errors.add(path, "must not be empty.");
+    }
+    if name.chars().count() > limits.max_env_name_len {
+        errors.add(
+            path,
+            format!("exceeds {} characters.", limits.max_env_name_len),
+        );
+    }
+    if name.chars().any(char::is_control) {
+        errors.add(path, "contains control characters.");
+    }
+}
+
+/// A list of parameter definitions at `path`: at least one element, at most
+/// `max`, and unique names, then `check` on each definition at its own path.
+/// A duplicate name is reported at the definition's path, before `check`
+/// runs on it. Checks a Job Template's and an Environment Template's
+/// `parameterDefinitions` and an Environment's `envParameterDefinitions`
+/// (ENV_PARAMS).
+pub(crate) fn validate_parameter_definitions<D>(
+    defs: &[D],
+    path: &[PathElement],
+    max: usize,
+    name: impl Fn(&D) -> &str,
+    mut check: impl FnMut(&D, &[PathElement], &mut ValidationErrors),
+    errors: &mut ValidationErrors,
+) {
+    if defs.is_empty() {
+        errors.add(path, "if provided, must contain at least one element.");
+    }
+    if defs.len() > max {
+        errors.add(path, format!("must not contain more than {max} elements."));
+    }
+    let mut names = std::collections::HashSet::new();
+    for (i, def) in defs.iter().enumerate() {
+        let def_path = crate::error::path_index(path, i);
+        let def_name = name(def);
+        if !names.insert(def_name) {
+            errors.add(&def_path, format!("duplicate parameter name: '{def_name}'"));
+        }
+        check(def, &def_path, errors);
+    }
+}
+
 /// Most names a message's name list shows.
 const MAX_LISTED_NAMES: usize = 50;
 

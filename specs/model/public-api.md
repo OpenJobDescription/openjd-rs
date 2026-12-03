@@ -79,8 +79,11 @@ the 11 `*UserInterface` struct types (`StringUserInterface`,
 `BoolUserInterface`, `RangeExprUserInterface`,
 `ListSimpleUserInterface`, `ListPathUserInterface`,
 `ListIntUserInterface`, `ListFloatUserInterface`,
-`HiddenOnlyUserInterface`), `template::FileFilter`, and
-`template::StepParameterSpaceDefinition` — are all reachable as
+`HiddenOnlyUserInterface`), `template::FileFilter`,
+`template::StepParameterSpaceDefinition`, and the ENV_PARAMS types
+`template::EnvironmentActivation`, `template::EnvironmentParameterDefinition`,
+`template::EnvironmentParameterValue`, `template::EnvironmentParameterValueMap`
+and `template::ExprField` (see [template-types.md](template-types.md)) — are all reachable as
 `openjd_model::template::*`. Callers can read fields, write
 function signatures that take `&template::StepTemplate`, and
 pattern-match on `template::JobParameterDefinition` variants to
@@ -302,7 +305,12 @@ impl JobTemplate {
 
     /// Build a ModelProfile from the template's declared
     /// specificationVersion + extensions. Entries in `extensions` that
-    /// don't parse as a known `ModelExtension` are silently skipped.
+    /// don't name a known `ModelExtension` are silently skipped.
+    /// `ENV_PARAMS` is included; decoding accepts a template that lists
+    /// it only with `CallerLimits::accept_unreleased_env_params`, but a
+    /// template deserialized directly, without `decode_*`, is not
+    /// validated and keeps it, so `create_job` needs a context that
+    /// enables ENV_PARAMS for it.
     pub fn profile(&self) -> ModelProfile;
 
     /// Convenience: `ValidationContext::from_profile(self.profile())`.
@@ -322,6 +330,9 @@ pub struct EnvironmentTemplate {
 
 impl EnvironmentTemplate {
     pub fn environment(&self) -> &template::Environment;
+    /// The template's revision and the extensions it lists, as
+    /// `JobTemplate::profile` gives a Job Template's.
+    pub fn profile(&self) -> ModelProfile;
 }
 ```
 
@@ -606,6 +617,10 @@ pub struct job::Job {
     pub job_environments: Option<Vec<Environment>>,
 }
 
+// `parameters` order: the entries `create_job` was given for the job
+// template's parameters, in definition order, then any other entry (such
+// as one an environment template contributes) in byte-wise name order.
+
 pub struct job::JobParameter {
     pub name: String,
     pub param_type: JobParameterType,
@@ -775,6 +790,8 @@ pub enum ModelExtension {
     FeatureBundle1,    // RFC 0004 — "FEATURE_BUNDLE_1"
     Expr,              // RFC 0005 — "EXPR"
     WrapActions,       // RFC 0008 — "WRAP_ACTIONS"
+    #[doc(hidden)]
+    EnvParams,         // RFC 0010 — "ENV_PARAMS", unstable (see below)
 }
 
 impl ModelExtension {
@@ -783,7 +800,16 @@ impl ModelExtension {
 }
 
 pub type Extensions = HashSet<ModelExtension>;
+```
 
+`ModelExtension::ALL` lists the extensions the library fully supports, which callers use as
+their default allowlist. `EnvParams` is not in it, and `"ENV_PARAMS".parse::<ModelExtension>()`
+fails as for any unknown name. Decoding accepts a template that lists `ENV_PARAMS` only with
+the `#[doc(hidden)]` opt-in `CallerLimits::accept_unreleased_env_params` (below), which only
+this crate's tests set. Both are unstable and may change in any release. See
+[README.md](README.md#specification-version-coverage).
+
+```rust
 /// Model-side profile: spec revision + enabled extensions.
 ///
 /// `ModelProfile` is the bridge to `openjd-expr`: call
@@ -825,6 +851,14 @@ impl Default for ModelProfile { /* ... */ }
 pub struct CallerLimits {
     pub max_step_count: Option<usize>,
     pub max_env_count: Option<usize>,
+    /// Cap on the `environment:` entries (ENV_PARAMS) in one Step's
+    /// `dependencies`, counted as written (disabled and `required:
+    /// false` entries count; `dependsOn` and `step` entries do not).
+    /// Template Schemas §3 item 4 sets no maximum; the cap is not held to
+    /// its floor of 50. Checked at template validation only, at
+    /// `steps[i] -> dependencies`, so it takes effect only in the limits
+    /// passed to decoding.
+    pub max_step_environment_entries: Option<usize>,
     pub max_task_count: Option<u64>,
     pub max_step_script_size: Option<usize>,
     pub max_environment_size: Option<usize>,
@@ -857,6 +891,13 @@ pub struct CallerLimits {
     /// spec-recommended default (`openjd_expr::DEFAULT_OPERATION_LIMIT`,
     /// 10 million).
     pub max_eval_operations: Option<usize>,
+    /// Not a limit: accept a template that lists `ENV_PARAMS`, whose
+    /// support is not complete. Default `false`, under which decoding
+    /// reports `ENV_PARAMS` as unsupported even when
+    /// `supported_extensions` lists it. Only this crate's own tests set
+    /// it; it goes away once the extension is fully supported.
+    #[doc(hidden)]
+    pub accept_unreleased_env_params: bool,
 }
 
 /// The thing every validation and instantiation function takes — a
@@ -902,8 +943,16 @@ impl TaskParameterType {
     pub fn from_spec_str(s: &str) -> Option<Self>;
     pub fn as_spec_str(&self) -> &'static str;
     pub fn expr_type(&self) -> openjd_expr::ExprType;
+    pub fn raw_expr_type(&self) -> openjd_expr::ExprType;
 }
 ```
+
+`TaskParameterType::expr_type` is the type of `Task.Param.<name>` and
+`raw_expr_type` the type of `Task.RawParam.<name>`: the same, except `string`
+for PATH (Expression Language, "Task Parameter Types"). Template validation's
+task scope and job creation's check scope for a step script type a task
+parameter's symbols by these two methods, and the session binds values of the
+same types.
 
 ### Parameter Values
 

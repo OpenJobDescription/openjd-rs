@@ -10,6 +10,16 @@
 
 use std::path::{Path, PathBuf};
 
+// These build-dependencies exist only so that `cargo fetch` downloads the
+// helper's dependencies (see `[build-dependencies]` in Cargo.toml). Naming
+// them here keeps Cargo's `unused_dependencies` lint quiet. Cargo builds every
+// build-dependency before running this script either way, so this adds no
+// build work.
+#[cfg(unix)]
+use nix as _;
+#[cfg(windows)]
+use windows as _;
+
 fn copy_dir_recursive(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap();
     for entry in std::fs::read_dir(src).unwrap() {

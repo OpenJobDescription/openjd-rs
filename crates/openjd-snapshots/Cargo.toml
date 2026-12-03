@@ -7,7 +7,6 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 
 [lints]
@@ -21,8 +20,8 @@ thiserror = { workspace = true }
 glob = "0.3"
 walkdir = "2"
 # Note: rusqlite 0.40+ pulls in libsqlite3-sys 0.38+, whose build script uses
-# `cfg_select!`. This previously failed on stable Rust but compiles cleanly on
-# our current MSRV (rusqlite 0.43 / libsqlite3-sys 0.40 verified with 1.97.0).
+# `cfg_select!`, which older stable Rust can't compile. rusqlite 0.43 /
+# libsqlite3-sys 0.40 compile on the MSRV (checked with 1.98.0).
 rusqlite = { version = "0.43", features = ["bundled"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs"] }
 tracing = { workspace = true }
@@ -55,7 +54,7 @@ libc = "0.2"
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = "3"

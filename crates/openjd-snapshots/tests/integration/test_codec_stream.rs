@@ -74,7 +74,7 @@ const ENTRY: &str = r#"{"hash":"h","mtime":1,"path":"a.txt","size":2}"#;
 fn delivers_the_entries_decode_v2023_builds_in_order() {
     let files = (0..50u64)
         .map(|i| {
-            let mut f = FileEntry::file(format!("d{}/f{i}.txt", i % 7), i, 1_000 + i);
+            let mut f = FileEntry::file(format!("d{}/f{i}.txt", i % 7), i, 1_000 + i as i64);
             f.hash = Some(format!("{i:032x}"));
             f
         })

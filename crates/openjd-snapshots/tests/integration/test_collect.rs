@@ -130,6 +130,31 @@ fn mtime_captured() {
     assert!(f.mtime.unwrap() > 0);
 }
 
+/// A file dated before 1970 is collected with a negative mtime.
+#[test]
+fn pre_1970_mtime_captured() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("old.txt");
+    std::fs::write(&path, "content").unwrap();
+    let mtime_1960 = std::time::UNIX_EPOCH - std::time::Duration::from_secs(315_619_200);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(mtime_1960)
+        .unwrap();
+
+    let m = collect_abs_snapshot(
+        &[tmp.path().to_path_buf()],
+        &[] as &[PathBuf],
+        CollectOptions::default(),
+    )
+    .unwrap();
+
+    let f = m.files.iter().find(|f| f.path.contains("old.txt")).unwrap();
+    assert_eq!(f.mtime, Some(-315_619_200_000_000));
+}
+
 #[test]
 fn hash_is_none_for_unhashed() {
     let tmp = TempDir::new().unwrap();

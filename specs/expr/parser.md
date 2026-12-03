@@ -35,9 +35,9 @@ parses every one of those inputs in milliseconds.
 bound, so a parser bump that introduces the behavior fails CI.
 
 ```toml
-ruff_python_parser = { version = "=0.0.22", features = ["stacker"] }
-ruff_python_ast = "=0.0.22"
-ruff_text_size = "=0.0.22"
+ruff_python_parser = { version = "=0.0.23", features = ["stacker"] }
+ruff_python_ast = "=0.0.23"
+ruff_text_size = "=0.0.23"
 ```
 
 **Exact version pin.** The ruff crates are pinned with `=` because they make

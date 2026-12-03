@@ -62,9 +62,14 @@ impl JobTemplate {
     /// this template: the revision from `specificationVersion` and the
     /// extensions set declared on the template.
     ///
-    /// Entries in the `extensions` list that don't parse as a known
+    /// Entries in the `extensions` list that don't name a known
     /// [`ModelExtension`](crate::types::ModelExtension) are silently
-    /// skipped.
+    /// skipped. `ENV_PARAMS` is included: decoding accepts a template that
+    /// lists it only with `CallerLimits::accept_unreleased_env_params`, so
+    /// it is in the profile of a decoded template only when the caller
+    /// opted in. A template deserialized directly, without `decode_*`, is
+    /// not validated, and its profile includes `ENV_PARAMS` if it lists it,
+    /// so `create_job` needs a context that enables `ENV_PARAMS` for it.
     ///
     /// This is the "what the template says it needs" profile — the one
     /// to pass to sessions, to
@@ -73,22 +78,10 @@ impl JobTemplate {
     /// [`ValidationContext`](crate::types::ValidationContext) when
     /// calling `create_job`.
     pub fn profile(&self) -> crate::ModelProfile {
-        use std::str::FromStr;
-        let revision =
-            crate::types::TemplateSpecificationVersion::from_str(&self.specification_version)
-                .map(|v| v.revision())
-                // Unknown spec versions shouldn't reach this point (the template
-                // was validated). Fall back to the first revision.
-                .unwrap_or(crate::types::SpecificationRevision::V2023_09);
-        let mut exts = crate::types::Extensions::new();
-        if let Some(list) = &self.extensions {
-            for e in list {
-                if let Ok(known) = crate::types::ModelExtension::from_str(e.as_str()) {
-                    exts.insert(known);
-                }
-            }
-        }
-        crate::ModelProfile::new(revision).with_extensions(exts)
+        crate::ModelProfile::of_document(
+            &self.specification_version,
+            self.extensions.iter().flatten().map(|e| e.as_str()),
+        )
     }
 
     /// Convenience: wrap [`profile`](Self::profile) in a

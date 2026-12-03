@@ -37,8 +37,7 @@ async fn store(dc: &dyn AsyncDataCache, content: &[u8]) -> String {
 
 async fn hashed_entry(path: &str, content: &[u8], dc: &dyn AsyncDataCache) -> FileEntry {
     let hash = store(dc, content).await;
-    // Use 2020-01-01T00:00:00 UTC — a realistic timestamp that works on all platforms
-    // (Windows set_modified fails for timestamps near the Unix epoch).
+    // 2020-01-01T00:00:00 UTC.
     let mut e = FileEntry::file(path, content.len() as u64, 1_577_836_800_000_000);
     e.hash = Some(hash);
     e
@@ -158,6 +157,192 @@ async fn download_updates_mtime_in_manifest() {
         diff < 1_000_000,
         "mtime should be restored to manifest value, got {actual_mtime}"
     );
+}
+
+/// 1960-01-01T00:00:00 UTC in microseconds since the epoch.
+const MTIME_1960: i64 = -315_619_200_000_000;
+
+#[tokio::test]
+async fn download_restores_pre_1970_mtime() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = TempDir::new().unwrap();
+    let dc = new_data_cache(&cache_dir);
+    let dest = tmp.path().join("old.txt");
+
+    let mut entry = hashed_entry(&dest.to_string_lossy(), b"data", &*dc).await;
+    entry.mtime = Some(MTIME_1960);
+    let result = download_abs_manifest(
+        &AbsManifest::Snapshot(make_snapshot(vec![entry])),
+        dc.clone(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.manifest.files()[0].mtime, Some(MTIME_1960));
+    let on_disk = std::fs::metadata(&dest).unwrap().modified().unwrap();
+    assert_eq!(
+        std::time::UNIX_EPOCH.duration_since(on_disk).unwrap(),
+        std::time::Duration::from_secs(315_619_200)
+    );
+}
+
+/// A manifest mtime at either end of the `i64` range is outside what some
+/// platforms or filesystems can store. Download still succeeds, and the
+/// returned manifest has the time the file has on disk.
+#[tokio::test]
+async fn download_with_extreme_mtime_returns_on_disk_mtime() {
+    for mtime in [i64::MIN, i64::MAX] {
+        let tmp = TempDir::new().unwrap();
+        let cache_dir = TempDir::new().unwrap();
+        let dc = new_data_cache(&cache_dir);
+        let dest = tmp.path().join("extreme.txt");
+
+        let mut entry = hashed_entry(&dest.to_string_lossy(), b"data", &*dc).await;
+        entry.mtime = Some(mtime);
+        let result = download_abs_manifest(
+            &AbsManifest::Snapshot(make_snapshot(vec![entry])),
+            dc.clone(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+
+        let on_disk = std::fs::metadata(&dest).unwrap().modified().unwrap();
+        // Microseconds since 1970, rounded down, computed in i128 so that
+        // an on-disk time of exactly i64::MIN microseconds does not overflow.
+        let on_disk_micros = match on_disk.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => i128::try_from(d.as_nanos()).unwrap().div_euclid(1000),
+            Err(e) => (-i128::try_from(e.duration().as_nanos()).unwrap()).div_euclid(1000),
+        };
+        let on_disk_micros = i64::try_from(on_disk_micros).unwrap();
+        assert_eq!(
+            result.manifest.files()[0].mtime,
+            Some(on_disk_micros),
+            "manifest mtime {mtime}"
+        );
+    }
+}
+
+/// Sets a file's modification time.
+fn set_mtime(path: &std::path::Path, time: std::time::SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+}
+
+/// 1960-01-01T00:00:00 UTC.
+fn time_1960() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH - std::time::Duration::from_secs(315_619_200)
+}
+
+/// A file the hash cache lets download skip has the mtime it has on disk in
+/// the returned manifest, not the manifest's, here a pre-1970 one.
+#[tokio::test]
+async fn hash_cache_skip_returns_on_disk_pre_1970_mtime() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = TempDir::new().unwrap();
+    let dc = new_data_cache(&cache_dir);
+    let hc_dir = TempDir::new().unwrap();
+    let hash_cache = Arc::new(openjd_snapshots::HashCache::new(hc_dir.path()).unwrap());
+    let dest = tmp.path().join("old.txt");
+    let options = || DownloadOptions {
+        hash_cache: Some(hash_cache.clone()),
+        ..Default::default()
+    };
+
+    // The first download writes the file at 1960 and caches its hash.
+    let mut entry = hashed_entry(&dest.to_string_lossy(), b"data", &*dc).await;
+    entry.mtime = Some(MTIME_1960);
+    let first = AbsManifest::Snapshot(make_snapshot(vec![entry.clone()]));
+    download_abs_manifest(&first, dc.clone(), options())
+        .await
+        .unwrap();
+
+    // The second manifest has the same content at another mtime.
+    entry.mtime = Some(1_577_836_800_000_000);
+    let second = AbsManifest::Snapshot(make_snapshot(vec![entry]));
+    let result = download_abs_manifest(&second, dc.clone(), options())
+        .await
+        .unwrap();
+
+    assert_eq!(result.statistics.skipped_files, 1);
+    assert_eq!(result.manifest.files()[0].mtime, Some(MTIME_1960));
+}
+
+/// As `hash_cache_skip_returns_on_disk_pre_1970_mtime`, for a chunked file,
+/// which the hash cache matches chunk by chunk.
+#[tokio::test]
+async fn chunked_hash_cache_skip_returns_on_disk_pre_1970_mtime() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = TempDir::new().unwrap();
+    let dc = new_data_cache(&cache_dir);
+    let hc_dir = TempDir::new().unwrap();
+    let hash_cache = Arc::new(openjd_snapshots::HashCache::new(hc_dir.path()).unwrap());
+    let options = || DownloadOptions {
+        hash_cache: Some(hash_cache.clone()),
+        ..Default::default()
+    };
+
+    let mut chunk_hashes = Vec::new();
+    for chunk in [&b"AAAA"[..], b"BBBB", b"CC"] {
+        chunk_hashes.push(store(&*dc, chunk).await);
+    }
+    let dest = tmp.path().join("chunked.bin");
+    let mut entry = FileEntry::file(dest.to_string_lossy().to_string(), 10, MTIME_1960);
+    entry.chunk_hashes = Some(chunk_hashes);
+    let manifest = |entry: &FileEntry| {
+        let m: AbsSnapshot =
+            Manifest::new(HashAlgorithm::Xxh128, 4).with_files(vec![entry.clone()]);
+        AbsManifest::Snapshot(m)
+    };
+
+    download_abs_manifest(&manifest(&entry), dc.clone(), options())
+        .await
+        .unwrap();
+    entry.mtime = Some(1_577_836_800_000_000);
+    let result = download_abs_manifest(&manifest(&entry), dc.clone(), options())
+        .await
+        .unwrap();
+
+    assert_eq!(result.statistics.skipped_files, 1);
+    assert_eq!(result.manifest.files()[0].mtime, Some(MTIME_1960));
+}
+
+/// A file the conflict policy skips has the mtime it has on disk in the
+/// returned manifest.
+#[tokio::test]
+async fn conflict_skip_returns_on_disk_mtime() {
+    for (on_disk, expected) in [(time_1960(), MTIME_1960), (std::time::UNIX_EPOCH, 0)] {
+        let tmp = TempDir::new().unwrap();
+        let cache_dir = TempDir::new().unwrap();
+        let dc = new_data_cache(&cache_dir);
+        let dest = tmp.path().join("existing.txt");
+        std::fs::write(&dest, b"old content").unwrap();
+        set_mtime(&dest, on_disk);
+
+        let entry = hashed_entry(&dest.to_string_lossy(), b"new content", &*dc).await;
+        let result = download_abs_manifest(
+            &AbsManifest::Snapshot(make_snapshot(vec![entry])),
+            dc.clone(),
+            DownloadOptions {
+                file_conflict_resolution: FileConflictResolution::Skip,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.statistics.skipped_files, 1);
+        assert_eq!(
+            result.manifest.files()[0].mtime,
+            Some(expected),
+            "on-disk time {on_disk:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1708,7 +1893,7 @@ async fn stale_hash_cache_triggers_redownload() {
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_micros() as u64;
+        .as_micros() as i64;
     let mut new_entry = FileEntry::file(dest.to_string_lossy().to_string(), 11, actual_mtime);
     new_entry.hash = Some(new_hash);
 
@@ -1782,7 +1967,7 @@ async fn download_restores_mtime_from_manifest() {
     let dest = tmp.path().join("file.txt");
 
     // Use a specific mtime in the past (2020-01-01T00:00:00 UTC in microseconds)
-    let manifest_mtime: u64 = 1_577_836_800_000_000;
+    let manifest_mtime: i64 = 1_577_836_800_000_000;
     let hash = store(&*dc, b"mtime test").await;
     let mut entry = FileEntry::file(dest.to_string_lossy().to_string(), 10, manifest_mtime);
     entry.hash = Some(hash);
@@ -1804,7 +1989,7 @@ async fn download_restores_mtime_from_manifest() {
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_micros() as u64;
+        .as_micros() as i64;
     let diff = on_disk_mtime.abs_diff(manifest_mtime);
     // Allow up to 1 second of precision loss (FAT32 has 2s granularity,
     // but ext4/tmpfs should be exact or within microseconds)
@@ -1825,7 +2010,7 @@ async fn download_restores_mtime_chunked() {
     let dc = new_data_cache(&cache_dir);
     let dest = tmp.path().join("chunked.bin");
 
-    let manifest_mtime: u64 = 1_577_836_800_000_000;
+    let manifest_mtime: i64 = 1_577_836_800_000_000;
     let chunk_size = 4i64;
     let h1 = store(&*dc, b"aaaa").await;
     let h2 = store(&*dc, b"bbbb").await;
@@ -1850,7 +2035,7 @@ async fn download_restores_mtime_chunked() {
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_micros() as u64;
+        .as_micros() as i64;
     let diff = on_disk_mtime.abs_diff(manifest_mtime);
     assert!(
         diff < 1_000_000,
@@ -1880,7 +2065,7 @@ async fn statistics_saturate_on_huge_declared_sizes() {
             .unwrap()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_micros() as u64
+            .as_micros() as i64
     };
     let mut files = Vec::new();
     for i in 0..8 {

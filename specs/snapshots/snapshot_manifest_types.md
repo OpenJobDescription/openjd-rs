@@ -131,7 +131,7 @@ pub struct FileEntry {
     pub path: String,                       // POSIX-normalized
     pub hash: Option<String>,
     pub size: Option<u64>,
-    pub mtime: Option<u64>,                 // microseconds since epoch
+    pub mtime: Option<i64>,                 // microseconds since epoch
     pub chunk_hashes: Option<Vec<String>>,  // serialized as "chunkhashes"
     pub symlink_target: Option<String>,
     pub runnable: bool,

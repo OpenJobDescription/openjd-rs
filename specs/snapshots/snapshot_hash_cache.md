@@ -27,7 +27,7 @@ Table `hashesV4`:
 | `range_start` | integer | Start byte offset (0 for whole-file) |
 | `range_end` | integer | End byte offset (-1 for whole-file) |
 | `file_hash` | text | The computed hash value |
-| `last_modified_time` | timestamp | File mtime when hash was computed |
+| `last_modified_time` | timestamp | File mtime when hash was computed, written as the decimal text of the manifest `mtime` (signed microseconds since 1970), which SQLite stores as an integer. `get` treats a row whose value is not an integer, such as the datetime text the Python implementation writes, as absent. |
 
 Primary key: `(file_path, hash_algorithm, range_start, range_end)`.
 
@@ -43,15 +43,15 @@ impl HashCache {
     pub fn open_default() -> Result<Self>;  // ~/.deadline/job_attachments/
 
     pub fn get(&self, file_path: &Path, algorithm: &str,
-               range_start: i64, range_end: i64) -> Option<(String, u64)>;
+               range_start: i64, range_end: i64) -> Option<(String, i64)>;
 
     pub fn put(&self, file_path: &Path, algorithm: &str,
                range_start: i64, range_end: i64,
-               hash: &str, mtime: u64) -> Result<()>;
+               hash: &str, mtime: i64) -> Result<()>;
 
     pub fn get_if_fresh(&self, file_path: &Path, algorithm: &str,
                         range_start: i64, range_end: i64,
-                        current_mtime: u64) -> Option<String>;
+                        current_mtime: i64) -> Option<String>;
 }
 ```
 

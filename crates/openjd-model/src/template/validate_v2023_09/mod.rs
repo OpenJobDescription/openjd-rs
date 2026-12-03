@@ -4,14 +4,16 @@
 
 //! Template validation pipeline.
 //!
-//! Validates templates through multiple passes (passes 5–9 of the decode pipeline):
+//! Validates templates through multiple passes (passes 5–11 of the decode pipeline):
 //! - Pass 5: Enforce limits (EffectiveLimits)
 //! - Pass 6: Structural validation (EffectiveRules)
 //! - Pass 7: FEATURE_BUNDLE_1 (validate or reject)
 //! - Pass 8: Format strings (base or EXPR profile)
 //! - Pass 9: TASK_CHUNKING (validate or reject)
 //! - Pass 10: WRAP_ACTIONS (validate or reject, RFC 0008)
+//! - Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
 
+mod env_params;
 mod feature_bundle_1;
 pub(crate) mod format_strings;
 pub(crate) mod helpers;
@@ -182,6 +184,15 @@ pub(crate) fn validate_job_template(
     let rules = EffectiveRules::from_context(ctx);
     let mut errors = ValidationErrors::default();
 
+    // ENV_PARAMS requires EXPR (Template Schemas §1.1 item 3). Every
+    // ENV_PARAMS rule assumes EXPR, so a document that breaks it is
+    // rejected with this error alone (and WRAP_ACTIONS' own prerequisite
+    // error, which is about the same list), before any pass runs.
+    if !env_params::check_expr_prerequisite(ctx, "§1.1 item 3", &mut errors) {
+        wrap_actions::check_expr_prerequisite(ctx, &mut errors);
+        return errors.into_result("JobTemplate");
+    }
+
     // Pass 5: Enforce limits
     limits::enforce_limits(jt, &limits, &mut errors);
 
@@ -200,6 +211,9 @@ pub(crate) fn validate_job_template(
     // Pass 10: WRAP_ACTIONS (validate or reject, RFC 0008)
     wrap_actions::validate_wrap_actions_job_template(jt, ctx, &mut errors);
 
+    // Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
+    env_params::validate_env_params_job_template(jt, ctx, &mut errors);
+
     errors.into_result("JobTemplate")
 }
 
@@ -212,37 +226,40 @@ pub fn validate_environment_template(
     let rules = EffectiveRules::from_context(ctx);
     let mut errors = ValidationErrors::default();
 
-    // Parameter definitions — environment templates have their own cap,
+    // An Environment Template has the Job Template's extension
+    // prerequisites (Template Schemas §1.2 item 3), so ENV_PARAMS requires
+    // EXPR here too; checked first, as for a Job Template.
+    if !env_params::check_expr_prerequisite(ctx, "§1.2 item 3", &mut errors) {
+        wrap_actions::check_expr_prerequisite(ctx, &mut errors);
+        return errors.into_result("EnvironmentTemplate");
+    }
+
+    // Parameter definitions. An Environment Template has its own cap,
     // held in `limits.max_env_template_param_count` so the rule is
     // revision-aware (and does NOT scale with FEATURE_BUNDLE_1 in 2023-09).
     if let Some(params) = &et.parameter_definitions {
-        if params.is_empty() {
-            errors.add(
-                &[],
-                "parameterDefinitions, if provided, must contain at least one element.",
-            );
-        }
-        if params.len() > limits.max_env_template_param_count {
-            errors.add(
-                &[],
-                format!(
-                    "parameterDefinitions must not contain more than {} elements.",
-                    limits.max_env_template_param_count
-                ),
-            );
-        }
-        let mut param_names = std::collections::HashSet::new();
-        for p in params {
-            if !param_names.insert(p.name().to_string()) {
-                errors.add(&[], format!("Duplicate parameter name: '{}'", p.name()));
-            }
-        }
+        helpers::validate_parameter_definitions(
+            params,
+            &crate::error::path_field(&[], "parameterDefinitions"),
+            limits.max_env_template_param_count,
+            JobParameterDefinition::name,
+            // Template validation checks no definition of an Environment
+            // Template on its own.
+            |_, _, _| {},
+            &mut errors,
+        );
     }
 
     // Validate the environment
-    let env = &et.environment;
-    let env_path = vec![crate::error::PathElement::Field("environment".into())];
-    structure::validate_single_environment(env, &limits, &rules, &env_path, &mut errors);
+    structure::validate_single_environment(
+        &et.environment,
+        &limits,
+        &rules,
+        ctx,
+        helpers::EnvPlacement::Declaring,
+        &crate::error::path_field(&[], "environment"),
+        &mut errors,
+    );
 
     // Pass 7: FEATURE_BUNDLE_1 (validate or reject)
     feature_bundle_1::validate_feature_bundle_1_environment_template(et, ctx, &mut errors);
@@ -252,6 +269,9 @@ pub fn validate_environment_template(
 
     // WRAP_ACTIONS gating (RFC 0008)
     wrap_actions::validate_wrap_actions_environment_template(et, ctx, &mut errors);
+
+    // ENV_PARAMS gating and Environment parameter definitions (RFC 0010)
+    env_params::validate_env_params_environment_template(et, ctx, &mut errors);
 
     errors.into_result("EnvironmentTemplate")
 }
