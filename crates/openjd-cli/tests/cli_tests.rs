@@ -4782,10 +4782,10 @@ mod env_params_gate {
 }
 
 /// Every YAML document the CLI reads takes an anchor aliased any number of
-/// times, as `openjd_model::template::parse::document_string_to_value`
-/// parses it (specs/model/parsing.md, "Pass 1: Raw Parsing"): templates,
-/// environment templates and job parameter files here, and `--tasks` files
-/// in `run::params`' unit tests.
+/// times, as openjd-model's YAML parser reads it (specs/model/parsing.md,
+/// "Pass 1: Raw Parsing"): job and environment templates for `check`,
+/// `summary`, `run` and `run --help`, and job parameter files here, and
+/// `--tasks` files in `run::params`' unit tests.
 mod yaml_aliases {
     use super::*;
     use std::io::Write;
@@ -4799,8 +4799,7 @@ mod yaml_aliases {
 
     /// The shape PyYAML `safe_dump` writes for openjd-rs#451: 200 steps
     /// share one `stepEnvironments` list through one anchor and 199 aliases.
-    #[test]
-    fn check_accepts_a_job_template_with_one_anchor_aliased_by_199_steps() {
+    fn job_template_sharing_step_environments() -> NamedTempFile {
         let mut doc = String::from("name: J\nspecificationVersion: jobtemplate-2023-09\nsteps:\n");
         for i in 0..200 {
             doc.push_str(&format!(
@@ -4813,7 +4812,37 @@ mod yaml_aliases {
                 "  stepEnvironments: *id001\n"
             });
         }
-        let template = yaml_file(&doc);
+        yaml_file(&doc)
+    }
+
+    /// One step that echoes `shared` 151 times: one anchored argument and 150
+    /// aliases of it.
+    fn job_template_echoing_aliased_args() -> NamedTempFile {
+        let mut doc = String::from(
+            "specificationVersion: jobtemplate-2023-09\nname: J\nsteps:\n- name: S\n  script:\n    \
+             actions:\n      onRun:\n        command: echo\n        args:\n        - &a shared\n",
+        );
+        for _ in 0..150 {
+            doc.push_str("        - *a\n");
+        }
+        yaml_file(&doc)
+    }
+
+    /// An environment template whose 151 variables share one anchored value.
+    fn environment_template_sharing_a_value() -> NamedTempFile {
+        let mut doc = String::from(
+            "specificationVersion: environment-2023-09\nenvironment:\n  name: E\n  variables:\n    \
+             V0: &v shared\n",
+        );
+        for i in 1..=150 {
+            doc.push_str(&format!("    V{i}: *v\n"));
+        }
+        yaml_file(&doc)
+    }
+
+    #[test]
+    fn check_accepts_a_job_template_with_one_anchor_aliased_by_199_steps() {
+        let template = job_template_sharing_step_environments();
         let path = template.path().to_str().unwrap();
         let (code, stdout, stderr) = run_cli(&["check", path]);
         assert_eq!(code, 0, "stderr: {stderr}");
@@ -4825,20 +4854,98 @@ mod yaml_aliases {
 
     #[test]
     fn check_accepts_an_environment_template_with_one_anchor_aliased_150_times() {
-        let mut doc = String::from(
-            "specificationVersion: environment-2023-09\nenvironment:\n  name: E\n  variables:\n    \
-             V0: &v shared\n",
-        );
-        for i in 1..=150 {
-            doc.push_str(&format!("    V{i}: *v\n"));
-        }
-        let template = yaml_file(&doc);
+        let template = environment_template_sharing_a_value();
         let path = template.path().to_str().unwrap();
         let (code, stdout, stderr) = run_cli(&["check", path]);
         assert_eq!(code, 0, "stderr: {stderr}");
         assert_eq!(
             stdout.trim(),
             format!("Template at '{path}' passes validation checks.")
+        );
+    }
+
+    #[test]
+    fn summary_accepts_aliased_job_and_environment_templates() {
+        let template = job_template_sharing_step_environments();
+        let env = environment_template_sharing_a_value();
+        let (code, stdout, stderr) = run_cli(&[
+            "summary",
+            template.path().to_str().unwrap(),
+            "--environment",
+            env.path().to_str().unwrap(),
+            "--output",
+            "json",
+        ]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let summary: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(summary["total_steps"], 200, "stdout: {stdout}");
+    }
+
+    #[test]
+    fn run_accepts_aliased_job_and_environment_templates() {
+        let template = job_template_echoing_aliased_args();
+        let env = environment_template_sharing_a_value();
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            template.path().to_str().unwrap(),
+            "--environment",
+            env.path().to_str().unwrap(),
+        ]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let expected = vec!["shared"; 151].join(" ");
+        assert!(stdout.contains(&expected), "stdout: {stdout}");
+        assert!(
+            stdout.contains("Entering Environment: E"),
+            "stdout: {stdout}"
+        );
+    }
+
+    #[test]
+    fn run_help_accepts_an_aliased_job_template() {
+        let template = job_template_sharing_step_environments();
+        let (code, stdout, stderr) = run_cli(&["run", template.path().to_str().unwrap(), "--help"]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("\nJob: J\n"), "stdout: {stdout}");
+    }
+
+    /// A tasks file whose one task is built from 126 nested merge keys is 128
+    /// levels of YAML source, within the depth budget, and runs that task;
+    /// 127 merges breach the budget.
+    #[test]
+    fn run_tasks_file_with_nested_merge_keys_up_to_the_depth_budget() {
+        let template = yaml_file(
+            "specificationVersion: jobtemplate-2023-09\nname: T\nsteps:\n- name: S\n  \
+             parameterSpace:\n    taskParameterDefinitions:\n    - {name: Frame, type: INT, \
+             range: \"1\"}\n  script:\n    actions:\n      onRun: {command: echo, args: \
+             [\"F={{Task.Param.Frame}}\"]}\n",
+        );
+        let template = template.path().to_str().unwrap();
+        let tasks = |merges: usize| {
+            yaml_file(&format!(
+                "- {}{{Frame: 1}}{}\n",
+                "{<<: ".repeat(merges),
+                "}".repeat(merges)
+            ))
+        };
+        let within = tasks(126);
+        let arg = format!("file://{}", within.path().display());
+        let (code, stdout, stderr) = run_cli(&["run", template, "--tasks", &arg]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("F=1"), "stdout: {stdout}");
+
+        let past = tasks(127);
+        let arg = format!("file://{}", past.path().display());
+        let (code, _stdout, stderr) = run_cli(&["run", template, "--tasks", &arg]);
+        assert_ne!(code, 0);
+        let first_line = stderr.lines().next().unwrap_or_default();
+        assert_eq!(
+            first_line,
+            format!(
+                "ERROR: Tasks file '{}' is formatted incorrectly: Validation error: The document \
+                 is not a valid YAML document. error: line 1 column 638: budget breached: Depth \
+                 {{ depth: 129 }}",
+                past.path().display()
+            )
         );
     }
 

@@ -61,40 +61,54 @@ live in the `parse` module; passes 5–11 live in the `validate_v2023_09` module
 
 `document_string_to_value` parses a raw string into a `serde_json::Value` tree of any
 shape, and `document_string_to_object` parses it the same way and then requires a mapping.
-Both call one private parser, `parse_document`, so every OpenJD document read from text,
-templates, job parameter files and the CLI's `--tasks` files, gets the same settings and
-budgets. The `DocumentType` parameter selects the parser: `serde_json::from_str` for JSON,
+Both call one private parser, `parse_document`, so every OpenJD document file, templates,
+job parameter files and the CLI's `--tasks` files, gets the same settings and budgets. (The
+CLI parses inline `-p '{...}'` and `--tasks '[...]'` JSON and `--path-mapping-rules` JSON
+with `serde_json::from_str` directly; JSON has no aliases, and the recursion limit is the
+same.) The `DocumentType` parameter selects the parser: `serde_json::from_str` for JSON,
 whose recursion limit lets a document nest 127 levels, or
 `serde_saphyr::from_str_with_options` for YAML, which deserializes YAML straight into a
 `serde_json::Value` with the options `yaml_parser_options` builds. This pass catches syntax
 errors (malformed YAML, invalid JSON) and budget breaches.
 
-YAML aliases are expanded while the document is parsed, and each replayed event is charged
-to the budget as an event read from the text, so these budgets bound the expanded
-document:
+YAML aliases and merge keys are expanded while the document is parsed, and each replayed
+event is charged to the budget as an event read from the text. The budgets are serde-saphyr's
+default `Budget` and `AliasLimits`, except `max_depth`, which `yaml_parser_options` sets:
 
 | Budget | Value | Breach |
 |---|---|---|
-| Nesting depth, including an alias's content at the depth where the alias is used | `MAX_DOCUMENT_DEPTH` (128) | `Depth { depth: 129 }` |
-| Nodes (mappings, sequences and scalars) | 250,000 | `Nodes { nodes: 250001 }` |
-| Events, comments included | 1,000,000 | `Events { events: 1000001 }` |
-| Scalar text | 64 MiB | `ScalarBytes` |
+| Nesting depth of the source, including an alias's content at the depth where the alias is used and each nested merged mapping | `MAX_DOCUMENT_DEPTH` (128) | `Depth { depth: 129 }` |
+| Nodes (mappings, sequences and scalars), replayed ones included | 250,000 | `Nodes { nodes: 250001 }` |
+| Events, comments and replayed events included | 1,000,000 | `Events { events: 1000001 }` |
+| Scalar text, replayed scalars included | 64 MiB | `ScalarBytes { total_scalar_bytes: ... }` |
+| Events recorded for open anchors, counted once per enclosing anchor | 1,000,000 | `RecordedAnchorEvents { recorded_anchor_events: 1000001 }` |
+| Bytes of scalars the parser copies, recorded for open anchors | 64 MiB | `RecordedAnchorBytes { recorded_anchor_bytes: ... }` |
 | Aliases (`*a` in the text) | 50,000 | `Aliases { aliases: 50001 }` |
 | Anchors (`&a` in the text) | 50,000 | `Anchors { anchors: 50001 }` |
+| Merge keys (`<<`) | 10,000 | `MergeKeys { merge_keys: 10001 }` |
+| Comment text | 64 MiB | `CommentBytes { total_comment_bytes: ... }` |
+| Documents in the stream | 1,024 | `Documents` |
 | Replayed alias events | 1,000,000 | `AliasReplayLimitExceeded` |
 
-`MAX_DOCUMENT_DEPTH` is set by `yaml_parser_options`; the other values are serde-saphyr's
-default `Budget` and `AliasLimits`. Comments are events but not nodes, so the event budget
-is reached by a document of more than a million comment lines. Only node events are
-replayed, and a replayed node is at most two replayed events, so the node budget is
-reached before the replay budget on any document. `tests/integration/test_yaml_parser_budgets.rs`
-pins each breach except the replay budget, which it shows the node budget reaching first. An anchor can be aliased any number of times within these budgets:
-`yaml_parser_options` turns off serde-saphyr's alias/anchor ratio heuristic
-(`enforce_alias_anchor_ratio`), which rejects a document with at least 100 aliases and more
-than ten aliases per anchor. That check runs after the document has been parsed and
-expanded, so it limits no parse work, and YAML writers such as PyYAML's `safe_dump` emit one
-anchor for an object that many steps share. The Python implementation parses YAML with
-PyYAML, which has none of these budgets.
+serde-saphyr also caps the alias replay stack (64), buffered comment events, simple-key
+lookahead and flow nesting. `tests/integration/test_yaml_parser_budgets.rs` breaches each
+budget in the table with a bounded document and pins its full message, except the comment
+text and document budgets, which need a 64 MiB input or a multi-document stream that
+`from_str_with_options` refuses first, and the replay budget, which can't be reached: only
+node events are replayed, a replayed node is at most two replayed events, and so the node
+budget stops a document after at most about 500,002 replayed events. Comments are events but
+not nodes, so a document of more than a million comment lines reaches the event budget.
+Nested anchors record each event once per enclosing anchor, so 100 nested anchored lists
+around 10,000 scalars reach the recorded-event budget with about 10,100 nodes. A merge key
+replays every alias it merges, so merging many aliases into one mapping reaches the node
+budget although the result is small.
+
+An anchor can be aliased any number of times within these budgets: `yaml_parser_options`
+turns off serde-saphyr's alias/anchor ratio heuristic (`enforce_alias_anchor_ratio`), which
+rejects a document with at least 100 aliases and more than ten aliases per anchor. That check
+runs after the document has been parsed and expanded, so it limits no parse work, and YAML
+writers such as PyYAML's `safe_dump` emit one anchor for an object that many steps share. The
+Python implementation parses YAML with PyYAML, which has none of these budgets.
 
 The error is `ModelError::DecodeValidation`, `"The document is not a valid YAML document
 consisting of key-value pairs. <error>"` from `document_string_to_object` and the same

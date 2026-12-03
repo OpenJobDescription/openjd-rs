@@ -48,18 +48,21 @@ pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
 /// Parse a JSON or YAML document into a [`serde_json::Value`] of any shape.
 ///
-/// Every OpenJD document read from text goes through this parser: templates
-/// and job parameter files through [`document_string_to_object`], and other
+/// Every OpenJD document file goes through this parser: templates and job
+/// parameter files through [`document_string_to_object`], and other
 /// documents, such as the CLI's `--tasks` files, directly.
 ///
 /// JSON is parsed by `serde_json`, whose recursion limit lets a document
 /// nest 127 levels. YAML is parsed with strict booleans, non-finite floats
-/// kept as strings, and a nesting budget of [`MAX_DOCUMENT_DEPTH`]. Aliases
-/// are expanded during parsing, and the YAML parser's budgets of 250,000
-/// nodes, 1,000,000 events, 64 MiB of scalar text, 50,000 aliases, 50,000
-/// anchors and 1,000,000 replayed alias events apply to the expanded
-/// document. An anchor may be aliased any number of times within those
-/// budgets.
+/// kept as strings, a nesting budget of [`MAX_DOCUMENT_DEPTH`], and
+/// serde-saphyr's other default budgets. Aliases are expanded while the
+/// document is parsed, and the budgets on nodes (250,000), events
+/// (1,000,000), scalar text (64 MiB) and replayed alias events (1,000,000)
+/// are charged for the expanded document. The events and bytes kept for
+/// each open anchor are limited to 1,000,000 and 64 MiB, the aliases and
+/// anchors written in the text to 50,000 each, and merge keys to 10,000. An
+/// anchor may be aliased any number of times within these budgets. The
+/// full list is in `specs/model/parsing.md`, "Pass 1: Raw Parsing".
 ///
 /// # Errors
 ///
@@ -150,9 +153,9 @@ fn parse_document(
 /// with at least 100 aliases and more than ten per anchor only after the
 /// whole document has been parsed and expanded, so it limits no work, and
 /// YAML writers such as PyYAML's `safe_dump` emit one anchor for an object
-/// that many steps share. The absolute budgets (nodes, events, scalar bytes,
-/// depth, aliases and anchors, and replayed alias events) are charged while
-/// aliases are expanded, and they bound the parse.
+/// that many steps share. The absolute budgets, listed on
+/// [`document_string_to_value`], are charged while the document is parsed
+/// and its aliases expanded.
 fn yaml_parser_options() -> serde_saphyr::Options {
     serde_saphyr::options! {
         strict_booleans: true,
