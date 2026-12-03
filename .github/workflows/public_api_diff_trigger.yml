@@ -1,0 +1,25 @@
+# Stage 1 of the public API diff PR comment: the trigger.
+#
+# Runs on pull_request, so for a PR from a fork it has no secrets and a
+# read-only token, and its steps come from the PR. It does no work and
+# produces nothing: its completion fires the workflow_run event that starts
+# stage 2 (public_api_diff.yml), which takes everything it needs from the
+# event payload and the GitHub API, never from this run.
+name: Public API diff (trigger)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+# Cancel an in-flight trigger when the PR is updated again.
+concurrency:
+  group: public-api-diff-trigger-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Fires public_api_diff.yml."
