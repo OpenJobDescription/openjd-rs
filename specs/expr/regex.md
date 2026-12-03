@@ -123,7 +123,8 @@ the budgets can't pay for never starts:
    descending order took 0.93 s to parse.
 3. The translation to HIR, estimated from the AST (see
    [Translation Cost](#translation-cost), which counts an alternation's branches times
-   the ranges they hold, for the union of an alternation of classes): its ranges and class unions to `count_ops`,
+   the ranges they hold, for the union of an alternation of classes): its ranges, class
+   unions, nesting and case-insensitive literals to `count_ops`,
    then its memory without the fold walk projected with `check_memory`, then (under
    case-insensitive matching) the fold walk, computed from the AST, to `count_ops`,
    then its memory with the fold walk projected, before translating.
@@ -329,9 +330,9 @@ The bound rests on four lemmas about regex-automata 0.4.19.
 ran to the haystack's end, so iterating over many matches of a capture pattern is
 charged quadratically, even when the lazy DFA confines each search to its match:
 `len(re_findall('k=v;' * 2000, '(\w+)=(\w+)'))`, an 8 KB key=value list that the
-engine scans in about 3 ms, is refused with "Expression operation count (10002139)
+engine scans in about 3 ms, is refused with "Expression operation count (10002145)
 exceeded limit (10000000)"; `len(re_sub('ab' * 20000, '(a)', 'x'))` is charged
-7,042,655 operations, and `'ab' * 24000` is refused.
+7,042,657 operations, and `'ab' * 24000` is refused.
 
 **Not bounded: the PikeVM's per-state work.** The charges bound a search's capture
 state and capture-slot copies. They don't charge the PikeVM's stepping of each active
@@ -391,11 +392,37 @@ walks the AST, before translating it, and counts:
   process by folding each codepoint on its own (about 70 ms in an optimized build), so
   the charge doesn't depend on the Unicode version of the Rust toolchain;
 - **classes**: the bracketed classes, nested ones included, and the Unicode property
-  classes outside brackets, for the fold memory cap.
+  classes outside brackets, for the fold memory cap;
+- **group depth**: the deepest the pattern nests groups (capturing, non-capturing and
+  flag groups). `regex_syntax` flattens a concatenation or alternation into the one
+  holding it one level at a time and recomputes its properties, so a pattern's bytes are
+  touched about once per enclosing group: `(?:^` nested 124 times around 25,000 `^`
+  takes 111 ms to translate, against 2.4 ms unnested. Validation refuses a portable
+  pattern that nests groups more than 64 deep (`MAX_REGEX_GROUP_DEPTH`), with
+  "Unsupported regex feature: groups nested more than 64 deep". That is a Rust
+  implementation limit: Python's `re` accepts deeper nesting. `re_match`'s own
+  `^(?:...)` doesn't count toward it. A host regex (`get_or_compile_regex`) isn't
+  capped below `regex_syntax`'s nest limit of 250, and is charged the same way;
+- **literals**: the pattern's literals outside classes. Under case-insensitive matching
+  each cased literal becomes a class of its case variants, and an alternation of them is
+  unioned into one class branch by branch: `(?i)` followed by `a|b|...|z` repeated takes
+  about 1 µs per branch, linear in the branches.
 
-The translation is charged `2 × (ceil((ranges + union ranges) / 16) + ceil(fold
-codepoints / 8))` operations at each charged parse, for the two translations of a
-built-in function's compile (validation, and the regex builder's own). Each charged parse also projects `len × (256 + 256)` bytes for
+The translation is charged, at each charged parse, for the two translations of a
+built-in function's compile (validation, and the regex builder's own):
+
+- `2 × (ceil((ranges + union ranges) / 16) + ceil(fold codepoints / 8))` operations;
+- `ceil(len × (group depth + 1) / 4)` operations for the nesting, for the pattern's
+  `len` bytes. For `re_match`, whose builder translates `^(?:pattern)`, `len` is that
+  wrapped pattern's length and the depth one more. So `'^' * 1000` is charged 250, and
+  inside 64 groups (1,256 bytes) 20,410: 25,000 `^` inside 64 groups is charged 410,410
+  operations at each lookup, and at most 24 such lookups fit the default budget. The constant comes
+  from release-build measurements: one translation took 35 to 43 ns per pattern byte
+  per level, and a whole `re_search` of the 64-deep pattern is charged about 0.29 µs
+  of work per 0.25 µs operation (see `REGEX_NEST_UNITS_PER_OP`);
+- `4 × literals` operations when case-insensitive matching is on anywhere in the
+  pattern (as for the fold walk). The literals of `(?i)a|a|...` repeated 1,001 times
+  are charged 4,004. Each charged parse also projects `len × (256 + 256)` bytes for
 the AST and HIR, plus 40 per range, plus 16 per fold codepoint, at most 4,096 times the
 number of classes. A charged parse projects 256 bytes per pattern byte before parsing
 and at least 512 before translating, so under the default 100 MB limit no pattern over

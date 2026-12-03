@@ -834,7 +834,10 @@ sections 2.1 (Operators) and 2.2 (Built-in Functions). Key implementation choice
   strips them, Python VERBOSE keeps them as literals), and Rust-only word
   boundary spellings (`\b{start}`, `\b{end}`, `\b{start-half}`,
   `\b{end-half}`, `\<`, `\>` — Python reads these as `\b` plus literal
-  characters, silently diverging). The AST is then translated to HIR for a
+  characters, silently diverging). It also rejects groups nested more than
+  64 deep ("Unsupported regex feature: groups nested more than 64 deep"),
+  which Python accepts: a Rust implementation limit that bounds translation
+  work (see [Translation Cost](regex.md#translation-cost)). The AST is then translated to HIR for a
   belt-and-braces walk over the remaining constructs.
   **Known accepted divergence:** plain `$` without MULTILINE matches before
   a trailing newline in Python but is end-of-haystack only in Rust

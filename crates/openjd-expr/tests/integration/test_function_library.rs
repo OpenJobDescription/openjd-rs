@@ -889,8 +889,8 @@ impl EvalContext for CountingCtx {
 }
 
 /// The default `get_or_compile_regex` charges the compile's estimated cost:
-/// 64 plus 10,101 program units for `(?:a{100}){100}`, every call, since it
-/// doesn't cache.
+/// 64 plus 10,101 program units for `(?:a{100}){100}`, and its nesting,
+/// every call, since it doesn't cache.
 #[test]
 fn default_get_or_compile_regex_charges_compile_cost() {
     let mut ctx = CountingCtx {
@@ -900,13 +900,14 @@ fn default_get_or_compile_regex_charges_compile_cost() {
     };
     let re = ctx.get_or_compile_regex("(?:a{100}){100}").unwrap();
     assert!(!re.is_match("b"));
-    assert_eq!(ctx.ops, 10_165);
+    assert_eq!(ctx.ops, 10_173);
     // 64 + the 15-byte length before the pattern is parsed, then its
-    // translation's ranges and fold walk (no classes, so 0 and 0), then the
-    // rest of the 10,101 units.
-    assert_eq!(ctx.calls, [79, 0, 0, 10_086]);
+    // translation's ranges (no classes, so 0) and nesting (15 bytes at
+    // depth 1, ceil(15 × 2 / 4) = 8), then its fold walk (0), then the rest
+    // of the 10,101 units.
+    assert_eq!(ctx.calls, [79, 8, 0, 10_086]);
     ctx.get_or_compile_regex("(?:a{100}){100}").unwrap();
-    assert_eq!(ctx.ops, 2 * 10_165);
+    assert_eq!(ctx.ops, 2 * 10_173);
 }
 
 /// The charge comes before the compile, so a context that refuses it gets
@@ -948,9 +949,10 @@ fn default_get_or_compile_regex_reports_translation_errors() {
         e.to_string(),
         "Invalid regex: regex parse error:\n    \\p{Foo}\n    ^^^^^^^\nerror: Unicode property not found"
     );
-    // 64 + 7, then the assumed 8,192 ranges of a property class, no fold
-    // walk, then nothing more for the one unit of a pattern with no HIR.
-    assert_eq!(ctx.calls, [71, 2 * 512, 0, 0]);
+    // 64 + 7, then the assumed 8,192 ranges of a property class and the
+    // 7 bytes' nesting (ceil(7 / 4) = 2), no fold walk, then nothing more
+    // for the one unit of a pattern with no HIR.
+    assert_eq!(ctx.calls, [71, 2 * 512 + 2, 0, 0]);
 }
 
 /// A pattern a host function compiled through `get_or_compile_regex`,
@@ -991,8 +993,9 @@ fn regex_functions_validate_a_pattern_a_host_function_cached() {
 
 /// The default `get_or_compile_portable_regex` validates and compiles in
 /// one pass: 64 + the 20-byte `^(?:...)` before parsing, then the
-/// translation (no classes, so 0 and 0), then the rest of the compile's
-/// estimate. It doesn't call `get_or_compile_regex`.
+/// translation (no classes, so no ranges or fold walk, and the nesting of
+/// `^(?:...)`, 20 bytes at depth 2: 20 × 3 / 4 = 15), then the rest of the
+/// compile's estimate. It doesn't call `get_or_compile_regex`.
 #[test]
 fn default_get_or_compile_portable_regex_validates_then_compiles() {
     let mut ctx = CountingCtx {
@@ -1004,7 +1007,7 @@ fn default_get_or_compile_portable_regex_validates_then_compiles() {
         .get_or_compile_portable_regex("(?:a{100}){100}", true)
         .unwrap();
     assert_eq!(re.as_str(), "^(?:(?:a{100}){100})");
-    assert_eq!(ctx.calls, [84, 0, 0, 10_104 - 20]);
+    assert_eq!(ctx.calls, [84, 15, 0, 10_104 - 20]);
     let e = ctx
         .get_or_compile_portable_regex(r"a\z", false)
         .unwrap_err();
@@ -1568,4 +1571,37 @@ fn host_regex_cache_hits_are_checked_like_misses() {
         }
     }
     assert!(at.is_some());
+}
+
+/// A host function that looks a pattern up twice while holding the first
+/// result: the second lookup is a hit on an entry that can't be evicted,
+/// and its memory check leaves the entry out, since the cache charges it
+/// already.
+#[test]
+fn held_portable_regex_hit_is_not_charged_its_entry_again() {
+    fn twice(ctx: &mut dyn EvalContext, args: &[ExprValue]) -> Result<ExprValue, ExpressionError> {
+        let ExprValue::String(p) = &args[0] else {
+            return Err(ExpressionError::new("twice requires a string"));
+        };
+        let first = ctx.get_or_compile_portable_regex(p, false)?;
+        let second = ctx.get_or_compile_portable_regex(p, false)?;
+        Ok(ExprValue::Bool(first.as_str() == second.as_str()))
+    }
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    lib.register_sig("twice", "(string) -> bool", twice)
+        .unwrap();
+    let parsed = ParsedExpression::new("twice('(?:a{100}){100}')").unwrap();
+    let st = SymbolTable::new();
+    let run = |limit: usize| {
+        parsed
+            .with_library(&lib)
+            .with_memory_limit(limit)
+            .evaluate(&[&st])
+    };
+    // Charging the entry again would need 5,252,550.
+    assert_eq!(run(3_636_375).unwrap(), ExprValue::Bool(true));
+    assert_eq!(
+        run(3_636_374).unwrap_err().message(),
+        "Expression memory usage (3636375 bytes) exceeded limit (3636374 bytes)"
+    );
 }

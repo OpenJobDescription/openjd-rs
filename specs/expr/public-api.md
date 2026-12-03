@@ -1899,8 +1899,10 @@ merely recommendations:
 4. **Deterministic evaluation** — no mutable globals in the dispatch
    path; regex caches are local to each `Evaluator` instance, bounded to
    32 entries, and charged to the memory budget. Every compiled regex a
-   built-in or host function holds is charged while it is live, at least
-   1 MiB, so a regex function needs a memory limit above that.
+   built-in or host function holds is charged while the function runs, at
+   least 1 MiB, so a regex function needs a memory limit above that. A
+   regex a host function keeps after it returns stays charged only while
+   the evaluator's cache holds it; otherwise it is the host's memory.
 5. **No user-defined functions** — `FunctionLibrary::register` exists
    but is a *host-side* API for building custom libraries; the language
    itself has no function-definition syntax. The OpenJD subset of

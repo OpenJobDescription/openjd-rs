@@ -2309,7 +2309,7 @@ fn regex_range_charge_refuses_before_the_fold_walk() {
         .to_string();
     assert_eq!(
         e,
-        "Expression operation count (15689043) exceeded limit (10000000)\n\
+        "Expression operation count (15728044) exceeded limit (10000000)\n\
          \x20 re_search('a', '(?i)' + r'[\\w\\W]' * 26000) == null\n\
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
@@ -2341,7 +2341,7 @@ fn regex_class_union_charge_refuses_repeated_tables() {
         .to_string();
     assert_eq!(
         e,
-        "Expression operation count (39852033047) exceeded limit (10000000)\n\
+        "Expression operation count (39852043049) exceeded limit (10000000)\n\
          \x20 re_search('a', '(?i)[' + r'\\W' * 20000 + ']') == null\n\
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
@@ -2808,4 +2808,39 @@ fn a_list_of_bools_is_charged_for_its_collected_buffer() {
         "{e}"
     );
     assert!(eval_bounded(expr, 66_000_136).is_ok());
+}
+
+/// `re_split` charges its last piece, the rest of the string, before
+/// copying it, both when the matches run out and when maxsplit is reached:
+/// under a limit the expression doesn't fit, the refusal reports the
+/// charge for that piece (`refused`), which is less than the least limit
+/// that admits the whole expression (`needed`), whose list is charged
+/// last.
+#[test]
+fn re_split_charges_the_rest_before_copying_it() {
+    for (expr, refused, needed) in [
+        ("len(re_split('a' * 8000000, 'b'))", 9_048_833, 9_048_857),
+        (
+            "len(re_split('b,' * 3 + 'a' * 8000000, ','))",
+            9_048_836,
+            9_048_932,
+        ),
+        (
+            "len(re_split('b,' * 3 + 'a' * 8000000, ',', 2))",
+            9_048_837,
+            9_048_909,
+        ),
+    ] {
+        assert!(eval_bounded(expr, needed).is_ok(), "{expr}");
+        assert_eq!(
+            eval_bounded(expr, 9_000_000)
+                .unwrap_err()
+                .to_string()
+                .lines()
+                .next()
+                .unwrap(),
+            format!("Expression memory usage ({refused} bytes) exceeded limit (9000000 bytes)"),
+            "{expr}"
+        );
+    }
 }

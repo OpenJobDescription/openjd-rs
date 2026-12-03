@@ -305,17 +305,19 @@ fn exact_string_contains() {
 fn exact_regex_search() {
     // 'a' * 500: dispatch(1) + count_string_ops(500)=2 → 3 ops
     // re_search(haystack, r'b'): dispatch(1) + count_string_ops(500)=2
-    //   + compile: 64 base + max(1 unit, len 1) = 65 → 68 ops from re_search
-    // total = 3 + 68 = 71
+    //   + compile: 64 base + max(1 unit, len 1) = 65, and the translation's
+    //   nesting, ceil(1 / 4) = 1 → 69 ops from re_search
+    // total = 3 + 69 = 72, and the search's 1
     let r = eval_bounded("re_search('a' * 500, r'b')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 72);
+    assert_eq!(r.operation_count, 73);
 }
 #[test]
 fn exact_regex_search_long_pattern() {
     // re_search('abc', r'abcdefghijkl'): dispatch(1) + count_string_ops(3)=1
-    //   + compile: 64 + max(12 units, len 12) = 76 → 78 ops
+    //   + compile: 64 + max(12 units, len 12) = 76, and the nesting,
+    //   12 / 4 = 3 → 81 ops, and the search's 1
     let r = eval_bounded("re_search('abc', r'abcdefghijkl')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 79);
+    assert_eq!(r.operation_count, 82);
 }
 #[test]
 fn exact_regex_search_needs_memory_for_its_regex() {
@@ -333,23 +335,28 @@ fn exact_regex_search_needs_memory_for_its_regex() {
 #[test]
 fn exact_regex_search_counted_repetition() {
     // (?:a{100}){100} is 15 characters but compiles to 10,101 units of
-    // program (100 × (100 + 1) + 1), so the compile charges 64 + 10,101.
-    // dispatch(1) + count_string_ops(1)=1 + 10,165 = 10,167 ops.
+    // program (100 × (100 + 1) + 1), so the compile charges 64 + 10,101,
+    // and its nesting, 15 bytes at depth 1, ceil(15 × 2 / 4) = 8.
+    // dispatch(1) + count_string_ops(1)=1 + 10,173 + the search's 1 =
+    // 10,176 ops.
     let r = eval_bounded("re_search('a', '(?:a{100}){100}')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 10_168);
+    assert_eq!(r.operation_count, 10_176);
 }
 #[test]
 fn exact_regex_match_charges_wrapped_pattern() {
     // re_match compiles '^(?:' + pattern + ')': for 'b' that is a look
     // assertion and a literal in a concatenation, 2 + 1 + 1 = 4 units,
     // shorter than the 6-character wrapped pattern, so the compile charges
-    // 64 + 6. dispatch(1) + count_string_ops(1)=1 + 70 = 72 ops.
+    // 64 + 6, and the nesting of the 6 wrapped bytes at depth 1,
+    // 6 × 2 / 4 = 3. dispatch(1) + count_string_ops(1)=1 + 73 + the
+    // search's 1 = 76 ops.
     let r = eval_bounded("re_match('a', 'b')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 73);
+    assert_eq!(r.operation_count, 76);
 }
 #[test]
 fn exact_regex_cache_hit_charges_no_compile() {
-    // One pattern searched ten or eleven times compiles once (65 ops).
+    // One pattern searched ten or eleven times compiles once (65 ops, and
+    // 1 for the translation's nesting).
     let ten = eval_bounded(
         "[re_search('a', 'b') == null for i in range(10)]",
         100_000_000,
@@ -365,27 +372,28 @@ fn exact_regex_cache_hit_charges_no_compile() {
     // The extra iteration adds its range element (1), its comprehension
     // element (1), the call (dispatch 1 + count_string_ops(1) 1), the
     // comparison with null (2), and the cache hit's lookup charge, the
-    // compile's 65 operations, though nothing is compiled.
-    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 65 + 1);
+    // compile's 66 operations, though nothing is compiled.
+    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 66 + 1);
     // range(10): dispatch(1) + 10 elements; the comprehension: 10 elements;
-    // each body: re_search 2 + == 2 + the lookup's 65 + the search 1.
-    assert_eq!(ten.operation_count, 11 + 10 + 40 + 10 * 66);
+    // each body: re_search 2 + == 2 + the lookup's 66 + the search 1.
+    assert_eq!(ten.operation_count, 11 + 10 + 40 + 10 * 67);
 }
 #[test]
 fn exact_regex_compile_ops_are_capped() {
     // \w{20} compiles, and is 67,761 units, so the compile charges the
     // capped 64 + 65,536, and translating its one `\w` table (796 ranges)
-    // 2 × ceil(796 / 16) = 100. dispatch(1) + count_string_ops(1)=1 +
-    // 65,700.
+    // 2 × ceil(796 / 16) = 100, and its 6 bytes' nesting, ceil(6 / 4) = 2.
+    // dispatch(1) + count_string_ops(1)=1 + 65,702 + the search's 1.
     let r = eval_bounded("re_search('a', r'\\w{20}')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 65_703);
+    assert_eq!(r.operation_count, 65_705);
 }
 #[test]
 fn regex_compile_bomb_refused_by_operation_budget() {
     // Distinct counted-repetition patterns, most of them past the 32-entry
     // cache cap, each charge 64 + 10,103 + len(string(i)) operations to
-    // compile, so the operation budget lets 98 compiles run, refuses the
-    // 99th before it compiles, and does not let all 2,000 run. The count
+    // compile, and 8 or 9 for their nesting, so the operation budget lets
+    // 97 compiles run, refuses the 98th before it compiles, and does not
+    // let all 2,000 run. The count
     // in the message includes the refused compile's charge.
     let e = eval_bounded(
         "[re_search('a', '(?:a{100}){100}' + string(i)) == null for i in range(2000)]",
@@ -396,7 +404,7 @@ fn regex_compile_bomb_refused_by_operation_budget() {
     .to_string();
     assert_eq!(
         e,
-        "Expression operation count (1009611) exceeded limit (1000000)\n  \
+        "Expression operation count (1000305) exceeded limit (1000000)\n  \
          [re_search('a', '(?:a{100}){100}' + string(i)) == null for i in range(2000)]\n   \
          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
@@ -982,9 +990,10 @@ fn apply_path_mapping_rejects_a_path_over_the_limit() {
 fn exact_regex_translation_ops() {
     // Translating `\W` builds its 797-range table, charged
     // 2 × ceil(797 / 16) = 100 (once for validation, once for the build),
-    // on top of 64 + its 3,121 program units and the call's 2.
+    // and its 2 bytes' nesting, ceil(2 / 4) = 1, on top of 64 + its 3,121
+    // program units and the call's 2.
     let r = eval_bounded(r"re_search('a', r'\W')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 3_288);
+    assert_eq!(r.operation_count, 3_289);
 }
 #[test]
 fn exact_regex_cache_hit_skips_validation() {
@@ -1004,7 +1013,7 @@ fn exact_regex_cache_hit_skips_validation() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 3285 + 1);
+    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 3286 + 1);
 }
 #[test]
 fn regex_case_fold_refused_by_operation_budget() {
@@ -1020,7 +1029,7 @@ fn regex_case_fold_refused_by_operation_budget() {
     .to_string();
     assert_eq!(
         e,
-        "Expression operation count (55709453) exceeded limit (10000000)\n\
+        "Expression operation count (55710553) exceeded limit (10000000)\n\
          \x20 re_search('a', r'(?i:[\\s\\S])' * 200) == null\n\
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
@@ -1029,9 +1038,10 @@ fn regex_case_fold_refused_by_operation_budget() {
 fn exact_regex_match_charges_the_anchor() {
     // re_match compiles '^(?:' + pattern + ')': the look assertion and the
     // pattern's 10,101 units in a two-child concatenation, 10,104 units, so
-    // the compile charges 64 + 10,104. dispatch(1) + count_string_ops(1)=1.
+    // the compile charges 64 + 10,104, and the nesting of the 20 wrapped
+    // bytes at depth 2, 20 × 3 / 4 = 15. dispatch(1) + count_string_ops(1)=1.
     let r = eval_bounded("re_match('a', '(?:a{100}){100}')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 10_171);
+    assert_eq!(r.operation_count, 10_186);
 }
 #[test]
 fn re_match_does_not_hit_another_functions_entry() {
@@ -1112,7 +1122,7 @@ fn regex_translation_ops_are_charged_before_its_memory() {
     .to_string();
     assert_eq!(
         e,
-        "Expression operation count (557083917) exceeded limit (10000000)\n\
+        "Expression operation count (557086918) exceeded limit (10000000)\n\
          \x20 re_search('a', '(?i)' + r'[\\s\\S]' * 2000) == null\n\
          \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
     );
@@ -1132,8 +1142,9 @@ fn re_sub_compiles_its_pattern_before_checking_the_replacement() {
 #[test]
 fn regex_case_fold_turned_off_is_not_charged_as_one() {
     // `(?-i:...)` turns case-insensitive matching off, so its classes are
-    // charged for their ranges and unions, not for folding: 7,255
-    // operations, where folding them would cost 55,709,453.
+    // charged for their ranges, unions and nesting (2,400 bytes at depth
+    // 1, 1,200), not for folding: 8,455 operations, where folding them
+    // would cost 55,710,553.
     let r = eval_bounded(
         r"re_search('a', r'(?-i:[\s\S])' * 200) == null",
         100_000_000,
@@ -1141,7 +1152,7 @@ fn regex_case_fold_turned_off_is_not_charged_as_one() {
     )
     .unwrap();
     assert_eq!(r.value, ExprValue::Bool(true));
-    assert_eq!(r.operation_count, 7_256);
+    assert_eq!(r.operation_count, 8_456);
 }
 #[test]
 fn regex_case_fold_charges_only_cased_ranges() {
@@ -1154,14 +1165,14 @@ fn regex_case_fold_charges_only_cased_ranges() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(r.operation_count, 7_042);
+    assert_eq!(r.operation_count, 7_045);
     let r = eval_bounded(
         r"[re_search('Shot' + string(i), r'(?i)[^\W_]+' + string(i)) == null for i in range(41)]",
         100_000_000,
         10_000_000,
     )
     .unwrap();
-    assert_eq!(r.operation_count, 289_287);
+    assert_eq!(r.operation_count, 289_729);
 }
 #[test]
 fn regex_case_fold_walks_only_ranges_regex_syntax_folds() {
@@ -1177,7 +1188,7 @@ fn regex_case_fold_walks_only_ranges_regex_syntax_folds() {
     )
     .unwrap();
     assert_eq!(r.value, ExprValue::Bool(true));
-    assert_eq!(r.operation_count, 98);
+    assert_eq!(r.operation_count, 105);
 }
 #[test]
 fn regex_length_charge_uses_the_compiled_pattern() {
@@ -1246,15 +1257,16 @@ fn capture_search_slot_copies_are_charged() {
             ("re_split(S, '(a)(b)')", "re_split(S, 'ab')"),
         ] {
             // `(a)(b)` has 8 program units against 2 for `ab` (each longer
-            // than its pattern), so its compile costs 6 more, and its
-            // automaton 8.
+            // than its pattern), so its compile costs 6 more, its
+            // automaton 8, and its nesting 2 (6 bytes at depth 1 against
+            // 2 at depth 0).
             // `re_sub` and `re_split` search for the whole match, but the
             // PikeVM still copies every slot.
             // A search without capture slots is charged one operation.
             let copies = ((n + 1) * (states + 1) * slots).div_ceil(2048) - 1;
             assert_eq!(
                 ops(with, n),
-                ops(without, n) + 6 + 8 + copies,
+                ops(without, n) + 6 + 8 + 2 + copies,
                 "{with}, {n} bytes"
             );
         }
@@ -1315,7 +1327,7 @@ fn many_match_capture_iterations_are_charged_quadratically() {
     .unwrap_err();
     assert_eq!(
         e.to_string().lines().next().unwrap(),
-        "Expression operation count (10002139) exceeded limit (10000000)"
+        "Expression operation count (10002145) exceeded limit (10000000)"
     );
     let sub = |n: usize| {
         eval_bounded(
@@ -1324,10 +1336,10 @@ fn many_match_capture_iterations_are_charged_quadratically() {
             10_000_000,
         )
     };
-    assert_eq!(sub(20_000).unwrap().operation_count, 7_042_655);
+    assert_eq!(sub(20_000).unwrap().operation_count, 7_042_657);
     assert_eq!(
         sub(24_000).unwrap_err().to_string().lines().next().unwrap(),
-        "Expression operation count (10000005) exceeded limit (10000000)"
+        "Expression operation count (10000007) exceeded limit (10000000)"
     );
 }
 
@@ -1357,4 +1369,96 @@ fn every_search_is_charged_an_operation() {
     // 1,000 more searches that match, and 8 more for building and
     // scanning the longer haystack (4 string operations each).
     assert_eq!(ops(1000) - ops(0), 1000 + 8);
+}
+#[test]
+fn exact_regex_nesting_ops_flat_and_deep() {
+    // Translating a pattern is charged its length times its group depth
+    // plus one, over 4: `^` × 1000 is 1,000 bytes at depth 0 (250), and
+    // inside 64 groups 1,256 bytes at depth 64 (20,410).
+    let flat = eval_bounded("re_search('', '^' * 1000) == null", 100_000_000, 10_000_000).unwrap();
+    assert_eq!(flat.operation_count, 2_323);
+    let deep = eval_bounded(
+        "re_search('', '(?:' * 64 + '^' * 1000 + ')' * 64) == null",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    assert_eq!(deep.operation_count, 22_499);
+    // Without the nesting charge the two would differ by 16.
+    assert_eq!(
+        deep.operation_count - flat.operation_count,
+        16 + 20_410 - 250
+    );
+}
+#[test]
+fn exact_regex_match_nesting_ops_count_the_wrapper() {
+    // re_match translates `^(?:` + pattern + `)` too, so both of its
+    // translations are charged at 1,005 bytes and depth 1:
+    // ceil(1,005 × 2 / 4) = 503, against re_search's 250.
+    let r = eval_bounded("re_match('', '^' * 1000) == null", 100_000_000, 10_000_000).unwrap();
+    assert_eq!(r.operation_count, 2_578);
+}
+#[test]
+fn regex_deep_nesting_refused_by_operation_budget() {
+    // 25,000 `^` in 64 groups is 25,256 bytes, charged 410,410 operations
+    // for its nesting at each lookup, hit or miss, so 30 lookups don't fit
+    // the default budget.
+    let e = eval_bounded(
+        "[re_search('', p) == null for p in ['(?:' * 64 + '^' * 25000 + ')' * 64] * 30]",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        e.lines().next().unwrap(),
+        "Expression operation count (10130870) exceeded limit (10000000)"
+    );
+}
+#[test]
+fn exact_regex_nested_alternation_union_ops() {
+    // An alternation's class union is charged from the ranges its own
+    // branches hold, so an inner alternation's ranges are charged to it and
+    // to each alternation holding it, but no alternation is charged for
+    // ranges counted before it starts.
+    let nested = eval_bounded(
+        "re_search('', '(?:[ab]|[cd])|' * 100 + '[ab]') == null",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    assert_eq!(nested.operation_count, 12_640);
+    let flat = eval_bounded(
+        "re_search('', '[ab]|[cd]|' * 100 + '[ab]') == null",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    assert_eq!(flat.operation_count, 21_635);
+}
+#[test]
+fn exact_regex_case_insensitive_literal_ops() {
+    // Under `(?i)` each literal is charged 4 more: 1,001 literals, 4,004
+    // operations. The 2,001-byte pattern's nesting is charged
+    // ceil(2,001 / 4) = 501, and with `(?i)` ceil(2,005 / 4) = 502.
+    let plain = eval_bounded(
+        "re_search('', 'a|' * 1000 + 'a') == null",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    let folded = eval_bounded(
+        "re_search('', '(?i)' + 'a|' * 1000 + 'a') == null",
+        100_000_000,
+        10_000_000,
+    )
+    .unwrap();
+    assert_eq!(
+        (plain.operation_count, folded.operation_count),
+        (2_588, 6_606)
+    );
+    assert_eq!(
+        folded.operation_count - plain.operation_count,
+        4_004 + 1 + 13
+    );
 }

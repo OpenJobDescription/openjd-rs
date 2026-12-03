@@ -627,6 +627,34 @@ pub(crate) const REGEX_HIR_BYTES_PER_FOLDED_CODEPOINT: usize = 16;
 /// ranges to one class.
 pub(crate) const MAX_REGEX_FOLD_CODEPOINTS_PER_CLASS: usize = 4096;
 
+/// Pattern bytes times group nesting levels (see [`TranslationCost::nest_ops`])
+/// charged per operation, for a lookup's two translations together.
+/// `regex_syntax` flattens a concatenation or alternation into the one
+/// holding it one level at a time, and recomputes the result's properties,
+/// so a group nested `d` deep touches what it holds about `d` times. In a
+/// release build `(?:^` nested 8 to 124 times around 25,000 `^` took 35 to
+/// 43 ns per pattern byte per level to translate once (111 ms at 124), so a
+/// lookup's two translations take 70 to 86 ns per unit. At 4 units per
+/// 0.25 µs operation, a whole `re_search` of that pattern nested 64 deep
+/// (133 ms) is charged about 0.29 µs of work per operation.
+pub(crate) const REGEX_NEST_UNITS_PER_OP: usize = 4;
+
+/// The deepest a portable pattern may nest groups (capturing,
+/// non-capturing and flag groups). Deeper patterns are refused by
+/// validation, as an implementation limit: Python's `re` has none below its
+/// own parser's.
+pub(crate) const MAX_REGEX_GROUP_DEPTH: usize = 64;
+
+/// Operations charged, for a lookup's two translations together, per
+/// literal of a pattern that turns on case-insensitive matching: each cased
+/// literal becomes a class of its case variants, and an alternation of
+/// such classes is unioned into one class branch by branch. In a release
+/// build a `re_search` of `(?i)` followed by `a|b|...|z` repeated, 2,600 to
+/// 41,600 branches, took about 1 µs per branch, linear in the branches,
+/// where the pattern's length and nesting charge about 2.5 operations per
+/// branch; with these 4 more, 0.16 to 0.19 µs per operation.
+pub(crate) const REGEX_CASE_INSENSITIVE_LITERAL_OPS: usize = 4;
+
 /// The class ranges and codepoints assumed for a Unicode property class
 /// (`\p{...}`), whose table the AST does not show. Validation rejects these,
 /// so only `get_or_compile_regex` callers can reach them.
@@ -665,6 +693,12 @@ struct TranslationCost {
     /// Whether any flag group turns on case-insensitive matching (an `i`
     /// before any `-`).
     case_insensitive: bool,
+    /// Open groups during the walk.
+    groups: usize,
+    /// The deepest the pattern nests groups.
+    group_depth: usize,
+    /// The pattern's literals, outside classes.
+    literals: usize,
 }
 
 impl TranslationCost {
@@ -704,6 +738,35 @@ impl TranslationCost {
             .saturating_add(self.union_ranges)
             .div_ceil(REGEX_CLASS_RANGES_PER_OP)
             .saturating_mul(2)
+    }
+
+    /// Operations to charge, at each charged parse, for the nesting of a
+    /// `pattern_len`-byte pattern in both of a lookup's translations:
+    /// `pattern_len × (group depth + 1)` over [`REGEX_NEST_UNITS_PER_OP`].
+    /// With `wrapped`, the second translation is of the pattern inside one
+    /// more group, `wrapper_len` bytes longer (`re_match`'s `^(?:...)`), and
+    /// both are charged at that length and depth.
+    fn nest_ops(&self, pattern_len: usize, wrapper_len: Option<usize>) -> usize {
+        let (len, depth) = match wrapper_len {
+            Some(extra) => (
+                pattern_len.saturating_add(extra),
+                self.group_depth.saturating_add(1),
+            ),
+            None => (pattern_len, self.group_depth),
+        };
+        len.saturating_mul(depth.saturating_add(1))
+            .div_ceil(REGEX_NEST_UNITS_PER_OP)
+    }
+
+    /// Operations to charge, at each charged parse, for the literals of a
+    /// case-insensitive pattern in both of a lookup's translations.
+    fn literal_ops(&self) -> usize {
+        if self.case_insensitive {
+            self.literals
+                .saturating_mul(REGEX_CASE_INSENSITIVE_LITERAL_OPS)
+        } else {
+            0
+        }
     }
 
     /// Operations to charge for the fold walk, likewise twice.
@@ -999,6 +1062,7 @@ impl regex_syntax::ast::Visitor for TranslationCost {
     fn visit_post(&mut self, ast: &regex_syntax::ast::Ast) -> Result<(), Self::Err> {
         match ast {
             regex_syntax::ast::Ast::ClassBracketed(_) => self.close_class(),
+            regex_syntax::ast::Ast::Group(_) => self.groups = self.groups.saturating_sub(1),
             // An alternation whose branches are classes is translated into
             // one class, by unioning each branch into the class built so
             // far, which sorts it again: about branches × ranges. Charged
@@ -1057,7 +1121,10 @@ impl regex_syntax::ast::Visitor for TranslationCost {
                 if let GroupKind::NonCapturing(flags) = &group.kind {
                     self.case_insensitive |= sets_case_insensitive(flags);
                 }
+                self.groups = self.groups.saturating_add(1);
+                self.group_depth = self.group_depth.max(self.groups);
             }
+            Ast::Literal(_) => self.literals = self.literals.saturating_add(1),
             Ast::ClassPerl(perl) => {
                 let (ranges, _) = perl_class_table(&perl.kind, perl.negated);
                 self.ranges = self.ranges.saturating_add(ranges);
@@ -1131,6 +1198,7 @@ fn parse_charged<C: EvalContext + ?Sized>(
     ctx: &mut C,
     pattern: &str,
     portable: bool,
+    wrapper_len: Option<usize>,
 ) -> Result<Option<regex_syntax::hir::Hir>, ExpressionError> {
     #[cfg(test)]
     tests::PARSES.with(|n| n.set(n.get() + 1));
@@ -1165,7 +1233,11 @@ fn parse_charged<C: EvalContext + ?Sized>(
         check_ast_portability(pattern, &ast)?;
     }
     let cost = TranslationCost::of(&ast);
-    ctx.count_ops(cost.range_ops())?;
+    ctx.count_ops(
+        cost.range_ops()
+            .saturating_add(cost.nest_ops(pattern.len(), wrapper_len))
+            .saturating_add(cost.literal_ops()),
+    )?;
     // The fold walk gathers the classes' ranges, which this projection
     // covers, so it comes first.
     ctx.check_memory(cost.parse_bytes(pattern.len()))?;
@@ -1290,7 +1362,7 @@ pub(crate) fn compile_regex<C: EvalContext + ?Sized>(
     };
     let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len());
     ctx.count_ops(length_ops)?;
-    let hir = parse_charged(&mut ctx, pattern, false)?;
+    let hir = parse_charged(&mut ctx, pattern, false, None)?;
     let (cost, _) = charge_compile(&mut ctx, pattern, hir, length_ops, false)?;
     let charges = CompileCharges {
         ops: ctx.ops,
@@ -1390,7 +1462,11 @@ pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
     };
     let compiled = compiled_pattern(pattern, anchored);
     let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(compiled.len());
-    let hir = compiled_hir(validated_hir(&mut ctx, pattern, length_ops)?, anchored);
+    let wrapper_len = anchored.then(|| compiled.len().saturating_sub(pattern.len()));
+    let hir = compiled_hir(
+        validated_hir(&mut ctx, pattern, length_ops, wrapper_len)?,
+        anchored,
+    );
     let (cost, search) = charge_compile(&mut ctx, &compiled, hir, length_ops, true)?;
     let regex = build_portable(&compiled)?;
     Ok((
@@ -1414,10 +1490,11 @@ fn validated_hir<C: EvalContext + ?Sized>(
     ctx: &mut C,
     pattern: &str,
     length_ops: usize,
+    wrapper_len: Option<usize>,
 ) -> Result<Option<regex_syntax::hir::Hir>, ExpressionError> {
     validate_regex_source(pattern)?;
     ctx.count_ops(length_ops)?;
-    parse_charged(ctx, pattern, true)
+    parse_charged(ctx, pattern, true, wrapper_len)
 }
 
 /// The checks on the pattern's source that come before parsing it.
@@ -1495,6 +1572,8 @@ fn check_ast_portability(
         class_spans: Vec<ast::Span>,
         /// Source spans of every bare `(?flags)` group.
         bare_flag_spans: Vec<ast::Span>,
+        /// Open groups during the walk.
+        groups: usize,
     }
 
     impl ast::Visitor for PortabilityVisitor<'_> {
@@ -1557,22 +1636,38 @@ fn check_ast_portability(
                     Ok(())
                 }
                 ast::Ast::Assertion(a) => check_assertion(&a.kind),
-                ast::Ast::Group(g) => match &g.kind {
-                    ast::GroupKind::CaptureName {
-                        starts_with_p: false,
-                        ..
-                    } => Err(ExpressionError::new(
-                        "Unsupported regex feature: (?<name>...) capture group; use (?P<name>...)",
-                    )),
-                    ast::GroupKind::CaptureName { name, .. } => check_capture_name(&name.name),
-                    ast::GroupKind::NonCapturing(flags) => {
-                        self.uses_verbose |= check_flags(flags, true)?;
-                        Ok(())
+                ast::Ast::Group(g) => {
+                    self.groups += 1;
+                    if self.groups > MAX_REGEX_GROUP_DEPTH {
+                        return Err(ExpressionError::new(format!(
+                            "Unsupported regex feature: groups nested more than \
+                             {MAX_REGEX_GROUP_DEPTH} deep"
+                        )));
                     }
-                    _ => Ok(()),
-                },
+                    match &g.kind {
+                        ast::GroupKind::CaptureName {
+                            starts_with_p: false,
+                            ..
+                        } => Err(ExpressionError::new(
+                            "Unsupported regex feature: (?<name>...) capture group; use (?P<name>...)",
+                        )),
+                        ast::GroupKind::CaptureName { name, .. } => check_capture_name(&name.name),
+                        ast::GroupKind::NonCapturing(flags) => {
+                            self.uses_verbose |= check_flags(flags, true)?;
+                            Ok(())
+                        }
+                        _ => Ok(()),
+                    }
+                }
                 _ => Ok(()),
             }
+        }
+
+        fn visit_post(&mut self, node: &ast::Ast) -> Result<(), ExpressionError> {
+            if let ast::Ast::Group(_) = node {
+                self.groups -= 1;
+            }
+            Ok(())
         }
 
         fn visit_class_set_item_pre(
@@ -1750,6 +1845,7 @@ fn check_ast_portability(
             uses_verbose: false,
             class_spans: Vec::new(),
             bare_flag_spans: Vec::new(),
+            groups: 0,
         },
     )
 }
@@ -2487,6 +2583,22 @@ mod tests {
     }
 
     #[test]
+    fn translation_cost_nesting_and_literals() {
+        let t = translation("a(?:b(c)(?i:d))(?:e)");
+        assert_eq!((t.group_depth, t.groups, t.literals), (2, 0, 5));
+        // 20 bytes at depth 2; wrapped, 25 bytes at depth 3.
+        assert_eq!(t.nest_ops(20, None), 15);
+        assert_eq!(t.nest_ops(20, Some(5)), 25);
+        // Case-insensitive somewhere: every literal is charged.
+        assert_eq!(t.literal_ops(), 5 * REGEX_CASE_INSENSITIVE_LITERAL_OPS);
+        assert_eq!(translation("ab[cd]").literal_ops(), 0);
+        let t = translation("ab");
+        assert_eq!((t.group_depth, t.nest_ops(2, None)), (0, 1));
+        // Literals inside classes are charged as ranges, not here.
+        assert_eq!(translation("(?i)[ab]").literals, 0);
+    }
+
+    #[test]
     fn translation_cost_from_ast() {
         let t = translation(r"\W");
         assert_eq!((t.ranges, t.classes, t.ops()), (797, 0, 2 * 50));
@@ -2965,7 +3077,7 @@ mod tests {
         let mixed = format!("{}{}", &desc[..desc.len() / 2], &angle[angle.len() / 2..]);
         assert_eq!(capture_name_ops(&mixed), 1_000_000 / 128);
         let mut ctx = OpsCtx::default();
-        parse_charged(&mut ctx, &desc, true).unwrap();
+        parse_charged(&mut ctx, &desc, true, None).unwrap();
         assert!(ctx.ops >= 1_000_000 / 128, "{}", ctx.ops);
     }
 
