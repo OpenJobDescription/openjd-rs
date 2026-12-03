@@ -9,14 +9,15 @@ members = [
 ]
 resolver = "2"
 
-# Workspace-wide metadata inherited by crates via `*.workspace = true`. Each
-# publishable crate sets its own `version` (independent versioning), `readme`,
-# `description`, `keywords` and `categories`, and inherits the fields below.
+# Workspace-wide metadata inherited by crates via `*.workspace = true`. Every
+# crate inherits the fields below except `version`, and sets its own `readme`
+# and `description` (plus `keywords` and `categories`, where it has them).
+# openjd-expr, openjd-model, openjd-sessions and openjd-cli set their own
+# `version` (independent versioning); openjd-snapshots and openjd-for-js
+# inherit the workspace `version`. openjd-for-js has `publish = false`, so
+# its version number is not meaningful on npm.
 # There is no `homepage`: crates.io links `repository`, and Cargo's
-# `redundant_homepage` lint flags a `homepage` equal to it. The
-# non-publishable crate openjd-for-js inherits
-# the workspace version below as a convenience — it has `publish = false` so
-# the version number is not meaningful on npm.
+# `redundant_homepage` lint flags a `homepage` equal to it.
 [workspace.package]
 version = "0.5.2"
 edition = "2021"
