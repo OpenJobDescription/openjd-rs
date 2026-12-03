@@ -206,17 +206,18 @@ platform and fail on another:
   since the evaluator defaults to `PathFormat::host()` and rejects a path of
   the other format with "Path format mismatch" (#650);
 - an expected message built from a host path's `display()` or
-  `to_string_lossy()`: on Windows that text has `\`, so build the expected
-  text from the value the code under test reports, such as a manifest path it
-  stores with `/` (#617);
+  `to_string_lossy()`: on Windows that text has `\`, while the code under
+  test may report the path with `/` (in #617 it reported `C:/...`), so build
+  the expected text from the value that code reports;
 - platform-specific handling without a test for each platform (step 3).
 
-The local gate lets steps 5 to 7 and their commits go ahead. CI runs only
-after a push, so the change is not done, and the PR is not ready for review,
-until every CI job at the branch head is green (Q9). The jobs that run on
-other platforms than the host matter most, since no local run covers them. On
-a Linux host those are `Build & Test`, `Conformance`, `Public API listings`
-and `Cross-User Tests (Windows)` in `ci.yml`, and, when Q9 requires fuzz,
+The local gate lets steps 5 to 7 and their commits go ahead. CI runs on the
+pull request, when it is opened and on each later push. The change is not
+done, and the PR is not ready for review, until every CI job at the branch
+head is green (Q9). The jobs that run on other platforms than the host matter
+most, since no local run covers them. On a Linux host those are
+`Build & Test`, `Conformance`, `Public API listings` and
+`Cross-User Tests (Windows)` in `ci.yml`, and, when Q9 requires fuzz,
 `Fuzz corpus replay` and `Fuzz build check` in `fuzz.yml`. Until then, write
 "local gates pass; CI pending" rather than "the CI gates pass", in the commit
 body and in the PR description, and give the hash of the commit the local
@@ -402,6 +403,8 @@ target branch.
 
 **On submission**, when the PR is opened:
 
+- Open it as a draft, and mark it ready for review once CI at its head is
+  green (step 4, "Other platforms").
 - Give it a conventional-commit title that summarizes the whole change, not
   the last stage.
 - Fill in `.github/PULL_REQUEST_TEMPLATE.md`. List the observable changes and
