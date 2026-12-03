@@ -11,7 +11,7 @@ mod constrained_strings;
 mod env_parameters;
 mod environment;
 mod environment_template;
-mod expr_field;
+pub(crate) mod expr_field;
 mod expr_parameters;
 mod host_requirements;
 mod job_template;
@@ -66,6 +66,7 @@ pub use expr_parameters::{
 pub use step::{SimpleAction, SimpleActionKind, StepDependency, StepScript, StepTemplate};
 // environment
 pub use environment::{EmbeddedFile, Environment, EnvironmentActivation, EnvironmentScript};
+pub(crate) use environment::{KnownApplicability, KnownEntry};
 // env_parameters (ENV_PARAMS extension)
 pub use env_parameters::{
     EnvironmentParameterDefinition, EnvironmentParameterValue, EnvironmentParameterValueMap,

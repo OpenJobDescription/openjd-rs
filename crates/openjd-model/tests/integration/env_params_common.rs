@@ -161,6 +161,10 @@ pub const HEAD: &str =
 /// The head of a Job Template named `J` with no extensions.
 pub const PLAIN_HEAD: &str = "specificationVersion: jobtemplate-2023-09\nname: J\n";
 
+/// The head of a Job Template named `J` with `ENV_PARAMS`, `EXPR` and `WRAP_ACTIONS`.
+pub const WRAP_HEAD: &str = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, \
+                             EXPR, WRAP_ACTIONS]\nname: J\n";
+
 /// The head of an Environment Template with `ENV_PARAMS` and `EXPR`.
 pub const ENV_HEAD: &str =
     "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR]\n";
@@ -173,6 +177,15 @@ pub const STEP: &str = "steps:\n- name: S\n  script: {actions: {onRun: {command:
 
 /// An Environment's `variables`, as a YAML flow mapping entry.
 pub const VARS: &str = "variables: {V: v}";
+
+/// The RFC's Conda Environment Template sample.
+pub const CONDA: &str = include_str!("../fixtures/env_params/conda-env-params.yaml");
+
+/// The RFC's Docker Environment Template sample.
+pub const DOCKER: &str = include_str!("../fixtures/env_params/docker-env-params.yaml");
+
+/// The RFC's video Job Template sample.
+pub const VIDEO: &str = include_str!("../fixtures/env_params/video-sfm-composite.yaml");
 
 /// [`HEAD`] followed by `body`, a Job Template's text after its name.
 pub fn jt(body: &str) -> String {
@@ -204,9 +217,37 @@ pub fn env(body: &str) -> String {
     )
 }
 
-/// One whole error: `path`, then `message` on a `\t` line.
+/// A `jobEnvironments` entry `name` with the line `scope` (for example `activation: ALWAYS`) and wrap hooks.
+pub fn wrap_env(name: &str, scope: &str) -> String {
+    format!(
+        "- name: {name}\n  {scope}\n  script:\n    actions:\n      onWrapEnvEnter: {{command: x}}\n      \
+         onWrapTaskRun: {{command: x}}\n      onWrapEnvExit: {{command: x}}\n"
+    )
+}
+
+/// A Job Template with `WRAP_ACTIONS`, the Job Environments `envs`, and the Steps `steps`.
+pub fn wrap_job(envs: &[String], steps: &str) -> String {
+    format!(
+        "{WRAP_HEAD}jobEnvironments:\n{}steps:\n{steps}",
+        envs.concat()
+    )
+}
+
+// ---------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------
+
+/// One error as reported: `message` at `path`.
 pub fn at(path: &str, message: &str) -> String {
     format!("{path}:\n\t{message}")
+}
+
+/// The §4 item 4 error at `path` for the `ALWAYS` Environment `env` whose `enableIf` is false for `steps`.
+pub fn always_false(path: &str, env: &str, steps: &str) -> String {
+    format!(
+        "{path} -> enableIf:\n\tEnvironment '{env}' has activation ALWAYS, so it cannot be \
+         disabled, but its enableIf is false for {steps} (Template Schemas §4 item 4)."
+    )
 }
 
 /// The §1.1 item 3 gate error at `path` for the Environment field `field`.
@@ -217,6 +258,17 @@ pub fn gate(path: &str, field: &str) -> String {
 /// The gate error at `path` (a dependency) for its `form` (`environment` or `step`).
 pub fn form_gate(path: &str, form: &str) -> String {
     format!("{path}:\n\tthe '{form}' form of a dependency requires the ENV_PARAMS extension.")
+}
+
+/// The single-layer rule's error at `path` (a Step) for the wrapping Environments `layers`, quoted and labelled, at every stage.
+pub fn two_wrap_layers(path: &str, layers: &[&str]) -> String {
+    format!(
+        "{path}:\n\tits Sessions would enter {} Environments that define wrap hooks \
+         (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): {}. A Session may have at most one \
+         Environment defining wrap hooks (RFC 0008).",
+        layers.len(),
+        layers.join(", ")
+    )
 }
 
 // ---------------------------------------------------------------------
@@ -258,6 +310,12 @@ pub fn decoding(doc: &str, expected: &[&str]) -> Decoding {
     (doc.to_string(), None, expected)
 }
 
+/// A [`Decoding`] of the Job Template `doc` with `allow`, failing with exactly `expected`.
+pub fn decoding_with(doc: &str, allow: &'static [&'static str], expected: &[&str]) -> Decoding {
+    let (doc, _, expected) = decoding(doc, expected);
+    (doc, Some(allow), expected)
+}
+
 /// [`table`] of [`Decoding`] rows, each checked by [`doc_expect`] or, with an allowlist, [`job_err_with`].
 pub fn decode_table(rows: &[(&str, Decoding)]) {
     table(rows, |(doc, allow, expected)| match allow {
@@ -267,4 +325,192 @@ pub fn decode_table(rows: &[(&str, Decoding)]) {
         }
         None => doc_expect(doc, expected),
     });
+}
+
+/// A Job Template (or an Environment Template) and what template
+/// validation gives for it.
+pub struct Stages {
+    doc: String,
+    validation: Option<Vec<String>>,
+}
+
+impl Stages {
+    /// `doc`, with nothing to check yet.
+    pub fn of(doc: impl Into<String>) -> Self {
+        Stages {
+            doc: doc.into(),
+            validation: None,
+        }
+    }
+
+    /// Template validation accepts the document.
+    pub fn valid(mut self) -> Self {
+        self.validation = Some(Vec::new());
+        self
+    }
+
+    /// Template validation rejects the document with exactly `errors`.
+    pub fn rejects(mut self, errors: &[&str]) -> Self {
+        self.validation = Some(errors.iter().map(|e| e.to_string()).collect());
+        self
+    }
+
+    /// Check every expectation.
+    pub fn run(&self) {
+        if let Some(expected) = &self.validation {
+            doc_expect(&self.doc, expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod table_self_tests {
+    use super::table;
+
+    #[test]
+    #[should_panic(
+        expected = "1 of 2 cases failed:\ncase 'two' failed: assertion `left == right` failed: two\n"
+    )]
+    fn a_failing_row_is_named() {
+        table(&[("one", 1), ("two", 2)], |n| assert_eq!(*n, 1, "two"));
+    }
+}
+
+#[cfg(test)]
+mod assert_errors_self_tests {
+    use super::assert_errors;
+
+    const MSG: &str = "Model validation error: 2 validation errors for JobTemplate\n\
+                       steps[0] -> dependencies[0] -> parameters -> N:\n\tbad value.\n\
+                       steps[1]:\n\tFailed to parse.\n  Param.X\n  ~~~~~~^";
+
+    #[test]
+    fn whole_errors_match() {
+        assert_errors(
+            MSG,
+            "JobTemplate",
+            &[
+                "steps[0] -> dependencies[0] -> parameters -> N:\n\tbad value.",
+                "steps[1]:\n\tFailed to parse.\n  Param.X\n  ~~~~~~^",
+            ],
+        );
+        // The expression and caret lines may be left out.
+        assert_errors(
+            MSG,
+            "JobTemplate",
+            &[
+                "steps[0] -> dependencies[0] -> parameters -> N:\n\tbad value.",
+                "steps[1]:\n\tFailed to parse.",
+            ],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "expected \": 1 validation error for JobTemplate\"")]
+    fn the_count_is_anchored() {
+        assert_errors(MSG.replace(": 2 ", ": 12 ").as_str(), "JobTemplate", &["x"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "expected \": 2 validation errors for JobTemplate\"")]
+    fn the_count_is_anchored_at_the_colon() {
+        // "12 validation errors" ends with "2 validation errors".
+        assert_errors(
+            MSG.replace(": 2 ", ": 12 ").as_str(),
+            "JobTemplate",
+            &[
+                "steps[0] -> dependencies[0] -> parameters -> N:\n\tbad value.",
+                "steps[1]:\n\tFailed to parse.",
+            ],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "missing \"steps[1]:\\n\\tFailed to parse.\" (error 0)")]
+    fn the_order_is_checked() {
+        assert_errors(
+            MSG,
+            "JobTemplate",
+            &[
+                "steps[1]:\n\tFailed to parse.",
+                "steps[0] -> dependencies[0] -> parameters -> N:\n\tbad value.",
+            ],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "missing")]
+    fn a_path_without_its_message_fails() {
+        assert_errors(
+            MSG,
+            "JobTemplate",
+            &[
+                "steps[0] -> dependencies[0] -> parameters -> N:",
+                "steps[1]:",
+            ],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "missing")]
+    fn a_truncated_path_fails() {
+        assert_errors(
+            MSG,
+            "JobTemplate",
+            &[
+                "parameters -> N:\n\tbad value.",
+                "steps[1]:\n\tFailed to parse.",
+            ],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "missing")]
+    fn a_truncated_message_fails() {
+        assert_errors(
+            MSG,
+            "JobTemplate",
+            &[
+                "steps[0] -> dependencies[0] -> parameters -> N:\n\tbad",
+                "steps[1]:\n\tFailed to parse.",
+            ],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "missing")]
+    fn trailing_text_fails() {
+        assert_errors(
+            &MSG.replace("bad value.", "bad value. More."),
+            "JobTemplate",
+            &[
+                "steps[0] -> dependencies[0] -> parameters -> N:\n\tbad value.",
+                "steps[1]:\n\tFailed to parse.",
+            ],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "unexpected errors")]
+    fn an_error_beyond_the_expected_ones_fails() {
+        // The header says 1, but the output holds two errors.
+        assert_errors(
+            &MSG.replace(": 2 validation errors", ": 1 validation error"),
+            "JobTemplate",
+            &["steps[0] -> dependencies[0] -> parameters -> N:\n\tbad value."],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "(error 1)")]
+    fn a_repeated_expectation_cannot_hide_an_error() {
+        assert_errors(
+            MSG,
+            "JobTemplate",
+            &[
+                "steps[0] -> dependencies[0] -> parameters -> N:\n\tbad value.",
+                "steps[0] -> dependencies[0] -> parameters -> N:\n\tbad value.",
+            ],
+        );
+    }
 }

@@ -1103,6 +1103,59 @@ impl ExprType {
         }
     }
 
+    /// Whether an expression of this static type fits `target` with no
+    /// conversion except `int` to `float`, element-wise in lists: the
+    /// static half of [`ExprValue::fit_with_int_widening`].
+    ///
+    /// `unresolved[U]` is checked as `U`. Where `target` admits `nulltype`,
+    /// the type must fit it. Otherwise `nulltype` is an error, and `U?` is
+    /// accepted when `U` fits, its `null` being an error once the value is
+    /// known. Fitting is [`satisfies`](Self::satisfies), or `satisfies`
+    /// after every `int` is replaced by `float`.
+    ///
+    /// [`ExprValue::fit_with_int_widening`]: crate::value::ExprValue::fit_with_int_widening
+    pub fn fit_with_int_widening(&self, target: &ExprType) -> Result<(), TypeFitError> {
+        // Normalization hoists `unresolved` to the root, so one unwrap reads
+        // through it.
+        let t = match self.code {
+            TypeCode::Unresolved => self.params.first().cloned().unwrap_or(ExprType::ANY),
+            _ => self.clone(),
+        };
+        let t = if ExprType::NULLTYPE.satisfies(target) {
+            t
+        } else if t.code == TypeCode::NullType {
+            return Err(TypeFitError::NullType);
+        } else if t.code == TypeCode::Union {
+            let members = t.params.iter().filter(|m| m.code != TypeCode::NullType);
+            // Some members of a union that already exists: no deeper than it.
+            ExprType::union(members.cloned().collect())
+                .expect("a union of some members of a type is no deeper than the type")
+        } else {
+            t
+        };
+        if t.satisfies(target) || t.widen_int().satisfies(target) {
+            Ok(())
+        } else {
+            Err(TypeFitError::Mismatch(t))
+        }
+    }
+
+    /// This type with every `int` replaced by `float`, inside lists and
+    /// unions too. Replacing a leaf by a leaf never makes a type deeper, so
+    /// the constructors here cannot fail.
+    pub(crate) fn widen_int(&self) -> ExprType {
+        const SAME_DEPTH: &str = "replacing int by float keeps a type's depth";
+        match self.code {
+            TypeCode::Int => ExprType::FLOAT,
+            TypeCode::List if self.params.len() == 1 => {
+                ExprType::list(self.params[0].widen_int()).expect(SAME_DEPTH)
+            }
+            TypeCode::Union => ExprType::union(self.params.iter().map(|p| p.widen_int()).collect())
+                .expect(SAME_DEPTH),
+            _ => self.clone(),
+        }
+    }
+
     /// Returns `true` if this type denotes a set of runtime values.
     ///
     /// Type variables, `noreturn`, `unresolved[T]`, and signatures do not:
@@ -1489,6 +1542,18 @@ impl PartialEq for ExprType {
     fn eq(&self, other: &Self) -> bool {
         self.code == other.code && self.params == other.params
     }
+}
+
+/// Why a static type does not fit a target under
+/// [`ExprType::fit_with_int_widening`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeFitError {
+    /// The type is `nulltype`, and the target does not admit it.
+    NullType,
+    /// The type does not fit even with `int` widened to `float`. Carries
+    /// the type that was checked: `unresolved[U]` read as `U`, without the
+    /// `nulltype` member of a union when the target does not admit it.
+    Mismatch(ExprType),
 }
 
 impl std::hash::Hash for ExprType {
@@ -2500,5 +2565,145 @@ mod tests {
             ExpressionErrorKind::TypeTooDeep { .. }
         ));
         assert!(is_too_deep(ExprType::list(deep_list(MAX_TYPE_DEPTH))));
+    }
+
+    // ── Fitting with int widening ──
+
+    use crate::value::{ExprValue, ValueFitError};
+
+    fn ty(s: &str) -> ExprType {
+        ExprType::parse(s).expect("type")
+    }
+
+    fn static_fit(t: &str, target: &str) -> Result<(), TypeFitError> {
+        ty(t).fit_with_int_widening(&ty(target))
+    }
+
+    #[test]
+    fn static_fit_exact_choice_and_any() {
+        assert_eq!(static_fit("bool", "bool"), Ok(()));
+        assert_eq!(static_fit("int", "int | string"), Ok(()));
+        assert_eq!(static_fit("string", "int | string"), Ok(()));
+        assert_eq!(static_fit("list[int]", "any"), Ok(()));
+        assert_eq!(static_fit("list[string]", "list[string]"), Ok(()));
+    }
+
+    #[test]
+    fn static_fit_no_conversion_but_int_to_float() {
+        assert_eq!(
+            static_fit("string", "bool"),
+            Err(TypeFitError::Mismatch(ExprType::STRING))
+        );
+        assert_eq!(
+            static_fit("int", "bool"),
+            Err(TypeFitError::Mismatch(ExprType::INT))
+        );
+        assert_eq!(
+            static_fit("float", "int"),
+            Err(TypeFitError::Mismatch(ExprType::FLOAT))
+        );
+        assert_eq!(static_fit("int", "float"), Ok(()));
+        assert_eq!(static_fit("list[int]", "list[float]"), Ok(()));
+        assert_eq!(static_fit("list[list[int]]", "list[list[float]]"), Ok(()));
+        assert_eq!(static_fit("int | float", "float"), Ok(()));
+        assert_eq!(
+            static_fit("list[int]", "list[string]"),
+            Err(TypeFitError::Mismatch(ty("list[int]")))
+        );
+        // A `list` built without an element type fits nothing.
+        let bare_list = ExprType::new(TypeCode::List, vec![]).unwrap();
+        assert_eq!(
+            bare_list.fit_with_int_widening(&ExprType::FLOAT),
+            Err(TypeFitError::Mismatch(bare_list.clone()))
+        );
+    }
+
+    #[test]
+    fn static_fit_optional_and_nulltype() {
+        // `U?` is accepted where the target does not admit nulltype.
+        assert_eq!(static_fit("bool?", "bool"), Ok(()));
+        assert_eq!(static_fit("int?", "float"), Ok(()));
+        assert_eq!(
+            static_fit("string?", "bool"),
+            Err(TypeFitError::Mismatch(ExprType::STRING))
+        );
+        // nulltype is an error unless the target admits it.
+        assert_eq!(static_fit("nulltype", "bool"), Err(TypeFitError::NullType));
+        assert_eq!(static_fit("nulltype", "bool?"), Ok(()));
+        assert_eq!(static_fit("nulltype", "any"), Ok(()));
+        assert_eq!(static_fit("bool?", "bool?"), Ok(()));
+    }
+
+    #[test]
+    fn static_fit_reads_unresolved_as_its_type() {
+        assert_eq!(
+            ExprType::unresolved(ExprType::BOOL)
+                .unwrap()
+                .fit_with_int_widening(&ExprType::BOOL),
+            Ok(())
+        );
+        assert_eq!(
+            ExprType::unresolved(ty("bool?"))
+                .unwrap()
+                .fit_with_int_widening(&ExprType::BOOL),
+            Ok(())
+        );
+        assert_eq!(
+            ExprType::unresolved(ExprType::STRING)
+                .unwrap()
+                .fit_with_int_widening(&ExprType::BOOL),
+            Err(TypeFitError::Mismatch(ExprType::STRING))
+        );
+        assert_eq!(
+            ExprType::unresolved(ExprType::INT)
+                .unwrap()
+                .fit_with_int_widening(&ExprType::FLOAT),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn value_fit_widens_int_only() {
+        let float = ExprValue::Int(3)
+            .fit_with_int_widening(&ExprType::FLOAT)
+            .expect("widens");
+        assert_eq!(float.expr_type(), ExprType::FLOAT);
+        assert_eq!(float.to_display_string(), "3.0");
+        let list = ExprValue::ListInt(vec![1, 2])
+            .fit_with_int_widening(&ty("list[float]"))
+            .expect("widens");
+        assert_eq!(list.expr_type(), ty("list[float]"));
+        assert_eq!(
+            ExprValue::Int(1).fit_with_int_widening(&ExprType::BOOL),
+            Err(ValueFitError::Mismatch(ExprType::INT))
+        );
+        assert_eq!(
+            ExprValue::String("true".into()).fit_with_int_widening(&ExprType::BOOL),
+            Err(ValueFitError::Mismatch(ExprType::STRING))
+        );
+        // An int stays an int where it fits as is. (`ExprValue`'s `==`
+        // compares numbers by value, so compare the type.)
+        assert_eq!(
+            ExprValue::Int(3)
+                .fit_with_int_widening(&ty("int | float"))
+                .map(|v| v.expr_type()),
+            Ok(ExprType::INT)
+        );
+    }
+
+    #[test]
+    fn value_null_is_an_error_unless_admitted() {
+        assert_eq!(
+            ExprValue::Null.fit_with_int_widening(&ExprType::BOOL),
+            Err(ValueFitError::Null)
+        );
+        assert_eq!(
+            ExprValue::Null.fit_with_int_widening(&ty("bool?")),
+            Ok(ExprValue::Null)
+        );
+        assert_eq!(
+            ExprValue::Null.fit_with_int_widening(&ExprType::ANY),
+            Ok(ExprValue::Null)
+        );
     }
 }

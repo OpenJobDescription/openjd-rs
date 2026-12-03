@@ -330,7 +330,8 @@ pub struct StepDependency {
     pub required: Option<bool>,
     /// Whether the entry is in effect (`ENV_PARAMS`, §3.2 item 3.2): an
     /// expression field of type `bool` (§7.6). Absent means enabled. A
-    /// present `null` decodes as [`ExprField::Null`].
+    /// present `null` decodes as [`ExprField::Null`], which template
+    /// validation rejects.
     #[serde(default, deserialize_with = "super::expr_field::deserialize_enable_if")]
     pub enable_if: Option<ExprField>,
     /// The parameter values this Step supplies (`ENV_PARAMS`).

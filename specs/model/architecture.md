@@ -33,7 +33,7 @@ src/
 │   ├── step.rs               # StepTemplate, StepDependency, SimpleAction (§3)
 │   ├── environment.rs        # Environment, EnvironmentActivation, EmbeddedFile (§4, §6)
 │   ├── env_parameters.rs     # EnvironmentParameterDefinition / Value (§4.5, ENV_PARAMS)
-│   ├── expr_field.rs         # ExprField, an expression field as written (§7.6)
+│   ├── expr_field.rs         # ExprField and the expression-field checker (§7.6)
 │   ├── actions.rs            # Action, CancelationMode (§5)
 │   ├── host_requirements.rs  # HostRequirements (§3.3)
 │   ├── numeric_format_string.rs # Number-or-format-string fields (timeout, notifyPeriodInSeconds, amount min/max)
@@ -46,7 +46,7 @@ src/
 │       ├── format_strings.rs # Pass 8: Format string reference validation
 │       ├── task_chunking.rs  # Pass 9: TASK_CHUNKING gating
 │       ├── wrap_actions.rs   # Pass 10: WRAP_ACTIONS gating
-│       ├── env_params.rs     # Pass 11: ENV_PARAMS gating and structural checks
+│       ├── env_params.rs     # Pass 11: ENV_PARAMS gating and structural checks; pass 8's Job Environment index
 │       └── helpers.rs        # Shared regex patterns, constants, utilities
 └── job/                      # Instantiated job types (phase 2)
     ├── mod.rs                # Job, Step, StepScript, Environment, etc.

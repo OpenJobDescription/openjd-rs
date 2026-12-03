@@ -673,6 +673,7 @@ fn a_definition_has_the_job_parameter_shape() {
                 &jt_step(
                     r#"jobEnvironments:
 - name: E
+  activation: ON_REQUEST
   envParameterDefinitions:
   - {name: A, type: STRING, minLength: 5, maxLength: 2}
   - {name: I, type: INT, minValue: 5, maxValue: 2}
@@ -1187,13 +1188,19 @@ fn a_present_null_is_a_decode_error() {
         "Validation error: 'environment-2023-09' failed checks: environment -> activation: \
          invalid type: null, expected string or map"
     );
-    // `enableIf: null` decodes, as ExprField::Null.
-    let jt = job_ok(&jt_step(
-        "jobEnvironments:\n- {name: E, enableIf: null, variables: {V: v}}\n",
-    ));
+    // `enableIf: null` decodes, as ExprField::Null, which template
+    // validation rejects at the field.
+    let doc = jt_step("jobEnvironments:\n- {name: E, enableIf: null, variables: {V: v}}\n");
+    let jt: openjd_model::template::JobTemplate =
+        serde_json::from_value(yaml(&doc)).expect("deserializes without validation");
     assert_eq!(
         jt.job_environments.unwrap()[0].enable_if,
         Some(openjd_model::template::ExprField::Null)
+    );
+    job_err(
+        &doc,
+        &["jobEnvironments[0] -> enableIf:\n\tmust not be null: an expression field of type bool \
+           takes a boolean scalar or a string holding one expression (Template Schemas §7.6)."],
     );
 }
 
@@ -1214,4 +1221,113 @@ fn a_template_profile_lists_what_the_document_says() {
     let plain = job_ok(&jt_with("EXPR", STEP));
     assert!(!plain.profile().has_extension(ModelExtension::EnvParams));
     assert!(plain.profile().has_extension(ModelExtension::Expr));
+}
+
+#[test]
+fn user_interface_object_type_and_data_flow_are_permitted() {
+    // §4.5: permitted, and informational.
+    let jt = jt_step(
+        r#"jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: A, type: STRING, default: a, userInterface: {control: LINE_EDIT, label: Name}}
+  - {name: P, type: PATH, default: /a, objectType: FILE, dataFlow: IN}
+  - {name: LP, type: "LIST[PATH]", default: [], objectType: DIRECTORY, dataFlow: OUT}
+  variables: {V: x}
+"#,
+    );
+    env_ok(&et_head(
+        r#"environment:
+  name: E
+  envParameterDefinitions:
+  - {name: A, type: STRING, default: a, userInterface: {control: HIDDEN}}
+  - {name: P, type: PATH, default: /a, objectType: DIRECTORY, dataFlow: INOUT}
+  variables: {V: x}
+"#,
+    ));
+    job_ok(&jt);
+    // They have the shape and constraints of the Job Parameter of the same
+    // type: an unknown field, an unknown value, and a control that needs
+    // allowedValues are rejected.
+    job_err(
+        &jt_step(
+            r#"jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: A, type: STRING, default: a, userInterface: {control: DROPDOWN_LIST}}
+  variables: {V: x}
+"#,
+        ),
+        &["jobEnvironments[0] -> envParameterDefinitions[0]:\n\tParameter 'A': DROPDOWN_LIST requires allowedValues."],
+    );
+}
+
+/// §4.5 item 3: a PATH value is used as given and need not be absolute,
+/// so template validation accepts a relative literal `default`.
+#[test]
+fn definitions_and_literal_defaults() {
+    decode_table(&[(
+        "a relative literal PATH default",
+        decoding(
+            &jt_step(
+                r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: P, type: PATH, default: relative/dir}]
+  variables: {V: "{{Env.Param.P}}"}
+"#,
+            ),
+            &[],
+        ),
+    )]);
+}
+
+/// Errors from decoding, before any validation pass. Like every
+/// serde-stage error in this crate, they carry no field path. A string
+/// containing `{{` is a format string, so `a{{b` is a format-string error
+/// rather than a STRING literal.
+#[test]
+fn decode_errors() {
+    let limits = openjd_model::CallerLimits::default();
+    table(
+        &[
+            (
+                "unbalanced braces in a default",
+                (
+                    jt_step(
+                        r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: A, type: STRING, default: "a{{b"}]
+  variables: {V: x}
+"#,
+                    ),
+                    "Validation error: 'jobtemplate-2023-09' failed checks: jobEnvironments[0] \
+                     -> envParameterDefinitions[0]: Failed to parse interpolation expression at \
+                     [1, 4]. Reason: Braces mismatch.\n  a{{b\n   ^~",
+                ),
+            ),
+            (
+                "a definition that is not an object",
+                (
+                    et_head(
+                        "environment: {name: E, envParameterDefinitions: [5], variables: {V: x}}\n",
+                    ),
+                    "Validation error: 'environment-2023-09' failed checks: environment -> \
+                     envParameterDefinitions[0]: an Environment parameter definition must be an \
+                     object",
+                ),
+            ),
+        ],
+        |(doc, expected)| {
+            let err = if doc.starts_with(ENV_HEAD) {
+                openjd_model::decode_environment_template(yaml(doc), Some(ALLOW), &limits)
+                    .unwrap_err()
+                    .to_string()
+            } else {
+                openjd_model::decode_job_template(yaml(doc), Some(ALLOW), &limits)
+                    .unwrap_err()
+                    .to_string()
+            };
+            assert_eq!(err, *expected);
+        },
+    );
 }

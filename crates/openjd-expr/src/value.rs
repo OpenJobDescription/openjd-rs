@@ -295,6 +295,16 @@ impl PartialOrd<f64> for Float64 {
     }
 }
 
+/// Why a value does not fit a target under
+/// [`ExprValue::fit_with_int_widening`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueFitError {
+    /// The value is `null`, and the target does not admit `nulltype`.
+    Null,
+    /// The value's type does not fit. Carries that type.
+    Mismatch(ExprType),
+}
+
 /// A typed value during expression evaluation.
 ///
 /// `#[non_exhaustive]` because future revisions or extensions may add
@@ -987,7 +997,38 @@ impl ExprValue {
                 return Ok(converted);
             }
         }
+        // openjd-model's template validation gives this message for an
+        // attribute's list of lists before any value is known
+        // (`add_coercion_error` in its `format_strings.rs`); its test
+        // `the_list_of_lists_message_is_job_creations` pins the two.
         Err(format!("Cannot coerce {source_type} to {target}"))
+    }
+
+    /// This value where `target` is required, with no conversion except
+    /// `int` to `float`, element-wise in lists: the value unchanged when
+    /// its type [satisfies](ExprType::satisfies) `target`, the value with
+    /// each `int` widened when only that fits, and an error otherwise. A
+    /// `null` is an error unless `target` admits `nulltype`.
+    ///
+    /// For a concrete value. [`ExprType::fit_with_int_widening`] is the
+    /// static half of this, and checks the type of an `Unresolved` one.
+    pub fn fit_with_int_widening(self, target: &ExprType) -> Result<ExprValue, ValueFitError> {
+        if matches!(self, ExprValue::Null) && !ExprType::NULLTYPE.satisfies(target) {
+            return Err(ValueFitError::Null);
+        }
+        let t = self.expr_type();
+        if t.satisfies(target) {
+            return Ok(self);
+        }
+        let widened = t.widen_int();
+        if widened.satisfies(target) {
+            // `widened` is concrete and differs from `t` only where an `int`
+            // became a `float`, so coercion performs exactly that widening.
+            return self
+                .coerce(&widened, PathFormat::Posix)
+                .map_err(|_| ValueFitError::Mismatch(t));
+        }
+        Err(ValueFitError::Mismatch(t))
     }
 
     /// The types a value of type `source` may be converted *to* in order to

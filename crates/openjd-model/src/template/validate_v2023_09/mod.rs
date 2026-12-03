@@ -202,17 +202,23 @@ pub(crate) fn validate_job_template(
     // Pass 7: FEATURE_BUNDLE_1 (validate or reject)
     feature_bundle_1::validate_feature_bundle_1(jt, ctx, &mut errors);
 
+    // What each `enableIf` is known to be here (§7.6 rule 5), which every
+    // check below that depends on one reads.
+    let known = format_strings::known_enable_ifs(jt, ctx);
+    // The Job Environments that entries name, for pass 8.
+    let job_envs = env_params::index_job_environments(jt, ctx, &known);
+
     // Pass 8: Format strings (base or EXPR profile)
-    format_strings::validate_format_strings(jt, ctx, &mut errors);
+    format_strings::validate_format_strings(jt, ctx, &known, &job_envs, &mut errors);
 
     // Pass 9: TASK_CHUNKING (validate or reject)
     task_chunking::validate_task_chunking(jt, ctx, &mut errors);
 
     // Pass 10: WRAP_ACTIONS (validate or reject, RFC 0008)
-    wrap_actions::validate_wrap_actions_job_template(jt, ctx, &mut errors);
+    wrap_actions::validate_wrap_actions_job_template(jt, ctx, &known, &mut errors);
 
     // Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
-    env_params::validate_env_params_job_template(jt, ctx, &mut errors);
+    env_params::validate_env_params_job_template(jt, ctx, &known, &mut errors);
 
     errors.into_result("JobTemplate")
 }

@@ -25,7 +25,8 @@ use serde::Deserialize;
 /// `<JobParameterDefinition>` of the parameter's type is written. Which
 /// literals are valid depends on the parameter's type, which is not known
 /// when the value is decoded, so a literal is kept as written. Template
-/// validation does not check either form.
+/// validation checks a format string's expressions against its scope
+/// (pass 8), and does not check a literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvironmentParameterValue {
     /// A string containing `{{`, parsed as a format string.
@@ -68,6 +69,13 @@ impl<'de> Deserialize<'de> for EnvironmentParameterValue {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct EnvironmentParameterValueMap(pub BTreeMap<String, EnvironmentParameterValue>);
+
+impl EnvironmentParameterValueMap {
+    /// Iterate the entries in key order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &EnvironmentParameterValue)> {
+        self.0.iter()
+    }
+}
 
 /// §4.5 `<EnvironmentParameterDefinition>` (`ENV_PARAMS` extension).
 ///
