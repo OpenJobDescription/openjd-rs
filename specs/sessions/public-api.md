@@ -966,6 +966,16 @@ pub mod embedded_files {
 }
 ```
 
+On POSIX, `write_file_contents()` rejects a symbolic link in the final path
+component. A named file without `data` is created when absent and preserved
+without content or mode changes when it already exists as a regular file. Any
+existing path that is not a regular file, including a directory or special
+file, is rejected. Open, write, ownership, and mode failures
+return `SessionError::EmbeddedFile` or `SessionError::PathPermissions`, with the
+embedded-file name or filesystem path in the error. Windows keeps its existing
+path behavior for named files without `data`: an existing path is left alone,
+and a missing path is created.
+
 ## Let Bindings
 
 ```rust

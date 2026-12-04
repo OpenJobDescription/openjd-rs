@@ -111,7 +111,9 @@ it already opened for writing. Path-based callers use
 - Opens the path with `O_NOFOLLOW`, rejecting a symbolic link in the final
   component. If a restrictive `umask` removed owner-read permission, a
   no-follow `fchmodat` adds that permission only long enough to open the
-  descriptor, then the descriptor restores the original mode.
+  descriptor, then the descriptor restores the original mode. The opened path
+  must be a regular file or directory; FIFO paths, sockets, and device files are
+  rejected.
 - Sets group ownership to the group configured on the session user with
   `fchown(fd, None, Some(group_gid))`
 - Widens permissions to the caller's mode with `fchmod` on the same descriptor

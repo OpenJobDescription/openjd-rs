@@ -198,7 +198,10 @@ path without truncating it. The same temporary owner-read procedure used by
 the cross-user permission helper allows mode-000 regular files to be opened
 and restored unchanged. If the path is absent, an exclusive create reserves
 it; if it appears concurrently, phase 2 retries the secure open. A symbolic
-link is rejected in every branch.
+link is rejected in every branch. Embedded-file destinations must be regular
+files. The shared permission helper accepts regular files and directories;
+FIFO paths, sockets, and device files are rejected. POSIX opens use `O_NONBLOCK` as
+a second guard so a file-type replacement cannot block materialization.
 
 `O_NOFOLLOW` covers the final path component. The component is a direct child
 of the session files directory because phase 1 accepts only a `basename` and

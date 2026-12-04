@@ -90,24 +90,7 @@ fn open_embedded_file(path: &Path, mode: EmbeddedFileOpenMode) -> Result<File, s
 
     #[cfg(unix)]
     if matches!(mode, EmbeddedFileOpenMode::EnsureExists) {
-        match open_path_no_follow(path) {
-            Ok(file) => return Ok(file),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-
-        let mut create = OpenOptions::new();
-        use std::os::unix::fs::OpenOptionsExt;
-        create
-            .write(true)
-            .create_new(true)
-            .custom_flags(nix::libc::O_NOFOLLOW);
-        return match create.open(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                open_path_no_follow(path)
-            }
-            result => result,
-        };
+        return ensure_embedded_file(path);
     }
 
     let mut options = OpenOptions::new();
@@ -126,9 +109,12 @@ fn open_embedded_file(path: &Path, mode: EmbeddedFileOpenMode) -> Result<File, s
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(nix::libc::O_NOFOLLOW);
+        options.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    ensure_regular_file(&file)?;
+    Ok(file)
 }
 
 fn materialize_embedded_file(
@@ -153,6 +139,17 @@ fn materialize_embedded_file(
     Ok(file)
 }
 
+#[cfg(any(not(unix), test))]
+fn ensure_named_file_without_data_non_posix(path: &Path) -> Result<(), std::io::Error> {
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, b"")?;
+    }
+    Ok(())
+}
+
 /// Write an embedded file to disk.
 ///
 /// On POSIX, refuses to follow a symbolic link in the final path component.
@@ -172,6 +169,68 @@ pub fn write_embedded_file_with_options(
     materialize_embedded_file(path, data, runnable, end_of_line).map(drop)
 }
 
+#[cfg(unix)]
+fn ensure_regular_file(file: &File) -> Result<(), std::io::Error> {
+    if file.metadata()?.file_type().is_file() {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "embedded-file path is not a regular file",
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn ensure_regular_file_or_directory(file: &File) -> Result<(), std::io::Error> {
+    let file_type = file.metadata()?.file_type();
+    if file_type.is_file() || file_type.is_dir() {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "permission path is neither a regular file nor a directory",
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn ensure_embedded_file_with(
+    mut open_existing: impl FnMut() -> Result<File, std::io::Error>,
+    mut create_new: impl FnMut() -> Result<File, std::io::Error>,
+) -> Result<File, std::io::Error> {
+    match open_existing() {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match create_new() {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => open_existing(),
+            result => result,
+        },
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn ensure_embedded_file(path: &Path) -> Result<File, std::io::Error> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    ensure_embedded_file_with(
+        || {
+            let file = open_path_no_follow(path)?;
+            ensure_regular_file(&file)?;
+            Ok(file)
+        },
+        || {
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+                .open(path)?;
+            ensure_regular_file(&file)?;
+            Ok(file)
+        },
+    )
+}
+
 // Open a path without following a symbolic link in its final component.
 //
 // A path created under a restrictive umask may lack owner-read permission.
@@ -179,6 +238,14 @@ pub fn write_embedded_file_with_options(
 // restore the original mode through the descriptor before returning it.
 #[cfg(unix)]
 fn open_path_no_follow(path: &Path) -> Result<File, std::io::Error> {
+    open_path_no_follow_with(path, || {})
+}
+
+#[cfg(unix)]
+fn open_path_no_follow_with(
+    path: &Path,
+    before_open: impl FnOnce(),
+) -> Result<File, std::io::Error> {
     use nix::fcntl::AT_FDCWD;
     use nix::sys::stat::{fchmodat, FchmodatFlags, Mode};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -186,6 +253,12 @@ fn open_path_no_follow(path: &Path) -> Result<File, std::io::Error> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {
         return Err(std::io::Error::from_raw_os_error(nix::libc::ELOOP));
+    }
+    if !metadata.file_type().is_file() && !metadata.file_type().is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "permission path is neither a regular file nor a directory",
+        ));
     }
     let original_mode = metadata.permissions().mode();
     let needs_owner_read = original_mode & 0o400 == 0;
@@ -199,24 +272,30 @@ fn open_path_no_follow(path: &Path) -> Result<File, std::io::Error> {
         .map_err(std::io::Error::from)?;
     }
 
+    before_open();
     let opened = OpenOptions::new()
         .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
         .open(path);
     let file = match opened {
         Ok(file) => file,
         Err(error) => {
             if needs_owner_read {
-                let _ = fchmodat(
+                if let Err(restore_error) = fchmodat(
                     AT_FDCWD,
                     path,
                     Mode::from_bits_truncate(original_mode),
                     FchmodatFlags::NoFollowSymlink,
-                );
+                ) {
+                    return Err(std::io::Error::other(format!(
+                        "Could not open path ({error}); could not restore its mode ({restore_error})"
+                    )));
+                }
             }
             return Err(error);
         }
     };
+    ensure_regular_file_or_directory(&file)?;
     if needs_owner_read {
         file.set_permissions(fs::Permissions::from_mode(original_mode))?;
     }
@@ -730,14 +809,23 @@ impl EmbeddedFiles {
                     }
                 }
             } else if record.file.filename.is_some() {
-                // Ensure a named file exists without truncating regular files. Opening
-                // it also rejects a symbolic link in the final path component.
-                open_embedded_file(&record.filename, EmbeddedFileOpenMode::EnsureExists).map_err(
-                    |e| SessionError::EmbeddedFile {
+                #[cfg(unix)]
+                {
+                    // Ensure a named file exists without truncating regular files.
+                    // The secure open also rejects a symbolic link in the final path.
+                    open_embedded_file(&record.filename, EmbeddedFileOpenMode::EnsureExists)
+                        .map_err(|e| SessionError::EmbeddedFile {
+                            name: record.file.name.clone(),
+                            source: e,
+                        })?;
+                }
+                #[cfg(not(unix))]
+                ensure_named_file_without_data_non_posix(&record.filename).map_err(|e| {
+                    SessionError::EmbeddedFile {
                         name: record.file.name.clone(),
                         source: e,
-                    },
-                )?;
+                    }
+                })?;
             }
         }
         Ok(())
@@ -855,6 +943,173 @@ mod tests {
     fn validate_accepts_colon_on_posix() {
         // A colon is an ordinary filename character on POSIX.
         assert!(validate_resolved_filename("a:b").is_ok());
+    }
+
+    #[test]
+    fn non_posix_no_data_path_preserves_an_existing_read_only_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("existing.txt");
+        fs::write(&path, "existing").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+
+        ensure_named_file_without_data_non_posix(&path).unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "existing");
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let mut permissions = fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(false);
+            fs::set_permissions(&path, permissions).unwrap();
+        }
+    }
+
+    #[test]
+    fn non_posix_no_data_path_creates_an_absent_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("created.txt");
+
+        ensure_named_file_without_data_non_posix(&path).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_embedded_file_creates_an_absent_path() {
+        use std::cell::Cell;
+
+        let create_called = Cell::new(false);
+        let file = ensure_embedded_file_with(
+            || Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            || {
+                create_called.set(true);
+                tempfile::tempfile()
+            },
+        )
+        .unwrap();
+
+        assert!(create_called.get());
+        assert!(file.metadata().unwrap().is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_embedded_file_propagates_existing_path_errors() {
+        use std::cell::Cell;
+
+        let create_called = Cell::new(false);
+        let error = ensure_embedded_file_with(
+            || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            || {
+                create_called.set(true);
+                tempfile::tempfile()
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(!create_called.get());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_embedded_file_propagates_creation_errors() {
+        let error = ensure_embedded_file_with(
+            || Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_embedded_file_reopens_after_concurrent_creation() {
+        use std::cell::Cell;
+
+        let open_calls = Cell::new(0);
+        let file = ensure_embedded_file_with(
+            || {
+                let call = open_calls.get();
+                open_calls.set(call + 1);
+                if call == 0 {
+                    Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                } else {
+                    tempfile::tempfile()
+                }
+            },
+            || Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+        )
+        .unwrap();
+
+        assert_eq!(open_calls.get(), 2);
+        assert!(file.metadata().unwrap().is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_embedded_file_does_not_retry_symbolic_link_errors() {
+        use std::cell::Cell;
+
+        let create_called = Cell::new(false);
+        let error = ensure_embedded_file_with(
+            || Err(std::io::Error::from_raw_os_error(nix::libc::ELOOP)),
+            || {
+                create_called.set(true);
+                tempfile::tempfile()
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ELOOP));
+        assert!(!create_called.get());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_path_no_follow_rejects_a_replacement_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let original_path = tmp.path().join("original.txt");
+        let held_path = tmp.path().join("held.txt");
+        let target_path = tmp.path().join("target.txt");
+        fs::write(&original_path, "original").unwrap();
+        fs::write(&target_path, "target").unwrap();
+
+        let error = open_path_no_follow_with(&original_path, || {
+            fs::rename(&original_path, &held_path).unwrap();
+            symlink(&target_path, &original_path).unwrap();
+        })
+        .unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ELOOP));
+        assert_eq!(fs::read_to_string(&held_path).unwrap(), "original");
+        assert_eq!(fs::read_to_string(&target_path).unwrap(), "target");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_path_no_follow_rejects_special_files() {
+        use nix::sys::stat::Mode;
+        use nix::unistd::mkfifo;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fifo = tmp.path().join("fifo");
+        mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+
+        let error = open_path_no_follow(&fifo).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     #[cfg(unix)]

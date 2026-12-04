@@ -63,6 +63,7 @@ fn test_write_rejects_symlink_without_modifying_target() {
 #[test]
 fn test_chown_rejects_symlink_without_modifying_target_permissions() {
     use openjd_sessions::session_user::PosixSessionUser;
+    use openjd_sessions::SessionError;
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
     let tmp = TempDir::new().unwrap();
@@ -76,9 +77,25 @@ fn test_chown_rejects_symlink_without_modifying_target_permissions() {
         .expect("the process group must have a name");
     let user = PosixSessionUser::new("test-user", Some(&group.name));
 
-    chown_for_user(&path, &user, false)
+    let error = chown_for_user(&path, &user, false)
         .expect_err("cross-user permission changes must reject symbolic links");
 
+    match error {
+        SessionError::PathPermissions {
+            path: error_path,
+            reason,
+        } => {
+            assert_eq!(error_path, path.display().to_string());
+            assert_eq!(
+                reason,
+                format!(
+                    "Could not open path without following symbolic links (error: {})",
+                    std::io::Error::from_raw_os_error(nix::libc::ELOOP)
+                )
+            );
+        }
+        other => panic!("unexpected error: {other}"),
+    }
     let metadata = fs::metadata(&target).unwrap();
     assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
     assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
@@ -126,6 +143,28 @@ fn test_chown_mode_zero_file_updates_group_and_permissions() {
     let metadata = fs::metadata(&path).unwrap();
     assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
     assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_chown_mode_zero_directory_updates_group_and_permissions() {
+    use openjd_sessions::session_user::PosixSessionUser;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("embedded-dir");
+    fs::create_dir(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = PosixSessionUser::new("test-user", Some(&group.name));
+
+    chown_for_user(&path, &user, true).unwrap();
+
+    let metadata = fs::metadata(&path).unwrap();
+    assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o770);
 }
 
 /// Mirrors Python TestMaterializeFilePosix::test_writes_file uid/gid assertions.
@@ -431,6 +470,48 @@ fn named_file_without_data_rejects_symlink() {
         other => panic!("unexpected error: {other}"),
     }
     assert_eq!(fs::read_to_string(&target).unwrap(), "sensitive");
+}
+
+#[cfg(unix)]
+#[test]
+fn named_file_without_data_rejects_fifo() {
+    use nix::sys::stat::Mode;
+    use nix::unistd::mkfifo;
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use openjd_sessions::SessionError;
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("empty.txt");
+    mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let file = EmbeddedFile {
+        name: "empty".to_string(),
+        file_type: FileType::Text,
+        filename: Some("empty.txt".to_string()),
+        data: None,
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[file], &mut st).unwrap();
+
+    let error = ef
+        .write_file_contents(&st, None)
+        .expect_err("named files without data must reject FIFOs");
+
+    match error {
+        SessionError::EmbeddedFile { name, source } => {
+            assert_eq!(name, "empty");
+            assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+        }
+        other => panic!("unexpected error: {other}"),
+    }
 }
 
 #[test]
