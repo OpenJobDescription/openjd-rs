@@ -50,6 +50,9 @@ ryu = "1"
 serde-saphyr = "2"
 thiserror = "2"
 regex = "1"
-regex-syntax = "0.8"
+# Exact: openjd-expr's literal-prefilter charge bounds this version's
+# literal extractor (see specs/expr/regex.md, Literal Prefilters).
+regex-syntax = "=0.8.12"
+regex-automata = { version = "=0.4.19", default-features = false, features = ["std", "syntax", "meta", "nfa-thompson", "nfa-pikevm"] }
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"

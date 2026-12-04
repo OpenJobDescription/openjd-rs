@@ -661,10 +661,11 @@ fn comprehension_over_string_list_no_double_footprint() {
         })
         .unwrap();
     assert_eq!(r.value.to_display_string().matches("10000").count(), 100);
-    // One tracked copy (~1 MB) + one transient loop-variable clone
-    // (~10 KB) + result ints. Two full copies would be ~2 MB.
+    // One tracked copy (~1.6 MB: each formatted string has a capacity of
+    // 16,384 bytes) + one transient loop-variable clone + result ints. Two
+    // full copies would be ~3.3 MB.
     assert!(
-        r.peak_memory < 1_500_000,
+        r.peak_memory < 2_500_000,
         "peak_memory={} suggests the list was copied wholesale",
         r.peak_memory
     );
@@ -1227,11 +1228,10 @@ fn comprehension_push_precheck_charges_each_element_once() {
 }
 
 /// The reported `used` for a large-element exceedance is the honest
-/// figure: at the third push, two 600 KB elements are held plus the
-/// third being pushed plus the Vec's projected slack — ~1.8 MB. A
-/// double-charge of the pushed element would have reported the same
-/// ~1.8 MB one push *earlier*, at the second element, when only ~1.2 MB
-/// was live (pinned here indirectly: the two-element variant fits).
+/// figure: the third body builds its 600 KB string beside the two elements
+/// already in the result and their list's empty slots — ~1.8 MB, so it
+/// fails at the body, before the string exists. The two-element variant
+/// fits.
 #[test]
 fn large_element_comprehension_exceedance_reports_true_usage() {
     let st = SymbolTable::new();
@@ -1245,12 +1245,11 @@ fn large_element_comprehension_exceedance_reports_true_usage() {
     assert_eq!(
         e,
         [
-            // 1800576 = the `[1, 2, 3]` iterable (charged once) plus two
-            // held 600 KB elements, the third being pushed, and the Vec's
-            // projected slack.
-            "Expression memory usage (1800576 bytes) exceeded limit (1500000 bytes)\n",
+            // 1800712 = the `[1, 2, 3]` iterable plus the result's two
+            // 600 KB elements and its slots, and the third body's string.
+            "Expression memory usage (1800712 bytes) exceeded limit (1500000 bytes)\n",
             "  ['A' * 600000 for x in [1, 2, 3]]\n",
-            "  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
+            "   ~~~~^~~~~~~~",
         ]
         .concat()
     );
@@ -1679,10 +1678,11 @@ fn attribute_property_dispatch_propagates_memory_error() {
     assert_eq!(
         e,
         [
-            // 13400129 = the 400 KB path (400064) plus the estimate for
+            // 18200153 = the 400 KB path (400064) plus the estimate for
             // the 200,001 one-character parts (the root "/" and 200,000
-            // "a"s): 200,001 × 64 slots plus 200,001 bytes of heap.
-            "Expression memory usage (13400129 bytes) exceeded limit (2000000 bytes)\n",
+            // "a"s): 200,001 × 64 slots, 200,001 bytes of heap, and the
+            // 200,001 × 24-byte buffer the list of strings is shrunk into.
+            "Expression memory usage (18200153 bytes) exceeded limit (2000000 bytes)\n",
             "  Deep.parts\n",
             "  ~~~~~^~~~~",
         ]
@@ -1947,42 +1947,41 @@ fn slice_with_unresolved_bound_releases_sliced_value() {
 }
 
 // ══════════════════════════════════════════════════════════════
-// Regex cache — entry cap, memory charge, and budget fallback
+// Regex cache — entry cap, memory charge, and eviction
 // ══════════════════════════════════════════════════════════════
 
-/// One cache entry charges `REGEX_SIZE_LIMIT + pattern.len()` (just over
-/// 1 MiB).
+/// One cache entry charges at least `REGEX_SIZE_LIMIT + pattern.len()`
+/// (just over 1 MiB).
 const ONE_REGEX_ENTRY: usize = 1 << 20;
 
-/// When a cache entry's charge does not fit the memory budget, the regex is
-/// compiled, used, and dropped uncached and uncharged, so small memory
-/// limits keep working and the reported peak never includes the entry.
+/// A compiled regex is charged while it is live, cached or not, so a
+/// memory limit below one entry (1 MiB plus the pattern) refuses a regex
+/// function before it compiles.
 #[test]
-fn regex_cache_falls_back_uncached_when_charge_exceeds_budget() {
-    let r = eval_bounded(
+fn regex_functions_need_memory_for_the_regex_they_hold() {
+    let e = eval_bounded(
         "[len(re_findall('x' * (i + 1), 'x+')) for i in range(3)]",
-        500_000, // well below one 1 MiB entry
+        500_000,
     )
-    .unwrap_or_else(|e| panic!("uncached fallback must not fail: {e}"));
-    assert_eq!(r.value.to_display_string(), "[1, 1, 1]");
-    assert!(
-        r.peak_memory < ONE_REGEX_ENTRY,
-        "fallback must not charge the entry: peak {}",
-        r.peak_memory
+    .unwrap_err();
+    assert_eq!(
+        e.to_string().lines().next().unwrap(),
+        "Expression memory usage (1049498 bytes) exceeded limit (500000 bytes)"
     );
 }
 
-/// Distinct patterns past the budget also fall back, and each call still
-/// returns the correct match.
+/// Distinct patterns that don't fit beside each other evict each other, and
+/// each call still returns the correct match.
 #[test]
-fn regex_cache_fallback_distinct_patterns_correct_results() {
+fn regex_cache_distinct_patterns_evict_each_other() {
     let r = eval_bounded(
         "[re_findall('a' + string(i), 'a' + string(i)) for i in range(3)]",
-        500_000,
+        1_500_000,
     )
-    .unwrap_or_else(|e| panic!("uncached fallback must not fail: {e}"));
+    .unwrap_or_else(|e| panic!("eviction must make room: {e}"));
     assert_eq!(r.value.to_display_string(), r#"[["a0"], ["a1"], ["a2"]]"#);
-    assert!(r.peak_memory < ONE_REGEX_ENTRY, "peak {}", r.peak_memory);
+    assert!(r.peak_memory <= 1_500_000, "peak {}", r.peak_memory);
+    assert!(r.peak_memory > ONE_REGEX_ENTRY, "peak {}", r.peak_memory);
 }
 
 /// A single repeated pattern should hit the cache and NOT be re-charged.
@@ -2010,12 +2009,11 @@ fn regex_cache_hit_not_recharged() {
 
 /// The cache entry count is bounded at MAX_REGEX_CACHE_ENTRIES (32), so the
 /// memory charged for 50 distinct patterns must stay near the charge for 32
-/// (the cap) rather than scaling with 50 — the first 32 are cached and
-/// charged, the remaining 18 compile-and-discard without charge.
+/// (the cap) rather than scaling with 50: each pattern past the cap evicts
+/// the entry cached first, so at most 32 entries are charged at once.
 #[test]
 fn regex_cache_cap_bounds_memory() {
-    // 50 distinct patterns — the first 32 are cached and charged to the
-    // memory budget; the remaining 18 compile-and-discard without charge.
+    // 50 distinct patterns: each of the last 18 evicts the oldest entry.
     // Peak memory should be bounded by ~32 × REGEX_SIZE_LIMIT, NOT 50 ×.
     let peak = eval_peak("[re_findall('x', string(i)) for i in range(50)]");
     let peak_at_cap = eval_peak("[re_findall('x', string(i)) for i in range(32)]");
@@ -2027,10 +2025,11 @@ fn regex_cache_cap_bounds_memory() {
         "peak memory with 50 patterns ({peak}) should be bounded near 32 patterns ({peak_at_cap}), \
          not proportional to 50. The cache cap is not working."
     );
-    // The 18 patterns past the cap add less than one entry's charge.
+    // The 18 patterns past the cap replace entries: less than one more
+    // entry's charge.
     assert!(
-        peak - peak_at_cap < ONE_REGEX_ENTRY,
-        "patterns past the cap must not be charged: 50 = {peak}, 32 = {peak_at_cap}"
+        peak - peak_at_cap < ONE_REGEX_ENTRY + 2_000,
+        "patterns past the cap replace entries: 50 = {peak}, 32 = {peak_at_cap}"
     );
     // At the cap, all 32 entries are charged at once.
     assert!(
@@ -2076,8 +2075,125 @@ fn regex_size_limit_rejects_large_nfa() {
     );
 }
 
-/// Each cached regex charges `REGEX_SIZE_LIMIT + pattern.len()`; two
-/// cached entries are live at once, so the peak is at least this.
+/// Past the 1 MiB floor, a cache entry's memory charge follows the compiled
+/// program the pattern describes, not the pattern's length:
+/// `(?:a{100}){100}` is 15 characters but 10,101 units of program (the
+/// regex crate's compiled regex for it holds about 0.49 MB), so its entry
+/// charges 10,101 × 160 + 15 = 1,616,175 bytes, where `b{15}`, 5 characters
+/// and 16 units, charges the floor, 1,048,576 + 5.
+#[test]
+fn regex_cache_charge_follows_program_size() {
+    let small = eval_peak("re_search('a', 'b{15}')");
+    let counted = eval_peak("re_search('a', '(?:a{100}){100}')");
+    assert!(
+        (1_616_175..1_616_175 + ONE_REGEX_ENTRY / 64).contains(&counted),
+        "counted repetition must charge its program size: peak {counted}"
+    );
+    assert!(
+        (ONE_REGEX_ENTRY + 5..ONE_REGEX_ENTRY + 16_384).contains(&small),
+        "a small pattern must charge the floor: peak {small}"
+    );
+}
+
+/// `.{500}` is 14,001 units, whose 14,001 × 160 = 2,240,160 bytes stay
+/// under the 3 MiB cap on the program part, so it is charged in full.
+#[test]
+fn regex_cache_charge_for_large_class_program() {
+    let peak = eval_peak("re_search('a', '.{500}')");
+    let expected = 14_001 * 160 + 6;
+    assert!(
+        (expected..expected + ONE_REGEX_ENTRY / 64).contains(&peak),
+        "peak {peak}, expected about {expected}"
+    );
+}
+
+/// `\w{20}` compiles (to about 1.1 MB) but is 67,761 units, past the
+/// 3 MiB cap on the program part of an entry's charge, so its entry charges
+/// 3,145,728 + 6 bytes.
+#[test]
+fn regex_cache_charge_program_part_is_capped() {
+    let peak = eval_peak(r"re_search('a', r'\w{20}')");
+    let expected = 3_145_728 + 6;
+    assert!(
+        (expected..expected + ONE_REGEX_ENTRY / 64).contains(&peak),
+        "peak {peak}, expected about {expected}"
+    );
+}
+
+/// A capture group makes the regex crate build a one-pass DFA, which the
+/// entry is charged for: an anchored pattern of four captures of the 127
+/// bytes 0x01 to 0x7f (whose compiled regex holds 1,078,528 bytes) is 522
+/// units in 129 byte classes, so it charges 522 × 160 + the one-pass cap of
+/// 1,048,576 + 2,041, over the 1 MiB floor.
+#[test]
+fn regex_cache_charge_includes_one_pass_dfa() {
+    let body: String = (1u8..=127).map(|b| format!("\\x{b:02x}")).collect();
+    let groups = format!("({body})").repeat(4);
+    let peak = eval_peak(&format!("re_search('a', r'^{groups}')"));
+    let expected = 522 * 160 + 1_048_576 + 2_041;
+    assert!(
+        (expected..expected + ONE_REGEX_ENTRY / 64).contains(&peak),
+        "peak {peak}, expected about {expected}"
+    );
+}
+
+/// A pattern whose estimated program is far past the size limit is charged
+/// at most `MAX_REGEX_COMPILE_OPS` (65,536) operations for its size, because
+/// the regex crate stops compiling at the limit. So it still fails with the
+/// size-limit error under the default operation limit, rather than the
+/// operation limit its estimate of about 4.3 billion units would reach.
+#[test]
+fn regex_size_limit_error_wins_over_huge_estimate() {
+    let e = ParsedExpression::new("re_findall('a', '(?:a{65535}){65535}')")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Invalid regex: Compiled regex exceeds size limit of 1048576 bytes.\n\
+         \x20 re_findall('a', '(?:a{65535}){65535}')\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// Validation projects the AST's memory (256 bytes per pattern byte) before
+/// parsing: 200,000 copies of `[\w\W]` (1.2 MB of pattern), whose parse and
+/// translation would take 2.7 GB of heap under the 100 MB default, are
+/// refused before the parse starts.
+#[test]
+fn regex_validation_refuses_a_large_ast_before_parsing() {
+    let e = ParsedExpression::new(r"re_search('a', r'[\w\W]' * 200000) == null")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression memory usage (307200000 bytes) exceeded limit (100000000 bytes)\n\
+         \x20 re_search('a', r'[\\w\\W]' * 200000) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// Validation projects the translation's memory from the class tables the
+/// AST names before translating: 2,000 copies of `[\w\W]` (12 KB of
+/// pattern) name 2 × (796 + 797) ranges each, 40 bytes apiece, and are
+/// refused before the translation starts.
+#[test]
+fn regex_validation_refuses_class_expansion_before_translating() {
+    let e = ParsedExpression::new(r"re_search('a', r'[\w\W]' * 2000) == null")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression memory usage (261024000 bytes) exceeded limit (100000000 bytes)\n\
+         \x20 re_search('a', r'[\\w\\W]' * 2000) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// Each cached regex charges at least `REGEX_SIZE_LIMIT + pattern.len()`;
+/// two cached entries are live at once, so the peak is at least this.
 const TWO_REGEX_ENTRIES: usize = 2 * ONE_REGEX_ENTRY;
 
 fn unresolved_flag() -> SymbolTable {
@@ -2163,5 +2279,598 @@ fn regex_cache_charge_survives_unresolved_iterable_typing() {
         r.peak_memory > TWO_REGEX_ENTRIES,
         "both cached regexes must be charged at once: peak {} <= {TWO_REGEX_ENTRIES}",
         r.peak_memory
+    );
+}
+
+/// The translation's memory projection includes the fold walk's memory, so
+/// it comes after the walk: `(?i:[\s\S])` projects 72,848 bytes, over a
+/// 60,000-byte limit that its AST and ranges alone fit.
+#[test]
+fn regex_fold_memory_is_projected_with_the_translation() {
+    let e = eval_bounded(r"re_search('a', r'(?i:[\s\S])')", 60_000)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression memory usage (72848 bytes) exceeded limit (60000 bytes)\n\
+         \x20 re_search('a', r'(?i:[\\s\\S])')\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// A pattern the range charge refuses is never merged for the fold walk:
+/// 26,000 copies of `[\w\W]` under `(?i)` pass the AST projection and fail
+/// the range charge.
+#[test]
+fn regex_range_charge_refuses_before_the_fold_walk() {
+    let e = ParsedExpression::new(r"re_search('a', '(?i)' + r'[\w\W]' * 26000) == null")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression operation count (15728044) exceeded limit (10000000)\n\
+         \x20 re_search('a', '(?i)' + r'[\\w\\W]' * 26000) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// The ranges' memory projection refuses 2,000 case-insensitive `[\W]`
+/// classes before their fold walk.
+#[test]
+fn regex_range_memory_refuses_before_the_fold_walk() {
+    let e = ParsedExpression::new(r"re_search('a', '(?i)' + r'[\W]' * 2000) == null")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression memory usage (131618048 bytes) exceeded limit (100000000 bytes)\n\
+         \x20 re_search('a', '(?i)' + r'[\\W]' * 2000) == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// One case-insensitive class of 20,000 `\W` is refused by its union
+/// charge: each `\W` after the first sorts the class again.
+#[test]
+fn regex_class_union_charge_refuses_repeated_tables() {
+    let e = ParsedExpression::new(r"re_search('a', '(?i)[' + r'\W' * 20000 + ']') == null")
+        .and_then(|p| p.evaluate(&SymbolTable::new()))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Expression operation count (39852043049) exceeded limit (10000000)\n\
+         \x20 re_search('a', '(?i)[' + r'\\W' * 20000 + ']') == null\n\
+         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+// ══════════════════════════════════════════════════════════════
+// Regex cache eviction under memory pressure
+// ══════════════════════════════════════════════════════════════
+
+/// `n` distinct `\w{16}` patterns (each charged as a cache entry), then a
+/// 3,000,000-byte string, under the default budget.
+fn cache_then_allocate(n: usize) -> Result<openjd_expr::EvalResult, openjd_expr::ExpressionError> {
+    eval_bounded(
+        &format!(
+            r"[len([re_search('x', r'\w{{16}}' + string(i)) == null for i in range({n})]), len('x' * 3000000)]"
+        ),
+        openjd_expr::DEFAULT_MEMORY_LIMIT,
+    )
+}
+
+/// The regex cache never makes a later allocation fail: when the cache's
+/// charge leaves no room, its entries are dropped and their charge
+/// released, whatever the number of entries cached. The entries here are
+/// charged about 3.1 MB each, so 31 or more of them fill the default
+/// budget.
+#[test]
+fn regex_cache_entries_are_evicted_for_a_later_allocation() {
+    for n in [0, 1, 2, 31, 32, 33, 64] {
+        let r = cache_then_allocate(n).unwrap_or_else(|e| panic!("{n} entries: {e}"));
+        assert_eq!(
+            r.value.to_display_string(),
+            format!("[{n}, 3000000]"),
+            "{n} entries"
+        );
+        assert!(
+            r.peak_memory <= openjd_expr::DEFAULT_MEMORY_LIMIT,
+            "{n} entries: peak {}",
+            r.peak_memory
+        );
+    }
+}
+
+/// Distinct patterns whose entries fill a small budget: the third pattern's
+/// parse projection evicts the first two instead of failing.
+#[test]
+fn regex_cache_entries_are_evicted_for_a_later_compile() {
+    for n in [1, 2, 3, 8] {
+        let r = eval_bounded(
+            &format!("[re_search('x', 'a' * 2000 + string(i)) == null for i in range({n})]"),
+            3_000_000,
+        )
+        .unwrap_or_else(|e| panic!("{n} patterns: {e}"));
+        assert_eq!(
+            r.value.to_display_string(),
+            format!("[{}]", vec!["true"; n].join(", ")),
+            "{n} patterns"
+        );
+    }
+}
+
+/// Whether `expr` succeeds is monotonic in the memory limit over
+/// `limits`: once it succeeds, it succeeds at every larger limit. Returns
+/// the first limit it succeeds at.
+fn first_success_is_monotonic(expr: &str, limits: impl Iterator<Item = usize>) -> Option<usize> {
+    let mut first = None;
+    for mem in limits {
+        match (eval_bounded(expr, mem), first) {
+            (Ok(_), None) => first = Some(mem),
+            (Err(e), Some(at)) => panic!("{expr}: succeeds at {at} but fails at {mem}: {e}"),
+            _ => {}
+        }
+    }
+    first
+}
+
+/// Whether an expression succeeds is monotonic in the memory limit: a
+/// limit that admits a cache entry never fails where a smaller limit,
+/// which leaves the regex uncached, succeeds, since both charge the live
+/// regex.
+#[test]
+fn regex_cache_admission_keeps_success_monotonic_in_the_memory_limit() {
+    let expr = "len([string(re_search('a', '(?:a{100}){100}') == null), 'x' * 500000])";
+    assert_eq!(
+        first_success_is_monotonic(expr, (100_000..=6_000_000).step_by(10_000)),
+        Some(3_640_000)
+    );
+    for (expr, first) in [
+        // The capture search's state is charged beside the leased entry.
+        (
+            format!(
+                "re_search('{}', '{}') == null",
+                "a".repeat(90),
+                "(a)".repeat(90)
+            ),
+            1_900_000,
+        ),
+        // Past the 32-entry cap, each pattern is charged while in use.
+        (
+            "len([re_search('x', 'y' + string(i)) == null for i in range(40)])".to_string(),
+            1_060_000,
+        ),
+        // Result growth after the cache filled.
+        (
+            "len(re_findall('ab' * 20000, '(a)b'))".to_string(),
+            3_660_000,
+        ),
+    ] {
+        let at = first_success_is_monotonic(&expr, (100_000..=4_000_000).step_by(20_000));
+        println!("FIRST {expr:.60}: {at:?} {first}");
+        assert_eq!(at, Some(first), "{expr}");
+    }
+}
+
+// ══════════════════════════════════════════════════════════════
+// Capture search state
+// ══════════════════════════════════════════════════════════════
+
+/// Evaluate `expr` with `P` (pattern) and `S` (subject) bound.
+fn eval_search(
+    expr: &str,
+    pattern: &str,
+    subject: &str,
+    mem: usize,
+) -> Result<openjd_expr::EvalResult, openjd_expr::ExpressionError> {
+    let mut st = SymbolTable::new();
+    st.set("P", pattern).unwrap();
+    st.set("S", subject).unwrap();
+    ParsedExpression::new(expr).and_then(|p| {
+        p.with_memory_limit(mem)
+            .with_operation_limit(DEFAULT_OPERATION_LIMIT)
+            .evaluate_with_metrics(&[&st])
+    })
+}
+
+const SEARCHES: [&str; 5] = [
+    "re_search(S, P)",
+    "re_match(S, P)",
+    "re_findall(S, P)",
+    "re_sub(S, P, 'x')",
+    "re_split(S, P)",
+];
+
+/// A search can allocate a slot table of two rows of 8-byte capture slots
+/// per automaton state, so many capture groups in a large automaton are
+/// refused by the memory budget before the search runs: 3,000 groups
+/// would allocate about 867 MB, and 4,000 groups on a near miss about
+/// 1.54 GB over 27 seconds.
+#[test]
+fn capture_search_state_is_refused_before_the_search() {
+    for (groups, subject) in [
+        (3000, "a".repeat(3000)),
+        (4000, format!("{}b", "a".repeat(3999))),
+    ] {
+        let pattern = "(a)".repeat(groups);
+        for expr in SEARCHES {
+            let e = eval_search(expr, &pattern, &subject, openjd_expr::DEFAULT_MEMORY_LIMIT)
+                .err()
+                .unwrap_or_else(|| panic!("{expr} with {groups} groups must be refused"));
+            assert!(
+                e.to_string().starts_with("Expression memory usage ("),
+                "{expr} with {groups} groups: {e}"
+            );
+        }
+    }
+}
+
+/// The same refusal under a small budget, for a shape small enough to run
+/// cheaply either way. The projection is the cached entry's charge
+/// (1,048,576 bytes plus the 900-byte pattern) plus the search state for
+/// 905 automaton states, 602 slots and 604 stack-frame edges (a capture
+/// state each, and the unanchored prefix's union),
+/// 16 × ((905 + 3) × (602 + 2) + 2 × (604 + 2)) bytes. `re_match`
+/// compiles the 905-byte `^(?:P)`, with 904 states and no prefix. The
+/// entry is not evicted for the projection, because the search holds it.
+#[test]
+fn capture_search_state_is_charged_to_the_memory_limit() {
+    let pattern = "(a)".repeat(300);
+    let subject = "a".repeat(300);
+    for expr in SEARCHES {
+        let used = if expr.starts_with("re_match") {
+            1_049_481 + 16 * (907 * 604 + 2 * 604)
+        } else {
+            1_049_476 + 16 * (908 * 604 + 2 * 606)
+        };
+        let e = eval_search(expr, &pattern, &subject, 8_000_000)
+            .err()
+            .unwrap_or_else(|| panic!("{expr} must be refused"));
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Expression memory usage ({used} bytes) exceeded limit (8000000 bytes)\n  {expr}\n  {}",
+                "^".to_string() + &"~".repeat(expr.len() - 1)
+            ),
+            "{expr}"
+        );
+    }
+}
+
+/// The first number of `(a)` groups the default budgets refuse, searching
+/// as many `a`s: 1,013, when the compiled regex's charge and its search
+/// state's projection pass 100,000,000 bytes. Some refused inputs are ones the lazy DFA searches
+/// in a few milliseconds, as the projection is the PikeVM's bound: 1,000
+/// groups of `([a-z]+-)` are refused, and `re_sub` and `re_split` searched
+/// them with 2.5 MB before the projection.
+#[test]
+fn capture_search_default_budget_boundary() {
+    let refused = |groups: usize, expr: &str| {
+        eval_search(
+            expr,
+            &"(a)".repeat(groups),
+            &"a".repeat(groups),
+            openjd_expr::DEFAULT_MEMORY_LIMIT,
+        )
+        .map_err(|e| {
+            assert!(
+                e.to_string().starts_with("Expression memory usage ("),
+                "{expr}: {e}"
+            );
+        })
+        .is_err()
+    };
+    for expr in SEARCHES {
+        assert!(!refused(1012, expr), "{expr} with 1,012 groups");
+        for groups in [1013, 1014, 1100] {
+            assert!(refused(groups, expr), "{expr} with {groups} groups");
+        }
+    }
+    let ascii = "([a-z]+-)".repeat(1000);
+    let subject = "ab-".repeat(1000);
+    for expr in ["re_sub(S, P, 'x')", "re_split(S, P)"] {
+        let e = eval_search(expr, &ascii, &subject, openjd_expr::DEFAULT_MEMORY_LIMIT).unwrap_err();
+        assert!(
+            e.to_string().starts_with("Expression memory usage ("),
+            "{expr}: {e}"
+        );
+    }
+}
+
+/// Past the 32-entry cap, a new pattern evicts the releasable entry cached
+/// first, and every lookup is charged its compile's operations, so the
+/// operation count is the same at every memory limit and whatever was
+/// cached or evicted.
+#[test]
+fn regex_operation_counts_do_not_depend_on_the_cache() {
+    for (expr, limits) in [
+        (
+            "[len([re_search('x', 'y' + string(i)) == null for i in range(32)]), \
+             len([re_search('x', '(?:a{100}){100}') == null for j in range(100)])]",
+            vec![20_000_000, 40_000_000, 100_000_000],
+        ),
+        (
+            "[re_search('x', p) == null for p in ['y3', 'y2', 'y0', 'y1', 'y0']]",
+            vec![2_300_000, 3_400_000, 100_000_000],
+        ),
+        (
+            "[re_findall('ab' * i, '(a)' + string(i % 3)) for i in range(40)]",
+            vec![1_500_000, 2_500_000, 3_500_000, 100_000_000],
+        ),
+    ] {
+        let ops: Vec<usize> = limits
+            .iter()
+            .map(|&mem| eval_bounded(expr, mem).unwrap().operation_count)
+            .collect();
+        assert!(ops.windows(2).all(|w| w[0] == w[1]), "{expr}: {ops:?}");
+    }
+}
+
+/// Each match's slot in the result list is charged with its string, so many
+/// short matches are refused before their list outgrows the limit.
+#[test]
+fn many_short_matches_are_charged_their_list_slots() {
+    for (expr, used) in [
+        ("len(re_findall('b' * 1500000, 'x*'))", 135_266_306),
+        ("len(re_split('b' * 1500000, 'x*'))", 136_314_882),
+    ] {
+        let e = eval_bounded(expr, openjd_expr::DEFAULT_MEMORY_LIMIT).unwrap_err();
+        assert_eq!(
+            e.to_string().lines().next().unwrap(),
+            format!("Expression memory usage ({used} bytes) exceeded limit (100000000 bytes)"),
+            "{expr}"
+        );
+    }
+}
+
+/// `re_sub` reserves its result only when it must grow: appending an empty
+/// replacement to a full result reserves nothing.
+#[test]
+fn re_sub_reserves_its_result_only_to_grow() {
+    // The regex's 1 MiB entry, the haystack and the copied result: the
+    // first limit that runs is 2,048,577 bytes, which reserving twice the
+    // result's capacity for the empty append would raise by 1,000,000.
+    let expr = "len(re_sub('x' * 1000000, '$', ''))";
+    let e = eval_bounded(expr, 2_048_576).unwrap_err();
+    assert!(
+        e.to_string().starts_with("Expression memory usage ("),
+        "{e}"
+    );
+    assert_eq!(
+        eval_bounded(expr, 2_048_577)
+            .unwrap()
+            .value
+            .to_display_string(),
+        "1000000"
+    );
+}
+
+/// `re_findall` charges each row of groups, its slots and its strings,
+/// beside the rows before it: the first limit that runs pins the charge.
+#[test]
+fn re_findall_rows_are_charged_with_their_groups() {
+    let expr = "len(re_findall('abcd' * 2000, '(ab)(cd)'))";
+    let e = eval_bounded(expr, 1_446_024 - 1).unwrap_err();
+    assert!(
+        e.to_string().starts_with("Expression memory usage ("),
+        "{e}"
+    );
+    assert!(eval_bounded(expr, 1_446_024).is_ok());
+}
+
+/// `re_sub` grows its result as `String` does and reserves exactly what it
+/// charges: the first limit that runs a 2 MB result pins it.
+#[test]
+fn re_sub_growth_is_charged_as_reserved() {
+    let expr = "len(re_sub('a' * 500000, 'a', 'bbbb'))";
+    let e = eval_bounded(expr, 3_145_729 - 1).unwrap_err();
+    assert!(
+        e.to_string().starts_with("Expression memory usage ("),
+        "{e}"
+    );
+    assert!(eval_bounded(expr, 3_145_729).is_ok());
+}
+
+/// A comprehension's body sees the result built so far: its checks are
+/// made beside the elements already pushed, so the real heap of building
+/// the list stays within the limit. Pinned by the first limit that runs,
+/// for plain strings, regex calls (cache hits, misses and evictions) and a
+/// nested comprehension.
+#[test]
+fn comprehension_bodies_see_the_result_built_so_far() {
+    for (expr, first) in [
+        (
+            "len([('y' * 600000)[0:0] + 'x' * 400000 for i in range(4)])",
+            1_800_832,
+        ),
+        (
+            "len([string(len(re_findall('ab' * 300, '(a)b'))) + 'x' * 400000 for i in range(4)])",
+            2_290_841,
+        ),
+        (
+            "len([re_sub('a' * 200000, '(a)', 'bb') for i in range(5)])",
+            3_672_163,
+        ),
+        (
+            "len([re_search('a' * 200000, '(a)' * (1 + i % 3)) for i in range(5)])",
+            1_053_005,
+        ),
+        (
+            "len([[re_sub('ab' * 50000, '(a)', 'x') for j in range(2)] for i in range(3)])",
+            1_837_571,
+        ),
+    ] {
+        let run = |mem: usize| {
+            ParsedExpression::new(expr).and_then(|p| {
+                p.with_memory_limit(mem)
+                    .with_operation_limit(usize::MAX)
+                    .evaluate_with_metrics(&[&SymbolTable::new()])
+            })
+        };
+        let e = run(first - 1).unwrap_err();
+        assert!(
+            e.to_string().starts_with("Expression memory usage ("),
+            "{expr}: {e}"
+        );
+        assert!(run(first).is_ok(), "{expr}");
+    }
+}
+
+/// `re_escape` charges its output, a backslash before each meta character,
+/// before building it.
+#[test]
+fn re_escape_output_is_charged_before_it_is_built() {
+    let e = eval_bounded("len(re_escape('.' * 1000000))", 1_500_000).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "Expression memory usage (2000000 bytes) exceeded limit (1500000 bytes)\n  \
+         len(re_escape('.' * 1000000))\n      ^~~~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// When a filter's value is unresolved, the comprehension still types its
+/// body under the limit and concludes unresolved; `regex_cache_heap.rs`
+/// checks the elements built so far are dropped first.
+#[test]
+fn an_unresolved_filter_drops_the_result_before_typing_the_body() {
+    let mut st = SymbolTable::new();
+    st.set("Task.N", ExprValue::unresolved(openjd_expr::ExprType::INT))
+        .unwrap();
+    let r = ParsedExpression::new(
+        "[('a' * 1000000) if i < 10 else ('x' * 8000000) for i in range(20) if i < 10 or Task.N > 0]",
+    )
+    .and_then(|p| p.with_memory_limit(11_000_000).evaluate_with_metrics(&[&st]))
+    .unwrap();
+    assert!(r.value.is_unresolved());
+    assert!(r.peak_memory <= 11_000_000, "peak {}", r.peak_memory);
+}
+
+/// A cache hit is checked against its compile's largest projection, beside
+/// its own charge, as a miss is, so whether a lookup fits doesn't depend
+/// on whether the pattern is still cached.
+#[test]
+fn regex_cache_hits_are_checked_like_misses() {
+    let p = format!("[{}]", "a".repeat(20000));
+    let qs: Vec<String> = (0..31)
+        .map(|i| format!("re_sub('x', 'q{i}', 'y') == 'x'"))
+        .collect();
+    let expr = format!(
+        "[re_sub('x', '{p}', 'y') == 'x'] + [{}] + [re_sub('b' * 1500000, '{p}', 'y') == ''] \
+         + [re_sub('x', 'w', 'y') == 'x'] + ['c' * 27000000 == re_sub('x', '{p}', 'y')]",
+        qs.join(", ")
+    );
+    let ops = first_success_is_monotonic(&expr, (27_000_000..=45_000_000).step_by(200_000));
+    assert!(ops.is_some());
+}
+
+/// `re_match` and `re_split` charge their output beside the search state
+/// they hold: these shapes need room for both, so their first passing
+/// limit is past the state's projection plus the output.
+#[test]
+fn re_match_and_re_split_output_is_charged_beside_the_search_state() {
+    let nested = format!("{}a*{}", "(".repeat(50), ")".repeat(50));
+    let split = format!("{},{}", "(".repeat(50), ")".repeat(50));
+    for (expr, first) in [
+        (
+            format!("len(re_match('a' * 100000, '{nested}'))"),
+            6_337_939usize,
+        ),
+        (format!("len(re_split('a,' * 20000, '{split}'))"), 3_830_621),
+    ] {
+        let run = |mem: usize| {
+            ParsedExpression::new(&expr).and_then(|p| {
+                p.with_memory_limit(mem)
+                    .with_operation_limit(usize::MAX)
+                    .evaluate_with_metrics(&[&SymbolTable::new()])
+            })
+        };
+        let e = run(first - 1).unwrap_err();
+        assert!(
+            e.to_string().starts_with("Expression memory usage ("),
+            "{expr}: {e}"
+        );
+        assert!(run(first).is_ok(), "{expr}");
+    }
+}
+
+/// A list of bools is collected into a buffer of its own, which can grow
+/// to twice its length, beside the elements it is built from: the
+/// projection charges it, so the first passing limit pins it.
+#[test]
+fn a_list_of_bools_is_charged_for_its_collected_buffer() {
+    let expr = "len([True] * 1000000)";
+    let e = eval_bounded(expr, 66_000_135).unwrap_err();
+    assert!(
+        e.to_string().starts_with("Expression memory usage ("),
+        "{e}"
+    );
+    assert!(eval_bounded(expr, 66_000_136).is_ok());
+}
+
+/// `re_split` charges its last piece, the rest of the string, before
+/// copying it, both when the matches run out and when maxsplit is reached:
+/// under a limit the expression doesn't fit, the refusal reports the
+/// charge for that piece (`refused`), which is less than the least limit
+/// that admits the whole expression (`needed`), whose list is charged
+/// last.
+#[test]
+fn re_split_charges_the_rest_before_copying_it() {
+    for (expr, refused, needed) in [
+        ("len(re_split('a' * 8000000, 'b'))", 9_048_833, 9_048_857),
+        (
+            "len(re_split('b,' * 3 + 'a' * 8000000, ','))",
+            9_048_836,
+            9_048_932,
+        ),
+        (
+            "len(re_split('b,' * 3 + 'a' * 8000000, ',', 2))",
+            9_048_837,
+            9_048_909,
+        ),
+    ] {
+        assert!(eval_bounded(expr, needed).is_ok(), "{expr}");
+        assert_eq!(
+            eval_bounded(expr, 9_000_000)
+                .unwrap_err()
+                .to_string()
+                .lines()
+                .next()
+                .unwrap(),
+            format!("Expression memory usage ({refused} bytes) exceeded limit (9000000 bytes)"),
+            "{expr}"
+        );
+    }
+}
+
+/// A prefilter the compiled regex keeps is charged with its entry, at
+/// 2,048 bytes per literal byte: `(?:[a-e][a-e][a-j]`, 97 more bytes (77
+/// of them distinct) and `)` keeps a 20.3 MB Aho-Corasick automaton of its 250 literals of
+/// 100 bytes, and is charged 51.2 MB for it, and 2 MB for the largest
+/// reverse-inner candidate's (at most 1,000 bytes of inexact literals),
+/// beside its program.
+#[test]
+fn regex_prefilter_memory_is_charged() {
+    let expr = "re_search('', '(?:[a-e][a-e][a-j]ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#%&,-/:;<=>@_~GHIJKLMNOPQRSTUVW' + string(100) + ')') == null";
+    let e = eval_bounded(expr, 30_000_000).unwrap_err().to_string();
+    assert_eq!(
+        e.lines().next().unwrap(),
+        "Expression memory usage (54317492 bytes) exceeded limit (30000000 bytes)"
+    );
+    assert!(eval_bounded(expr, 100_000_000).is_ok());
+}
+
+/// Alternations crossed inside a repetition are bounded above what the
+/// extractor keeps, but the kept prefilter is charged from the prefixes
+/// the meta regex builds it from: this 70-byte pattern, whose optimized
+/// prefixes are one literal, fits the default memory limit.
+#[test]
+fn regex_prefilter_memory_follows_the_kept_prefixes() {
+    let expr = r"re_search('', r'win(?:(((?:linux|windows|macos)))(?:linux|windows|macos)(?:abc){2}){7}') == null";
+    assert_eq!(
+        eval_bounded(expr, 100_000_000).unwrap().value,
+        ExprValue::Bool(true)
     );
 }

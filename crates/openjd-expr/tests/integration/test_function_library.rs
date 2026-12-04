@@ -5,7 +5,7 @@
 //! Tests for FunctionLibrary public API: dispatch phases, error messages,
 //! method vs function coercion, host context, and type derivation.
 
-use openjd_expr::function_library::{EvalContext, FunctionLibrary};
+use openjd_expr::function_library::{EvalContext, FunctionLibrary, PortableRegex};
 use openjd_expr::value::Float64;
 use openjd_expr::*;
 
@@ -852,4 +852,771 @@ fn host_context_libraries_do_not_change_the_template_library() {
         .evaluate(&[&SymbolTable::new()])
         .unwrap();
     assert_eq!(value, ExprValue::String("b".into()));
+}
+
+// ── Default get_or_compile_regex ──
+
+/// A context that records the operations charged to it and refuses them
+/// past `limit`.
+struct CountingCtx {
+    ops: usize,
+    limit: usize,
+    /// The `n` of each `count_ops` call, in order.
+    calls: Vec<usize>,
+}
+impl EvalContext for CountingCtx {
+    fn path_format(&self) -> PathFormat {
+        PathFormat::Posix
+    }
+    fn count_op(&mut self) -> Result<(), ExpressionError> {
+        self.count_ops(1)
+    }
+    fn count_ops(&mut self, n: usize) -> Result<(), ExpressionError> {
+        self.calls.push(n);
+        self.ops += n;
+        if self.ops > self.limit {
+            Err(ExpressionError::new("over the test limit"))
+        } else {
+            Ok(())
+        }
+    }
+    fn count_string_ops(&mut self, len: usize) -> Result<(), ExpressionError> {
+        self.count_ops(len.div_ceil(256))
+    }
+    fn check_memory(&self, _bytes: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+}
+
+/// The default `get_or_compile_regex` charges the compile's estimated cost:
+/// 64 plus 10,101 program units for `(?:a{100}){100}`, and its nesting,
+/// every call, since it doesn't cache.
+#[test]
+fn default_get_or_compile_regex_charges_compile_cost() {
+    let mut ctx = CountingCtx {
+        ops: 0,
+        limit: usize::MAX,
+        calls: Vec::new(),
+    };
+    let re = ctx.get_or_compile_regex("(?:a{100}){100}").unwrap();
+    assert!(!re.is_match("b"));
+    assert_eq!(ctx.ops, 10_173);
+    // 64 + the 15-byte length before the pattern is parsed, then its
+    // translation's ranges (no classes, so 0) and nesting (15 bytes at
+    // depth 1, ceil(15 × 2 / 4) = 8), then its fold walk (0), then the rest
+    // of the 10,101 units.
+    assert_eq!(ctx.calls, [79, 8, 0, 10_086]);
+    ctx.get_or_compile_regex("(?:a{100}){100}").unwrap();
+    assert_eq!(ctx.ops, 2 * 10_173);
+}
+
+/// The default `get_or_compile_regex` charges, after the program's units,
+/// the literal extraction and prefilter the regex crate builds for the
+/// pattern: for `[a-j]{2}`, 1,800, 268 for extracting its prefixes again
+/// for the prefilter's memory, and nothing for reverse-inner candidates (see `exact_regex_prefilter_ops`).
+#[test]
+fn default_get_or_compile_regex_charges_the_prefilter() {
+    let mut ctx = CountingCtx {
+        ops: 0,
+        limit: usize::MAX,
+        calls: Vec::new(),
+    };
+    ctx.get_or_compile_regex("[a-j]{2}").unwrap();
+    assert_eq!(ctx.calls[ctx.calls.len() - 3..], [1800, 268, 0]);
+}
+
+/// The charge comes before the compile, so a context that refuses it gets
+/// its own error back, and an invalid pattern is charged one unit and
+/// reported by the compile.
+#[test]
+fn default_get_or_compile_regex_charges_before_compiling() {
+    let mut ctx = CountingCtx {
+        ops: 0,
+        limit: 10_000,
+        calls: Vec::new(),
+    };
+    let e = ctx.get_or_compile_regex("(?:a{100}){100}").unwrap_err();
+    assert_eq!(e.to_string(), "over the test limit");
+    let mut ctx = CountingCtx {
+        ops: 0,
+        limit: usize::MAX,
+        calls: Vec::new(),
+    };
+    let e = ctx.get_or_compile_regex("(").unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "Invalid regex: regex parse error:\n    (\n    ^\nerror: unclosed group"
+    );
+    assert_eq!(ctx.ops, 65);
+}
+
+/// A pattern that parses but doesn't translate is reported by the compile
+/// too, after its translation is charged.
+#[test]
+fn default_get_or_compile_regex_reports_translation_errors() {
+    let mut ctx = CountingCtx {
+        ops: 0,
+        limit: usize::MAX,
+        calls: Vec::new(),
+    };
+    let e = ctx.get_or_compile_regex(r"\p{Foo}").unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "Invalid regex: regex parse error:\n    \\p{Foo}\n    ^^^^^^^\nerror: Unicode property not found"
+    );
+    // 64 + 7, then the assumed 8,192 ranges of a property class and the
+    // 7 bytes' nesting (ceil(7 / 4) = 2), no fold walk, then nothing more
+    // for the one unit of a pattern with no HIR.
+    assert_eq!(ctx.calls, [71, 2 * 512 + 2, 0, 0]);
+}
+
+/// A pattern a host function compiled through `get_or_compile_regex`,
+/// which doesn't validate, does not let a regex function skip validating it.
+#[test]
+fn regex_functions_validate_a_pattern_a_host_function_cached() {
+    fn compile(
+        ctx: &mut dyn EvalContext,
+        args: &[ExprValue],
+    ) -> Result<ExprValue, ExpressionError> {
+        let ExprValue::String(p) = &args[0] else {
+            return Err(ExpressionError::new("compile requires a string"));
+        };
+        ctx.get_or_compile_regex(p)?;
+        Ok(ExprValue::Bool(true))
+    }
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    lib.register_sig("compile", "(string) -> bool", compile)
+        .unwrap();
+    let st = SymbolTable::new();
+    let host_only = ParsedExpression::new(r"compile(r'a\z')")
+        .unwrap()
+        .with_library(&lib)
+        .evaluate(&[&st]);
+    assert_eq!(host_only.unwrap(), ExprValue::Bool(true));
+    let e = ParsedExpression::new(r"[compile(r'a\z'), re_search('a', r'a\z') == null]")
+        .unwrap()
+        .with_library(&lib)
+        .evaluate(&[&st])
+        .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "Unsupported regex feature: end-of-string anchor \\z\n\
+         \x20 [compile(r'a\\z'), re_search('a', r'a\\z') == null]\n\
+         \x20                   ^~~~~~~~~~~~~~~~~~~~~~"
+    );
+}
+
+/// The default `get_or_compile_portable_regex` validates and compiles in
+/// one pass: 64 + the 20-byte `^(?:...)` before parsing, then the
+/// translation (no classes, so no ranges or fold walk, and the nesting of
+/// `^(?:...)`, 20 bytes at depth 2: 20 × 3 / 4 = 15), then the rest of the
+/// compile's estimate. It doesn't call `get_or_compile_regex`.
+#[test]
+fn default_get_or_compile_portable_regex_validates_then_compiles() {
+    let mut ctx = CountingCtx {
+        ops: 0,
+        limit: usize::MAX,
+        calls: Vec::new(),
+    };
+    let re = ctx
+        .get_or_compile_portable_regex("(?:a{100}){100}", true)
+        .unwrap();
+    assert_eq!(re.as_str(), "^(?:(?:a{100}){100})");
+    assert_eq!(ctx.calls, [84, 15, 0, 10_104 - 20]);
+    let e = ctx
+        .get_or_compile_portable_regex(r"a\z", false)
+        .unwrap_err();
+    assert_eq!(
+        e.message(),
+        "Unsupported regex feature: end-of-string anchor \\z"
+    );
+}
+
+/// A context that caches the built-in functions' regexes in
+/// `get_or_compile_portable_regex`, as the trait's contract says: a miss
+/// compiles through `PortableRegex::compile` with this context, and a hit
+/// returns the cached clone and is charged its `compile_ops`. It records the patterns
+/// it is asked for and the operations it is charged, and counts calls to
+/// the host hook. With `conforming` false, a miss compiles against a
+/// throwaway context instead, which breaks the contract by skipping the
+/// charges.
+struct CachingCtx {
+    asked: Vec<(String, bool)>,
+    cache: std::collections::HashMap<(String, bool), PortableRegex>,
+    ops: usize,
+    host_calls: usize,
+    conforming: bool,
+}
+impl CachingCtx {
+    fn new(conforming: bool) -> CachingCtx {
+        CachingCtx {
+            asked: Vec::new(),
+            cache: std::collections::HashMap::new(),
+            ops: 0,
+            host_calls: 0,
+            conforming,
+        }
+    }
+}
+impl EvalContext for CachingCtx {
+    fn path_format(&self) -> PathFormat {
+        PathFormat::Posix
+    }
+    fn count_op(&mut self) -> Result<(), ExpressionError> {
+        self.count_ops(1)
+    }
+    fn count_ops(&mut self, n: usize) -> Result<(), ExpressionError> {
+        self.ops += n;
+        Ok(())
+    }
+    fn count_string_ops(&mut self, len: usize) -> Result<(), ExpressionError> {
+        self.count_ops(len.div_ceil(256))
+    }
+    fn check_memory(&self, _bytes: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
+        self.host_calls += 1;
+        openjd_expr::function_library::compile_regex(self, pattern)
+    }
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<PortableRegex, ExpressionError> {
+        let key = (pattern.to_string(), anchored);
+        self.asked.push(key.clone());
+        if let Some(re) = self.cache.get(&key).cloned() {
+            // Each lookup is charged the compile's operations.
+            self.count_ops(re.compile_ops())?;
+            return Ok(re);
+        }
+        let re = if self.conforming {
+            PortableRegex::compile(self, pattern, anchored)?
+        } else {
+            PortableRegex::compile(
+                &mut CountingCtx {
+                    ops: 0,
+                    limit: usize::MAX,
+                    calls: Vec::new(),
+                },
+                pattern,
+                anchored,
+            )?
+        };
+        self.cache.insert(key, re.clone());
+        Ok(re)
+    }
+}
+
+/// A cache that follows the contract charges a miss exactly what the
+/// default charges every call, and a hit the same, though each pattern,
+/// with the capture search's automaton for `(a)(b)`, is compiled once. The built-in
+/// functions use the cache through the portable hook, and never call the
+/// host hook.
+#[test]
+fn a_conforming_custom_cache_charges_each_compile_once() {
+    for pattern in ["(?:a{100}){100}", "(a)(b)"] {
+        let mut default = CountingCtx {
+            ops: 0,
+            limit: usize::MAX,
+            calls: Vec::new(),
+        };
+        default
+            .get_or_compile_portable_regex(pattern, true)
+            .unwrap();
+        let mut ctx = CachingCtx::new(true);
+        ctx.get_or_compile_portable_regex(pattern, true).unwrap();
+        assert_eq!(ctx.ops, default.ops, "{pattern}: a miss");
+        let hit = ctx.get_or_compile_portable_regex(pattern, true).unwrap();
+        assert_eq!(hit.compile_ops(), default.ops, "{pattern}");
+        assert_eq!(ctx.ops, 2 * default.ops, "{pattern}: a hit");
+    }
+    let mut ctx = CachingCtx::new(true);
+    let lib = FunctionLibrary::for_profile(&ExprProfile::current());
+    let a = vec![
+        ExprValue::String("ab".into()),
+        ExprValue::String("(a)(b)".into()),
+    ];
+    for _ in 0..2 {
+        lib.call("re_search", &a, &mut ctx).unwrap();
+    }
+    lib.call("re_match", &a, &mut ctx).unwrap();
+    assert_eq!(
+        ctx.asked,
+        [
+            ("(a)(b)".to_string(), false),
+            ("(a)(b)".to_string(), false),
+            ("(a)(b)".to_string(), true)
+        ]
+    );
+    assert_eq!(ctx.cache.len(), 2);
+    assert_eq!(ctx.host_calls, 0);
+    // The same calls on a context with no cache are charged the same.
+    let mut uncached = CountingCtx {
+        ops: 0,
+        limit: usize::MAX,
+        calls: Vec::new(),
+    };
+    for _ in 0..2 {
+        lib.call("re_search", &a, &mut uncached).unwrap();
+    }
+    lib.call("re_match", &a, &mut uncached).unwrap();
+    assert_eq!(ctx.ops, uncached.ops);
+}
+
+/// A cache that compiles a miss against another context is not charged for
+/// the compile: the contract is what keeps the budgets whole.
+#[test]
+fn a_custom_cache_that_compiles_elsewhere_is_not_charged_for_compiles() {
+    let mut ctx = CachingCtx::new(false);
+    ctx.get_or_compile_portable_regex("(?:a{100}){100}", true)
+        .unwrap();
+    assert_eq!(ctx.ops, 0);
+}
+
+// ── Host regexes and the memory limit ──
+
+/// A library with host functions that compile regexes: `hcheck(P, n)`
+/// compiles `P` and checks `n` more bytes while holding it; `hbig(P, n)`
+/// compiles `P` and returns `n` `x`s, tracked after it returns; `hrep(P,
+/// n)` asks for `P` twice, then checks `n` bytes; and the property `P.hp`
+/// compiles `P`.
+fn host_regex_library() -> FunctionLibrary {
+    fn args(a: &[ExprValue]) -> (String, usize) {
+        let ExprValue::String(p) = &a[0] else {
+            panic!()
+        };
+        let n = match a.get(1) {
+            Some(ExprValue::Int(n)) => usize::try_from(*n).unwrap(),
+            _ => 0,
+        };
+        (p.clone(), n)
+    }
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    lib.register_sig("hcheck", "(string, int) -> int", |ctx, a| {
+        let (p, n) = args(a);
+        let _re = ctx.get_or_compile_regex(&p)?;
+        ctx.check_memory(n)?;
+        Ok(ExprValue::Int(1))
+    })
+    .unwrap();
+    lib.register_sig("hbig", "(string, int) -> string", |ctx, a| {
+        let (p, n) = args(a);
+        ctx.get_or_compile_regex(&p)?;
+        ctx.check_memory(n)?;
+        Ok(ExprValue::String("x".repeat(n)))
+    })
+    .unwrap();
+    lib.register_sig("hrep", "(string, int) -> int", |ctx, a| {
+        let (p, n) = args(a);
+        ctx.get_or_compile_regex(&p)?;
+        ctx.get_or_compile_regex(&p)?;
+        ctx.check_memory(n)?;
+        Ok(ExprValue::Int(1))
+    })
+    .unwrap();
+    lib.register_sig("hdirect", "(int) -> int", |ctx, a| {
+        let ExprValue::Int(n) = a[0] else { panic!() };
+        let held: Vec<regex::Regex> = (0..n)
+            .map(|i| {
+                openjd_expr::function_library::compile_regex(
+                    ctx,
+                    &format!("(?:a{{100}}){{100}}z{i}"),
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(ExprValue::Int(i64::try_from(held.len()).unwrap()))
+    })
+    .unwrap();
+    lib.register_sig("pdirect", "(int) -> int", |ctx, a| {
+        let ExprValue::Int(n) = a[0] else { panic!() };
+        let held: Vec<PortableRegex> = (0..n)
+            .map(|i| PortableRegex::compile(ctx, &format!("(?:a{{100}}){{100}}z{i}"), false))
+            .collect::<Result<_, _>>()?;
+        Ok(ExprValue::Int(i64::try_from(held.len()).unwrap()))
+    })
+    .unwrap();
+    lib.register_sig("__property_hp__", "(string) -> bool", |ctx, a| {
+        ctx.get_or_compile_regex(&args(a).0)?;
+        Ok(ExprValue::Bool(true))
+    })
+    .unwrap();
+    lib
+}
+
+fn host_eval(lib: &FunctionLibrary, expr: &str, mem: usize) -> Result<ExprValue, ExpressionError> {
+    ParsedExpression::new(expr).and_then(|p| {
+        p.with_library(lib)
+            .with_memory_limit(mem)
+            .evaluate_with_metrics(&[&SymbolTable::new()])
+            .map(|r| r.value)
+    })
+}
+
+/// Host regexes are charged while live and released when no function holds
+/// them, so success is monotonic in the memory limit; only the entry a
+/// running function was lent is pinned.
+#[test]
+fn host_regexes_keep_success_monotonic_in_the_memory_limit() {
+    let lib = host_regex_library();
+    for (expr, first) in [
+        (
+            "[hcheck('a', 0), hcheck('b', 0), hcheck('a', 600000)]",
+            1_660_000,
+        ),
+        ("[hcheck('a', 0), hcheck('a', 600000)]", 1_660_000),
+        (
+            "len([hbig('a' + string(i), 400000) for i in range(3)])",
+            2_260_000,
+        ),
+        ("'cd'.hp and len('x' * 2621440) > 0", 2_640_000),
+    ] {
+        let mut at = None;
+        for mem in (200_000..=3_400_000).step_by(20_000) {
+            match (host_eval(&lib, expr, mem), at) {
+                (Ok(_), None) => at = Some(mem),
+                (Err(e), Some(a)) => panic!("{expr}: succeeds at {a}, fails at {mem}: {e}"),
+                _ => {}
+            }
+        }
+        println!("FIRST {expr}: {at:?}");
+        assert_eq!(at, Some(first), "{expr}");
+    }
+}
+
+/// With the cache full of releasable entries, a pattern a host function
+/// asks for twice is cached (evicting the entry cached first) and charged
+/// once, whatever the limit.
+#[test]
+fn a_full_cache_makes_room_for_a_host_pattern() {
+    let lib = host_regex_library();
+    let expr = "[len([re_search('x', 'y' + string(i)) == null for i in range(32)]), \
+                len('x' * 8000000), hrep('p', 40000000)]";
+    let mut at = None;
+    for mem in (40_000_000..=44_000_000).step_by(50_000) {
+        match (host_eval(&lib, expr, mem), at) {
+            (Ok(_), None) => at = Some(mem),
+            (Err(e), Some(a)) => panic!("succeeds at {a}, fails at {mem}: {e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(at, Some(41_050_000));
+}
+
+/// A conforming custom cache can keep its entries within a memory limit by
+/// charging each one's estimated size: the estimate is what the compile
+/// projected before building the regex.
+#[test]
+fn a_custom_cache_can_charge_its_entries_estimated_size() {
+    #[derive(Default)]
+    struct Recording(std::cell::RefCell<Vec<usize>>);
+    impl EvalContext for Recording {
+        fn path_format(&self) -> PathFormat {
+            PathFormat::Posix
+        }
+        fn count_op(&mut self) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn count_ops(&mut self, _n: usize) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn count_string_ops(&mut self, _len: usize) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
+            self.0.borrow_mut().push(bytes);
+            Ok(())
+        }
+    }
+    for (pattern, anchored) in [("(?:a{100}){100}", false), ("(a)(b)", true)] {
+        let mut ctx = Recording::default();
+        let re = PortableRegex::compile(&mut ctx, pattern, anchored).unwrap();
+        assert!(re.estimated_entry_bytes() > 1 << 20, "{pattern}");
+        assert!(
+            ctx.0.borrow().contains(&re.estimated_entry_bytes()),
+            "{pattern}: projected {:?}",
+            ctx.0.borrow()
+        );
+    }
+    let mut ctx = Recording::default();
+    let re = PortableRegex::compile(&mut ctx, "(?:a{100}){100}", false).unwrap();
+    assert_eq!(re.estimated_entry_bytes(), 1_616_175);
+}
+
+/// A host function's regexes compiled through the public compiles are held
+/// for the rest of its call, so it can hold only what fits: one
+/// 1,616,817-byte regex under a 4.5 MB limit (its build is projected at
+/// 3.64 MB), not two. The charge is released
+/// when it returns.
+#[test]
+fn regexes_a_host_function_compiles_are_held_until_it_returns() {
+    let lib = host_regex_library();
+    for f in ["hdirect", "pdirect"] {
+        assert_eq!(
+            host_eval(&lib, &format!("{f}(1)"), 4_500_000).unwrap(),
+            ExprValue::Int(1)
+        );
+        let e = host_eval(&lib, &format!("{f}(2)"), 4_500_000).unwrap_err();
+        assert!(
+            e.to_string().starts_with("Expression memory usage ("),
+            "{f}: {e}"
+        );
+        // Released after each call: calls one after another each fit.
+        let v = host_eval(&lib, &format!("[{f}(1), {f}(1), {f}(1)]"), 4_500_000).unwrap();
+        assert_eq!(v.to_display_string(), "[1, 1, 1]", "{f}");
+    }
+}
+
+/// A custom context without a cache holds the regex a built-in compiles
+/// through `hold_call_memory`, at its estimated size.
+#[test]
+fn a_custom_context_is_asked_to_hold_a_compiled_regex() {
+    #[derive(Default)]
+    struct Holding(usize);
+    impl EvalContext for Holding {
+        fn path_format(&self) -> PathFormat {
+            PathFormat::Posix
+        }
+        fn count_op(&mut self) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn count_ops(&mut self, _n: usize) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn count_string_ops(&mut self, _len: usize) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn check_memory(&self, _bytes: usize) -> Result<(), ExpressionError> {
+            Ok(())
+        }
+        fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+            self.0 += bytes;
+            Ok(())
+        }
+    }
+    let lib = FunctionLibrary::for_profile(&ExprProfile::current());
+    let mut ctx = Holding::default();
+    let args = [
+        ExprValue::String("aab".into()),
+        ExprValue::String("(?:a{100}){100}|(b)".into()),
+    ];
+    lib.call("re_findall", &args, &mut ctx).unwrap();
+    let estimate = PortableRegex::compile(&mut Holding::default(), "(?:a{100}){100}|(b)", false)
+        .unwrap()
+        .estimated_entry_bytes();
+    assert_eq!(ctx.0, estimate);
+}
+
+/// A custom context that accounts memory: holds last until the call
+/// returns (`end_call`), and a cache, when `caching`, keeps entries,
+/// taking over the compile's hold as an entry's charge.
+struct Accounting {
+    limit: usize,
+    held: std::cell::Cell<usize>,
+    cache_bytes: usize,
+    caching: bool,
+    cache: std::collections::HashMap<(String, bool), PortableRegex>,
+}
+impl Accounting {
+    fn new(limit: usize, caching: bool) -> Accounting {
+        Accounting {
+            limit,
+            held: std::cell::Cell::new(0),
+            cache_bytes: 0,
+            caching,
+            cache: std::collections::HashMap::new(),
+        }
+    }
+    fn end_call(&mut self) {
+        self.held.set(0);
+    }
+}
+impl EvalContext for Accounting {
+    fn path_format(&self) -> PathFormat {
+        PathFormat::Posix
+    }
+    fn count_op(&mut self) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn count_ops(&mut self, _n: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn count_string_ops(&mut self, _len: usize) -> Result<(), ExpressionError> {
+        Ok(())
+    }
+    fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
+        if self.held.get() + self.cache_bytes + bytes > self.limit {
+            Err(ExpressionError::new("over"))
+        } else {
+            Ok(())
+        }
+    }
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+        self.check_memory(bytes)?;
+        self.held.set(self.held.get() + bytes);
+        Ok(())
+    }
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<PortableRegex, ExpressionError> {
+        let key = (pattern.to_string(), anchored);
+        if let Some(re) = self.cache.get(&key).cloned() {
+            self.count_ops(re.compile_ops())?;
+            return Ok(re);
+        }
+        let re = PortableRegex::compile(self, pattern, anchored)?;
+        if self.caching {
+            // The compile's hold becomes the entry's charge.
+            self.held.set(self.held.get() - re.estimated_entry_bytes());
+            self.cache_bytes += re.estimated_entry_bytes();
+            self.cache.insert(key, re.clone());
+        }
+        Ok(re)
+    }
+}
+
+/// A cache that takes over the compile's hold as its entry's charge needs
+/// the same memory as no cache: each pattern's first limit that runs is
+/// the same.
+#[test]
+fn a_custom_cache_taking_over_the_hold_needs_no_more_memory() {
+    let lib = FunctionLibrary::for_profile(&ExprProfile::current());
+    for pattern in ["(a)", "(a)(b)(c)(d)(e)(f)", "(?:a{100}){100}|(b)"] {
+        let first = |caching: bool| {
+            (1_000_000..=4_000_000).step_by(10_000).find(|&limit| {
+                let mut ctx = Accounting::new(limit, caching);
+                let args = [
+                    ExprValue::String("a".repeat(2000)),
+                    ExprValue::String(pattern.into()),
+                ];
+                let ok = lib.call("re_search", &args, &mut ctx).is_ok();
+                ctx.end_call();
+                ok
+            })
+        };
+        assert_eq!(first(true), first(false), "{pattern}");
+    }
+}
+
+/// A host function's own `hold_call_memory` call is checked like
+/// `check_memory`, counted in the peak, and released when it returns.
+#[test]
+fn a_host_functions_held_memory_is_charged_for_its_call() {
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    lib.register_sig("hold", "(int) -> int", |ctx, a| {
+        let ExprValue::Int(n) = a[0] else { panic!() };
+        ctx.hold_call_memory(usize::try_from(n).unwrap())?;
+        ctx.check_memory(1)?;
+        Ok(ExprValue::Int(1))
+    })
+    .unwrap();
+    let run = |expr: &str, mem: usize| {
+        ParsedExpression::new(expr).and_then(|p| {
+            p.with_library(&lib)
+                .with_memory_limit(mem)
+                .evaluate_with_metrics(&[&SymbolTable::new()])
+        })
+    };
+    let e = run("hold(200000000)", 100_000_000).unwrap_err();
+    assert_eq!(
+        e.to_string().lines().next().unwrap(),
+        "Expression memory usage (200000000 bytes) exceeded limit (100000000 bytes)"
+    );
+    // The held bytes are in the peak, and a later check in the call sees them.
+    let r = run("hold(50000000)", 100_000_000).unwrap();
+    assert_eq!(r.peak_memory, 50_000_000);
+    let e = run("hold(100000000)", 100_000_000).unwrap_err();
+    assert_eq!(
+        e.to_string().lines().next().unwrap(),
+        "Expression memory usage (100000001 bytes) exceeded limit (100000000 bytes)"
+    );
+    // Released when the function returns: two in turn fit.
+    let r = run("[hold(60000000), hold(60000000)]", 100_000_000).unwrap();
+    assert_eq!(r.value.to_display_string(), "[1, 1]");
+}
+
+/// A host pattern's translation is charged for the codepoints its
+/// case-insensitive class folds: a negated POSIX class folds its
+/// complement over all of Unicode.
+#[test]
+fn host_patterns_are_charged_for_folding_a_negated_posix_class() {
+    let ops = |pattern: &str| {
+        let mut ctx = CountingCtx {
+            ops: 0,
+            limit: usize::MAX,
+            calls: Vec::new(),
+        };
+        ctx.get_or_compile_regex(pattern).unwrap();
+        ctx.ops
+    };
+    assert!(
+        ops("(?i)[[:^alpha:]x]") > 250_000,
+        "{}",
+        ops("(?i)[[:^alpha:]x]")
+    );
+    assert!(
+        ops("(?i)[[:alpha:]x]") < 1_000,
+        "{}",
+        ops("(?i)[[:alpha:]x]")
+    );
+}
+
+/// A host cache hit is checked against its compile's largest projection,
+/// beside its own charge, as a miss is: whether the lookup fits doesn't
+/// depend on whether the pattern is still cached.
+#[test]
+fn host_regex_cache_hits_are_checked_like_misses() {
+    let lib = host_regex_library();
+    let p = format!("[{}]", "a".repeat(20000));
+    let qs: Vec<String> = (0..31).map(|i| format!("hcheck('q{i}', 0)")).collect();
+    let expr = format!(
+        "[hcheck('{p}', 0)] + [{}] + [hcheck('{p}', 1500000)] + [hcheck('w', 0)] \
+         + [len(['c' * 27000000 == string(hcheck('{p}', 0))])]",
+        qs.join(", ")
+    );
+    let mut at = None;
+    for mem in (27_000_000..=45_000_000).step_by(200_000) {
+        match (host_eval(&lib, &expr, mem), at) {
+            (Ok(_), None) => at = Some(mem),
+            (Err(e), Some(a)) => panic!("succeeds at {a}, fails at {mem}: {e}"),
+            _ => {}
+        }
+    }
+    assert!(at.is_some());
+}
+
+/// A host function that looks a pattern up twice while holding the first
+/// result: the second lookup is a hit on an entry that can't be evicted,
+/// and its memory check leaves the entry out, since the cache charges it
+/// already.
+#[test]
+fn held_portable_regex_hit_is_not_charged_its_entry_again() {
+    fn twice(ctx: &mut dyn EvalContext, args: &[ExprValue]) -> Result<ExprValue, ExpressionError> {
+        let ExprValue::String(p) = &args[0] else {
+            return Err(ExpressionError::new("twice requires a string"));
+        };
+        let first = ctx.get_or_compile_portable_regex(p, false)?;
+        let second = ctx.get_or_compile_portable_regex(p, false)?;
+        Ok(ExprValue::Bool(first.as_str() == second.as_str()))
+    }
+    let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
+    lib.register_sig("twice", "(string) -> bool", twice)
+        .unwrap();
+    let parsed = ParsedExpression::new("twice('(?:a{100}){100}')").unwrap();
+    let st = SymbolTable::new();
+    let run = |limit: usize| {
+        parsed
+            .with_library(&lib)
+            .with_memory_limit(limit)
+            .evaluate(&[&st])
+    };
+    // Charging the entry again would need 5,252,550.
+    assert_eq!(run(3_636_375).unwrap(), ExprValue::Bool(true));
+    assert_eq!(
+        run(3_636_374).unwrap_err().message(),
+        "Expression memory usage (3636375 bytes) exceeded limit (3636374 bytes)"
+    );
 }
