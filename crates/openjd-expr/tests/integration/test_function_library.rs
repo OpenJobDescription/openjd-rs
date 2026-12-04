@@ -912,7 +912,7 @@ fn default_get_or_compile_regex_charges_compile_cost() {
 
 /// The default `get_or_compile_regex` charges, after the program's units,
 /// the literal extraction and prefilter the regex crate builds for the
-/// pattern: for `[a-j]{2}`, 1,200, 268 for extracting its prefixes again
+/// pattern: for `[a-j]{2}`, 1,800, 268 for extracting its prefixes again
 /// for the prefilter's memory, and nothing for reverse-inner candidates (see `exact_regex_prefilter_ops`).
 #[test]
 fn default_get_or_compile_regex_charges_the_prefilter() {
@@ -922,7 +922,7 @@ fn default_get_or_compile_regex_charges_the_prefilter() {
         calls: Vec::new(),
     };
     ctx.get_or_compile_regex("[a-j]{2}").unwrap();
-    assert_eq!(ctx.calls[ctx.calls.len() - 3..], [1200, 268, 0]);
+    assert_eq!(ctx.calls[ctx.calls.len() - 3..], [1800, 268, 0]);
 }
 
 /// The charge comes before the compile, so a context that refuses it gets

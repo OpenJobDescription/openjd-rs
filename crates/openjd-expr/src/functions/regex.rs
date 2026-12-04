@@ -1282,15 +1282,17 @@ fn capture_name_ops(pattern: &str) -> usize {
 /// literals. In a release build, `regex_automata`'s prefilter for 2 to 500
 /// literals of 2 to 100 bytes took 14 µs plus 0.33 to 0.4 µs per literal
 /// byte over a narrow alphabet (250 two-byte literals: 196 µs; 250 of 100
-/// bytes: 8.2 ms), so at 0.25 µs per operation 64 plus 3 per byte covers
-/// those. An Aho-Corasick DFA over a wide alphabet (200 literals of 96
-/// bytes, about 140 byte classes) took about 1.5 µs per literal byte, which
-/// this charges at about 0.7 of its build time.
+/// bytes: 8.2 ms), and an Aho-Corasick DFA over a wide alphabet (200
+/// literals of 96 bytes, about 140 byte classes) about 1.5 µs per literal
+/// byte. At 0.25 µs per operation, 64 plus 6 per byte covers the DFA and
+/// charges the narrow-alphabet builds about 4 times their time: whole
+/// compiles of 65 to 500 alternated literals of 8 to 96 bytes over about
+/// 128 byte classes took at most 0.70 of their charge.
 pub(crate) const REGEX_PREFILTER_BASE_OPS: usize = 64;
 
 /// Operations charged per literal byte of a multi-literal prefilter; see
 /// [`REGEX_PREFILTER_BASE_OPS`].
-pub(crate) const REGEX_PREFILTER_OPS_PER_LITERAL_BYTE: usize = 3;
+pub(crate) const REGEX_PREFILTER_OPS_PER_LITERAL_BYTE: usize = 6;
 
 /// Heap bytes charged, as a projection, per literal byte of a prefilter
 /// the compiled regex keeps. In a release build, Teddy over 10 literals of
@@ -3787,20 +3789,20 @@ mod tests {
         assert_eq!(prefilter_charges("^[a-j]{2}x"), (vec![], 0));
         // `[a-j]{2}`, 100 literals of 2 bytes, not a concatenation: the
         // prefixes' extraction (2 × 100 + 200 / 3 + 1 = 268) and build
-        // (64 + 3 × 200), and the suffixes' extraction (268); then the
+        // (64 + 6 × 200), and the suffixes' extraction (268); then the
         // prefixes' extraction again (268), run here for the prefilter's
         // exact bytes.
         assert_eq!(
             prefilter_charges("[a-j]{2}"),
-            (vec![1200, 268, 0], 200 * 2048)
+            (vec![1800, 268, 0], 200 * 2048)
         );
         // A memmem prefix doesn't stop the reverse-inner charge: each
         // element after the first, and the costliest concatenation from
-        // one on (`[a-j]{2}` then `\w+`'s nothing: 268 + 664), are
+        // one on (`[a-j]{2}` then `\w+`'s nothing: 268 + 1,264), are
         // charged.
         assert_eq!(
             prefilter_charges(r"abc\w+[a-j]{2}"),
-            (vec![272, 1864], 200 * 2048)
+            (vec![272, 3064], 200 * 2048)
         );
         // A poisonous or other one-byte prefix is charged the same as any.
         assert_eq!(
@@ -3811,13 +3813,13 @@ mod tests {
         // empty literal, and the elements after it are charged.
         assert_eq!(
             prefilter_charges(r"(?:\w*a)+[a-j]{2}[a-j]{2}\w"),
-            (vec![0, 5765], 1000 * 2048)
+            (vec![0, 9965], 1000 * 2048)
         );
         // The elements are those of the concatenation with captures
         // flattened.
         assert_eq!(
             prefilter_charges(r"\w(y[a-j]{2})\w"),
-            (vec![0, 2202], 300 * 2048)
+            (vec![0, 3702], 300 * 2048)
         );
         assert_eq!(
             prefilter_charges(r"\w(y[a-j]{2})\w"),
@@ -3837,7 +3839,7 @@ mod tests {
         // An element that branches is charged even when the concatenation
         // from it on can't, here because an empty class gives no literal.
         let (ops, bytes) = prefilter_charges(r"x[a-j]{2}[^\s\S]");
-        assert!(ops[1] >= 664, "{ops:?}");
+        assert!(ops[1] >= 1264, "{ops:?}");
         // Its prefilter is kept, as the largest candidate's: 200 bytes.
         assert_eq!(bytes, 200 * 2048);
         // An alternation over infinite literals is charged only for its
@@ -3853,7 +3855,7 @@ mod tests {
         // of the prefixes as optimized (132 bytes) and at most 1,000 bytes
         // of a reverse-inner candidate's.
         let (ops, bytes) = prefilter_charges("(?i)kkkkkkkkkk");
-        assert_eq!((ops[0], bytes), (6486, (132 + 1000) * 2048));
+        assert_eq!((ops[0], bytes), (9486, (132 + 1000) * 2048));
         // A reverse-inner element's own exact literals are kept as at most
         // 1,000 inexact bytes too: 200 words of 20 bytes, after `\w`.
         let words: Vec<String> = (0..200).map(|i| format!("w{i:019}")).collect();
@@ -3872,17 +3874,17 @@ mod tests {
             0
         );
         // An alternation of at least 3,000 plain literals gets the
-        // Aho-Corasick charge, 64 + 3 × 15,000 for 3,000 five-byte words,
+        // Aho-Corasick charge, 64 + 6 × 15,000 for 3,000 five-byte words,
         // and its 15,000 bytes and 3,000 literals are kept, as a contiguous
         // NFA; 2,999 don't.
         let words: Vec<String> = (0..3000).map(|i| format!("w{i:04}")).collect();
         assert_eq!(
             prefilter_charges(&words.join("|")),
-            (vec![19748, 7967, 45064, 0], 15_000 * 64 + 3000 * 1152)
+            (vec![23498, 7967, 90064, 0], 15_000 * 64 + 3000 * 1152)
         );
         assert_eq!(
             prefilter_charges(&words[1..].join("|")),
-            (vec![19744, 7965, 0], 0)
+            (vec![23494, 7965, 0], 0)
         );
     }
 

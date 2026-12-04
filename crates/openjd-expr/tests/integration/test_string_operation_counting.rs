@@ -1466,7 +1466,7 @@ fn exact_regex_nested_alternation_union_ops() {
     // branches hold, so an inner alternation's ranges are charged to it and
     // to each alternation holding it, but no alternation is charged for
     // ranges counted before it starts. Both translate to the class
-    // `[a-d]`, whose 4 literals are charged 109 for their extractions and
+    // `[a-d]`, whose 4 literals are charged 121 for their extractions and
     // prefilter.
     let nested = eval_bounded(
         "re_search('', '(?:[ab]|[cd])|' * 100 + '[ab]') == null",
@@ -1474,14 +1474,14 @@ fn exact_regex_nested_alternation_union_ops() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(nested.operation_count, 12_749);
+    assert_eq!(nested.operation_count, 12_761);
     let flat = eval_bounded(
         "re_search('', '[ab]|[cd]|' * 100 + '[ab]') == null",
         100_000_000,
         10_000_000,
     )
     .unwrap();
-    assert_eq!(flat.operation_count, 21_744);
+    assert_eq!(flat.operation_count, 21_756);
 }
 #[test]
 fn exact_regex_case_insensitive_literal_ops() {
@@ -1489,7 +1489,7 @@ fn exact_regex_case_insensitive_literal_ops() {
     // operations. The 2,001-byte pattern's nesting is charged
     // ceil(2,001 / 4) = 501, and with `(?i)` ceil(2,005 / 4) = 502. With
     // `(?i)` the alternation is the class `[Aa]`, whose two literals are
-    // charged 88 for their extractions and prefilter.
+    // charged 94 for their extractions and prefilter.
     let plain = eval_bounded(
         "re_search('', 'a|' * 1000 + 'a') == null",
         100_000_000,
@@ -1504,22 +1504,22 @@ fn exact_regex_case_insensitive_literal_ops() {
     .unwrap();
     assert_eq!(
         (plain.operation_count, folded.operation_count),
-        (2_588, 6_694)
+        (2_588, 6_700)
     );
     assert_eq!(
         folded.operation_count - plain.operation_count,
-        4_004 + 1 + 88 + 13
+        4_004 + 1 + 94 + 13
     );
 }
 #[test]
 fn exact_regex_prefilter_ops() {
     // `[a-j]{2}` compiles to a small program, but its prefixes are 100
-    // two-byte literals, for a multi-literal prefilter: 64 + 3 × 200 = 664,
+    // two-byte literals, for a multi-literal prefilter: 64 + 6 × 200 = 1,264,
     // and each of the meta regex's extractions of its prefixes and its
     // suffixes, and this estimate's of its prefixes for the prefilter's
     // memory, 2 × 100 + 200 / 3 + 1 = 268.
     let r = eval_bounded("re_search('', '[a-j]{2}') == null", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 80 + 664 + 3 * 268);
+    assert_eq!(r.operation_count, 80 + 1264 + 3 * 268);
     // Anchored at the start, it is charged nothing for its literals, and
     // neither is re_match, which anchors its pattern.
     let r = eval_bounded(
@@ -1550,7 +1550,7 @@ fn regex_prefilter_compiles_refused_by_operation_budget() {
     .to_string();
     assert_eq!(
         e.lines().next().unwrap(),
-        "Expression operation count (1000825) exceeded limit (1000000)"
+        "Expression operation count (1000054) exceeded limit (1000000)"
     );
 }
 #[test]
@@ -1575,7 +1575,7 @@ fn regex_inner_prefilters_are_charged_when_the_ends_cannot_branch() {
     // prefixes and suffixes that can't branch, but the reverse-inner
     // optimization builds a prefilter for each `[a-j]{2}` inside it: 100
     // such distinct patterns of 300 elements took about 1 s to compile
-    // (release), and are refused after about 30.
+    // (release), and are refused after about 20.
     let e = eval_bounded(
         "len([re_search('', '[0-9a-z]{1,' + string(i+1) + '}' + '[a-j]{2}' * 300 + '[0-9a-z]') == null for i in range(100)])",
         100_000_000,
@@ -1585,7 +1585,7 @@ fn regex_inner_prefilters_are_charged_when_the_ends_cannot_branch() {
     .to_string();
     assert_eq!(
         e.lines().next().unwrap(),
-        "Expression operation count (10173694) exceeded limit (10000000)"
+        "Expression operation count (10317202) exceeded limit (10000000)"
     );
 }
 #[test]
@@ -1616,7 +1616,7 @@ fn exact_regex_long_literal_optimization_ops() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(r.operation_count, 30_221);
+    assert_eq!(r.operation_count, 33_221);
 }
 #[test]
 fn regex_chains_of_unbranching_elements_are_charged_linearly() {
