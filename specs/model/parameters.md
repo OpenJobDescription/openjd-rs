@@ -93,8 +93,9 @@ model reads a FLOAT number default as a `Decimal` and writes it with `Decimal`'s
 > canonical form must both satisfy them, for the `default` of a Job Parameter declared in such
 > a document (template validation), and in `preprocess_job_parameters` against the merged
 > lengths of the definitions whose document lists `ENV_PARAMS`, since each merged definition
-> keeps its own document's rule. In a document that does not list `ENV_PARAMS`, they check
-> no RANGE_EXPR length: `validate_definition` does not check the
+> keeps its own document's rule. Every Environment parameter value that template validation
+> checks is checked both ways too (§4.5 item 4). In a document that does not list `ENV_PARAMS`,
+> they check no RANGE_EXPR length: `validate_definition` does not check the
 > `default`, so an EXPR-only template accepts `default: "1,2,3"` with `maxLength: 3`.
 > `preprocess_job_parameters` reads a value submitted as a number as written in the string it
 > is parsed from, so `5` is checked as `'5'`. One crate-private function applies the rule for
@@ -187,6 +188,20 @@ PATH parameters have special handling throughout the pipeline:
 
 4. **LIST[PATH]**: Each element is resolved as in item 3 (§2.12). `RawParam.X` for `LIST[PATH]`
    is `list(STRING)` holding the resolved elements, not `list(PATH)`.
+
+5. **Defaults at template validation with `ENV_PARAMS`** (§2.2, §2.12): in a document that lists
+   `ENV_PARAMS`, template validation applies item 3's default rules to a literal PATH `default`
+   and to each LIST[PATH] `default` element, with both POSIX and Windows paths, through the same
+   resolver. The Job Template's directory is not known then, so the resolver is given stand-ins:
+   `/a` and `/b` for POSIX, `C:\a` and `C:\b` for Windows, each one component below its root.
+   Two per format catch a default that walks up and back into a directory of the stand-in's
+   name (`../a/x`). The check does not depend on `allow_template_dir_walk_up`, which keeps its
+   effect for documents without `ENV_PARAMS`; a validated `ENV_PARAMS` document has no default
+   the option would accept and the rules reject, so for it the option decides only whether a
+   relative `job_template_dir` is accepted. The message is job creation's, followed by
+   `With the ENV_PARAMS extension, a default must follow these rules with both POSIX and Windows
+   paths, and this one breaks them with <POSIX|Windows> paths.`, naming POSIX when the default
+   breaks the rules with both.
 
 ## Value Coercion
 

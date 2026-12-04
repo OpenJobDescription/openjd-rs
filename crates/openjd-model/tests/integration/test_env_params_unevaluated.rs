@@ -369,7 +369,42 @@ fn which_default_cases() -> Vec<Case> {
     const LIC_N_DIV0: &str = "- name: Lic\n  activation: BY_DEFAULT\n  \
          envParameterDefinitions: [{name: N, type: INT, default: \"{{ 1 // 0 }}\"}]\n  \
          variables: {V: x}\n";
+    let n_default = fs_err(
+        "jobEnvironments[0] -> envParameterDefinitions[0] -> default",
+        12,
+        "Division by zero",
+    );
+    let duplicate = "steps[0] -> dependencies[1] -> environment:\n\tduplicate environment \
+                     dependency 'Lic'."
+        .to_string();
+    let not_int = |path: &str, v: &str| {
+        format!("{path}:\n\tis not a valid INT value: Cannot parse '{v}' as integer")
+    };
     vec![
+        // A Step's first entry for the Environment is the one that counts
+        // (a second is a constraint 3 error).
+        (
+            "the first entry takes the default".into(),
+            jt_envs_steps(
+                LIC_N_DIV0,
+                &format!(
+                    "- name: S\n  dependencies: [{{environment: Lic}}, {{environment: Lic, \
+                     parameters: {{N: 3}}}}]\n  {RUN}\n"
+                ),
+            ),
+            vec![n_default, duplicate.clone()],
+        ),
+        (
+            "the first entry supplies N".into(),
+            jt_envs_steps(
+                LIC_N_DIV0,
+                &format!(
+                    "- name: S\n  dependencies: [{{environment: Lic, parameters: {{N: 3}}}}, \
+                     {{environment: Lic}}]\n  {RUN}\n"
+                ),
+            ),
+            vec![duplicate],
+        ),
         // Each Job Environment's own defaults: the Step takes B's, not A's.
         (
             "the second Job Environment's default".into(),
@@ -399,6 +434,22 @@ fn which_default_cases() -> Vec<Case> {
                 &format!("- name: S\n  {RUN}\n"),
             ),
             vec!["jobEnvironments[1]:\n\tduplicate environment name: 'Lic'".into()],
+        ),
+        // An enableIf that reads a literal that does not convert is not
+        // evaluated (§3.2.2 item 2), but an ON_REQUEST Environment that no
+        // Step requests does not apply, so its N default is not taken.
+        (
+            "an ON_REQUEST Environment whose enableIf reads an unconvertible default".into(),
+            jt_envs_steps(
+                "- name: Lic\n  activation: ON_REQUEST\n  enableIf: \"Env.Param.M > 0\"\n  \
+                 envParameterDefinitions:\n  - {name: M, type: INT, default: abc}\n  \
+                 - {name: N, type: INT, default: \"{{ 1 // 0 }}\"}\n  variables: {V: x}\n",
+                &format!("- name: S\n  {RUN}\n"),
+            ),
+            vec![not_int(
+                "jobEnvironments[0] -> envParameterDefinitions[0] -> default",
+                "abc",
+            )],
         ),
         // An enableIf that reads N is evaluated with it for the Step only
         // where the entry is absent or enabled, the Environment applies,
@@ -438,6 +489,24 @@ fn which_default_cases() -> Vec<Case> {
                 &format!("- name: S\n  {RUN}\n"),
             ),
             vec![],
+        ),
+        // Constraint 6 applies to a literal value of an enabled entry for
+        // an ON_REQUEST Environment, which the entry requests.
+        (
+            "a literal value for an ON_REQUEST Environment".into(),
+            jt_envs_steps(
+                "- name: Lic\n  activation: ON_REQUEST\n  \
+                 envParameterDefinitions: [{name: N, type: INT, default: 1}]\n  \
+                 variables: {V: x}\n",
+                &format!(
+                    "- name: S\n  dependencies: [{{environment: Lic, parameters: {{N: abc}}}}]\n  \
+                     {RUN}\n"
+                ),
+            ),
+            vec![not_int(
+                "steps[0] -> dependencies[0] -> parameters -> N",
+                "abc",
+            )],
         ),
     ]
 }
@@ -498,6 +567,7 @@ fn an_exceeded_operation_budget_is_reported_in_a_value_that_may_not_be_evaluated
 /// not convert: the `ON_REQUEST` `Lic`, which the Step does not request,
 /// gets only the names-and-budgets check for its `default` of `N`, so the
 /// division by zero is not reported (§3.2 constraint 7, §3.2.2 item 2).
+/// The literal `default` of `A` is checked whatever applies (§4.5 item 2).
 #[test]
 fn an_environment_that_does_not_apply_takes_no_default() {
     let doc = format!(
@@ -506,14 +576,22 @@ fn an_environment_that_does_not_apply_takes_no_default() {
          - {{name: N, type: INT, default: \"{{{{ 1 // 0 }}}}\"}}\n  \
          enableIf: \"Env.Param.A > 0\"\n  variables: {{V: x}}\nsteps:\n- name: S\n  {RUN}\n"
     );
-    doc_expect(&doc, &[]);
+    doc_expect(
+        &doc,
+        &[
+            "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tis not a valid INT \
+           value: Cannot parse 'x' as integer"
+                .to_string(),
+        ],
+    );
 }
 
 /// An Environment whose own `enableIf` is not known may be disabled for
 /// the Step, so only the values that `enableIf` reads are certainly
 /// resolved, when the Step's Sessions would enter it (§3.2.2 item 2): `A`'s
 /// value is checked in full and `N`'s only for names and budgets (§7.4.2),
-/// whatever `A` turns out to be.
+/// whatever `A` turns out to be; `A`'s literal is checked against its type
+/// (constraint 6).
 #[test]
 fn only_the_values_an_unknown_enable_if_reads_are_checked_in_full() {
     let doc = |a: &str| {
@@ -526,9 +604,18 @@ fn only_the_values_an_unknown_enable_if_reads_are_checked_in_full() {
              N: \"{{{{ 1 // 0 }}}}\"}}}}]\n  {RUN}\n"
         )
     };
-    let rows: Vec<(&str, (String, Vec<String>))> = vec![
+    let rows: Vec<(&str, (String, Vec<String>))> =
+        vec![
         ("A converts", (doc("3"), vec![])),
-        ("A is a literal that does not convert", (doc("x"), vec![])),
+        (
+            "A is a literal that does not convert",
+            (
+                doc("x"),
+                vec!["steps[0] -> dependencies[0] -> parameters -> A:\n\tis not a valid INT value: \
+                      Cannot parse 'x' as integer"
+                    .to_string()],
+            ),
+        ),
         (
             "A is an expression that does not convert",
             (

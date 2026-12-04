@@ -61,7 +61,10 @@ The structural template types — `template::JobTemplate`,
 `template::EmbeddedFile`, `template::StepScript`,
 `template::StepActions`, `template::CancelationMode`,
 `template::HostRequirements`, `template::AmountRequirement`,
-`template::AttributeRequirement`, `template::StepDependency`,
+`template::AttributeRequirement`, `template::AttributeValues` (an
+attribute's `anyOf` or `allOf`: `List` of format strings, or, with
+ENV_PARAMS, one `Expression`; see [template-types.md](template-types.md)),
+`template::StepDependency`,
 `template::SimpleAction`, `template::SimpleActionKind`, `template::Description`,
 `template::ExtensionName`, `template::TaskParameterDefinition`
 and its 5 per-variant inner struct types
@@ -323,6 +326,7 @@ impl JobTemplate {
 ```rust
 pub struct EnvironmentTemplate {
     pub specification_version: String,
+    pub schema: Option<String>,                 // "$schema", accepted and ignored
     pub extensions: Option<Vec<ExtensionName>>,
     pub parameter_definitions: Option<Vec<JobParameterDefinition>>,
     pub environment: template::Environment,
@@ -333,6 +337,8 @@ impl EnvironmentTemplate {
     /// The template's revision and the extensions it lists, as
     /// `JobTemplate::profile` gives a Job Template's.
     pub fn profile(&self) -> ModelProfile;
+    /// `ValidationContext::from_profile(self.profile())`.
+    pub fn default_validation_context(&self) -> ValidationContext;
 }
 ```
 
@@ -1184,7 +1190,12 @@ pub struct PathParameterOptions<'a> {
 
     /// If false, PATH defaults (and `LIST[PATH]` default elements)
     /// must be relative and within `job_template_dir`. If true,
-    /// absolute defaults and `..` walk-up are permitted.
+    /// absolute defaults and `..` walk-up are permitted, and
+    /// `job_template_dir` may be relative (a relative default is then
+    /// left as written). Template validation of a document that lists
+    /// `ENV_PARAMS` already rejects absolute and escaping defaults
+    /// (§2.2), so for such a document the option decides only whether a
+    /// relative `job_template_dir` is accepted.
     pub allow_template_dir_walk_up: bool,
 
     /// If true, URI values (`scheme://...`) in PATH parameters are

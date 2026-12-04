@@ -64,6 +64,7 @@ an empty slice when `parameter_definitions` is `None`.
 ```rust
 pub struct EnvironmentTemplate {
     pub specification_version: String,
+    pub schema: Option<String>,                              // $schema, ignored (§1.2 item 2)
     pub extensions: Option<Vec<ExtensionName>>,
     pub parameter_definitions: Option<Vec<JobParameterDefinition>>,
     pub environment: Environment,
@@ -273,9 +274,9 @@ constraint check of the Job Parameter of the same type, `userInterface`, `object
 `EnvironmentParameterValue` holds a `default` and an `environment:` entry value, which §3.2
 and §4.5 split the same way. A string containing `{{` is parsed as a `FormatString`, so a
 brace mismatch fails decode. Anything else is kept as written, since which literals are valid
-depends on the parameter's type; template validation does not check either. The
-`parameters` map is a `BTreeMap` keyed by plain strings, so a key that is not an
-`<Identifier>` can be reported at its own path; the workspace's `serde_json` has no
+depends on the parameter's type: pass 11 checks it. The `parameters` map is a `BTreeMap` keyed
+by plain strings, so pass 11 can report a key that is not an `<Identifier>` at its own path;
+the workspace's `serde_json` has no
 `preserve_order` feature, so written order is not available to keep.
 
 ## Environment (§4)
@@ -320,8 +321,9 @@ in its scope (see [validation.md](validation.md#environment-parameter-scopes-env
 
 Template validation reads §4 item 4 and §3.2 item 3.2 through one crate-private reading:
 whether an Environment applies to a Step, given the Step's entry for it and whether its
-document lists ENV_PARAMS, and, before the Job is created, whether a Step certainly enters it
-(the bullets after §4 item 10, without the `exclusiveGroup` bullet).
+document lists ENV_PARAMS; what a disabled entry does to it (nothing, declines it, or an
+error); and, before the Job is created, whether a Step certainly enters it (the bullets after
+§4 item 10, without the `exclusiveGroup` bullet).
 
 ### EnvironmentScript (§4.1)
 
@@ -466,8 +468,13 @@ pub struct AmountRequirement {
 
 pub struct AttributeRequirement {
     pub name: FormatString,
-    pub any_of: Option<Vec<FormatString>>,
-    pub all_of: Option<Vec<FormatString>>,
+    pub any_of: Option<AttributeValues>,
+    pub all_of: Option<AttributeValues>,
+}
+
+pub enum AttributeValues {
+    List(Vec<FormatString>),   // the list form
+    Expression(FormatString),  // ENV_PARAMS: one {{ }} expression, list[string]?
 }
 ```
 
@@ -476,9 +483,21 @@ the §3.3.1.1 / §3.3.2.1 constraints apply to the resolved name. The job types
 carry the resolved name as a `String`.
 
 `min` and `max` are a number or a numeric format string (§3.3.1), so they
-deserialize from a JSON or YAML number as well as a string. `name`, `anyOf`,
-and `allOf` are format strings and take only a string (see
+deserialize from a JSON or YAML number as well as a string. `name` and each
+item of `anyOf` and `allOf` are format strings and take only a string (see
 [parsing.md](parsing.md#pass-3-serde-deserialization)).
+`anyOf` and `allOf` deserialize as `AttributeValues`: a list is `List`, and a string is
+`Expression`, which template validation accepts only in a document that lists ENV_PARAMS and
+only when it is exactly one `{{ }}` expression with no other text (a `<ListExpressionString>`,
+§3.3.2). Any other JSON type is a decode error ("expected a list of values, or (with
+ENV_PARAMS) a string holding one {{ }} expression").
+
+In a document that lists ENV_PARAMS an empty `HostRequirements`, or empty lists, mean no
+requirements, and the specification discards at job creation a requirement that resolves to
+nothing (§3.3; this crate's `create_job` does not discard yet), so for the duplicate-name
+checks of template validation, an amount whose every bound is a format string
+with expressions, and an attribute whose every field is the expression form, may be discarded
+(see [validation.md](validation.md#pass-6-structural-validation)).
 
 ## Task Parameter Space (§3.4)
 

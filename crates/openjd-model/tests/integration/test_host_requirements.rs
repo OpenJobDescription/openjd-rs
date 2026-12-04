@@ -825,6 +825,10 @@ fn test_amount_min_zero_with_max() {
     decode_ok(&job_with_host_req(
         r#"{"amounts": [{"name": "amount.custom", "min": 0, "max": 1}]}"#,
     ));
+    // A string `min` of "0" is a `<nonnegativefloatstring>` too (§3.3.1).
+    decode_ok(&job_with_host_req(
+        r#"{"amounts": [{"name": "amount.custom", "min": "0"}]}"#,
+    ));
 }
 
 // ══════════════════════════════════════════════════════════════

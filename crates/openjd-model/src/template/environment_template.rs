@@ -18,6 +18,9 @@ use serde::Deserialize;
 )]
 pub struct EnvironmentTemplate {
     pub specification_version: String,
+    /// §1.2 item 2 `$schema`: accepted and ignored, for JSON-editing IDEs.
+    #[serde(rename = "$schema")]
+    pub schema: Option<String>,
     pub extensions: Option<Vec<ExtensionName>>,
     pub parameter_definitions: Option<Vec<JobParameterDefinition>>,
     pub environment: Environment,
@@ -43,5 +46,12 @@ impl EnvironmentTemplate {
             &self.specification_version,
             self.extensions.iter().flatten().map(|e| e.as_str()),
         )
+    }
+
+    /// [`profile`](Self::profile) wrapped in a
+    /// [`ValidationContext`](crate::types::ValidationContext) with default
+    /// caller limits.
+    pub fn default_validation_context(&self) -> crate::types::ValidationContext {
+        crate::types::ValidationContext::from_profile(self.profile())
     }
 }

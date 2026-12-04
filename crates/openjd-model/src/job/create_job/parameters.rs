@@ -890,7 +890,11 @@ pub struct PathParameterOptions<'a> {
     pub path_format: openjd_expr::path_mapping::PathFormat,
     /// If `false`, PATH defaults (and `LIST[PATH]` default elements) must be relative
     /// and within `job_template_dir`.
-    /// If `true`, absolute defaults and `..` walk-up are permitted.
+    /// If `true`, absolute defaults and `..` walk-up are permitted, and `job_template_dir`
+    /// may be relative, in which case a relative default is left as written. Template
+    /// validation of a document that lists `ENV_PARAMS` already rejects absolute and
+    /// escaping defaults (§2.2), so for such a document the option decides only whether a
+    /// relative `job_template_dir` is accepted.
     pub allow_template_dir_walk_up: bool,
     /// If `true`, URI values (`scheme://...`) in PATH parameters are preserved as-is
     /// (requires EXPR extension). If `false` with EXPR, URIs are rejected with an error.
@@ -1277,6 +1281,76 @@ impl PathResolver<'_> {
     }
 }
 
+/// The errors template validation reports for a PATH parameter's literal default, or
+/// each element of a `LIST[PATH]` parameter's literal default, in a document that lists
+/// `ENV_PARAMS`: the §2.2 default rules checked with both POSIX and Windows path rules
+/// (§2.2, §2.12). The caller checks that the document lists `ENV_PARAMS`; without it,
+/// template validation does not apply these rules.
+///
+/// The Job Template's directory is not known at template validation, so each element
+/// goes through [`PathResolver::resolve`], the code job creation runs, with stand-in
+/// absolute directories and walk-up not permitted, whatever a caller later passes as
+/// [`PathParameterOptions::allow_template_dir_walk_up`]. Each path format uses two
+/// stand-ins with different names: a default that walks up out of the directory and
+/// back into one of the same name (`../a/x` from `/a`) stays within that one but not
+/// the other, so a default is rejected exactly when it escapes some directory. Every
+/// stand-in is one component below its root, so a walk-up always reaches the root.
+///
+/// URIs are exempt, since `ENV_PARAMS` requires `EXPR`. Returns one message per bad
+/// element: the one for POSIX paths when the element breaks the rules with them, and
+/// otherwise the one for Windows paths.
+pub(crate) fn path_default_errors_in_both_path_formats(
+    param: &JobParameterDefinition,
+) -> Vec<String> {
+    use openjd_expr::path_mapping::PathFormat;
+    let (name, elements): (&str, Vec<(Option<usize>, &str)>) = match param {
+        JobParameterDefinition::PATH(p) => (
+            p.name.as_str(),
+            p.default.iter().map(|d| (None, d.as_str())).collect(),
+        ),
+        JobParameterDefinition::LIST_PATH(p) => (
+            p.name.as_str(),
+            p.default
+                .iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, d)| (Some(i), d.as_str()))
+                .collect(),
+        ),
+        _ => return Vec::new(),
+    };
+    const STAND_IN_DIRS: [(PathFormat, &str, [&str; 2]); 2] = [
+        (PathFormat::Posix, "POSIX", ["/a", "/b"]),
+        (PathFormat::Windows, "Windows", ["C:\\a", "C:\\b"]),
+    ];
+    let mut errors = Vec::new();
+    for (index, element) in elements {
+        let failure = STAND_IN_DIRS.iter().find_map(|(path_format, label, dirs)| {
+            dirs.iter().find_map(|dir| {
+                let resolver = PathResolver {
+                    job_template_dir: dir,
+                    current_working_dir: "",
+                    path_format: *path_format,
+                    allow_job_template_dir_walk_up: false,
+                    allow_uri_path_values: true,
+                    has_expr: true,
+                };
+                resolver
+                    .resolve(element, PathOrigin::Default, name, index)
+                    .err()
+                    .map(|message| (message, *label))
+            })
+        });
+        if let Some((message, label)) = failure {
+            errors.push(format!(
+                "{message} With the ENV_PARAMS extension, a default must follow these rules with \
+                 both POSIX and Windows paths, and this one breaks them with {label} paths."
+            ));
+        }
+    }
+    errors
+}
+
 /// Check whether a path string is absolute according to the given path format.
 ///
 /// Delegates to `openjd_expr::functions::path::is_absolute` which handles
@@ -1418,7 +1492,7 @@ fn path_is_within(path: &str, base: &str, format: openjd_expr::path_mapping::Pat
 ///
 /// `LIST[LIST[INT]]` yields `LIST[INT]`, so nesting is handled by the same recursion
 /// rather than a special case.
-pub(super) fn list_element_type(param_type: JobParameterType) -> Option<JobParameterType> {
+pub(crate) fn list_element_type(param_type: JobParameterType) -> Option<JobParameterType> {
     Some(match param_type {
         JobParameterType::ListString => JobParameterType::String,
         JobParameterType::ListPath => JobParameterType::Path,
@@ -1445,7 +1519,7 @@ pub(super) fn list_element_type(param_type: JobParameterType) -> Option<JobParam
 ///
 /// A value that is not a list where a list type is declared is an error: the declared type
 /// is the only thing that can say so, and no later stage checks it.
-pub(super) fn coerce_json_to_job_parameter_type(
+pub(crate) fn coerce_json_to_job_parameter_type(
     val: &serde_json::Value,
     param_type: JobParameterType,
 ) -> Result<openjd_expr::ExprValue, String> {

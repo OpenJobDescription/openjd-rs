@@ -219,8 +219,8 @@ budgets template validation and the session runtime apply.
      `<AttributeCapabilityValue>` (§3.3.2.2) via
      `capabilities::validate_attribute_capability_value`, because decode skips that check
      when the element is a format string. Errors are reported at
-     `steps[i] -> hostRequirements -> attributes[j] -> anyOf[k]` so they read like the
-     decode-time error for a literal value. Only the first failing `anyOf`/`allOf` group on
+     `steps[i] -> hostRequirements -> attributes[j] -> anyOf[k]` for the list form, so they
+     read like the decode-time error for a literal value (the expression form is below). Only the first failing `anyOf`/`allOf` group on
      the first failing attribute is reported; decode accumulates every violation instead.
      The amount bound constraints (`min` non-negative, `max` positive, `min <= max`) are
      re-applied on the resolved value by `check_resolved_amount_bounds`, and the
@@ -263,7 +263,15 @@ budgets template validation and the session runtime apply.
      the cap's message is not shown. Attribute `anyOf`/`allOf` values get the same
      list-item treatment in `instantiate`, with their §3.3.2 maximum of 50 values
      applied the same way: resolution stops at the element that takes the list past
-     50 (`... -> anyOf: exceeds 50 elements after resolution`).
+     50 (`... -> anyOf: exceeds 50 elements after resolution`). An `anyOf` or `allOf`
+     written as one expression (`AttributeValues::Expression`, which template validation
+     accepts only with ENV_PARAMS) resolves with the target type `list[string]?`: a list
+     has the same 50-value maximum (`... -> anyOf: exceeds 50 elements after resolution`),
+     a bad element is reported at the field with `list element <k>: `, an evaluation error
+     reads `Format string error: <field path>: <error>`, and `null` omits the field (§3.3.2).
+     The specification then discards an attribute left with neither field (§3.3 item 2);
+     `create_job` does not discard yet and reports `... -> attributes[j]: must have at
+     least one of anyOf or allOf after resolution.`
 
      Without EXPR an INT, CHUNK[INT] or FLOAT element is the base 2023-09
      `<TaskParameterStringValue>` and resolves to a string. A base format string
