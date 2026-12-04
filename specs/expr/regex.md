@@ -248,9 +248,11 @@ build the meta regex can make; it doesn't follow the meta regex's choices among 
    of its literals, about 70 ns per byte for 100-byte literals) and 1 per 512 bytes its
    crossings write (`REGEX_EXTRACT_OPS_PER_LITERAL`,
    `REGEX_EXTRACT_LITERAL_BYTES_PER_OP`, `REGEX_EXTRACT_BYTES_PER_OP`); and each
-   prefilter build 64 plus 3 per byte of its literals (`REGEX_PREFILTER_BASE_OPS`,
+   prefilter build 64 plus 6 per byte of its literals (`REGEX_PREFILTER_BASE_OPS`,
    `REGEX_PREFILTER_OPS_PER_LITERAL_BYTE`; a release build took 14 µs plus 0.33 to
-   0.4 µs per literal byte for 2 to 500 literals of 2 to 100 bytes). A build of one
+   0.4 µs per literal byte for 2 to 500 literals of 2 to 100 bytes over a narrow
+   alphabet, and an Aho-Corasick DFA over a wide alphabet about 1.5 µs per literal
+   byte, which 6 per byte charges at about its build time). A build of one
    literal or none (memchr, memmem) isn't charged, nor is one from a sequence that
    holds the empty literal, which optimizing makes infinite; a sequence of inexact
    literals is trimmed to at most 10 literals of 100 bytes (`MAX_INEXACT_PREFILTER_BYTES`,
@@ -277,37 +279,41 @@ build the meta regex can make; it doesn't follow the meta regex's choices among 
    patterns in one comprehension stay within the 100 MB default limit (28 MB of heap
    at most, as the cache releases entries).
 
-`re_search('', '[a-j]{2}') == null` is charged 1,548 operations, 1,468 of them for its literals,
+`re_search('', '[a-j]{2}') == null` is charged 2,148 operations, 2,068 of them for its literals,
 and 10,000 distinct such patterns are refused under the default limits. In a release
-build, for 49 shapes measured whose literals can branch, including ones that skip a
-fast-looking prefix and then build reverse-inner prefilters, the compile took 0.01 to 0.74
-of the time charged (at 0.25 µs per operation), with a median of 0.13. The bound
+build, for 35 shapes measured whose literals can branch, including ones that skip a
+fast-looking prefix and then build reverse-inner prefilters, the compile took under 0.01
+to 0.39 of the time charged (at 0.25 µs per operation), with a median of 0.10; for
+alternations of 65 to 500 literals of 8 to 96 bytes over about 128 byte classes, whose
+Aho-Corasick DFA is the slowest prefilter to build per byte, at most 0.70. The bound
 overcharges where the meta regex's choices skip work it counts: a case-insensitive word
 is charged for every reverse-inner candidate though none is fast, so
-`re_search('', '(?i)kkkkkkkkkk') == null` is charged 21,988 operations for a 171 µs
-compile, and a comprehension of 455 such searches uses the default operation budget.
+`re_search('', '(?i)kkkkkkkkkk') == null` is charged 36,166 operations for a 171 µs
+compile, and a comprehension of 277 such searches is refused under the default operation
+budget.
 
 Each lookup, hit or miss, is charged the miss's operations (see [Regex Cache](#regex-cache)),
 so the overcharge applies to every element of a comprehension that uses one pattern. Over
-405 random unanchored patterns whose literals can branch, the charge was a median 3.0 and
-a 90th percentile 7.1 times their compile time in a release build, without the charge
-for the prefixes' second extraction (step 6), which adds a median 6% and a 90th
-percentile 14% to these patterns' charges. The times-its-compile column scales the
-measured ratios by that charge. Alternations
+400 random unanchored patterns whose literals can branch (one to four elements: words,
+small classes and their repetitions, alternations of words, digit runs, optional words
+and captured words, a third of the patterns under `(?i)`), the charge was a median 11
+and a 90th percentile 61 times their compile time in a release build; the largest
+ratios are short patterns that compile in tens of microseconds. The times-its-compile
+column below divides each charge by its measured compile time. Alternations
 crossed inside a repetition are bounded as 250 literals of their summed length, though
 the extractor gives up on them sooner: `win(?:(((?:linux|windows|macos)))(?:linux|windows|macos)(?:abc){2}){7}`
-is charged 271,596 operations for a 0.26 ms compile. Some common patterns,
+is charged 496,596 operations for a 0.25 ms compile. Some common patterns,
 with their charge for `re_search('a', P)` and the length of a list `[re_search(s, P) == null for s in
 L]` refused under the default operation limit:
 
 | Pattern | Operations | Times its compile | List refused at |
 |---|---|---|---|
-| `(?i)linux\|windows\|macos` | 9,807 | 14.7 | about 1,020 |
-| `(?i)beauty` | 3,145 | 10.3 | about 3,180 |
-| `_[0-9]{3,4}\.` | 3,824 | 9.4 | about 2,610 |
-| `(?i)\.(?:exr\|png\|jpg\|jpeg\|tif\|tiff\|dpx)$` | 4,560 | 7.1 | about 2,190 |
-| `[0-9]{4}` | 1,547 | 4.7 | about 6,450 |
-| `cam[0-9]` | 606 | 4.5 | about 16,400 |
+| `(?i)linux\|windows\|macos` | 15,807 | 26.9 | about 630 |
+| `(?i)beauty` | 4,807 | 18.6 | about 2,080 |
+| `_[0-9]{3,4}\.` | 5,924 | 16.8 | about 1,690 |
+| `(?i)\.(?:exr\|png\|jpg\|jpeg\|tif\|tiff\|dpx)$` | 7,368 | 15.3 | about 1,360 |
+| `[0-9]{4}` | 2,147 | 7.1 | about 4,650 |
+| `cam[0-9]` | 786 | 6.9 | about 12,700 |
 
 Anchoring such a pattern at the start removes its literal charge, as `re_match` does:
 `(?i)^(?:linux|windows|macos)` or `^(?i:linux|windows|macos)` is charged about 210
