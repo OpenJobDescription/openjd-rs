@@ -462,9 +462,6 @@ pub openjd_model::job::Document::EnvironmentTemplate
 pub openjd_model::job::Document::EnvironmentTemplate::index: usize
 pub openjd_model::job::Document::EnvironmentTemplate::label: core::option::Option<alloc::string::String>
 pub openjd_model::job::Document::JobTemplate
-impl openjd_model::job::Document
-pub fn openjd_model::job::Document::environment_template(usize, core::option::Option<&str>) -> Self
-pub fn openjd_model::job::Document::is_job_template(&self) -> bool
 impl core::clone::Clone for openjd_model::job::Document
 pub fn openjd_model::job::Document::clone(&self) -> openjd_model::job::Document
 impl core::cmp::Eq for openjd_model::job::Document

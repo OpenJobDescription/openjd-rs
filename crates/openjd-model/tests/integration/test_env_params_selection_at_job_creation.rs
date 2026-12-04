@@ -143,7 +143,13 @@ fn a_step_enters_its_always_and_by_default_environments_and_the_on_request_ones_
     assert!(!job.steps[1].enters_job_environment(&Document::JobTemplate, "Only"));
     assert!(job.steps[0].enters_job_environment(&Document::JobTemplate, "Only"));
     // An attached Environment of the same name is another Environment.
-    assert!(!job.steps[1].enters_job_environment(&Document::environment_template(0, None), "All"));
+    assert!(!job.steps[1].enters_job_environment(
+        &Document::EnvironmentTemplate {
+            index: 0,
+            label: None,
+        },
+        "All"
+    ));
     // Equal Job Environment sets (§3.2.2; How Jobs Are Run, Environment
     // Parameters): a Session can go from one Step to the other without exiting
     // or entering a Job Environment.

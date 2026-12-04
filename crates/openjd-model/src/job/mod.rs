@@ -214,24 +214,6 @@ pub enum Document {
     },
 }
 
-impl Document {
-    /// The attached Environment Template at `index`, named `label` when
-    /// given.
-    #[must_use]
-    pub fn environment_template(index: usize, label: Option<&str>) -> Self {
-        Self::EnvironmentTemplate {
-            index,
-            label: label.map(str::to_string),
-        }
-    }
-
-    /// True for the Job Template.
-    #[must_use]
-    pub fn is_job_template(&self) -> bool {
-        matches!(self, Self::JobTemplate)
-    }
-}
-
 impl std::fmt::Display for Document {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -785,14 +767,18 @@ pub struct StepDependency {
 mod tests {
     use super::Document;
 
-    /// `is_job_template`, `Display` and the internally tagged serde form of
+    /// `Display` and the internally tagged serde form of
     /// each `Document`.
     #[test]
     fn documents_name_themselves_and_round_trip() {
-        let attached = Document::environment_template(1, None);
-        let labelled = Document::environment_template(0, Some("queue/conda.yaml"));
-        assert!(Document::JobTemplate.is_job_template());
-        assert!(!attached.is_job_template());
+        let attached = Document::EnvironmentTemplate {
+            index: 1,
+            label: None,
+        };
+        let labelled = Document::EnvironmentTemplate {
+            index: 0,
+            label: Some("queue/conda.yaml".to_string()),
+        };
         assert_eq!(Document::JobTemplate.to_string(), "JobTemplate");
         assert_eq!(attached.to_string(), "EnvironmentTemplate[1]");
         assert_eq!(labelled.to_string(), "queue/conda.yaml");

@@ -760,10 +760,6 @@ pub enum job::Document {
     JobTemplate,
     EnvironmentTemplate { index: usize, label: Option<String> }, // label skipped when None
 }
-impl job::Document {
-    #[must_use] pub fn environment_template(index: usize, label: Option<&str>) -> Self;
-    #[must_use] pub fn is_job_template(&self) -> bool;
-}
 impl std::fmt::Display for job::Document; // JobTemplate | <label> | EnvironmentTemplate[i]
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -35,7 +35,7 @@ use openjd_expr::{
     ExprValue, ExpressionError, FormatString, FormatStringOptions, FunctionLibrary, HostContext,
     PathFormat, SymbolTable,
 };
-use openjd_model::job::{Job, Step};
+use openjd_model::job::{Document, Job, Step};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
     capabilities, create_job, decode_environment_template, decode_job_template, decode_template,
@@ -263,6 +263,27 @@ pub fn pipeline(
         Err(e) => oracle!(false, "create_job succeeded once then failed: {e}"),
     }
 
+    // A Job Template the targets decode does not list ENV_PARAMS, so it has
+    // no `environment:` entries, and every Step enters every Job Environment.
+    for step in &job.steps {
+        oracle!(
+            step.entered_job_environments.is_none(),
+            "step {:?} without ENV_PARAMS leaves out a Job Environment",
+            step.name
+        );
+        for env in job.job_environments.iter().flatten() {
+            oracle!(
+                step.enters_job_environment(&Document::JobTemplate, &env.name),
+                "step {:?} does not enter {:?}",
+                step.name,
+                env.name
+            );
+        }
+        oracle!(
+            step.enters_same_job_environments(&job.steps[0]),
+            "steps without ENV_PARAMS enter different Job Environments"
+        );
+    }
     surface(template, &job, &ctx);
     check_dependencies(&job);
     for step in &job.steps {

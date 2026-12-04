@@ -119,7 +119,7 @@ fn check_invariants(created: &CreatedJob) {
     assert!(created
         .environment_documents
         .iter()
-        .all(Document::is_job_template));
+        .all(|d| *d == Document::JobTemplate));
 }
 
 /// A Job Template and the [`statuses`] of each Step from the first.
