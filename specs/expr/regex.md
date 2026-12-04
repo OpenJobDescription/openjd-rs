@@ -144,8 +144,9 @@ the budgets can't pay for never starts:
 For a built-in function, the dialect checks on the AST come right after parsing,
 before step 3, and those on the HIR right after translating, so a pattern the dialect
 excludes is reported as such unless steps 1 and 2 exceed a budget. `re_sub` reports,
-in order, a pattern the dialect excludes, an invalid replacement, and the compile's
-errors (such as the size limit): with an invalid replacement it validates the pattern
+in order, an empty pattern, a pattern the dialect excludes, one that doesn't parse or
+nests groups too deeply, an invalid replacement, and the compile's errors (such as the
+size limit): with an invalid replacement it validates the pattern
 (charged as above, so a budget error from that validation comes first) but doesn't
 compile or cache it.
 
@@ -241,7 +242,7 @@ build the meta regex can make; it doesn't follow the meta regex's choices among 
    the bytes the extractions' crossings write are charged, 1 per 512 rounded down;
    so `\w+=\w+` and `[a-z]{2}` are charged nothing for literals, and
    `(?:` + `x?` × 2,000 + `|\w)`, whose extraction crosses 2,000 optional elements
-   before the `\w` branch makes it give up, 190,578 (its compile took about 15 ms).
+   before the `\w` branch makes it give up, 190,578 (its compile took about 18 ms).
 4. Otherwise each extraction is charged 2 operations per literal of its bound, 1 per
    3 bytes of its literals (count × longest length; optimizing a sequence builds a trie
    of its literals, about 70 ns per byte for 100-byte literals) and 1 per 512 bytes its
@@ -269,9 +270,11 @@ build the meta regex can make; it doesn't follow the meta regex's choices among 
    extraction charged again, before it runs), and of the largest reverse-inner
    candidate's, at most 1,000 bytes (the meta regex makes those literals inexact before
    optimizing them), and 64
-   (`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE`; the contiguous NFA built for more
-   than 500 literals kept 13 to 34) per literal byte of the alternation's. The 116-byte pattern above is charged 54.3 MB, and 40 distinct such
-   patterns in one comprehension stay within the 100 MB default limit (26 MB of heap
+   (`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE`) per literal byte and 1,152
+   (`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL`) per literal of the alternation's: the
+   contiguous NFA built for more than 500 literals keeps about 4 bytes per byte class
+   plus 16 per literal, and a few bytes per literal byte. The 116-byte pattern above is charged 54.3 MB, and 40 distinct such
+   patterns in one comprehension stay within the 100 MB default limit (28 MB of heap
    at most, as the cache releases entries).
 
 `re_search('', '[a-j]{2}') == null` is charged 1,548 operations, 1,468 of them for its literals,
@@ -282,17 +285,18 @@ of the time charged (at 0.25 µs per operation), with a median of 0.13. The boun
 overcharges where the meta regex's choices skip work it counts: a case-insensitive word
 is charged for every reverse-inner candidate though none is fast, so
 `re_search('', '(?i)kkkkkkkkkk') == null` is charged 21,988 operations for a 171 µs
-compile, and a comprehension of 460 such searches uses the default operation budget.
+compile, and a comprehension of 455 such searches uses the default operation budget.
 
 Each lookup, hit or miss, is charged the miss's operations (see [Regex Cache](#regex-cache)),
 so the overcharge applies to every element of a comprehension that uses one pattern. Over
 405 random unanchored patterns whose literals can branch, the charge was a median 3.0 and
-a 90th percentile 7.1 times their compile time in a release build, measured before the
-prefixes' second extraction (step 6) was charged, which adds a few percent to most. The
-times-its-compile column scales the measured ratios by the same charge. Alternations
+a 90th percentile 7.1 times their compile time in a release build, without the charge
+for the prefixes' second extraction (step 6), which adds a median 6% and a 90th
+percentile 14% to these patterns' charges. The times-its-compile column scales the
+measured ratios by that charge. Alternations
 crossed inside a repetition are bounded as 250 literals of their summed length, though
 the extractor gives up on them sooner: `win(?:(((?:linux|windows|macos)))(?:linux|windows|macos)(?:abc){2}){7}`
-is charged 271,596 operations for a 0.45 ms compile. Some common patterns,
+is charged 271,596 operations for a 0.26 ms compile. Some common patterns,
 with their charge for `re_search('a', P)` and the length of a list `[re_search(s, P) == null for s in
 L]` refused under the default operation limit:
 

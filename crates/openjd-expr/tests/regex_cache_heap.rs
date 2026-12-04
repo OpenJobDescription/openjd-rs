@@ -478,6 +478,36 @@ fn regex_cache_and_search_heap() {
         }
     }
 
+    // An alternation of 12,000 short literals over about 130 byte classes
+    // keeps a contiguous Aho-Corasick NFA of about 12 MB; charged for it, 10
+    // distinct ones in a comprehension stay within the 100 MB default
+    // (charged 64 bytes per literal byte alone, they held 121 MB).
+    {
+        // 400 words of a two-byte character and `A`, then two-byte words
+        // over 128 byte values: about 130 byte classes in all.
+        let mut words: Vec<String> = (0..400)
+            .map(|i| format!("{}\\x41", char::from_u32(0x400 + i).unwrap()))
+            .collect();
+        words.extend((0..11_600).map(|i| format!("\\x{:02x}\\x{:02x}", i / 128, i % 128)));
+        let mut st = SymbolTable::new();
+        st.set("P", words.join("|")).unwrap();
+        let base = CUR.load(Relaxed);
+        PEAK.store(base, Relaxed);
+        ParsedExpression::new(
+            "len([re_search('a', P + '|zz' + string(i)) == null for i in range(10)])",
+        )
+        .unwrap()
+        .with_memory_limit(100_000_000)
+        .with_operation_limit(usize::MAX)
+        .evaluate_with_metrics(&[&st])
+        .unwrap();
+        let peak = PEAK.load(Relaxed) - base;
+        assert!(
+            peak <= 100_000_000,
+            "{peak} bytes of heap under a 100 MB limit"
+        );
+    }
+
     // Each of 40 distinct patterns keeps a 20.3 MB Aho-Corasick prefilter;
     // charged with their entries, they stay within the 100 MB default
     // (charged only the 1 MiB floor each, they would hold about 830 MB).

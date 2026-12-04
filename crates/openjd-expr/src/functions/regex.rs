@@ -1281,8 +1281,11 @@ fn capture_name_ops(pattern: &str) -> usize {
 /// beside [`REGEX_PREFILTER_OPS_PER_LITERAL_BYTE`] per byte of its
 /// literals. In a release build, `regex_automata`'s prefilter for 2 to 500
 /// literals of 2 to 100 bytes took 14 µs plus 0.33 to 0.4 µs per literal
-/// byte (250 two-byte literals: 196 µs; 250 of 100 bytes: 8.2 ms), so at
-/// 0.25 µs per operation 64 plus 3 per byte covers every size measured.
+/// byte over a narrow alphabet (250 two-byte literals: 196 µs; 250 of 100
+/// bytes: 8.2 ms), so at 0.25 µs per operation 64 plus 3 per byte covers
+/// those. An Aho-Corasick DFA over a wide alphabet (200 literals of 96
+/// bytes, about 140 byte classes) took about 1.5 µs per literal byte, which
+/// this charges at about 0.7 of its build time.
 pub(crate) const REGEX_PREFILTER_BASE_OPS: usize = 64;
 
 /// Operations charged per literal byte of a multi-literal prefilter; see
@@ -1299,9 +1302,18 @@ pub(crate) const REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE: usize = 2048;
 
 /// Heap bytes charged per literal byte of the Aho-Corasick automaton of an
 /// alternation of at least 3,000 plain literals, which `regex_automata`
-/// builds as a contiguous NFA (more than 500 literals): 3,000 words of 30
-/// bytes kept 1.2 to 3.1 MB, 13 to 34 bytes per literal byte.
+/// builds as a contiguous NFA (more than 500 literals), beside
+/// [`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL`] per literal. In a release
+/// build, its states took about 4 bytes per byte class plus 16 per literal
+/// and a few bytes per literal byte: 12,000 two-byte literals over 129
+/// classes kept 6.4 MB, 3,000 to 30,000 literals of 2 to 30 bytes over up
+/// to 256 classes at most 0.97 of these two charges together, and 3,000
+/// thirty-byte words 1.2 to 3.1 MB.
 pub(crate) const REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE: usize = 64;
+
+/// Heap bytes charged per literal of the large alternation's automaton; see
+/// [`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE`].
+pub(crate) const REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL: usize = 1152;
 
 /// Operations to charge for building a prefilter from the literals `bound`
 /// bounds: none when [`prefilter_bytes`] is (one literal or none, a memchr
@@ -1703,8 +1715,9 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
 /// of the prefixes' (extracted and optimized here, after their extraction
 /// is charged, by [`prefix_prefilter_bytes`]) and of the largest
 /// candidate's (bounded, at most [`MAX_INEXACT_PREFILTER_BYTES`]), and
-/// [`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE`] per literal byte of
-/// the alternation's.
+/// [`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE`] per literal byte and
+/// [`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL`] per literal of the
+/// alternation's.
 fn charge_prefilters<C: EvalContext + ?Sized>(
     ctx: &mut C,
     hir: &regex_syntax::hir::Hir,
@@ -1720,9 +1733,19 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
     while let HirKind::Capture(cap) = top.kind() {
         top = &cap.sub;
     }
-    let flat = matches!(top.kind(), HirKind::Concat(_)).then(|| without_captures(top));
-    let children: &[regex_syntax::hir::Hir] = match flat.as_ref().map(|h| h.kind()) {
-        Some(HirKind::Concat(children)) => children,
+    // Flattened only when a capture could change the elements.
+    let flat = match top.kind() {
+        HirKind::Concat(_) if top.properties().explicit_captures_len() > 0 => {
+            Some(without_captures(top))
+        }
+        _ => None,
+    };
+    let children: &[regex_syntax::hir::Hir] = match (flat.as_ref(), top.kind()) {
+        (Some(flat), _) => match flat.kind() {
+            HirKind::Concat(children) => children,
+            _ => &[],
+        },
+        (None, HirKind::Concat(children)) => children,
         _ => &[],
     };
     // Each element's prefixes, and those of the concatenation from it on,
@@ -1789,9 +1812,15 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
                 .saturating_mul(REGEX_PREFILTER_OPS_PER_LITERAL_BYTE)
                 .saturating_add(REGEX_PREFILTER_BASE_OPS),
         )?;
-        bytes = bytes.saturating_add(
-            literal_bytes.saturating_mul(REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE),
-        );
+        let literals = match hir.kind() {
+            HirKind::Alternation(subs) => subs.len(),
+            _ => 0,
+        };
+        bytes = bytes
+            .saturating_add(
+                literal_bytes.saturating_mul(REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE),
+            )
+            .saturating_add(literals.saturating_mul(REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL));
     }
     let (mut elements_ops, mut rest_ops, mut largest) = (0usize, 0usize, 0usize);
     for (element, rest) in candidates {
@@ -3825,6 +3854,11 @@ mod tests {
         // of a reverse-inner candidate's.
         let (ops, bytes) = prefilter_charges("(?i)kkkkkkkkkk");
         assert_eq!((ops[0], bytes), (6486, (132 + 1000) * 2048));
+        // A reverse-inner element's own exact literals are kept as at most
+        // 1,000 inexact bytes too: 200 words of 20 bytes, after `\w`.
+        let words: Vec<String> = (0..200).map(|i| format!("w{i:019}")).collect();
+        let (_, bytes) = prefilter_charges(&format!(r"\w(?:{})z", words.join("|")));
+        assert_eq!(bytes, 1000 * 2048);
         // The prefixes' kept bytes are those of the optimized sequence: 100
         // two-byte literals; none for one literal (memmem) or none.
         let hir = |p: &str| regex_syntax::Parser::new().parse(p).unwrap();
@@ -3839,11 +3873,12 @@ mod tests {
         );
         // An alternation of at least 3,000 plain literals gets the
         // Aho-Corasick charge, 64 + 3 × 15,000 for 3,000 five-byte words,
-        // and its 15,000 bytes are kept, as a contiguous NFA; 2,999 don't.
+        // and its 15,000 bytes and 3,000 literals are kept, as a contiguous
+        // NFA; 2,999 don't.
         let words: Vec<String> = (0..3000).map(|i| format!("w{i:04}")).collect();
         assert_eq!(
             prefilter_charges(&words.join("|")),
-            (vec![19748, 7967, 45064, 0], 15_000 * 64)
+            (vec![19748, 7967, 45064, 0], 15_000 * 64 + 3000 * 1152)
         );
         assert_eq!(
             prefilter_charges(&words[1..].join("|")),
