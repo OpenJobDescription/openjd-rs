@@ -4,6 +4,13 @@ All notable changes to this crate are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.7.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-snapshots-v0.6.0...openjd-snapshots-v0.7.0) - 2026-12-04
+
+### Miscellaneous
+
+- [**breaking**] Raise MSRV to 1.98.0; dep sweep (ruff 0.0.23, windows 0.101) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647)) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647))
+
+
 ## [0.6.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-snapshots-v0.5.2...openjd-snapshots-v0.6.0) - 2026-12-02
 
 ### Bug fixes

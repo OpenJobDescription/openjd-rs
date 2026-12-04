@@ -4,6 +4,25 @@ All notable changes to this crate are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.19.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-model-v0.18.0...openjd-model-v0.19.0) - 2026-12-04
+
+### Features
+
+- [**breaking**] Check ENV_PARAMS constraints 2 to 9 and the host-requirement relaxations at template validation ([#653](https://github.com/OpenJobDescription/openjd-rs/pull/653)) ([#653](https://github.com/OpenJobDescription/openjd-rs/pull/653))
+
+- Check ENV_PARAMS expressions and scopes at template validation ([#650](https://github.com/OpenJobDescription/openjd-rs/pull/650)) ([#650](https://github.com/OpenJobDescription/openjd-rs/pull/650))
+
+
+### Miscellaneous
+
+- [**breaking**] Raise MSRV to 1.98.0; dep sweep (ruff 0.0.23, windows 0.101) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647)) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647))
+
+
+### Refactor
+
+- Share the environment name, parameter definition and RANGE_EXPR length checks ([#643](https://github.com/OpenJobDescription/openjd-rs/pull/643)) ([#643](https://github.com/OpenJobDescription/openjd-rs/pull/643))
+
+
 ## [0.18.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-model-v0.17.0...openjd-model-v0.18.0) - 2026-12-02
 
 ### Bug fixes
