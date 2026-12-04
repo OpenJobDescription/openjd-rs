@@ -188,13 +188,14 @@ in the audit inputs and the final summary, and rely on CI for it.
 failure on another platform. As part of the local gate, read the lines the
 change adds for these signs of one:
 
-- a platform `#[cfg(..)]` or `cfg!(..)` (`windows`, `unix`, `target_os`, or a
-  `not(..)` of one), whose other side the local tools never build: check
-  that each side has its test;
+- a platform `#[cfg(..)]` or `cfg!(..)` (`windows`, `unix`, `target_os`,
+  `target_arch`, or a `not(..)` of one), whose other side the local tools
+  never build: check that each side has its test;
 - a fixture read with `include_str!` or `read_to_string` and matched on
   `"\n"`, without `text eol=lf` in `.gitattributes`;
 - `ExprValue::new_path(.., PathFormat::Posix)` or `PathFormat::Windows` in a
-  test that evaluates without `.with_path_format(..)`;
+  test that evaluates an expression reading the path without
+  `.with_path_format(..)`;
 - `display()` or `to_string_lossy()` of a host path in a test's expected text.
 
 The local gate lets steps 5 to 7 and their commits go ahead. CI runs on the

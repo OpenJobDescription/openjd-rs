@@ -83,9 +83,8 @@ does what the specs say. They SHOULD cover both the happy path and edge cases,
 and be organized so a reviewer can find the test for a given spec statement.
 Tests for validation or evaluation failures MUST assert the full error message,
 as described in [AGENTS.md § Test Quality Standard](../../AGENTS.md#test-quality-standard).
-A behavior counts as tested only if breaking it makes a test fail (see §3),
-and behavior that differs by platform only if it fails on that platform
-(Q17).
+A behavior counts as tested only if breaking it makes a test fail (see §3).
+For behavior that differs by platform, that test runs on the platform (Q17).
 
 **Q5. Conformance to the OpenJD specifications.** For `expr`, `model`, and
 `sessions`, behavior MUST comply with the formal specifications and
@@ -303,18 +302,19 @@ names, and to file and directory names.
 **Q17. Every platform.** Behavior that differs by platform MUST be tested on
 every platform that has it, and a test that runs on several platforms MUST
 check the same behavior on each, whatever the host's defaults. CI builds and
-tests on Linux, macOS, and Windows, and a local run covers one. CI catches a
-platform difference only where a test on that platform exercises it. Behavior
-differs by platform when it depends on path formats and separators, line
-endings, file permissions and ownership, processes and signals, or code under
-a platform `cfg` (`windows`, `unix`, `target_os = "..."`, or a `not(..)` of
-one).
+tests on Linux, macOS, and Windows, and builds and tests `openjd-for-js` for
+wasm32, while a local run covers one of these. CI catches a platform difference only
+where a test on that platform exercises it. Behavior differs by platform when
+it depends on path formats and separators, line endings, file permissions and
+ownership, processes and signals, or code under a platform `cfg` (`windows`,
+`unix`, `target_os`, `target_arch`, or a `not(..)` of one).
 
-- Logic that can run on any host MUST be tested in each platform's form on
-  every host. A path is built and evaluated in an explicit format, with
+- Logic that can run on any host MUST be tested in each form it handles, on
+  every host: for a path it reads, both formats, by evaluating with
   `with_path_format(PathFormat::Posix)` and with
-  `with_path_format(PathFormat::Windows)`, not in the evaluator's default,
-  `PathFormat::host()`.
+  `with_path_format(PathFormat::Windows)` rather than in the evaluator's
+  default, `PathFormat::host()`; for text, both LF and CRLF line ends where it
+  reads either.
 - Platform-specific logic SHOULD keep only the operating system call under its
   `cfg`, and put the decision it makes in a function that takes the system's
   data as input and is compiled for tests on every host, as
