@@ -80,6 +80,48 @@ fn test_write_follows_a_symbolic_link_in_the_parent_directory() {
     );
 }
 
+/// The public write functions open the path as `open(2)` does, so creating a
+/// file needs write and search permission on the parent directory and no
+/// read permission. Root bypasses permission checks, so the test skips
+/// itself when the process runs as root.
+#[cfg(unix)]
+#[test]
+fn test_write_creates_a_file_in_a_directory_without_read_permission() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if nix::unistd::geteuid().is_root() {
+        eprintln!(
+            "skipping: root bypasses permission checks, so the directory's mode cannot fail the write"
+        );
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let directory = tmp.path().join("write-and-search-only");
+    fs::create_dir(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o300)).unwrap();
+    let path = directory.join("embedded.txt");
+
+    let result = write_embedded_file_with_options(&path, "data", false, None);
+    // Restore read permission before asserting, so a failure still leaves a
+    // directory the temporary directory's cleanup can list and remove.
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+
+    result.unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "data");
+}
+
+/// The public write functions create the missing parent directories of the
+/// path before they open it.
+#[test]
+fn test_write_creates_missing_parent_directories() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("missing/nested/embedded.txt");
+
+    write_embedded_file(&path, "data").unwrap();
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), "data");
+}
+
 /// A path whose final component is empty, `.`, or `..` names no file, so the
 /// public write functions reject it before touching the disk.
 #[cfg(unix)]

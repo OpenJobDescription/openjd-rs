@@ -914,9 +914,9 @@ pub mod embedded_files {
     ///   is not a regular file (`InvalidInput`);
     /// - a path whose final component is empty, `.`, or `..`
     ///   (`InvalidInput`).
-    /// A symbolic link earlier in the path is followed. The process needs
-    /// read permission on the parent directory, unless it can bypass
-    /// permission checks.
+    /// A symbolic link earlier in the path is followed. The path is opened
+    /// as `open(2)` opens it, so creating the file needs write and search
+    /// permission on the parent directory, and no read permission on it.
     pub fn write_embedded_file_with_options(
         path: &Path,
         data: &str,

@@ -95,26 +95,28 @@ fn not_a_regular_file_error() -> std::io::Error {
 /// Open the embedded-file path `path` for writing, creating missing parent
 /// directories first.
 ///
-/// On POSIX, the parent directory is opened following symbolic links, and
-/// the final component is opened beneath it by [`open_embedded_file_at`],
-/// which holds the POSIX open flags and the regular-file check. Only the
-/// final component is protected: a symbolic link there is rejected, while a
-/// symbolic link elsewhere in the path is followed. A path whose final
-/// component is empty, `.`, or `..` names no file and is rejected with
-/// `InvalidInput`. Other platforms open `path` by name.
+/// On POSIX, [`open_embedded_file_at`], which holds the POSIX open flags and
+/// the regular-file check, opens the whole path relative to the current
+/// directory (`AT_FDCWD`), as `open(2)` would. Only the final component is
+/// protected: a symbolic link there is rejected, while a symbolic link
+/// elsewhere in the path is followed. The open needs the permissions
+/// `open(2)` needs, such as write and search permission on the parent
+/// directory to create the file, and no read permission on the parent. A
+/// path whose final component is empty, `.`, or `..` names no file and is
+/// rejected with `InvalidInput` before any directory is created. Other
+/// platforms open `path` with [`OpenOptions`].
 fn open_embedded_file(path: &Path, mode: EmbeddedFileOpenMode) -> Result<File, std::io::Error> {
     #[cfg(unix)]
-    {
-        let (parent, file_name) = split_embedded_file_path(path)?;
+    ensure_path_has_a_file_name(path)?;
+    if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
-        let parent = open_directory_follow_symlinks(parent)?;
-        open_embedded_file_at(&parent, file_name, mode)
+    }
+    #[cfg(unix)]
+    {
+        open_embedded_file_at(nix::fcntl::AT_FDCWD, path, mode)
     }
     #[cfg(not(unix))]
     {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let mut options = OpenOptions::new();
         options.write(true);
         match mode {
@@ -129,23 +131,21 @@ fn open_embedded_file(path: &Path, mode: EmbeddedFileOpenMode) -> Result<File, s
     }
 }
 
-/// Split an embedded-file path into the directory that holds it and its
-/// final component.
+/// Reject, with `InvalidInput`, an embedded-file path whose final component
+/// names no file.
 ///
-/// The split reads the path's bytes rather than using [`Path::file_name`],
+/// The check reads the path's bytes rather than using [`Path::file_name`],
 /// which drops a trailing `/` or `.`: a path that ends in `/`, `.`, or `..`
-/// names a directory, so it is rejected with `InvalidInput`. A path with no
-/// `/` is in the current directory.
+/// names a directory, so it is rejected. A path with no `/` is its own final
+/// component.
 #[cfg(unix)]
-fn split_embedded_file_path(path: &Path) -> Result<(&Path, &std::ffi::OsStr), std::io::Error> {
-    use std::ffi::OsStr;
+fn ensure_path_has_a_file_name(path: &Path) -> Result<(), std::io::Error> {
     use std::os::unix::ffi::OsStrExt;
 
     let bytes = path.as_os_str().as_bytes();
-    let (parent, file_name) = match bytes.iter().rposition(|&byte| byte == b'/') {
-        Some(0) => (&bytes[..1], &bytes[1..]),
-        Some(slash) => (&bytes[..slash], &bytes[slash + 1..]),
-        None => (&b"."[..], bytes),
+    let file_name = match bytes.iter().rposition(|&byte| byte == b'/') {
+        Some(slash) => &bytes[slash + 1..],
+        None => bytes,
     };
     if file_name.is_empty() || file_name == b"." || file_name == b".." {
         return Err(std::io::Error::new(
@@ -153,47 +153,28 @@ fn split_embedded_file_path(path: &Path) -> Result<(&Path, &std::ffi::OsStr), st
             format!("embedded-file path '{}' has no file name", path.display()),
         ));
     }
-    Ok((
-        Path::new(OsStr::from_bytes(parent)),
-        OsStr::from_bytes(file_name),
-    ))
+    Ok(())
 }
 
-/// Open `path` as a directory descriptor for later `openat` calls, with
-/// `extra_flags` added to `O_RDONLY | O_DIRECTORY | O_CLOEXEC`.
+/// Open the directory `path` as a descriptor for later `openat` calls, with
+/// `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
 ///
-/// The open needs read permission on the directory, unless the process can
-/// bypass permission checks.
+/// A symbolic link in the final component is rejected. Linux reports
+/// `ENOTDIR` for such a link. Apple's open(2) documents `ELOOP` for
+/// `O_NOFOLLOW` and `ENOTDIR` for `O_DIRECTORY`. The open needs read
+/// permission on the directory, unless the process can bypass permission
+/// checks.
 #[cfg(unix)]
-fn open_directory_with_flags(
-    path: &Path,
-    extra_flags: nix::fcntl::OFlag,
-) -> Result<File, std::io::Error> {
+fn open_directory_no_follow(path: &Path) -> Result<File, std::io::Error> {
     use nix::fcntl::OFlag;
 
     nix::fcntl::open(
         path,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | extra_flags,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
         nix::sys::stat::Mode::empty(),
     )
     .map(File::from)
     .map_err(std::io::Error::from)
-}
-
-/// Open the directory `path` for `openat`, following a symbolic link in any
-/// component, including the last. [`open_embedded_file`] opens the parent of
-/// a caller's path with it.
-#[cfg(unix)]
-fn open_directory_follow_symlinks(path: &Path) -> Result<File, std::io::Error> {
-    open_directory_with_flags(path, nix::fcntl::OFlag::empty())
-}
-
-/// Open the directory `path` for `openat`, rejecting a symbolic link in its
-/// final component. Linux reports `ENOTDIR` for such a link. Apple's open(2)
-/// documents `ELOOP` for `O_NOFOLLOW` and `ENOTDIR` for `O_DIRECTORY`.
-#[cfg(unix)]
-fn open_directory_no_follow(path: &Path) -> Result<File, std::io::Error> {
-    open_directory_with_flags(path, nix::fcntl::OFlag::O_NOFOLLOW)
 }
 
 /// Open the files directory anchor: the descriptor for the embedded-files
@@ -211,38 +192,39 @@ pub(crate) fn open_files_directory_anchor(directory: &Path) -> Result<Arc<File>,
     open_directory_no_follow(directory).map(Arc::new)
 }
 
-/// Open `basename` beneath the already-open `directory` for writing.
+/// Open `path`, resolved relative to the directory `directory` as `openat(2)`
+/// resolves it, for writing.
 ///
 /// This is the one POSIX home of the embedded-file open rule. The flags are
 /// `O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC` with `O_CREAT | O_EXCL`
 /// or `O_CREAT | O_TRUNC`, and the creation mode is 0o666 before the umask.
-/// A symbolic link in `basename` fails the open, a FIFO without a reader
-/// fails it with `ENXIO` instead of blocking, and an opened file that is not
-/// a regular file is rejected with `InvalidInput`. Every operation stays
-/// beneath the directory inode the caller opened, even when that directory's
-/// pathname is replaced.
+/// A symbolic link in the final component of `path` fails the open, a FIFO
+/// without a reader fails it with `ENXIO` instead of blocking, and an opened
+/// file that is not a regular file is rejected with `InvalidInput`.
+///
+/// The materializer passes the files directory anchor and a single file
+/// name, so the open resolves beneath the directory inode the anchor holds,
+/// even when that directory's pathname is replaced. [`open_embedded_file`]
+/// passes `AT_FDCWD` and the caller's whole path, which the kernel resolves
+/// as `open(2)` resolves it: relative to the current directory unless the
+/// path is absolute, following a symbolic link in any component but the
+/// last.
 #[cfg(unix)]
 fn open_embedded_file_at(
-    directory: &File,
-    basename: &std::ffi::OsStr,
+    directory: impl std::os::fd::AsFd,
+    path: &Path,
     mode: EmbeddedFileOpenMode,
 ) -> Result<File, std::io::Error> {
     use nix::fcntl::{openat, OFlag};
     use nix::sys::stat::Mode;
-    use std::os::fd::AsFd;
 
     let mut flags = OFlag::O_WRONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     match mode {
         EmbeddedFileOpenMode::CreateNew => flags |= OFlag::O_CREAT | OFlag::O_EXCL,
         EmbeddedFileOpenMode::CreateOrTruncate => flags |= OFlag::O_CREAT | OFlag::O_TRUNC,
     }
-    let file = openat(
-        directory.as_fd(),
-        basename,
-        flags,
-        Mode::from_bits_truncate(0o666),
-    )
-    .map_err(std::io::Error::from)?;
+    let file = openat(directory, path, flags, Mode::from_bits_truncate(0o666))
+        .map_err(std::io::Error::from)?;
     let file = File::from(file);
     ensure_regular_file(&file)?;
     Ok(file)
@@ -307,7 +289,12 @@ fn ensure_file_exists_at_with(
         if let Some(before_create) = before_create.take() {
             before_create();
         }
-        open_embedded_file_at(directory, basename, EmbeddedFileOpenMode::CreateNew).map(drop)
+        open_embedded_file_at(
+            directory,
+            Path::new(basename),
+            EmbeddedFileOpenMode::CreateNew,
+        )
+        .map(drop)
     };
     create_unless_exists(exists, create)
 }
@@ -401,9 +388,9 @@ pub fn write_embedded_file(path: &Path, data: &str) -> Result<(), std::io::Error
 /// - A path whose final component is empty, `.`, or `..` is rejected with
 ///   `InvalidInput`.
 ///
-/// A symbolic link elsewhere in the path is followed. The process needs read
-/// permission on the parent directory, which it opens to create the file
-/// beneath it, unless it can bypass permission checks.
+/// A symbolic link elsewhere in the path is followed. The path is opened as
+/// `open(2)` opens it, so creating the file needs write and search permission
+/// on the parent directory, and no read permission on it.
 pub fn write_embedded_file_with_options(
     path: &Path,
     data: &str,
@@ -1020,7 +1007,11 @@ impl EmbeddedFiles {
     ) -> Result<File, std::io::Error> {
         #[cfg(unix)]
         {
-            open_embedded_file_at(self.ensure_files_directory_anchor()?, basename, mode)
+            open_embedded_file_at(
+                self.ensure_files_directory_anchor()?,
+                Path::new(basename),
+                mode,
+            )
         }
         #[cfg(not(unix))]
         {
@@ -1800,7 +1791,7 @@ mod posix_tests {
 
         let error = open_embedded_file_at(
             &directory,
-            std::ffi::OsStr::new("file.txt"),
+            Path::new("file.txt"),
             EmbeddedFileOpenMode::CreateNew,
         )
         .unwrap_err();
@@ -1818,7 +1809,7 @@ mod posix_tests {
 
         let file = open_embedded_file_at(
             &directory,
-            std::ffi::OsStr::new("file.txt"),
+            Path::new("file.txt"),
             EmbeddedFileOpenMode::CreateOrTruncate,
         )
         .unwrap();
@@ -1834,7 +1825,7 @@ mod posix_tests {
 
         let file = open_embedded_file_at(
             &directory,
-            std::ffi::OsStr::new("file.txt"),
+            Path::new("file.txt"),
             EmbeddedFileOpenMode::CreateOrTruncate,
         )
         .unwrap();
@@ -1885,21 +1876,17 @@ mod posix_tests {
         );
     }
 
+    /// The anchor open passes `O_DIRECTORY`, so a regular file is refused
+    /// instead of becoming the descriptor that names resolve beneath.
     #[test]
-    fn open_directory_with_flags_rejects_a_regular_file() {
+    fn open_directory_no_follow_rejects_a_regular_file() {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("file.txt");
         fs::write(&path, "not a directory").unwrap();
 
-        // Both directory opens pass `O_DIRECTORY`, so a regular file is
-        // refused instead of becoming the descriptor that names resolve
-        // beneath.
-        for result in [
-            open_directory_no_follow(&path),
-            open_directory_follow_symlinks(&path),
-        ] {
-            assert_eq!(result.unwrap_err().raw_os_error(), Some(nix::libc::ENOTDIR));
-        }
+        let error = open_directory_no_follow(&path).unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ENOTDIR));
     }
 
     #[test]
@@ -2081,7 +2068,7 @@ mod posix_tests {
 
         let error = open_embedded_file_at(
             &directory,
-            std::ffi::OsStr::new("link.txt"),
+            Path::new("link.txt"),
             EmbeddedFileOpenMode::CreateOrTruncate,
         )
         .unwrap_err();
@@ -2104,7 +2091,7 @@ mod posix_tests {
         std::thread::spawn(move || {
             let result = open_embedded_file_at(
                 &directory,
-                std::ffi::OsStr::new("fifo"),
+                Path::new("fifo"),
                 EmbeddedFileOpenMode::CreateOrTruncate,
             );
             // A failed send means the receiver timed out and the test has

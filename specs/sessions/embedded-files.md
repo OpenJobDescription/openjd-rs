@@ -257,15 +257,21 @@ An unnamed file is reserved with
 which rejects a name collision without truncating an existing file.
 
 `open_embedded_file_at` in `embedded_files.rs` is the one POSIX home of these
-flags and of the check that the opened file is a regular file. A file that it
+flags and of the check that the opened file is a regular file. It opens a path
+relative to a directory descriptor, as `openat(2)` does. A file that it
 creates gets mode 0o666 less the `umask`. A data-bearing file is then set to
 0o600 or 0o700 through the descriptor, and a named file without `data` keeps
-its creation mode. The public `write_embedded_file` and
-`write_embedded_file_with_options` functions use the same open: they create
-missing parent directories, open the parent directory following symbolic
-links, and open the final component beneath it, so they protect only the
-final component. A path whose final component is empty, `.`, or `..` refers
-to a directory, so it is rejected with `InvalidInput`.
+its creation mode. Materialization passes the files directory anchor and a
+validated file name. The public `write_embedded_file` and
+`write_embedded_file_with_options` functions pass `AT_FDCWD` and the caller's
+whole path. They create missing parent directories, then open the path as
+`open(2)` does, so they protect only the final component: they reject a
+symbolic link in it and follow a symbolic link elsewhere in the path.
+Creating the file needs write and search permission on the parent directory
+and no read permission on it
+(`test_write_creates_a_file_in_a_directory_without_read_permission`). A path
+whose final component is empty, `.`, or `..` refers to a directory, so it is
+rejected with `InvalidInput`.
 
 For a named file with no `data`, phase 2 inspects the final component with
 `fstatat(..., AT_SYMLINK_NOFOLLOW)`, which does not require read permission on
