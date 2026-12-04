@@ -1700,7 +1700,9 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
 /// [`prefilter_build_ops`]. The kept prefilters are at most the prefixes',
 /// the Aho-Corasick automaton and one reverse-inner candidate's, so the
 /// projection is [`REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE`] per literal byte
-/// of the prefixes' and the largest candidate's, and
+/// of the prefixes' (extracted and optimized here, after their extraction
+/// is charged, by [`prefix_prefilter_bytes`]) and of the largest
+/// candidate's (bounded, at most [`MAX_INEXACT_PREFILTER_BYTES`]), and
 /// [`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE`] per literal byte of
 /// the alternation's.
 fn charge_prefilters<C: EvalContext + ?Sized>(
@@ -1748,11 +1750,15 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
         // can cross long sequences before they give up: charge the bytes
         // their crossings write, rounded down, so a short pattern is
         // charged nothing.
+        // The reverse-inner optimization extracts each element after the
+        // first, and the concatenation from one of them on at most once.
+        let rest_work = candidates.iter().map(|(_, r)| r.work).max().unwrap_or(0);
         let work = candidates
             .iter()
-            .fold(prefixes.work.saturating_add(suffixes.work), |n, (e, r)| {
-                n.saturating_add(e.work).saturating_add(r.work)
-            });
+            .fold(prefixes.work.saturating_add(suffixes.work), |n, (e, _)| {
+                n.saturating_add(e.work)
+            })
+            .saturating_add(rest_work);
         let ops = work / REGEX_EXTRACT_BYTES_PER_OP;
         if ops > 0 {
             ctx.count_ops(ops)?;
@@ -1765,8 +1771,17 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
             .saturating_add(prefilter_build_ops(&prefixes))
             .saturating_add(suffixes.ops()),
     )?;
-    let mut bytes =
-        prefilter_bytes(&prefixes).saturating_mul(REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE);
+    // The prefix prefilter is built from the pattern's prefixes, extracted
+    // and optimized as the meta regex does (`util::prefilter::prefixes`);
+    // that extraction, charged above as the meta regex's, is run here once
+    // more, charged again, for the prefilter's exact literal bytes.
+    let kept = if prefilter_bytes(&prefixes) > 0 {
+        ctx.count_ops(prefixes.ops())?;
+        prefix_prefilter_bytes(hir)
+    } else {
+        0
+    };
+    let mut bytes = kept.saturating_mul(REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE);
     if alternation {
         let literal_bytes = alternation_literal_bytes(hir);
         ctx.count_ops(
@@ -1784,9 +1799,13 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
             .saturating_add(element.ops())
             .saturating_add(prefilter_build_ops(element));
         rest_ops = rest_ops.max(rest.ops().saturating_add(prefilter_build_ops(rest)));
+        // The reverse-inner optimization makes a candidate's literals
+        // inexact before optimizing them (`prefilter_with_literals`), so its
+        // prefilter keeps at most [`MAX_INEXACT_PREFILTER_BYTES`].
         largest = largest
             .max(prefilter_bytes(element))
-            .max(prefilter_bytes(rest));
+            .max(prefilter_bytes(rest))
+            .min(MAX_INEXACT_PREFILTER_BYTES);
     }
     ctx.count_ops(elements_ops.saturating_add(rest_ops))?;
     Ok(bytes.saturating_add(largest.saturating_mul(REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE)))
@@ -1823,6 +1842,23 @@ fn cross_rest(element: &ExtractBound, next: Option<&ExtractBound>) -> ExtractBou
         inexact: over || next.inexact,
         empty: element.empty && (over || next.empty),
         ..ExtractBound::finite(count, len, work.saturating_add(count.saturating_mul(len)))
+    }
+}
+
+/// The literal bytes of the prefilter `regex_automata` 0.4.19 builds from
+/// `hir`'s prefixes: `regex_syntax`'s extractor with its default limits,
+/// optimized for leftmost-first matching, as `util::prefilter::prefixes`
+/// does; none for one literal or none (a memchr or memmem prefilter, or
+/// none).
+fn prefix_prefilter_bytes(hir: &regex_syntax::hir::Hir) -> usize {
+    use regex_syntax::hir::literal::{ExtractKind, Extractor};
+    let mut extractor = Extractor::new();
+    extractor.kind(ExtractKind::Prefix);
+    let mut seq = extractor.extract(hir);
+    seq.optimize_for_prefix_by_preference();
+    match seq.literals() {
+        Some(lits) if lits.len() > 1 => lits.iter().fold(0usize, |n, l| n.saturating_add(l.len())),
+        _ => 0,
     }
 }
 
@@ -3722,8 +3758,13 @@ mod tests {
         assert_eq!(prefilter_charges("^[a-j]{2}x"), (vec![], 0));
         // `[a-j]{2}`, 100 literals of 2 bytes, not a concatenation: the
         // prefixes' extraction (2 × 100 + 200 / 3 + 1 = 268) and build
-        // (64 + 3 × 200), and the suffixes' extraction (268).
-        assert_eq!(prefilter_charges("[a-j]{2}"), (vec![1200, 0], 200 * 2048));
+        // (64 + 3 × 200), and the suffixes' extraction (268); then the
+        // prefixes' extraction again (268), run here for the prefilter's
+        // exact bytes.
+        assert_eq!(
+            prefilter_charges("[a-j]{2}"),
+            (vec![1200, 268, 0], 200 * 2048)
+        );
         // A memmem prefix doesn't stop the reverse-inner charge: each
         // element after the first, and the costliest concatenation from
         // one on (`[a-j]{2}` then `\w+`'s nothing: 268 + 664), are
@@ -3779,20 +3820,34 @@ mod tests {
         assert_eq!(prefilter_charges("x?x?x?"), (vec![50, 24], 0));
         // A sequence of inexact literals is trimmed to at most 1,000 bytes
         // before its prefilter is built: `(?i)kkkkkkkkkk`'s 243 prefixes of
-        // up to 15 bytes are charged a 1,000-byte build.
+        // up to 15 bytes are charged a 1,000-byte build. Its memory is that
+        // of the prefixes as optimized (132 bytes) and at most 1,000 bytes
+        // of a reverse-inner candidate's.
         let (ops, bytes) = prefilter_charges("(?i)kkkkkkkkkk");
-        assert_eq!((ops[0], bytes), (6486, 4645 * 2048));
+        assert_eq!((ops[0], bytes), (6486, (132 + 1000) * 2048));
+        // The prefixes' kept bytes are those of the optimized sequence: 100
+        // two-byte literals; none for one literal (memmem) or none.
+        let hir = |p: &str| regex_syntax::Parser::new().parse(p).unwrap();
+        assert_eq!(prefix_prefilter_bytes(&hir("[a-j]{2}")), 200);
+        assert_eq!(prefix_prefilter_bytes(&hir("ab|cd")), 4);
+        assert_eq!(prefix_prefilter_bytes(&hir("abc")), 0);
+        assert_eq!(
+            prefix_prefilter_bytes(&hir(
+                "win(?:(((?:linux|windows|macos)))(?:linux|windows|macos)(?:abc){2}){7}"
+            )),
+            0
+        );
         // An alternation of at least 3,000 plain literals gets the
         // Aho-Corasick charge, 64 + 3 × 15,000 for 3,000 five-byte words,
         // and its 15,000 bytes are kept, as a contiguous NFA; 2,999 don't.
         let words: Vec<String> = (0..3000).map(|i| format!("w{i:04}")).collect();
         assert_eq!(
             prefilter_charges(&words.join("|")),
-            (vec![19748, 45064, 0], 1250 * 2048 + 15_000 * 64)
+            (vec![19748, 7967, 45064, 0], 15_000 * 64)
         );
         assert_eq!(
             prefilter_charges(&words[1..].join("|")),
-            (vec![19744, 0], 1250 * 2048)
+            (vec![19744, 7965, 0], 0)
         );
     }
 

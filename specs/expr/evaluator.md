@@ -90,7 +90,8 @@ implementation, and tracks the output value. This keeps function implementations
 Compiled regex patterns cached by the evaluator are also charged to the memory
 budget.  Each cached entry charges an estimate of the compiled regex's heap,
 at least `REGEX_SIZE_LIMIT` (1 MiB) and more for a pattern that compiles to a
-larger program, plus the pattern string length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
+larger program, plus the literal prefilters it may keep (see
+[Literal Prefilters](regex.md#literal-prefilters)) and the pattern string length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
 a full cache evicts its oldest releasable entry for a new pattern, and a regex that
 can't be cached is charged while the function that asked for it runs, so every live
 compiled regex is charged; a check that would

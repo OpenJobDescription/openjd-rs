@@ -108,8 +108,8 @@ literal extraction and prefilters the regex crate builds for it (see
 plus the compiler's working state) with `check_memory`. After building it, it holds the
 regex's size with `hold_call_memory` for the rest of the running
 function. The
-evaluator overrides it with a caching version that charges the same operations on every
-cache miss, charges every live compiled regex's estimated size (at least 1 MiB) to the
+evaluator overrides it with a caching version that charges a miss's operations on every
+lookup, hit or miss, charges every live compiled regex's estimated size (at least 1 MiB) to the
 memory budget, cached or not, evicts what it can release under pressure, and caps the cache at 32 entries — see [regex.md](regex.md) for the full bounding design
 and the cost estimate.
 

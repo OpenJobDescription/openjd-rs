@@ -265,37 +265,45 @@ build the meta regex can make; it doesn't follow the meta regex's choices among 
    automaton and one reverse-inner candidate's, so `entry_bytes` gains 2,048 bytes
    (`REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE`; Teddy over 10 literals of 100 bytes kept
    about 1,000 per literal byte, and an Aho-Corasick DFA up to about 2,050) per literal
-   byte of the prefixes' and the largest candidate's, and 64
+   byte of the prefixes', which this extracts and optimizes as the meta regex does (an
+   extraction charged again, before it runs), and of the largest reverse-inner
+   candidate's, at most 1,000 bytes (the meta regex makes those literals inexact before
+   optimizing them), and 64
    (`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE`; the contiguous NFA built for more
-   than 500 literals kept 13 to 34) per literal byte of the alternation's. The 116-byte pattern above is charged 62.4 MB, and 40 distinct such
+   than 500 literals kept 13 to 34) per literal byte of the alternation's. The 116-byte pattern above is charged 54.3 MB, and 40 distinct such
    patterns in one comprehension stay within the 100 MB default limit (26 MB of heap
    at most, as the cache releases entries).
 
-`re_search('', '[a-j]{2}') == null` is charged 1,280 operations, 1,200 of them for its literals,
+`re_search('', '[a-j]{2}') == null` is charged 1,548 operations, 1,468 of them for its literals,
 and 10,000 distinct such patterns are refused under the default limits. In a release
 build, for 49 shapes measured whose literals can branch, including ones that skip a
 fast-looking prefix and then build reverse-inner prefilters, the compile took 0.01 to 0.74
 of the time charged (at 0.25 µs per operation), with a median of 0.13. The bound
 overcharges where the meta regex's choices skip work it counts: a case-insensitive word
 is charged for every reverse-inner candidate though none is fast, so
-`re_search('', '(?i)kkkkkkkkkk') == null` is charged 20,277 operations for a 171 µs
-compile, and a comprehension of 500 such searches uses the default operation budget.
+`re_search('', '(?i)kkkkkkkkkk') == null` is charged 21,988 operations for a 171 µs
+compile, and a comprehension of 460 such searches uses the default operation budget.
 
 Each lookup, hit or miss, is charged the miss's operations (see [Regex Cache](#regex-cache)),
 so the overcharge applies to every element of a comprehension that uses one pattern. Over
 405 random unanchored patterns whose literals can branch, the charge was a median 3.0 and
-a 90th percentile 7.1 times their compile time in a release build. Some common patterns,
+a 90th percentile 7.1 times their compile time in a release build, measured before the
+prefixes' second extraction (step 6) was charged, which adds a few percent to most. The
+times-its-compile column scales the measured ratios by the same charge. Alternations
+crossed inside a repetition are bounded as 250 literals of their summed length, though
+the extractor gives up on them sooner: `win(?:(((?:linux|windows|macos)))(?:linux|windows|macos)(?:abc){2}){7}`
+is charged 271,596 operations for a 0.45 ms compile. Some common patterns,
 with their charge for `re_search('a', P)` and the length of a list `[re_search(s, P) == null for s in
 L]` refused under the default operation limit:
 
 | Pattern | Operations | Times its compile | List refused at |
 |---|---|---|---|
-| `(?i)linux\|windows\|macos` | 8,626 | 12.9 | about 1,160 |
-| `(?i)beauty` | 2,887 | 9.5 | about 3,460 |
-| `_[0-9]{3,4}\.` | 3,522 | 8.7 | about 2,840 |
-| `(?i)\.(?:exr\|png\|jpg\|jpeg\|tif\|tiff\|dpx)$` | 4,291 | 6.7 | about 2,330 |
-| `[0-9]{4}` | 1,279 | 3.9 | about 7,800 |
-| `cam[0-9]` | 571 | 4.2 | about 17,400 |
+| `(?i)linux\|windows\|macos` | 9,807 | 14.7 | about 1,020 |
+| `(?i)beauty` | 3,145 | 10.3 | about 3,180 |
+| `_[0-9]{3,4}\.` | 3,824 | 9.4 | about 2,610 |
+| `(?i)\.(?:exr\|png\|jpg\|jpeg\|tif\|tiff\|dpx)$` | 4,560 | 7.1 | about 2,190 |
+| `[0-9]{4}` | 1,547 | 4.7 | about 6,450 |
+| `cam[0-9]` | 606 | 4.5 | about 16,400 |
 
 Anchoring such a pattern at the start removes its literal charge, as `re_match` does:
 `(?i)^(?:linux|windows|macos)` or `^(?i:linux|windows|macos)` is charged about 210

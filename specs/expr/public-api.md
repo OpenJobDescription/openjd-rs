@@ -442,7 +442,8 @@ impl PortableRegex {
     /// The pattern as compiled: the validated pattern, or `^(?:pattern)`.
     pub fn as_str(&self) -> &str;
     /// The memory to charge while the regex is retained: an estimate of its
-    /// heap, at least 1 MiB, plus the pattern. `compile` projects it, with the
+    /// heap, at least 1 MiB, with the literal prefilters it may keep, plus
+    /// the pattern. `compile` projects it, with the
     /// compiler's working state, before
     /// building; a custom portable cache charges it per kept entry, admits
     /// an entry only when it fits, and releases it on dropping the entry.
