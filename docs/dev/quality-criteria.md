@@ -83,7 +83,9 @@ does what the specs say. They SHOULD cover both the happy path and edge cases,
 and be organized so a reviewer can find the test for a given spec statement.
 Tests for validation or evaluation failures MUST assert the full error message,
 as described in [AGENTS.md § Test Quality Standard](../../AGENTS.md#test-quality-standard).
-A behavior counts as tested only if breaking it makes a test fail (see §3).
+A behavior counts as tested only if breaking it makes a test fail (see §3),
+and behavior that differs by platform only if it fails on that platform
+(Q17).
 
 **Q5. Conformance to the OpenJD specifications.** For `expr`, `model`, and
 `sessions`, behavior MUST comply with the formal specifications and
@@ -298,6 +300,41 @@ names, and to file and directory names.
 - A test's name says what the test checks, and changes when that does
   (#368).
 
+**Q17. Every platform.** Behavior that differs by platform MUST be tested on
+every platform that has it, and a test that runs on several platforms MUST
+check the same behavior on each, whatever the host's defaults. CI builds and
+tests on Linux, macOS, and Windows, and a local run covers one. CI catches a
+platform difference only where a test on that platform exercises it. Behavior
+differs by platform when it depends on path formats and separators, line
+endings, file permissions and ownership, processes and signals, or code under
+a platform `cfg` (`windows`, `unix`, `target_os = "..."`, or a `not(..)` of
+one).
+
+- Logic that can run on any host MUST be tested in each platform's form on
+  every host. A path is built and evaluated in an explicit format, with
+  `with_path_format(PathFormat::Posix)` and with
+  `with_path_format(PathFormat::Windows)`, not in the evaluator's default,
+  `PathFormat::host()`.
+- Platform-specific logic SHOULD keep only the operating system call under its
+  `cfg`, and put the decision it makes in a function that takes the system's
+  data as input and is compiled for tests on every host, as
+  `#[cfg(any(windows, test))]` does for the Windows process-tree checks (#348,
+  #541). Every CI job then runs that function's tests. What stays
+  platform-only MUST have a test under the same `cfg` on each platform that
+  has an implementation.
+- A test MUST NOT depend on the host in other ways. A fixture that a test
+  reads with `include_str!` or `read_to_string` and matches on `"\n"` has
+  `text eol=lf` in `.gitattributes`, since a Windows checkout gives it CRLF
+  line ends. An expected message is built from the value the code reports,
+  not from a host path's `display()` or `to_string_lossy()`, which give `\` on
+  Windows.
+- A test that is skipped or weakened on one platform, such as with
+  `#[cfg_attr(windows, ignore)]`, MUST say why in a comment.
+
+For example, two tests in #650 passed on Linux and failed on Windows CI: one
+built POSIX paths and evaluated them in the host's format, and one matched LF
+line ends in a fixture that Windows checked out with CRLF.
+
 ## 3. Evidence
 
 No claim is accepted on the strength of having been generated. Each kind of
@@ -342,7 +379,7 @@ consequence, not the effort needed to fix it.
 | Severity | Meaning | Examples |
 |----------|---------|----------|
 | **high** | Wrong behavior, or a statement people will act on that is false. | Incorrect results, panics on reachable input, conformance violations, security issues, `public-api.md` contradicting the code or the public API listing, a spec that contradicts the code in an area other work relies on |
-| **medium** | Correct today, but quality has degraded in a way that will cause defects or cost later. | Specified behavior with no test that would catch its breakage, misleading or unlocated error messages, inconsistent or ambiguous public naming (Q16), undocumented Python divergences, a rule implemented twice without the cross-references and equivalence pin Q11 requires, avoidable super-linear algorithms on realistic inputs, missing `///` docs |
+| **medium** | Correct today, but quality has degraded in a way that will cause defects or cost later. | Specified behavior with no test that would catch its breakage, platform-specific behavior with no test on its platform (Q17), misleading or unlocated error messages, inconsistent or ambiguous public naming (Q16), undocumented Python divergences, a rule implemented twice without the cross-references and equivalence pin Q11 requires, avoidable super-linear algorithms on realistic inputs, missing `///` docs |
 | **low** | Polish. | Wording, internal naming, test organization, minor duplication that encodes no rule, idiomatic rewrites with no behavioral effect |
 
 A report's prioritized recommendations MAY reorder findings by value or
@@ -393,7 +430,7 @@ leaving the file behind.
 1. When several verifiers run, they MUST get disjoint slices and different
    angles, chosen from: spec fidelity (Q1, Q2, Q8, Q10, Q16), implementation
    correctness (Q3, Q5, Q6, Q11, Q12, Q13, Q14, Q15), test adequacy by
-   mutation (Q4), and Python divergence (Q7).
+   mutation (Q4, Q17), and Python divergence (Q7).
 2. Each verifier MUST be told that it is one of several and will not see the
    others' results, so that it checks rather than defers.
 3. Each finding comes back labelled as in §4.

@@ -298,6 +298,10 @@ fn empty_command() {
   and explicit is best), and name both sides of a conversion when its types
   do not
   ([quality-criteria Q16](docs/dev/quality-criteria.md)).
+- Every platform: behavior that differs by platform has a test on each
+  platform that has it, and a test does not depend on the host's path format,
+  separators, or line endings
+  ([quality-criteria Q17](docs/dev/quality-criteria.md)).
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for more.
 
 ## CI Pipeline

@@ -110,16 +110,9 @@ current behavior follow quality-criteria §3: cite `file:line`, or run it.
   built and the same budget charging on every path (Q14), and checked
   arithmetic and conversions on those sizes (Q6). Keep failures visible
   (Q15).
-- When the change handles something that differs by platform (path formats
-  and separators, line endings, permissions, processes and signals, or code
-  under a platform `cfg`), add a test for each platform's behavior, so that
-  CI's Linux, macOS and Windows runs catch a difference on the first push (Q4).
-  Where the logic is portable, test both forms on every host: evaluate with
-  `.with_path_format(PathFormat::Posix)` and with
-  `.with_path_format(PathFormat::Windows)` rather than the host's default.
-  Where it is not, put each platform's test under its own `#[cfg(..)]`, and
-  give every platform that has the code path a test. A test that is skipped or
-  weakened on one platform needs a comment that says why.
+- Give behavior that differs by platform a test on every platform that has
+  it, and keep each test independent of the host's defaults (Q17), so that
+  CI's Linux, macOS, and Windows jobs catch a difference on the first push.
 - Write spec text and comments about the code as it is, not about the change
   or what it replaced. That history goes in the commit message (Q10).
 - Strike through resolved report items in the same change (Q9).
@@ -190,26 +183,19 @@ inputs, as for any check that cannot run locally.
 If a check cannot run locally (no Docker, no test user, no S3 bucket), say so
 in the audit inputs and the final summary, and rely on CI for it.
 
-**Other platforms.** A local run builds and tests one operating system: local
-clippy, `cargo doc`, `check_public_api.sh` and `cargo test` see only the
-host's `cfg`. Check what the change adds for these patterns, which pass on one
-platform and fail on another:
+**Other platforms.** Local clippy, `cargo doc`, `check_public_api.sh`, and
+`cargo test` see only the host's `cfg`, so a local run cannot show a Q17
+failure on another platform. As part of the local gate, read the lines the
+change adds for these signs of one:
 
-- code under a platform `cfg` (`windows`, `unix`, `target_os = "..."`, or
-  their `not(..)`), public items included: compare it with the other
-  platforms' half, which the local tools never build;
-- a text fixture that a test reads with `include_str!` or `read_to_string` and
-  matches on `"\n"`: give it `text eol=lf` in `.gitattributes`, since a
-  Windows checkout gives it CRLF line ends (#650);
-- a test that builds a path with `ExprValue::new_path(.., PathFormat::Posix)`
-  (or `Windows`): evaluate it with `.with_path_format(..)` of the same format,
-  since the evaluator defaults to `PathFormat::host()` and rejects a path of
-  the other format with "Path format mismatch" (#650);
-- an expected message built from a host path's `display()` or
-  `to_string_lossy()`: on Windows that text has `\`, while the code under
-  test may report the path with `/` (in #617 it reported `C:/...`), so build
-  the expected text from the value that code reports;
-- platform-specific handling without a test for each platform (step 3).
+- a platform `#[cfg(..)]` or `cfg!(..)` (`windows`, `unix`, `target_os`, or a
+  `not(..)` of one), whose other side the local tools never build: check
+  that each side has its test;
+- a fixture read with `include_str!` or `read_to_string` and matched on
+  `"\n"`, without `text eol=lf` in `.gitattributes`;
+- `ExprValue::new_path(.., PathFormat::Posix)` or `PathFormat::Windows` in a
+  test that evaluates without `.with_path_format(..)`;
+- `display()` or `to_string_lossy()` of a host path in a test's expected text.
 
 The local gate lets steps 5 to 7 and their commits go ahead. CI runs on the
 pull request, when it is opened and on each later push. The change is not
