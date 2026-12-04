@@ -1791,6 +1791,10 @@ mod relay_helper_responses_tests {
 mod torn_line_after_cancel_tests {
     //! [`run_via_helper`] over the real [`UnixAsyncHelperReader`], fed by a
     //! shell that stands in for a helper killed while writing a line.
+    //!
+    //! Unix only, because it needs `sh` and the Unix reader. The Windows
+    //! reader's thread runs the same [`relay_helper_responses`], which
+    //! `relay_helper_responses_tests` covers on every platform.
     use super::*;
 
     struct ShellHelper(UnixAsyncHelperReader);
