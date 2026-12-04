@@ -1128,15 +1128,23 @@ fn regex_translation_ops_are_charged_before_its_memory() {
     );
 }
 #[test]
-fn re_sub_compiles_its_pattern_before_checking_the_replacement() {
+fn re_sub_checks_its_replacement_before_compiling_its_pattern() {
+    // The replacement is refused first, even for a pattern over the size
+    // limit, and the pattern is not charged: under a 100-operation budget
+    // the 10,101-unit pattern's compile would be refused.
+    let e = eval_bounded(r"re_sub('ab', '(?:a{100}){100}', r'\1')", 100_000_000, 100)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.starts_with("Group references in replacement strings are not supported"),
+        "{e}"
+    );
     let e = eval_bounded(r"re_sub('ab', r'\w{100}', r'\1')", 100_000_000, 10_000_000)
         .unwrap_err()
         .to_string();
-    assert_eq!(
-        e,
-        "Invalid regex: Compiled regex exceeds size limit of 1048576 bytes.\n\
-         \x20 re_sub('ab', r'\\w{100}', r'\\1')\n\
-         \x20 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+    assert!(
+        e.starts_with("Group references in replacement strings are not supported"),
+        "{e}"
     );
 }
 #[test]

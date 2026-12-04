@@ -23,7 +23,9 @@ cost (see [Capture Search](#capture-search)) behind an `Arc` the cache shares. I
 `^(?:pattern)` (`re_match`), so `re_match` never finds an entry another function
 compiled for the string `^(?:pattern)`. `get_or_compile_regex`, for host functions,
 keys its unvalidated entries `Host(pattern)`, which the regex functions never look
-up. This avoids recompiling the same pattern when used multiple
+up. A lookup borrows the pattern (through `RegexKeyView`), so a hit copies nothing;
+only a miss makes the owned key it caches. The entries a host function was lent are
+tracked by their insertion order. This avoids recompiling the same pattern when used multiple
 times, e.g., in a list comprehension like
 `[x for x in items if re_search(x, "shot") != null]`.
 
@@ -141,8 +143,9 @@ the budgets can't pay for never starts:
 
 For a built-in function, the dialect checks on the AST come right after parsing,
 before step 3, and those on the HIR right after translating, so a pattern the dialect
-excludes is reported as such unless steps 1 and 2 exceed a budget. `re_sub` compiles
-its pattern before checking its replacement.
+excludes is reported as such unless steps 1 and 2 exceed a budget. `re_sub` checks
+its replacement before it looks up or compiles its pattern, so an invalid replacement
+is reported without the pattern being compiled, charged or cached.
 
 The estimate is in *program units*, roughly one compiled automaton state each:
 
@@ -272,6 +275,24 @@ overcharges where the meta regex's choices skip work it counts: a case-insensiti
 is charged for every reverse-inner candidate though none is fast, so
 `re_search('', '(?i)kkkkkkkkkk') == null` is charged 20,277 operations for a 171 µs
 compile, and a comprehension of 500 such searches uses the default operation budget.
+
+Each lookup, hit or miss, is charged the miss's operations (see [Regex Cache](#regex-cache)),
+so the overcharge applies to every element of a comprehension that uses one pattern. Over
+405 random unanchored patterns whose literals can branch, the charge was a median 3.0 and
+a 90th percentile 7.1 times their compile time in a release build. Some common patterns,
+with their charge for `re_search('a', P)` and the length of a list `[re_search(s, P) == null for s in
+L]` refused under the default operation limit:
+
+| Pattern | Operations | Times its compile | List refused at |
+|---|---|---|---|
+| `(?i)linux\|windows\|macos` | 8,626 | 12.9 | about 1,160 |
+| `(?i)beauty` | 2,887 | 9.5 | about 3,460 |
+| `_[0-9]{3,4}\.` | 3,522 | 8.7 | about 2,840 |
+| `(?i)\.(?:exr\|png\|jpg\|jpeg\|tif\|tiff\|dpx)$` | 4,291 | 6.7 | about 2,330 |
+| `[0-9]{4}` | 1,279 | 3.9 | about 7,800 |
+| `cam[0-9]` | 571 | 4.2 | about 17,400 |
+
+Anchoring such a pattern at the start (`^...`, or `re_match`) removes its literal charge.
 
 ### Capture Search
 

@@ -2725,8 +2725,10 @@ pub fn re_replace_fn(ctx: Ctx, a: &[ExprValue]) -> R {
         ExprValue::String(s) => s.clone(),
         _ => return Err(ExpressionError::new("re_replace() requires strings")),
     };
-    let portable = ctx.get_or_compile_portable_regex(&pat, false)?;
+    // The replacement is checked first, so an invalid one is reported
+    // without compiling, charging or caching the pattern.
     validate_regex_replacement(&repl)?;
+    let portable = ctx.get_or_compile_portable_regex(&pat, false)?;
     // The regex crate's `replace_all` with `NoExpand`, which is
     // `replacen(haystack, 0, ..)`: the text between matches, with `repl`
     // for each match (regex 1.13 `Regex::replacen`).

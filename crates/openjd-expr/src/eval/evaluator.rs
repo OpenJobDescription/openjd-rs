@@ -231,7 +231,7 @@ const MAX_REGEX_CACHE_ENTRIES: usize = 32;
 pub(crate) const REGEX_SIZE_LIMIT: usize = 1 << 20; // 1 MiB
 
 /// The key of a compiled regex in the evaluator's cache.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum RegexKey {
     /// A pattern `get_or_compile_regex` compiled as given, unvalidated.
     Host(String),
@@ -240,6 +240,69 @@ enum RegexKey {
     /// Keyed by the pattern as given, so `re_match('x', P)` never hits an
     /// entry another function compiled for the string `^(?:P)`.
     Portable { pattern: String, anchored: bool },
+}
+
+/// A cache key's parts, which lookups borrow: its kind (0 for a host
+/// pattern, 1 and 2 for a portable one, unanchored and anchored) and its
+/// pattern. The cache's map is looked up through it, so a lookup allocates
+/// nothing; only a miss makes the owned [`RegexKey`] it inserts.
+trait RegexKeyView {
+    fn parts(&self) -> (u8, &str);
+}
+
+impl RegexKeyView for RegexKey {
+    fn parts(&self) -> (u8, &str) {
+        match self {
+            RegexKey::Host(pattern) => (0, pattern),
+            RegexKey::Portable { pattern, anchored } => (1 + u8::from(*anchored), pattern),
+        }
+    }
+}
+
+/// A borrowed [`RegexKeyView`] of a pattern being looked up.
+struct RegexKeyRef<'a>(u8, &'a str);
+
+impl RegexKeyView for RegexKeyRef<'_> {
+    fn parts(&self) -> (u8, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl RegexKeyRef<'_> {
+    fn host(pattern: &str) -> RegexKeyRef<'_> {
+        RegexKeyRef(0, pattern)
+    }
+
+    fn portable(pattern: &str, anchored: bool) -> RegexKeyRef<'_> {
+        RegexKeyRef(1 + u8::from(anchored), pattern)
+    }
+}
+
+impl std::hash::Hash for dyn RegexKeyView + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialEq for dyn RegexKeyView + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn RegexKeyView + '_ {}
+
+/// Hashed as its [`RegexKeyView`] parts, so a borrowed view finds it.
+impl std::hash::Hash for RegexKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn RegexKeyView + 'a> for RegexKey {
+    fn borrow(&self) -> &(dyn RegexKeyView + 'a) {
+        self
+    }
 }
 
 /// A compiled regex the evaluator's cache keeps.
@@ -302,20 +365,30 @@ impl RegexCache {
         self.lock().len()
     }
 
+    /// The host entry under `key`: a clone of its regex, its compile's
+    /// charges, its charge and its insertion order.
     fn get_host(
         &self,
-        key: &RegexKey,
-    ) -> Option<(regex::Regex, crate::functions::regex::CompileCharges, usize)> {
-        match self.lock().get(key) {
-            Some((CachedRegex::Host(re, charges), bytes, _)) => {
-                Some((re.clone(), *charges, *bytes))
+        key: &RegexKeyRef<'_>,
+    ) -> Option<(
+        regex::Regex,
+        crate::functions::regex::CompileCharges,
+        usize,
+        u64,
+    )> {
+        match self.lock().get(key as &dyn RegexKeyView) {
+            Some((CachedRegex::Host(re, charges), bytes, order)) => {
+                Some((re.clone(), *charges, *bytes, *order))
             }
             _ => None,
         }
     }
 
-    fn get_portable(&self, key: &RegexKey) -> Option<crate::function_library::PortableRegex> {
-        match self.lock().get(key) {
+    fn get_portable(
+        &self,
+        key: &RegexKeyRef<'_>,
+    ) -> Option<crate::function_library::PortableRegex> {
+        match self.lock().get(key as &dyn RegexKeyView) {
             Some((CachedRegex::Portable(entry), _, _)) => Some(
                 crate::function_library::PortableRegex::from_entry(entry.clone()),
             ),
@@ -323,21 +396,23 @@ impl RegexCache {
         }
     }
 
-    fn insert(&self, key: RegexKey, value: CachedRegex, bytes: usize) {
+    /// Insert an entry, and return its insertion order.
+    fn insert(&self, key: RegexKey, value: CachedRegex, bytes: usize) -> u64 {
         let order = self
             .inserted
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.lock().insert(key, (value, bytes, order));
         self.bytes
             .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        order
     }
 
     /// Drop the entries `release` selects and release their charge.
-    fn evict(&self, release: impl Fn(&RegexKey, &CachedRegex) -> bool) {
+    fn evict(&self, release: impl Fn(&CachedRegex, u64) -> bool) {
         let mut entries = self.lock();
         let mut released = 0usize;
-        entries.retain(|key, (value, bytes, _)| {
-            let drop = release(key, value);
+        entries.retain(|_, (value, bytes, order)| {
+            let drop = release(value, *order);
             if drop {
                 released = released.saturating_add(*bytes);
             }
@@ -350,36 +425,32 @@ impl RegexCache {
     /// Drop the entries whose compiled program dropping them frees, and
     /// release their charge: a portable entry when the cache holds the
     /// last reference to it (the built-in functions search only through a
-    /// `PortableRegex` they hold), and a host entry whose key is not in
-    /// `lent`, the host regexes `get_or_compile_regex` gave a clone of to
-    /// the running function. A clone a host function stores past its own
+    /// `PortableRegex` they hold), and a host entry whose insertion order is
+    /// not in `lent`, the host regexes `get_or_compile_regex` gave a clone
+    /// of to the running function. A clone a host function stores past its own
     /// call is the host's memory, like anything else it allocates.
-    fn evict_releasable(&self, lent: &std::collections::HashSet<RegexKey>) {
-        self.evict(|key, value| Self::releasable(key, value, lent));
+    fn evict_releasable(&self, lent: &std::collections::HashSet<u64>) {
+        self.evict(|value, order| Self::releasable(value, order, lent));
     }
 
-    fn releasable(
-        key: &RegexKey,
-        value: &CachedRegex,
-        lent: &std::collections::HashSet<RegexKey>,
-    ) -> bool {
+    fn releasable(value: &CachedRegex, order: u64, lent: &std::collections::HashSet<u64>) -> bool {
         match value {
             CachedRegex::Portable(entry) => std::sync::Arc::strong_count(entry) == 1,
-            CachedRegex::Host(..) => !lent.contains(key),
+            CachedRegex::Host(..) => !lent.contains(&order),
         }
     }
 
     /// Drop the releasable entry (see [`Self::evict_releasable`]) cached
     /// first, if there is one, and release its charge.
-    fn evict_oldest_releasable(&self, lent: &std::collections::HashSet<RegexKey>) {
+    fn evict_oldest_releasable(&self, lent: &std::collections::HashSet<u64>) {
         let oldest = self
             .lock()
-            .iter()
-            .filter(|(key, (value, _, _))| Self::releasable(key, value, lent))
-            .min_by_key(|(_, (_, _, order))| *order)
-            .map(|(key, _)| key.clone());
+            .values()
+            .filter(|(value, _, order)| Self::releasable(value, *order, lent))
+            .map(|(_, _, order)| *order)
+            .min();
         if let Some(oldest) = oldest {
-            self.evict(|key, _| *key == oldest);
+            self.evict(|_, order| order == oldest);
         }
     }
 }
@@ -450,7 +521,7 @@ pub struct Evaluator<'a> {
     /// The host regexes `get_or_compile_regex` has given the running
     /// function a clone of, which keeps a cached entry's compiled program
     /// alive. Cleared when each function returns.
-    regex_lent: std::collections::HashSet<RegexKey>,
+    regex_lent: std::collections::HashSet<u64>,
     /// The charge for the compiled regexes the running function holds that
     /// are not cached, and anything else it holds with `hold_call_memory`,
     /// released when it returns.
@@ -2715,27 +2786,30 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         Ok(())
     }
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
-        let key = RegexKey::Host(pattern.to_string());
-        self.regex_lent.insert(key.clone());
+        let key = RegexKeyRef::host(pattern);
         // Each lookup, hit or miss, makes the compile's charges: its
         // operations, and its largest memory check beside the regex's own
         // charge, so neither the operation count nor whether the lookup
         // fits depends on what is cached.
-        // The memory check comes first. It can't evict this entry, whose
-        // key was just lent, so the second lookup finds it.
-        if let Some((_, charges, bytes)) = self.regex_cache.get_host(&key) {
+        // The memory check comes first. It can't evict this entry, which
+        // is lent to the running function first, so the second lookup
+        // finds it.
+        if let Some((_, charges, bytes, order)) = self.regex_cache.get_host(&key) {
+            self.regex_lent.insert(order);
             self.check_memory(charges.peak_bytes.saturating_sub(bytes))?;
-            if let Some((re, charges, _)) = self.regex_cache.get_host(&key) {
+            if let Some((re, charges, _, _)) = self.regex_cache.get_host(&key) {
                 self.count_ops(charges.ops)?;
                 return Ok(re);
             }
         }
         let (re, cost, charges) = crate::functions::regex::compile_regex(self, pattern)?;
-        self.retain_regex(
-            key,
+        if let Some(order) = self.retain_regex(
+            RegexKey::Host(pattern.to_string()),
             CachedRegex::Host(re.clone(), charges),
             cost.entry_bytes,
-        )?;
+        )? {
+            self.regex_lent.insert(order);
+        }
         Ok(re)
     }
     fn get_or_compile_portable_regex(
@@ -2743,10 +2817,7 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         pattern: &str,
         anchored: bool,
     ) -> Result<crate::function_library::PortableRegex, ExpressionError> {
-        let key = RegexKey::Portable {
-            pattern: pattern.to_string(),
-            anchored,
-        };
+        let key = RegexKeyRef::portable(pattern, anchored);
         // A hit was validated when it was compiled, and isn't validated
         // again, but is charged the compile's operations, as each lookup
         // is, so the operation count doesn't depend on what is cached.
@@ -2766,7 +2837,10 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         let (portable, cost) =
             crate::functions::regex::compile_portable_regex(self, pattern, anchored)?;
         self.retain_regex(
-            key,
+            RegexKey::Portable {
+                pattern: pattern.to_string(),
+                anchored,
+            },
             CachedRegex::Portable(portable.entry().clone()),
             cost.entry_bytes,
         )?;
@@ -2783,6 +2857,7 @@ impl Evaluator<'_> {
     /// releasable entries; the compile's build projection, at least the
     /// entry's charge, has just passed beside the same charges, so for the
     /// evaluator's own compiles it is a guard that doesn't fail.
+    /// Returns the entry's insertion order when it was cached.
     ///
     /// `regex::Regex` does not expose its heap size, so the charge is the
     /// estimate from `regex_compile_cost`: at least `REGEX_SIZE_LIMIT`, and
@@ -2792,19 +2867,20 @@ impl Evaluator<'_> {
         key: RegexKey,
         value: CachedRegex,
         entry_cost: usize,
-    ) -> Result<(), ExpressionError> {
+    ) -> Result<Option<u64>, ExpressionError> {
         use crate::function_library::EvalContext;
         self.check_memory(entry_cost)?;
         if self.regex_cache.len() >= MAX_REGEX_CACHE_ENTRIES {
             self.regex_cache.evict_oldest_releasable(&self.regex_lent);
         }
-        if self.regex_cache.len() < MAX_REGEX_CACHE_ENTRIES {
-            self.regex_cache.insert(key, value, entry_cost);
+        let order = if self.regex_cache.len() < MAX_REGEX_CACHE_ENTRIES {
+            Some(self.regex_cache.insert(key, value, entry_cost))
         } else {
             self.regex_lent_bytes = self.regex_lent_bytes.saturating_add(entry_cost);
-        }
+            None
+        };
         self.note_peak();
-        Ok(())
+        Ok(order)
     }
 }
 
@@ -3187,6 +3263,47 @@ mod tests {
         drop((a, b));
         full.release_lent_regexes();
         assert_eq!(full.charged_memory(), before.1);
+    }
+
+    #[test]
+    fn cache_keys_of_each_kind_are_found_by_their_borrowed_views() {
+        use crate::function_library::EvalContext;
+        let tables: Vec<&SymbolTable> = vec![];
+        let mut ev = Evaluator::new(&tables);
+        // The same pattern as a host, an unanchored and an anchored entry:
+        // three entries, each found again by a borrowed view of its key.
+        ev.get_or_compile_regex("x").unwrap();
+        ev.get_or_compile_portable_regex("x", false).unwrap();
+        ev.get_or_compile_portable_regex("x", true).unwrap();
+        assert_eq!(ev.regex_cache.len(), 3);
+        assert!(ev.regex_cache.get_host(&RegexKeyRef::host("x")).is_some());
+        assert!(ev
+            .regex_cache
+            .get_portable(&RegexKeyRef::portable("x", false))
+            .is_some());
+        let anchored = ev
+            .regex_cache
+            .get_portable(&RegexKeyRef::portable("x", true));
+        assert_eq!(
+            anchored.map(|re| re.as_str().to_string()),
+            Some("^(?:x)".to_string())
+        );
+        assert_eq!(
+            [
+                RegexKey::Host("x".into()).parts(),
+                RegexKey::Portable {
+                    pattern: "x".into(),
+                    anchored: false
+                }
+                .parts(),
+                RegexKey::Portable {
+                    pattern: "x".into(),
+                    anchored: true
+                }
+                .parts(),
+            ],
+            [(0, "x"), (1, "x"), (2, "x")]
+        );
     }
 
     #[test]
