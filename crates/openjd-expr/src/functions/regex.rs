@@ -407,12 +407,9 @@ pub(crate) fn regex_search_cost<C: EvalContext + ?Sized>(
 ///   boundary, [`REGEX_ONEPASS_BYTES_PER_UNIT_CLASS`] per unit per estimated
 ///   byte class up to [`MAX_REGEX_ONEPASS_BYTES`].
 ///
-/// The charge has a 1 MiB floor because the HIR doesn't show everything a
-/// compiled regex keeps: a multi-literal prefilter, which the regex crate
-/// builds for an alternation of literals or a case-insensitive literal, can
-/// hold more than the program (`(?i)hello|world` held 26,736 bytes for 32
-/// units, and an alternation of 65 eight-byte literals 532,484 bytes for
-/// 585 units), and the floor covers those up to 1 MiB.
+/// The charge has a 1 MiB floor for what a small compiled regex keeps
+/// beside its program; the prefilters it may keep are charged on top by
+/// [`charge_compile`] (see [`charge_prefilters`]).
 ///
 /// A pattern that does not parse is charged one unit: compiling it fails
 /// at once, and the compile reports the error.
@@ -1293,12 +1290,18 @@ pub(crate) const REGEX_PREFILTER_BASE_OPS: usize = 64;
 pub(crate) const REGEX_PREFILTER_OPS_PER_LITERAL_BYTE: usize = 3;
 
 /// Heap bytes charged, as a projection, per literal byte of a prefilter
-/// the compiled regex keeps. In a release build, Teddy kept about 1,000
-/// bytes per literal byte (64 literals of 100 bytes: 6.6 MB) and an
-/// Aho-Corasick automaton up to about 2,050 (250 of 100 bytes: 51 MB;
-/// `(?:[a-e][a-e][a-j]` and 97 more bytes`)`, 250 literals of 100 bytes,
-/// kept 20.3 MB).
+/// the compiled regex keeps. In a release build, Teddy over 10 literals of
+/// 100 bytes kept about 1,000 bytes per literal byte, and an Aho-Corasick
+/// DFA (built for at most 500 literals) up to about 2,050 (250 literals of
+/// 100 bytes: 51 MB; `(?:[a-e][a-e][a-j]` and 97 more bytes`)`, 250
+/// literals of 100 bytes, kept 20.3 MB).
 pub(crate) const REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE: usize = 2048;
+
+/// Heap bytes charged per literal byte of the Aho-Corasick automaton of an
+/// alternation of at least 3,000 plain literals, which `regex_automata`
+/// builds as a contiguous NFA (more than 500 literals): 3,000 words of 30
+/// bytes kept 1.2 to 3.1 MB, 13 to 34 bytes per literal byte.
+pub(crate) const REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE: usize = 64;
 
 /// Operations to charge for building a prefilter from the literals `bound`
 /// bounds: none when [`prefilter_bytes`] is (one literal or none, a memchr
@@ -1666,8 +1669,8 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
 
 /// Charge `ctx`, before compiling `hir`, for the literal extraction and
 /// the prefilters `regex_automata` 0.4.19's meta regex may build for it
-/// (the regex crate's `Regex` uses it too), and return the literal bytes of
-/// the prefilters the compiled regex may keep, for its memory. A short
+/// (the regex crate's `Regex` uses it too), and return a projection of the
+/// heap the prefilters the compiled regex may keep hold. A short
 /// pattern can compile to a small program and still get a multi-literal
 /// prefilter costing far more: `[a-j]{2}` (100 two-byte literals) took
 /// 128 µs to compile, 18 without its prefilter.
@@ -1694,7 +1697,10 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
 /// Each extraction is charged [`ExtractBound::ops`] and each build
 /// [`prefilter_build_ops`]. The kept prefilters are at most the prefixes',
 /// the Aho-Corasick automaton and one reverse-inner candidate's, so the
-/// bytes returned are those, with the largest candidate.
+/// projection is [`REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE`] per literal byte
+/// of the prefixes' and the largest candidate's, and
+/// [`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE`] per literal byte of
+/// the alternation's.
 fn charge_prefilters<C: EvalContext + ?Sized>(
     ctx: &mut C,
     hir: &regex_syntax::hir::Hir,
@@ -1744,7 +1750,8 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
             .saturating_add(prefilter_build_ops(&prefixes))
             .saturating_add(suffixes.ops()),
     )?;
-    let mut bytes = prefilter_bytes(&prefixes);
+    let mut bytes =
+        prefilter_bytes(&prefixes).saturating_mul(REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE);
     if alternation {
         let literal_bytes = alternation_literal_bytes(hir);
         ctx.count_ops(
@@ -1752,7 +1759,9 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
                 .saturating_mul(REGEX_PREFILTER_OPS_PER_LITERAL_BYTE)
                 .saturating_add(REGEX_PREFILTER_BASE_OPS),
         )?;
-        bytes = bytes.saturating_add(literal_bytes);
+        bytes = bytes.saturating_add(
+            literal_bytes.saturating_mul(REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE),
+        );
     }
     let (mut elements_ops, mut rest_ops, mut largest) = (0usize, 0usize, 0usize);
     for (element, rest) in candidates {
@@ -1765,7 +1774,7 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
             .max(prefilter_bytes(rest));
     }
     ctx.count_ops(elements_ops.saturating_add(rest_ops))?;
-    Ok(bytes.saturating_add(largest))
+    Ok(bytes.saturating_add(largest.saturating_mul(REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE)))
 }
 
 /// The prefix bound of the concatenation of an element with bound
@@ -1832,8 +1841,7 @@ fn charge_compile<C: EvalContext + ?Sized>(
     let mut cost = regex_compile_cost(hir.as_ref(), compiled.len());
     ctx.count_ops(cost.ops.saturating_sub(length_ops))?;
     if let Some(hir) = &hir {
-        let prefilter =
-            charge_prefilters(ctx, hir)?.saturating_mul(REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE);
+        let prefilter = charge_prefilters(ctx, hir)?;
         cost.entry_bytes = cost.entry_bytes.saturating_add(prefilter);
         cost.build_bytes = cost.build_bytes.saturating_add(prefilter);
     }
@@ -3570,6 +3578,21 @@ mod tests {
         assert_eq!(versions, ["\"0.4.19\""]);
     }
 
+    /// `extract_bound` and [`MAX_INEXACT_PREFILTER_BYTES`] follow this
+    /// version's literal extractor and `optimize_by_preference`.
+    #[test]
+    fn regex_syntax_version_is_the_one_the_prefilter_bound_follows() {
+        let lock =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
+                .expect("the workspace lockfile");
+        let versions: Vec<&str> = lock
+            .split("[[package]]")
+            .filter(|p| p.contains("name = \"regex-syntax\""))
+            .filter_map(|p| p.lines().find_map(|l| l.strip_prefix("version = ")))
+            .collect();
+        assert_eq!(versions, ["\"0.8.12\""]);
+    }
+
     /// A context that records the holds and checks it is asked for.
     #[derive(Default)]
     struct Recorder {
@@ -3661,12 +3684,15 @@ mod tests {
         // `[a-j]{2}`, 100 literals of 2 bytes, not a concatenation: the
         // prefixes' extraction (2 × 100 + 200 / 3 + 1 = 268) and build
         // (64 + 3 × 200), and the suffixes' extraction (268).
-        assert_eq!(prefilter_charges("[a-j]{2}"), (vec![1200, 0], 200));
+        assert_eq!(prefilter_charges("[a-j]{2}"), (vec![1200, 0], 200 * 2048));
         // A memmem prefix doesn't stop the reverse-inner charge: each
         // element after the first, and the costliest concatenation from
         // one on (`[a-j]{2}` then `\w+`'s nothing: 268 + 664), are
         // charged.
-        assert_eq!(prefilter_charges(r"abc\w+[a-j]{2}"), (vec![272, 1864], 200));
+        assert_eq!(
+            prefilter_charges(r"abc\w+[a-j]{2}"),
+            (vec![272, 1864], 200 * 2048)
+        );
         // A poisonous or other one-byte prefix is charged the same as any.
         assert_eq!(
             prefilter_charges("e[0-9a-z][a-j]{2}[0-9a-z]"),
@@ -3676,15 +3702,28 @@ mod tests {
         // empty literal, and the elements after it are charged.
         assert_eq!(
             prefilter_charges(r"(?:\w*a)+[a-j]{2}[a-j]{2}\w"),
-            (vec![0, 5765], 1000)
+            (vec![0, 5765], 1000 * 2048)
         );
         // The elements are those of the concatenation with captures
         // flattened.
-        assert_eq!(prefilter_charges(r"\w(y[a-j]{2})\w"), (vec![0, 2202], 300));
+        assert_eq!(
+            prefilter_charges(r"\w(y[a-j]{2})\w"),
+            (vec![0, 2202], 300 * 2048)
+        );
         assert_eq!(
             prefilter_charges(r"\w(y[a-j]{2})\w"),
             prefilter_charges(r"\wy[a-j]{2}\w")
         );
+        // A capture around the whole pattern is peeled first, as the meta
+        // regex peels it.
+        assert_eq!(
+            prefilter_charges(r"(\w[a-j]{2}[a-j]{2}\w)"),
+            prefilter_charges(r"\w[a-j]{2}[a-j]{2}\w")
+        );
+        // An element that branches is charged even when the concatenation
+        // from it on can't, here because an empty class gives no literal.
+        let (ops, _) = prefilter_charges(r"x[a-j]{2}[^\s\S]");
+        assert!(ops[1] >= 664, "{ops:?}");
         // A sequence that holds the empty literal gives no prefilter: its
         // extractions are charged, its builds aren't.
         assert_eq!(prefilter_charges("x?x?x?"), (vec![50, 24], 0));
@@ -3692,18 +3731,18 @@ mod tests {
         // before its prefilter is built: `(?i)kkkkkkkkkk`'s 243 prefixes of
         // up to 15 bytes are charged a 1,000-byte build.
         let (ops, bytes) = prefilter_charges("(?i)kkkkkkkkkk");
-        assert_eq!((ops[0], bytes), (6486, 4645));
+        assert_eq!((ops[0], bytes), (6486, 4645 * 2048));
         // An alternation of at least 3,000 plain literals gets the
         // Aho-Corasick charge, 64 + 3 × 15,000 for 3,000 five-byte words,
-        // and its 15,000 bytes are kept; 2,999 don't.
+        // and its 15,000 bytes are kept, as a contiguous NFA; 2,999 don't.
         let words: Vec<String> = (0..3000).map(|i| format!("w{i:04}")).collect();
         assert_eq!(
             prefilter_charges(&words.join("|")),
-            (vec![19748, 45064, 0], 16250)
+            (vec![19748, 45064, 0], 1250 * 2048 + 15_000 * 64)
         );
         assert_eq!(
             prefilter_charges(&words[1..].join("|")),
-            (vec![19744, 0], 1250)
+            (vec![19744, 0], 1250 * 2048)
         );
     }
 
