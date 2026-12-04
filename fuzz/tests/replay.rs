@@ -777,3 +777,30 @@ fn model_static_errors() {
     assert!(model_static_error(&fs("upper(1)")).is_none());
     assert!(model_static_error(&ModelError::Expression(err("upper(1)"))).is_none());
 }
+
+/// The embedded-files target's root is canonicalized, so a symbolic-link
+/// `TMPDIR` resolves to its real, symbolic-link-free target. The session's
+/// files directory anchor refuses a symbolic link in the final component, so
+/// the raw link would make it reject every file name (R8d-10). The anchor
+/// open and the canonicalization run on the same host, so the target cannot
+/// portably assert the anchor result here; this pins the canonicalization.
+#[cfg(unix)]
+#[test]
+fn harness_root_from_resolves_a_symlinked_temp_dir() {
+    use std::os::unix::fs::symlink;
+
+    let base =
+        std::env::temp_dir().join(format!("openjd-fuzz-harness-root-{}", std::process::id()));
+    std::fs::remove_dir_all(&base).ok();
+    let real = base.join("real");
+    let link = base.join("link");
+    std::fs::create_dir_all(&real).unwrap();
+    symlink(&real, &link).unwrap();
+    let expected = std::fs::canonicalize(&real).unwrap();
+
+    let root = openjd_fuzz::targets::sessions::harness_root_from(&link);
+
+    std::fs::remove_dir_all(&base).ok();
+    assert_eq!(root, expected);
+    assert_ne!(root, link);
+}

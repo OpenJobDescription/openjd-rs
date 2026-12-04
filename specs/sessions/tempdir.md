@@ -65,8 +65,8 @@ impl TempDir {
    that name is an error; there is no retry
 3. Set permissions:
    - Same-user: 0o700 (owner rwx only)
-   - Cross-user: `chown_path_then_widen()` in `embedded_files.rs`, the
-     path-based entry point to `chown_descriptor_then_widen()`, the single
+   - Cross-user: `chown_group_then_widen_by_path()` in `embedded_files.rs`, the
+     path-based entry point to `chown_group_then_widen_by_descriptor()`, the single
      implementation of the cross-user permission rule, opens the directory
      with `O_NOFOLLOW`. Linux `O_PATH` opens directories created under a
      restrictive `umask` without requiring read permission. Other POSIX

@@ -213,7 +213,7 @@ impl TempDir {
         {
             if let Some(u) = user.filter(|u| !u.is_process_user()) {
                 // Cross-user: group ownership, then owner + group rwx.
-                crate::embedded_files::chown_path_then_widen(&path, u, 0o770)?;
+                crate::embedded_files::chown_group_then_widen_by_path(&path, u, 0o770)?;
             } else {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).map_err(

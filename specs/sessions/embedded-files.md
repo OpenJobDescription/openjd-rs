@@ -289,7 +289,15 @@ process creates the path between those calls, phase 2 re-inspects it: a
 regular file is accepted and any other type is rejected. A symbolic link is
 rejected in every branch.
 Embedded-file destinations must be regular files. The shared permission helper
-accepts regular files and directories, and rejects any other path. On Linux
+accepts regular files and directories, and rejects any other path. The
+permission helper and the anchor open accept a path to a file or a directory.
+A trailing `/` or `/.` is removed first
+(`path_without_trailing_directory_markers`), and the `O_NOFOLLOW` open then
+protects the path's real final component rather than following a symbolic link
+that the trailing marker would otherwise expose. A final `..`, and an empty
+path, are rejected with `InvalidInput`. (The public writers keep
+`ensure_path_has_a_file_name`, which rejects a trailing `/` outright, because a
+written path must point at a file.) On Linux
 its `O_PATH` open succeeds on a FIFO, socket, or device file, and the reason
 is `The path is neither a regular file nor a directory`. Other POSIX
 platforms open the path read-only, so a path that refuses that open is
@@ -322,7 +330,7 @@ For each allocated file:
 When a `PosixSessionUser` is set via `with_user()`:
 
 The implementation keeps the securely opened file descriptor from the content
-write and passes it to `chown_descriptor_then_widen()`, the internal implementation
+write and passes it to `chown_group_then_widen_by_descriptor()`, the internal implementation
 that `chown_for_user()` also reaches. The mode is 0o660, or 0o770 when the
 file is runnable, from `cross_user_file_mode()`, which both callers use. The
 implementation:
@@ -331,7 +339,7 @@ implementation:
 3. Widens group read/write permission through the same descriptor (and execute
    permission if runnable)
 
-`chown_for_user()` and the shared `chown_path_then_widen()` entry point open
+`chown_for_user()` and the shared `chown_group_then_widen_by_path()` entry point open
 their path with `O_NOFOLLOW` and then run both operations on the resulting
 descriptor. A restrictive `umask` can create a path without owner-read
 permission. Linux uses `O_PATH` to open such paths without changing their
@@ -365,11 +373,11 @@ otherwise.
 
 | Input | Python 0.14.0 | Rust |
 |-------|---------------|------|
-| Between allocation and the write, the embedded-files directory is renamed and replaced by a symbolic link to another directory, or by another directory | Writes the file into the replacement | Writes the file into the original directory, beneath the files directory anchor (POSIX) |
+| The embedded-files directory is renamed and replaced by a symbolic link to another directory, or by another directory, before allocation or between allocation and the write | Writes the file into the replacement | Writes the file into the original directory, beneath the files directory anchor, whether the anchor was opened by the session before allocation or by a direct caller at the first file (POSIX) |
 | The path of a named file with `data` is a FIFO with no reader | The write blocks | Fails at once with `ENXIO` (POSIX) |
 | The path of a named file with `data` is a FIFO with a reader | Writes the data into the FIFO | Fails with `embedded-file path is not a regular file`, and the reader receives nothing (POSIX) |
-| A named file's path is already a symbolic link to a file outside the directory when allocation runs | Allocation fails: `Embedded file filename 'script.sh' resolves to a path outside of the session directory` | Allocation succeeds and registers the path. The write fails with `ELOOP` on Linux, and the link's target is unchanged (POSIX) |
-| A directly built `EmbeddedFiles` targets a missing directory | Doesn't create it: an unnamed file fails at allocation and a named file at the write, both with `ENOENT` | Creates the directory at the first file (POSIX) |
+| A named file's path is already a symbolic link to a file outside the directory when allocation runs | Allocation fails: `RuntimeError: Could not write embedded file: Embedded file filename 'script.sh' resolves to a path outside of the session directory` | Allocation succeeds and registers the path. The write fails with `ELOOP` on Linux, and the link's target is unchanged (POSIX) |
+| A directly built `EmbeddedFiles` targets a missing directory | Doesn't create it: an unnamed file fails at allocation and a named file at the write, both with `ENOENT` | Creates the directory: POSIX opens the files directory anchor at the first file, which creates it; other platforms create it when the first file's path is opened, an unnamed reservation at allocation or a named file at the write |
 | A directly built `EmbeddedFiles` targets a regular file | For a named file, allocation succeeds and the write fails with `ENOTDIR`. For an unnamed file, allocation fails with `ENOTDIR` | Allocation fails at the first file, named or unnamed: `could not create the embedded-files directory <path>: File exists (os error 17)` on Linux (POSIX) |
 | A directly built `EmbeddedFiles` targets a symbolic link to a directory | Writes through the link | Allocation fails at the first file: `could not open the embedded-files directory <path>`, with `ENOTDIR` on Linux (POSIX) |
 | A directly built `EmbeddedFiles` targets a directory with mode 0o300, which the process cannot read | Writes the files | Allocation fails at the first file: `could not open the embedded-files directory <path>: Permission denied (os error 13)`, unless the process can bypass permission checks (POSIX) |
@@ -389,6 +397,20 @@ trailing `/` or `/.`:
 | `<dir>/missing/.` | Creates a regular file `<dir>/missing` | `InvalidInput`, `embedded-file path '<dir>/missing/.' has no file name`, and nothing is created |
 | `<dir>/missing/..` | `FileNotFoundError` (`ENOENT`) | `InvalidInput`, `embedded-file path '<dir>/missing/..' has no file name` |
 | `/` | `IsADirectoryError` (`EISDIR`) | `InvalidInput`, `embedded-file path '/' has no file name` |
+
+The public writers and `write_file_for_user` also diverge on a path that is
+not a regular file, and on missing parent directories. Each row is from a run
+of openjd-sessions 0.14.0 and the Rust writer on the same input:
+
+| Path | Python 0.14.0 | Rust (POSIX) |
+|------|---------------|--------------|
+| A FIFO with no reader | The write blocks | Fails at once with `No such device or address (os error 6)` (`ENXIO`), because the open uses `O_NONBLOCK` |
+| A FIFO with a reader | Writes the data into the FIFO and sets its mode to 0o600 | `InvalidInput`, `embedded-file path is not a regular file`; the reader receives nothing and the FIFO keeps its mode |
+| A device, such as `/dev/null` | Writes the data into the device, then its `chmod` fails with `EPERM` (as root the `chmod` succeeds and changes the device's mode) | `InvalidInput`, `embedded-file path is not a regular file`, before anything is written |
+| Missing parent directories | `FileNotFoundError` (`ENOENT`); nothing is created | Creates the missing parent directories, then writes the file. This one predates the branch |
+
+The FIFO and device differences follow from the write open's `O_NONBLOCK` and
+its regular-file check, the same open the materialization path uses.
 
 In a cross-user session, the session user can write to the working
 directory. It can rename the embedded-files directory, or replace a file in
@@ -410,12 +432,16 @@ collision keeps that file unchanged.
 The Python reference uses `O_NOFOLLOW` for the write itself, then performs
 its POSIX ownership and mode changes by path. The Rust implementation keeps
 the descriptor through those changes so a rename between the write and the
-permission changes cannot redirect them. Changing a mode through a descriptor
-is why Linux needs the proc filesystem: the mode change goes through an
-alias of the descriptor in `/proc/self/fd`, which works on a metadata-only
-`O_PATH` descriptor that doesn't need read permission. Other POSIX platforms have
-no such descriptor, so they open the path read-only and use `fchmod`, which
-needs read permission on the path.
+permission changes cannot redirect them. On Linux every cross-user mode
+change goes through the `/proc/self/fd` descriptor alias, which needs the
+proc filesystem to be mounted. The alias is needed because the permission
+helper opens a metadata-only `O_PATH` descriptor, which `fchmod` cannot take.
+Materialization holds an `O_WRONLY` write descriptor that `fchmod` could take
+directly, yet it routes through the same
+`chown_group_then_widen_by_descriptor` and uses the alias too. Other POSIX
+platforms have no `O_PATH`: the permission helper opens the path read-only
+there and uses `fchmod` on the descriptor, which needs read permission on the
+path.
 
 ## End-of-Line Conversion
 

@@ -343,6 +343,61 @@ fn test_write_resolves_a_relative_path_against_the_current_directory() {
     );
 }
 
+/// Creating a file at a relative path whose parent is the current directory
+/// needs write and search permission on that directory and no read
+/// permission, so it succeeds with the current directory at mode 0o300. The
+/// current directory is process-wide, so this re-executes itself as a child
+/// whose current directory is the mode-0o300 directory, isolating the change
+/// from the other tests in this binary. Root bypasses permission checks, so
+/// the test skips itself as root.
+#[cfg(unix)]
+#[test]
+fn write_resolves_a_relative_path_into_an_unreadable_current_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD_MARKER: &str = "OPENJD_R9C1_CHILD";
+    const TEST_NAME: &str =
+        "test_embedded_files::write_resolves_a_relative_path_into_an_unreadable_current_directory";
+
+    if nix::unistd::geteuid().is_root() {
+        eprintln!("skipping: root bypasses permission checks, so the current directory's mode cannot fail the write");
+        return;
+    }
+
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        // Child: the current directory is the write-and-search-only directory
+        // the parent set. A relative path's parent is the current directory,
+        // which `open(2)` resolves without reading.
+        write_embedded_file(std::path::Path::new("relative.txt"), "data")
+            .expect("relative write into a write-and-search-only current directory");
+        assert_eq!(fs::read_to_string("relative.txt").unwrap(), "data");
+        return;
+    }
+
+    // Parent: create the mode-0o300 directory and re-execute this one test in
+    // it. The child writes `relative.txt` beneath it.
+    let tmp = TempDir::new().unwrap();
+    let directory = tmp.path().join("write-and-search-only");
+    fs::create_dir(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o300)).unwrap();
+
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST_NAME, "--nocapture"])
+        .current_dir(&directory)
+        .env(CHILD_MARKER, "1")
+        .status()
+        .unwrap();
+
+    // Restore read permission so the temporary directory's cleanup can list
+    // it, and so the parent can read what the child wrote.
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(status.success(), "re-executed child failed: {status}");
+    assert_eq!(
+        fs::read_to_string(directory.join("relative.txt")).unwrap(),
+        "data"
+    );
+}
+
 /// The public write functions open the whole path, as `open(2)` does, so on
 /// Linux a path longer than `PATH_MAX` fails with `ENAMETOOLONG` even when
 /// each component is short and the parent directory exists.
@@ -441,6 +496,71 @@ fn test_chown_rejects_symlink_without_modifying_target_permissions() {
     let metadata = fs::metadata(&target).unwrap();
     assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
     assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+}
+
+/// A trailing `/` or `/.` on a symbolic link must not defeat the
+/// final-component `O_NOFOLLOW` rejection: `chown_for_user` on `link/` and
+/// `link/.`, where `link` points at a directory, is refused, and the target
+/// directory keeps its group and mode.
+#[cfg(unix)]
+#[test]
+fn test_chown_rejects_a_symbolic_link_with_a_trailing_slash() {
+    use openjd_sessions::session_user::PosixSessionUser;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = PosixSessionUser::new("test-user", Some(&group.name));
+    for suffix in ["/", "/."] {
+        let tmp = TempDir::new().unwrap();
+        let victim = tmp.path().join("victim-dir");
+        fs::create_dir(&victim).unwrap();
+        let inner = victim.join("secret");
+        fs::write(&inner, "x").unwrap();
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o700)).unwrap();
+        let victim_gid_before = fs::metadata(&victim).unwrap().gid();
+        let link = tmp.path().join("link");
+        symlink(&victim, &link).unwrap();
+        let spelled = std::path::PathBuf::from(format!("{}{suffix}", link.display()));
+
+        let error = chown_for_user(&spelled, &user, false).unwrap_err();
+
+        assert!(
+            matches!(error, SessionError::PathPermissions { .. }),
+            "suffix {suffix:?}: {error}"
+        );
+        let metadata = fs::metadata(&victim).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o700, "{suffix:?}");
+        assert_eq!(metadata.gid(), victim_gid_before, "{suffix:?}");
+    }
+}
+
+/// A trailing `/` on a real directory is a legitimate way to name it:
+/// `chown_for_user` on `realdir/` succeeds.
+#[cfg(unix)]
+#[test]
+fn test_chown_accepts_a_directory_with_a_trailing_slash() {
+    use openjd_sessions::session_user::PosixSessionUser;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let tmp = TempDir::new().unwrap();
+    let directory = tmp.path().join("realdir");
+    fs::create_dir(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = PosixSessionUser::new("test-user", Some(&group.name));
+    let spelled = std::path::PathBuf::from(format!("{}/", directory.display()));
+
+    chown_for_user(&spelled, &user, true).unwrap();
+
+    let metadata = fs::metadata(&directory).unwrap();
+    assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o770);
 }
 
 #[cfg(unix)]
@@ -619,7 +739,7 @@ fn test_chown_rejects_a_directory_without_read_permission_off_linux() {
 
 /// The supplementary groups of this process, from `getgroups(2)`.
 #[cfg(unix)]
-fn process_groups() -> Vec<nix::libc::gid_t> {
+fn supplementary_groups() -> Vec<nix::libc::gid_t> {
     // SAFETY: a zero-length call writes nothing and returns the group count,
     // and the second call writes at most `capacity` entries into a buffer of
     // that length.
@@ -629,6 +749,17 @@ fn process_groups() -> Vec<nix::libc::gid_t> {
     let filled = unsafe { nix::libc::getgroups(count, groups.as_mut_ptr()) };
     groups.truncate(usize::try_from(filled).expect("getgroups failed"));
     groups
+}
+
+/// Whether this process can set group 0 (`root` group), which the
+/// failed-group-change tests use as a group the process is not in. When it
+/// can, those tests cannot force the group change to fail and skip
+/// themselves.
+#[cfg(unix)]
+fn process_may_set_group_zero() -> bool {
+    nix::unistd::geteuid().is_root()
+        || nix::unistd::getegid().as_raw() == 0
+        || supplementary_groups().contains(&0)
 }
 
 /// A group change that the kernel refuses fails the call before the mode is
@@ -643,7 +774,7 @@ fn test_chown_does_not_widen_the_mode_after_a_failed_group_change() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let euid = nix::unistd::geteuid();
-    if euid.is_root() || nix::unistd::getegid().as_raw() == 0 || process_groups().contains(&0) {
+    if process_may_set_group_zero() {
         eprintln!(
             "skipping: this process may set group 0, so the group change cannot be made to fail"
         );
@@ -1086,7 +1217,7 @@ fn literal_braces_in_filename_are_not_resolved() {
 /// fails with `ELOOP` and the link's target keeps its contents.
 #[cfg(unix)]
 #[test]
-fn named_file_with_data_rejects_symlink_through_write_file_contents() {
+fn named_file_with_data_rejects_a_symbolic_link_through_write_file_contents() {
     use openjd_expr::format_string::FormatString;
     use openjd_model::job::EmbeddedFile;
     use openjd_model::symbol_table::SymbolTable;
@@ -1267,7 +1398,7 @@ fn direct_caller_write_ignores_a_directory_swapped_in_after_allocation() {
 
 #[cfg(unix)]
 #[test]
-fn named_file_without_data_rejects_symlink() {
+fn named_file_without_data_rejects_a_symbolic_link() {
     use openjd_model::job::EmbeddedFile;
     use openjd_model::symbol_table::SymbolTable;
     use openjd_model::types::FileType;
@@ -1311,7 +1442,7 @@ fn named_file_without_data_rejects_symlink() {
 
 #[cfg(unix)]
 #[test]
-fn named_file_without_data_rejects_fifo() {
+fn named_file_without_data_rejects_a_fifo() {
     use nix::sys::stat::Mode;
     use nix::unistd::mkfifo;
     use openjd_model::job::EmbeddedFile;
@@ -1553,6 +1684,85 @@ fn allocate_file_paths_rejects_a_target_directory_that_is_a_symbolic_link() {
     }
     assert!(st.get_value("Task.File.script").is_none());
     assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
+}
+
+/// A trailing `/` or `/.` on the target directory must not defeat the
+/// `O_NOFOLLOW` rejection of a symbolic-link target: `EmbeddedFiles::new`
+/// with `<files>/` and `<files>/.`, where `<files>` is a symbolic link to a
+/// victim directory, fails allocation and writes nothing into the victim.
+#[cfg(unix)]
+#[test]
+fn allocate_file_paths_rejects_a_symbolic_link_target_with_a_trailing_slash() {
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::symlink;
+
+    for suffix in ["/", "/."] {
+        let tmp = TempDir::new().unwrap();
+        let victim = tmp.path().join("victim");
+        fs::create_dir(&victim).unwrap();
+        let files = tmp.path().join("files");
+        symlink(&victim, &files).unwrap();
+        let spelled = std::path::PathBuf::from(format!("{}{suffix}", files.display()));
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, spelled.clone(), "test-session");
+        let mut st = SymbolTable::new();
+
+        let error = ef
+            .allocate_file_paths(
+                &[named_embedded_file("script", "script.sh", Some("safe"))],
+                &mut st,
+            )
+            .unwrap_err();
+
+        // The message keeps the caller's original path, trailing marker and
+        // all. Linux reports ENOTDIR for `O_NOFOLLOW | O_DIRECTORY` on a
+        // symbolic link; Apple documents ELOOP, so either is accepted.
+        let message = error.to_string();
+        let expected = |code| {
+            format!(
+                "Failed to write embedded file 'script': could not open the embedded-files directory {}: {}",
+                spelled.display(),
+                std::io::Error::from_raw_os_error(code)
+            )
+        };
+        assert!(
+            message == expected(nix::libc::ENOTDIR) || message == expected(nix::libc::ELOOP),
+            "suffix {suffix:?}: unexpected message: {message}"
+        );
+        assert!(
+            matches!(error, SessionError::EmbeddedFile { .. }),
+            "suffix {suffix:?}: {error}"
+        );
+        assert!(st.get_value("Task.File.script").is_none(), "{suffix:?}");
+        assert!(sorted_file_names(&victim).is_empty(), "{suffix:?}");
+    }
+}
+
+/// A trailing `/` on a real target directory is a legitimate way to name it:
+/// allocation and the write succeed.
+#[cfg(unix)]
+#[test]
+fn allocate_file_paths_accepts_a_real_target_directory_with_a_trailing_slash() {
+    use openjd_model::symbol_table::SymbolTable;
+
+    let tmp = TempDir::new().unwrap();
+    let directory = tmp.path().join("embedded_files");
+    fs::create_dir(&directory).unwrap();
+    let spelled = std::path::PathBuf::from(format!("{}/", directory.display()));
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, spelled, "test-session");
+    let mut st = SymbolTable::new();
+
+    ef.allocate_file_paths(
+        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &mut st,
+    )
+    .unwrap();
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(directory.join("script.sh")).unwrap(),
+        "safe"
+    );
 }
 
 /// On POSIX a target path that exists but is not a directory fails
@@ -1897,7 +2107,7 @@ fn write_file_contents_names_the_file_when_the_group_change_fails() {
     use std::sync::Arc;
 
     let euid = nix::unistd::geteuid();
-    if euid.is_root() || nix::unistd::getegid().as_raw() == 0 || process_groups().contains(&0) {
+    if process_may_set_group_zero() {
         eprintln!(
             "skipping: this process may set group 0, so the group change cannot be made to fail"
         );

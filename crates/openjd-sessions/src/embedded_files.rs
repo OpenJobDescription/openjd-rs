@@ -187,6 +187,12 @@ fn open_embedded_file_by_path(
 /// such as `foo.`, names a file and is accepted. The check reads the path's
 /// bytes rather than using [`Path::file_name`], which ignores a trailing `/`
 /// or `/.`.
+///
+/// The public writers use this check because an embedded-file path must name
+/// a file: a trailing `/` or `/.`, which names a directory, is an error. The
+/// permission and anchor opens take a path that names a file *or* a
+/// directory, so they use [`path_without_trailing_directory_markers`]
+/// instead, which strips a trailing `/` or `/.` rather than rejecting it.
 #[cfg(unix)]
 fn ensure_path_has_a_file_name(path: &Path) -> Result<(), std::io::Error> {
     use std::os::unix::ffi::OsStrExt;
@@ -205,6 +211,67 @@ fn ensure_path_has_a_file_name(path: &Path) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+/// The path to open with `O_NOFOLLOW` for a caller-supplied path that names
+/// a file or a directory, with any trailing directory markers removed.
+///
+/// A trailing `/` or `/.` is a legitimate way to name a directory, but on
+/// Linux an `O_NOFOLLOW` open of a path that ends in one follows a symbolic
+/// link in the final component instead of refusing it, so the final-component
+/// protection is lost. This strips trailing separators and trailing `.`
+/// components, so `x/` and `x/.` both open as `x`, whose final component
+/// `O_NOFOLLOW` then protects. The interior of the path is kept byte for
+/// byte; only the trailing markers are removed.
+///
+/// A path whose final component is `..`, and a path with no final component
+/// (empty, or only separators and `.` components such as `.`), name no single
+/// final component to protect, so they are rejected with `InvalidInput`.
+///
+/// This is the one home of the rule for both opens that need it:
+/// [`open_directory_no_follow`] (the anchor) and [`open_path_no_follow`] (the
+/// cross-user permission change). The public writers do not use it; they name
+/// a file, so [`ensure_path_has_a_file_name`] rejects a trailing `/` instead.
+#[cfg(unix)]
+fn path_without_trailing_directory_markers(path: &Path) -> Result<PathBuf, std::io::Error> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let reject = |reason: &str| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("path '{}' {reason}", path.display()),
+        )
+    };
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.is_empty() {
+        return Err(reject("has no final component"));
+    }
+    // Trim trailing `/` separators and trailing `.` components, but never past
+    // a leading `/` (the root). A `.` component is the byte `.` preceded by a
+    // separator; a filename such as `foo.` or `.hidden` is left alone.
+    let mut end = bytes.len();
+    loop {
+        while end > 1 && bytes[end - 1] == b'/' {
+            end -= 1;
+        }
+        if end >= 2 && bytes[end - 1] == b'.' && bytes[end - 2] == b'/' {
+            end -= 1;
+            continue;
+        }
+        if end == 1 && bytes[0] == b'.' {
+            return Err(reject("has no final component"));
+        }
+        break;
+    }
+    let trimmed = &bytes[..end];
+    let final_component = match trimmed.iter().rposition(|&byte| byte == b'/') {
+        Some(slash) => &trimmed[slash + 1..],
+        None => trimmed,
+    };
+    if final_component == b".." {
+        return Err(reject("has '..' as its final component"));
+    }
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(trimmed)))
+}
+
 /// Open the directory `path` as a descriptor for later `openat` calls, with
 /// `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
 ///
@@ -212,13 +279,16 @@ fn ensure_path_has_a_file_name(path: &Path) -> Result<(), std::io::Error> {
 /// `ENOTDIR` for such a link. Apple's open(2) documents `ELOOP` for
 /// `O_NOFOLLOW` and `ENOTDIR` for `O_DIRECTORY`. The open needs read
 /// permission on the directory, unless the process can bypass permission
-/// checks.
+/// checks. A trailing `/` or `/.`, which would otherwise make the open follow
+/// a symbolic link in the final component, is first removed by
+/// [`path_without_trailing_directory_markers`].
 #[cfg(unix)]
 fn open_directory_no_follow(path: &Path) -> Result<File, std::io::Error> {
     use nix::fcntl::OFlag;
 
+    let path = path_without_trailing_directory_markers(path)?;
     nix::fcntl::open(
-        path,
+        path.as_path(),
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
         nix::sys::stat::Mode::empty(),
     )
@@ -231,7 +301,9 @@ fn open_directory_no_follow(path: &Path) -> Result<File, std::io::Error> {
 ///
 /// The directory must exist, its final component must not be a symbolic
 /// link, and the process needs read permission on it (see
-/// [`open_directory_no_follow`]). [`Session::with_config`](crate::Session::with_config)
+/// [`open_directory_no_follow`], which removes a trailing `/` or `/.` so the
+/// symbolic-link check applies to the directory's real final component).
+/// [`Session::with_config`](crate::Session::with_config)
 /// opens the session's anchor with it, and
 /// [`EmbeddedFiles::allocate_file_paths`] opens one with it at the first file
 /// when no session supplied an anchor. Each caller adds its own error
@@ -463,8 +535,30 @@ enum PermissionPathError {
     /// The open failed, or the final path component is a symbolic link
     /// (`ELOOP`).
     Open(std::io::Error),
+    /// The path opened, but inspecting the opened descriptor failed.
+    Inspect(std::io::Error),
     /// The path opened, and it is neither a regular file nor a directory.
     NotRegularFileOrDirectory,
+}
+
+/// The reason text for a [`PermissionPathError`], used by
+/// [`chown_group_then_widen_by_path`] in its
+/// [`SessionError::PathPermissions`] error. Each case names the step that
+/// failed: the open, the inspection of the opened descriptor, or the file
+/// type it found.
+#[cfg(unix)]
+fn permission_path_error_reason(error: &PermissionPathError) -> String {
+    match error {
+        PermissionPathError::Open(e) => {
+            format!("Could not open path without following symbolic links (error: {e})")
+        }
+        PermissionPathError::Inspect(e) => {
+            format!("Could not inspect the opened path (error: {e})")
+        }
+        PermissionPathError::NotRegularFileOrDirectory => {
+            String::from("The path is neither a regular file nor a directory")
+        }
+    }
 }
 
 /// Open a path for ownership and mode changes without following a symbolic
@@ -473,7 +567,9 @@ enum PermissionPathError {
 ///
 /// Linux opens with `O_PATH`, which needs no read permission on the path.
 /// Other POSIX targets open the path read-only, so the process needs read
-/// permission there unless it can bypass permission checks.
+/// permission there unless it can bypass permission checks. A trailing `/`
+/// or `/.` is removed first by [`path_without_trailing_directory_markers`],
+/// which also rejects a final `..` and an empty path.
 #[cfg(unix)]
 fn open_path_no_follow(path: &Path) -> Result<File, PermissionPathError> {
     open_path_no_follow_with(path, || {})
@@ -496,15 +592,17 @@ fn open_path_no_follow_with(
 ) -> Result<File, PermissionPathError> {
     use std::os::unix::fs::OpenOptionsExt;
 
+    let target =
+        path_without_trailing_directory_markers(path).map_err(PermissionPathError::Open)?;
     before_open();
     let flags = nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK | METADATA_DESCRIPTOR_FLAG;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(flags)
-        .open(path)
+        .open(&target)
         .map_err(PermissionPathError::Open)?;
     let stat = nix::sys::stat::fstat(&file)
-        .map_err(|e| PermissionPathError::Open(std::io::Error::from(e)))?;
+        .map_err(|e| PermissionPathError::Inspect(std::io::Error::from(e)))?;
     match PosixFileType::from_stat(&stat) {
         // Linux `O_PATH | O_NOFOLLOW` opens the link itself instead of
         // failing, so the link is refused here as the open would be.
@@ -518,7 +616,7 @@ fn open_path_no_follow_with(
 #[cfg(target_os = "linux")]
 const PROC_SELF_FD_DIRECTORY: &str = "/proc/self/fd";
 
-/// The directory [`chown_descriptor_then_widen`] changes modes through on
+/// The directory [`chown_group_then_widen_by_descriptor`] changes modes through on
 /// Linux: `/proc/self/fd`, or in unit tests the directory that
 /// [`test_support::with_proc_fd_directory_for_test`] set for this thread.
 #[cfg(target_os = "linux")]
@@ -609,39 +707,45 @@ pub(crate) mod test_support {
 /// The single implementation of the cross-user permission rule. Every POSIX
 /// path that grants the session group access to a session file or directory
 /// reaches it: embedded-file materialization passes the descriptor it wrote
-/// through, and path-based callers go through [`chown_path_then_widen`].
-/// `path` names the file in error messages only. It fails closed: the mode
-/// is widened only after the group change succeeds, so group access is never
+/// through, and path-based callers go through
+/// [`chown_group_then_widen_by_path`]. The only change to ownership is the
+/// group; the owner is left unchanged (see [`set_session_group`]). `path`
+/// names the file in error messages only. It fails closed: the mode is
+/// widened only after the group change succeeds, so group access is never
 /// granted to a group other than the session user's.
 ///
 /// Linux changes the mode through the descriptor's alias under
-/// `/proc/self/fd` (see
-/// [`chown_descriptor_then_widen_through_proc_fd_directory`]). Other POSIX
-/// platforms use `fchmod`.
+/// `/proc/self/fd` ([`proc_fd_directory`]), because its metadata-only
+/// `O_PATH` descriptor cannot be passed to `fchmod`. The alias needs the
+/// proc filesystem to be mounted; without it the mode change fails with a
+/// reason that says so, and the mode is not widened. Other POSIX platforms
+/// use `fchmod`.
 #[cfg(unix)]
-fn chown_descriptor_then_widen(
+fn chown_group_then_widen_by_descriptor(
     file: &File,
     path: &Path,
     user: &dyn SessionUser,
     mode: u32,
 ) -> Result<(), SessionError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    set_session_group(file, path, user)?;
+    // Widen only after the group change succeeds, on every platform, so
+    // group access is never granted to the wrong group.
     #[cfg(target_os = "linux")]
     {
-        chown_descriptor_then_widen_through_proc_fd_directory(
-            file,
-            path,
-            user,
-            mode,
-            &proc_fd_directory(),
-        )
+        use std::os::fd::AsRawFd;
+
+        let alias = proc_fd_directory().join(file.as_raw_fd().to_string());
+        fs::set_permissions(&alias, fs::Permissions::from_mode(mode)).map_err(|e| {
+            SessionError::PathPermissions {
+                path: path.display().to_string(),
+                reason: descriptor_alias_mode_change_reason(&alias, &e),
+            }
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {
-        use std::os::unix::fs::PermissionsExt;
-
-        set_session_group(file, path, user)?;
-        // Widen only after the group change succeeds. The Linux twin of this
-        // order is in `chown_descriptor_then_widen_through_proc_fd_directory`.
         file.set_permissions(fs::Permissions::from_mode(mode))
             .map_err(|e| SessionError::PathPermissions {
                 path: path.display().to_string(),
@@ -650,35 +754,23 @@ fn chown_descriptor_then_widen(
     }
 }
 
-/// [`chown_descriptor_then_widen`] on Linux, changing the mode through the
-/// descriptor's alias in `proc_fd_directory`, which is `/proc/self/fd`
-/// outside tests. The alias needs the proc filesystem to be mounted. Without
-/// it the mode change fails with a reason that says so, and the mode is not
-/// widened.
+/// The reason text for a failed mode change through the descriptor alias
+/// `alias` under `/proc/self/fd` (see [`chown_group_then_widen_by_descriptor`]).
+///
+/// The hint that the proc filesystem must be mounted is added only when the
+/// alias is missing (`NotFound`), which is how an unmounted `/proc` presents.
+/// Any other error, such as `EPERM` from a security module, keeps `/proc`'s
+/// own `/proc/self/fd` entries, so the hint would be wrong.
 #[cfg(target_os = "linux")]
-fn chown_descriptor_then_widen_through_proc_fd_directory(
-    file: &File,
-    path: &Path,
-    user: &dyn SessionUser,
-    mode: u32,
-    proc_fd_directory: &Path,
-) -> Result<(), SessionError> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::PermissionsExt;
-
-    set_session_group(file, path, user)?;
-    // Widen only after the group change succeeds. The other POSIX twin of
-    // this order is in `chown_descriptor_then_widen`.
-    let alias = proc_fd_directory.join(file.as_raw_fd().to_string());
-    fs::set_permissions(&alias, fs::Permissions::from_mode(mode)).map_err(|e| {
-        SessionError::PathPermissions {
-            path: path.display().to_string(),
-            reason: format!(
-                "Could not change the mode through the descriptor alias {} (error: {e}). This mode change needs the proc filesystem to be mounted.",
-                alias.display()
-            ),
-        }
-    })
+fn descriptor_alias_mode_change_reason(alias: &Path, error: &std::io::Error) -> String {
+    let mut reason = format!(
+        "Could not change the mode through the descriptor alias {} (error: {error})",
+        alias.display()
+    );
+    if error.kind() == std::io::ErrorKind::NotFound {
+        reason.push_str(". This mode change needs the proc filesystem to be mounted.");
+    }
+    reason
 }
 
 /// Set the group of the file open as `file` to the session user's group,
@@ -725,26 +817,20 @@ fn set_session_group(file: &File, path: &Path, user: &dyn SessionUser) -> Result
 /// On POSIX, opens the path with [`open_path_no_follow`], which rejects a
 /// symbolic link in the final component and any path that is neither a
 /// regular file nor a directory, then applies both changes to that
-/// descriptor through [`chown_descriptor_then_widen`]. It fails closed: the
-/// mode is never widened unless the group change succeeds.
+/// descriptor through [`chown_group_then_widen_by_descriptor`]. Only the
+/// group is changed, not the owner. It fails closed: the mode is never
+/// widened unless the group change succeeds.
 #[cfg(unix)]
-pub(crate) fn chown_path_then_widen(
+pub(crate) fn chown_group_then_widen_by_path(
     path: &Path,
     user: &dyn SessionUser,
     mode: u32,
 ) -> Result<(), SessionError> {
     let file = open_path_no_follow(path).map_err(|error| SessionError::PathPermissions {
         path: path.display().to_string(),
-        reason: match error {
-            PermissionPathError::Open(e) => {
-                format!("Could not open path without following symbolic links (error: {e})")
-            }
-            PermissionPathError::NotRegularFileOrDirectory => {
-                String::from("The path is neither a regular file nor a directory")
-            }
-        },
+        reason: permission_path_error_reason(&error),
     })?;
-    chown_descriptor_then_widen(&file, path, user, mode)
+    chown_group_then_widen_by_descriptor(&file, path, user, mode)
 }
 
 /// The mode that gives the session user's group access to an embedded file:
@@ -764,14 +850,20 @@ fn cross_user_file_mode(runnable: bool) -> u32 {
 ///
 /// On POSIX, sets the group to the user's group, then the mode to 0o660, or
 /// 0o770 if `runnable`. Both changes go through one descriptor, opened
-/// without following a symbolic link in the final path component. Errors are
-/// propagated to match Python's behavior: if the group change fails, the
-/// mode is not widened (security: don't grant group access to the wrong
-/// group).
+/// without following a symbolic link in the final path component. A trailing
+/// `/` or `/.`, a legitimate way to name a directory, is removed first (by
+/// the crate-private `path_without_trailing_directory_markers`), so the
+/// final-component
+/// protection always applies to the path's real final component rather than
+/// being bypassed by the trailing marker. Errors are propagated to match
+/// Python's behavior: if the group change fails, the mode is not widened
+/// (security: don't grant group access to the wrong group).
 ///
 /// On POSIX it fails with [`SessionError::PathPermissions`] when:
 ///
-/// - the final path component is a symbolic link;
+/// - the final path component is a symbolic link, including a path such as
+///   `link/` or `link/.` whose trailing marker is removed before the check;
+/// - the final path component is `..`, or the path is empty;
 /// - the path is neither a regular file nor a directory, such as a FIFO,
 ///   socket, or device;
 /// - the group cannot be found or set;
@@ -786,7 +878,7 @@ pub fn chown_for_user(
     user: &dyn SessionUser,
     runnable: bool,
 ) -> Result<(), SessionError> {
-    chown_path_then_widen(path, user, cross_user_file_mode(runnable))
+    chown_group_then_widen_by_path(path, user, cross_user_file_mode(runnable))
 }
 
 /// Set ACL permissions on a file for cross-user access (Windows).
@@ -1423,7 +1515,7 @@ impl EmbeddedFiles {
                 #[cfg(unix)]
                 if let Some(ref user) = self.user {
                     if !user.is_process_user() {
-                        chown_descriptor_then_widen(
+                        chown_group_then_widen_by_descriptor(
                             &written_file,
                             &record.filename,
                             &**user,
@@ -1689,6 +1781,73 @@ mod posix_descriptor_tests {
             .collect();
         names.sort();
         names
+    }
+
+    /// The no-follow target strips a trailing `/` or `/.`, so a directory
+    /// named that way opens as its final component, which `O_NOFOLLOW`
+    /// protects. The interior of the path is kept.
+    #[test]
+    fn path_without_trailing_directory_markers_strips_trailing_markers() {
+        for (input, expected) in [
+            ("x", "x"),
+            ("x/", "x"),
+            ("x/.", "x"),
+            ("x//", "x"),
+            ("x/./.", "x"),
+            ("x/.hidden", "x/.hidden"),
+            ("foo.", "foo."),
+            ("a/./b/", "a/./b"),
+            ("/", "/"),
+            ("/x/", "/x"),
+            ("/.", "/"),
+        ] {
+            assert_eq!(
+                path_without_trailing_directory_markers(Path::new(input)).unwrap(),
+                PathBuf::from(expected),
+                "{input:?}"
+            );
+        }
+    }
+
+    /// A final `..`, an empty path, and a path of only `.` components name no
+    /// single final component to protect, so they are rejected with
+    /// `InvalidInput` and a located message.
+    #[test]
+    fn path_without_trailing_directory_markers_rejects_a_missing_final_component() {
+        for (input, message) in [
+            ("x/..", "path 'x/..' has '..' as its final component"),
+            ("..", "path '..' has '..' as its final component"),
+            ("x/../", "path 'x/../' has '..' as its final component"),
+            ("", "path '' has no final component"),
+            (".", "path '.' has no final component"),
+            ("./.", "path './.' has no final component"),
+        ] {
+            let error = path_without_trailing_directory_markers(Path::new(input)).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{input:?}");
+            assert_eq!(error.to_string(), message, "{input:?}");
+        }
+    }
+
+    /// Each permission-helper reason names the step that failed: the open,
+    /// the inspection of the opened descriptor, or the file type found.
+    #[test]
+    fn permission_path_error_reason_names_the_step() {
+        assert_eq!(
+            permission_path_error_reason(&PermissionPathError::Open(
+                std::io::Error::from_raw_os_error(nix::libc::ELOOP)
+            )),
+            "Could not open path without following symbolic links (error: Too many levels of symbolic links (os error 40))"
+        );
+        assert_eq!(
+            permission_path_error_reason(&PermissionPathError::Inspect(
+                std::io::Error::from_raw_os_error(nix::libc::EIO)
+            )),
+            "Could not inspect the opened path (error: Input/output error (os error 5))"
+        );
+        assert_eq!(
+            permission_path_error_reason(&PermissionPathError::NotRegularFileOrDirectory),
+            "The path is neither a regular file nor a directory"
+        );
     }
 
     #[test]
@@ -2255,7 +2414,7 @@ mod posix_descriptor_tests {
     }
 
     #[test]
-    fn chown_descriptor_then_widen_uses_the_opened_inode() {
+    fn chown_group_then_widen_by_descriptor_uses_the_opened_inode() {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::TempDir::new().unwrap();
@@ -2270,7 +2429,7 @@ mod posix_descriptor_tests {
             .expect("the process group must have a name");
         let user = crate::session_user::FakeSessionUser::with_group(&group.name);
 
-        chown_descriptor_then_widen(&opened, &original_path, &user, 0o660).unwrap();
+        chown_group_then_widen_by_descriptor(&opened, &original_path, &user, 0o660).unwrap();
 
         assert_eq!(
             fs::metadata(&held_path).unwrap().permissions().mode() & 0o777,
@@ -2282,11 +2441,12 @@ mod posix_descriptor_tests {
     /// The Linux mode change goes through the descriptor's alias under
     /// `/proc/self/fd`. Without the proc filesystem the alias is missing, so
     /// the change fails with a reason that names the alias and the proc
-    /// filesystem, and the mode is not widened.
+    /// filesystem, and the mode is not widened. The one test hook for the
+    /// proc directory, [`test_support::with_proc_fd_directory_for_test`],
+    /// stands in a missing directory.
     #[cfg(target_os = "linux")]
     #[test]
-    fn chown_descriptor_then_widen_reports_a_missing_proc_filesystem_without_widening() {
-        use std::os::fd::AsRawFd;
+    fn chown_group_then_widen_by_descriptor_reports_a_missing_proc_filesystem_without_widening() {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::TempDir::new().unwrap();
@@ -2300,28 +2460,48 @@ mod posix_descriptor_tests {
             .expect("the process group must have a name");
         let user = crate::session_user::FakeSessionUser::with_group(&group.name);
 
-        let error = chown_descriptor_then_widen_through_proc_fd_directory(
-            &opened,
-            &path,
-            &user,
-            0o660,
-            &missing_proc_fd_directory,
-        )
-        .unwrap_err();
+        let error =
+            test_support::with_proc_fd_directory_for_test(&missing_proc_fd_directory, || {
+                chown_group_then_widen_by_descriptor(&opened, &path, &user, 0o660)
+            })
+            .unwrap_err();
 
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "Failed to set permissions on '{}': Could not change the mode through the descriptor alias {}/{} (error: No such file or directory (os error 2)). This mode change needs the proc filesystem to be mounted.",
-                path.display(),
-                missing_proc_fd_directory.display(),
-                opened.as_raw_fd()
-            )
-        );
         assert!(matches!(error, SessionError::PathPermissions { .. }));
+        test_support::assert_missing_proc_fd_directory_message(
+            &error.to_string(),
+            &path,
+            &missing_proc_fd_directory,
+        );
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
+        );
+    }
+
+    /// A mode-change failure other than a missing `/proc` keeps the OS error
+    /// but not the "proc filesystem must be mounted" hint, which would be
+    /// wrong when `/proc` is mounted.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn descriptor_alias_mode_change_reason_adds_the_proc_hint_only_when_missing() {
+        let alias = Path::new("/proc/self/fd/7");
+
+        let missing = descriptor_alias_mode_change_reason(
+            alias,
+            &std::io::Error::from_raw_os_error(nix::libc::ENOENT),
+        );
+        assert_eq!(
+            missing,
+            "Could not change the mode through the descriptor alias /proc/self/fd/7 (error: No such file or directory (os error 2)). This mode change needs the proc filesystem to be mounted."
+        );
+
+        let denied = descriptor_alias_mode_change_reason(
+            alias,
+            &std::io::Error::from_raw_os_error(nix::libc::EPERM),
+        );
+        assert_eq!(
+            denied,
+            "Could not change the mode through the descriptor alias /proc/self/fd/7 (error: Operation not permitted (os error 1))"
         );
     }
 
@@ -2372,7 +2552,9 @@ mod posix_descriptor_tests {
             Err(PermissionPathError::Open(e)) if e.raw_os_error() == Some(nix::libc::ELOOP) => {
                 CheckOutcome::SymbolicLink
             }
-            Err(PermissionPathError::Open(_)) => CheckOutcome::OpenFailed,
+            Err(PermissionPathError::Open(_)) | Err(PermissionPathError::Inspect(_)) => {
+                CheckOutcome::OpenFailed
+            }
             Err(PermissionPathError::NotRegularFileOrDirectory) => {
                 CheckOutcome::NotARegularFileOrDirectory
             }

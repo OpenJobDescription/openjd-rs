@@ -104,10 +104,10 @@ worker-agent → sudo → openjd_helper → script
 
 Every POSIX path that grants the session group access — the working
 directory, embedded files, the helpers directory, and the helper binary —
-uses `chown_descriptor_then_widen()` in `embedded_files.rs` for the descriptor-bound
+uses `chown_group_then_widen_by_descriptor()` in `embedded_files.rs` for the descriptor-bound
 ownership and mode changes. Embedded-file materialization passes the descriptor
 it already opened for writing. Path-based callers use
-`chown_path_then_widen()` to obtain a descriptor first:
+`chown_group_then_widen_by_path()` to obtain a descriptor first:
 - Opens the path with `O_NOFOLLOW`, rejecting a symbolic link in the final
   component. Linux `O_PATH` obtains a metadata descriptor without requiring
   read permission, including under restrictive `umask` settings. Other POSIX
@@ -151,9 +151,9 @@ provided and is not the process user, permissions become 0o770
 
 Materialization writes each embedded file through a descriptor beneath the
 files directory anchor, then passes that descriptor to
-`chown_descriptor_then_widen()`, which widens the file to 0o660, or 0o770 if
+`chown_group_then_widen_by_descriptor()`, which widens the file to 0o660, or 0o770 if
 `runnable`. The public `chown_for_user()` in `embedded_files.rs` applies the
-same modes to a path through `chown_path_then_widen()`. Both take the mode
+same modes to a path through `chown_group_then_widen_by_path()`. Both take the mode
 from `cross_user_file_mode()`.
 
 ### Cleanup

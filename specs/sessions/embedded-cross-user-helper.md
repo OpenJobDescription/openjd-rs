@@ -74,7 +74,7 @@ user's group, then permissions are widened to 0o750 (owner rwx, group
 r-x). The helper binary inside is chmod'd 0o750 with the same group. The
 job user can traverse and execute but cannot write or delete.
 
-Both the chown-then-widen steps go through `chown_path_then_widen()` in
+Both the chown-then-widen steps go through `chown_group_then_widen_by_path()` in
 `embedded_files.rs`. It opens the path with `O_NOFOLLOW`, applies the group and
 mode changes through that descriptor, and fails closed: a failed open, group
 lookup, ownership change, or mode change aborts session construction with

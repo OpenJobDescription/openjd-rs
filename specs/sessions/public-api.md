@@ -937,8 +937,11 @@ pub mod embedded_files {
     /// POSIX opens the path without following a symbolic link in its
     /// final component, then applies the user's group + 0o660/0o770
     /// through that descriptor, widening the mode only after the group
-    /// is set. On POSIX it fails with `SessionError::PathPermissions`
-    /// for a symbolic link there; for a path that is neither a regular
+    /// is set. A trailing `/` or `/.` is removed first, so a path such as
+    /// `link/` cannot bypass the final-component check. On POSIX it fails
+    /// with `SessionError::PathPermissions`
+    /// for a symbolic link there; for a final component of `..` or an
+    /// empty path; for a path that is neither a regular
     /// file nor a directory (a FIFO, socket, or device); when the group
     /// cannot be found or set; on Linux, when the proc filesystem is not
     /// mounted, because the mode change goes through `/proc/self/fd`;
@@ -999,7 +1002,8 @@ directory anchor, an open descriptor for the embedded-files directory, using
 `EmbeddedFiles` built directly with `EmbeddedFiles::new`,
 `allocate_file_paths()` opens one at the first file, creating the directory if
 needed. Allocation with no files leaves the disk unchanged. The directory's final
-component must not be a symbolic link, and the process needs read permission
+component must not be a symbolic link, and a trailing `/` or `/.` is removed
+before that check so it cannot be bypassed; the process needs read permission
 on it, unless it can bypass permission checks. A failure to create or open it
 fails allocation with `SessionError::EmbeddedFile` for the first file, whose
 message names the directory (`could not create the embedded-files directory

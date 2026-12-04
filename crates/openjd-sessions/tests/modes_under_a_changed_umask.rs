@@ -71,7 +71,7 @@ fn materialized_modes() -> [u32; 3] {
 /// whatever the umask. A cross-user `TempDir::new` under a umask that clears
 /// owner read succeeds on Linux and is refused on other POSIX platforms.
 #[test]
-fn modes_follow_the_umask_only_where_documented() {
+fn materialized_file_modes_under_changed_umasks() {
     let _restore = RestoreUmask(umask(Mode::empty()));
 
     assert_eq!(materialized_modes(), [0o666, 0o600, 0o700], "umask 0o000");
