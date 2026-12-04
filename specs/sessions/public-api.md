@@ -899,15 +899,24 @@ pub mod embedded_files {
     pub fn convert_line_endings(data: &str, eol: EndOfLine) -> Vec<u8>;
 
     /// Write raw content to a file, creating parent directories as
-    /// needed. On POSIX, refuses a symbolic link in the final path
-    /// component and sets permissions to 0o600 through the open file.
+    /// needed, with permissions 0o600 on POSIX. POSIX rejects the same
+    /// final components as `write_embedded_file_with_options`.
     pub fn write_embedded_file(
         path: &Path, data: &str,
     ) -> Result<(), std::io::Error>;
 
-    /// Write with `runnable` (0o700 on POSIX) and `end_of_line`
-    /// options. POSIX opens refuse a symbolic link in the final path
-    /// component.
+    /// Write with `runnable` (0o700 on POSIX, else 0o600) and
+    /// `end_of_line` options. On POSIX only the final path component is
+    /// protected, and these fail without writing:
+    /// - a symbolic link there (`ELOOP` on Linux and macOS);
+    /// - a FIFO with no reader (`ENXIO`, without blocking);
+    /// - a FIFO with a reader, a socket, a device, or any other path that
+    ///   is not a regular file (`InvalidInput`);
+    /// - a path whose final component is empty, `.`, or `..`
+    ///   (`InvalidInput`).
+    /// A symbolic link earlier in the path is followed. The process needs
+    /// read permission on the parent directory, unless it can bypass
+    /// permission checks.
     pub fn write_embedded_file_with_options(
         path: &Path,
         data: &str,
@@ -916,8 +925,16 @@ pub mod embedded_files {
     ) -> Result<(), std::io::Error>;
 
     /// Adjust ownership/permissions on a file for cross-user access.
-    /// POSIX opens refuse a symbolic link in the final path component,
-    /// then apply the user's group + 0o660/0o770 through that descriptor.
+    /// POSIX opens the path without following a symbolic link in its
+    /// final component, then applies the user's group + 0o660/0o770
+    /// through that descriptor, widening the mode only after the group
+    /// is set. On POSIX it fails with `SessionError::PathPermissions`
+    /// for a symbolic link there; for a path that is neither a regular
+    /// file nor a directory (a FIFO, socket, or device); when the group
+    /// cannot be found or set; on Linux, when the proc filesystem is not
+    /// mounted, because the mode change goes through `/proc/self/fd`;
+    /// and on other POSIX platforms, when the process cannot read the
+    /// path, unless it can bypass permission checks.
     /// Windows sets a DACL granting the
     /// session user Modify access.
     pub fn chown_for_user(
@@ -966,17 +983,28 @@ pub mod embedded_files {
 }
 ```
 
-On POSIX, `write_file_contents()` resolves each destination beneath an open
-descriptor for the embedded-files directory, using `openat` with the validated
-file name. A session supplies a descriptor opened by `Session::with_config`
-before job-user code runs. For an `EmbeddedFiles` built directly with
-`EmbeddedFiles::new`, `allocate_file_paths()` opens one before it allocates
-any path, creating the directory if needed, and fails with
-`SessionError::WorkingDirectory` when it cannot. Renaming or replacing the
-directory pathname after allocation cannot redirect
-writes, ownership changes, or mode changes. A symbolic link in the
-final path component is rejected. A named file without `data` is created when
-absent and preserved without content or mode changes when it already exists as
+On POSIX, `write_file_contents()` resolves each destination beneath the files
+directory anchor, an open descriptor for the embedded-files directory, using
+`openat` with the validated file name. A session supplies an anchor that
+`Session::with_config` opens before the session runs any action. For an
+`EmbeddedFiles` built directly with `EmbeddedFiles::new`,
+`allocate_file_paths()` opens one at the first file, creating the directory if
+needed. Allocation with no files leaves the disk unchanged. The directory's final
+component must not be a symbolic link, and the process needs read permission
+on it, unless it can bypass permission checks. A failure to create or open it
+fails allocation with `SessionError::EmbeddedFile` for the first file, whose
+message names the directory (`could not create the embedded-files directory
+<path>: <error>` or `could not open the embedded-files directory <path>:
+<error>`). A direct caller sees such a target when it allocates, before any
+write. Renaming or replacing the directory pathname after the anchor is open
+cannot redirect writes, ownership changes, or mode changes. A symbolic link in
+the final path component is rejected. A FIFO there fails without blocking:
+with no reader the open fails with `ENXIO`, and with a reader the path is
+rejected as not a regular file before anything is written. Writes follow a
+hard link planted at the final component, which they cannot detect (see
+[embedded-files.md](embedded-files.md#posix-operations-that-reject-symbolic-links-and-directory-replacement)).
+A named file without `data` is created when absent, with mode 0o666 less the
+`umask`, and preserved without content or mode changes when it already exists as
 a regular file. Any existing path that is not a regular file, including a
 directory or special file, is rejected. An unnamed file whose generated name
 already exists fails allocation with `SessionError::EmbeddedFile`, and the
@@ -988,6 +1016,11 @@ path in the error. On Linux, cross-user mode changes go through
 `/proc/self/fd/<fd>` and require the proc filesystem to be mounted. On
 Windows, a named file without `data` is handled by path: an existing path is
 left alone, and a missing path is created.
+
+These behaviors differ from the Python reference, which follows a replaced
+directory, blocks on or writes into a FIFO, doesn't create the directory at
+allocation, and retries a name collision. See
+[embedded-files.md § Differences from the Python reference](embedded-files.md#differences-from-the-python-reference).
 
 ## Let Bindings
 
@@ -1045,7 +1078,10 @@ impl TempDir {
     /// `prefix`: name prefix for the new subdirectory.
     /// `user`: if cross-user, sets group ownership and 0o770 perms;
     /// fails with `SessionError::PathPermissions` (never widening the
-    /// mode) when the user's group cannot be resolved or set.
+    /// mode) when the user's group cannot be resolved or set, and on
+    /// POSIX other than Linux when the process cannot read the new
+    /// directory (a `umask` that clears owner read), unless it can
+    /// bypass permission checks.
     pub fn new(
         dir: Option<&Path>,
         prefix: Option<&str>,
@@ -1140,7 +1176,10 @@ pub enum SessionError {
     /// Failed to resolve a format string.
     FormatString { context: String, reason: String },
 
-    /// Failed to write an embedded file.
+    /// Failed to reserve, create, write, or set the mode of an embedded
+    /// file. On POSIX also an `EmbeddedFiles` without a session anchor
+    /// that cannot create or open its directory at the first file;
+    /// `name` is that file's name and the source names the directory.
     EmbeddedFile { name: String, source: std::io::Error },
 
     /// Embedded file's `filename` field resolved to an unsafe value
@@ -1156,7 +1195,9 @@ pub enum SessionError {
     /// Subprocess couldn't be spawned.
     SubprocessStart { command: String, source: std::io::Error },
 
-    /// Temp directory creation/cleanup failed.
+    /// Temp directory creation, securing, or cleanup failed. On POSIX
+    /// also `Session::with_config` failing to open the embedded-files
+    /// directory it just created as the session's anchor.
     TempDir { path: PathBuf, source: std::io::Error },
 
     /// Generic runtime error with a human-readable message.

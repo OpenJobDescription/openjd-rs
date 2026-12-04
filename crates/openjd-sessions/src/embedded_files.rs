@@ -75,53 +75,152 @@ pub fn convert_line_endings(data: &str, eol: EndOfLine) -> Vec<u8> {
 enum EmbeddedFileOpenMode {
     /// Create a new file and reject any existing path.
     CreateNew,
-    /// Create or truncate a regular file.
-    Truncate,
+    /// Create the file, or truncate it when it already exists as a regular
+    /// file.
+    CreateOrTruncate,
 }
 
-/// Open an embedded-file path without following a symbolic link in its final
-/// component on POSIX.
-fn open_embedded_file(path: &Path, mode: EmbeddedFileOpenMode) -> Result<File, std::io::Error> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+/// The error for an embedded-file path that exists but is not a regular file.
+///
+/// The descriptor check [`ensure_regular_file`] and the `fstatat` check
+/// [`ensure_regular_file_stat`] both return it.
+#[cfg(unix)]
+fn not_a_regular_file_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "embedded-file path is not a regular file",
+    )
+}
 
-    let mut options = OpenOptions::new();
-    options.write(true);
-    match mode {
-        EmbeddedFileOpenMode::CreateNew => {
-            options.create_new(true);
-        }
-        EmbeddedFileOpenMode::Truncate => {
-            options.create(true).truncate(true);
-        }
-    }
+/// Open the embedded-file path `path` for writing, creating missing parent
+/// directories first.
+///
+/// On POSIX, the parent directory is opened following symbolic links, and
+/// the final component is opened beneath it by [`open_embedded_file_at`],
+/// which holds the POSIX open flags and the regular-file check. Only the
+/// final component is protected: a symbolic link there is rejected, while a
+/// symbolic link elsewhere in the path is followed. A path whose final
+/// component is empty, `.`, or `..` names no file and is rejected with
+/// `InvalidInput`. Other platforms open `path` by name.
+fn open_embedded_file(path: &Path, mode: EmbeddedFileOpenMode) -> Result<File, std::io::Error> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+        let (parent, file_name) = split_embedded_file_path(path)?;
+        fs::create_dir_all(parent)?;
+        let parent = open_directory_follow_symlinks(parent)?;
+        open_embedded_file_at(&parent, file_name, mode)
     }
-    let file = options.open(path)?;
-    #[cfg(unix)]
-    ensure_regular_file(&file)?;
-    Ok(file)
+    #[cfg(not(unix))]
+    {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut options = OpenOptions::new();
+        options.write(true);
+        match mode {
+            EmbeddedFileOpenMode::CreateNew => {
+                options.create_new(true);
+            }
+            EmbeddedFileOpenMode::CreateOrTruncate => {
+                options.create(true).truncate(true);
+            }
+        }
+        options.open(path)
+    }
 }
 
-/// Open a directory as an anchor for later basename-only `openat` operations.
-#[cfg(unix)]
-pub(crate) fn open_directory(path: &Path) -> Result<File, std::io::Error> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
-        .open(path)
-}
-
-/// Open a basename relative to an already-open directory descriptor.
+/// Split an embedded-file path into the directory that holds it and its
+/// final component.
 ///
-/// This keeps every path operation beneath the directory inode the caller
-/// anchored, even when the directory's pathname is replaced.
+/// The split reads the path's bytes rather than using [`Path::file_name`],
+/// which drops a trailing `/` or `.`: a path that ends in `/`, `.`, or `..`
+/// names a directory, so it is rejected with `InvalidInput`. A path with no
+/// `/` is in the current directory.
+#[cfg(unix)]
+fn split_embedded_file_path(path: &Path) -> Result<(&Path, &std::ffi::OsStr), std::io::Error> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    let (parent, file_name) = match bytes.iter().rposition(|&byte| byte == b'/') {
+        Some(0) => (&bytes[..1], &bytes[1..]),
+        Some(slash) => (&bytes[..slash], &bytes[slash + 1..]),
+        None => (&b"."[..], bytes),
+    };
+    if file_name.is_empty() || file_name == b"." || file_name == b".." {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("embedded-file path '{}' has no file name", path.display()),
+        ));
+    }
+    Ok((
+        Path::new(OsStr::from_bytes(parent)),
+        OsStr::from_bytes(file_name),
+    ))
+}
+
+/// Open `path` as a directory descriptor for later `openat` calls, with
+/// `extra_flags` added to `O_RDONLY | O_DIRECTORY | O_CLOEXEC`.
+///
+/// The open needs read permission on the directory, unless the process can
+/// bypass permission checks.
+#[cfg(unix)]
+fn open_directory_with_flags(
+    path: &Path,
+    extra_flags: nix::fcntl::OFlag,
+) -> Result<File, std::io::Error> {
+    use nix::fcntl::OFlag;
+
+    nix::fcntl::open(
+        path,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | extra_flags,
+        nix::sys::stat::Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(std::io::Error::from)
+}
+
+/// Open the directory `path` for `openat`, following a symbolic link in any
+/// component, including the last. [`open_embedded_file`] opens the parent of
+/// a caller's path with it.
+#[cfg(unix)]
+fn open_directory_follow_symlinks(path: &Path) -> Result<File, std::io::Error> {
+    open_directory_with_flags(path, nix::fcntl::OFlag::empty())
+}
+
+/// Open the directory `path` for `openat`, rejecting a symbolic link in its
+/// final component. Linux reports `ENOTDIR` for such a link. Apple's open(2)
+/// documents `ELOOP` for `O_NOFOLLOW` and `ENOTDIR` for `O_DIRECTORY`.
+#[cfg(unix)]
+fn open_directory_no_follow(path: &Path) -> Result<File, std::io::Error> {
+    open_directory_with_flags(path, nix::fcntl::OFlag::O_NOFOLLOW)
+}
+
+/// Open the files directory anchor: the descriptor for the embedded-files
+/// directory beneath which every POSIX materialization resolves file names.
+///
+/// The directory must exist, its final component must not be a symbolic
+/// link, and the process needs read permission on it (see
+/// [`open_directory_no_follow`]). [`Session::with_config`](crate::Session::with_config)
+/// opens the session's anchor with it, and
+/// [`EmbeddedFiles::allocate_file_paths`] opens one with it at the first file
+/// when no session supplied an anchor. Each caller adds its own error
+/// context.
+#[cfg(unix)]
+pub(crate) fn open_files_directory_anchor(directory: &Path) -> Result<Arc<File>, std::io::Error> {
+    open_directory_no_follow(directory).map(Arc::new)
+}
+
+/// Open `basename` beneath the already-open `directory` for writing.
+///
+/// This is the one POSIX home of the embedded-file open rule. The flags are
+/// `O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC` with `O_CREAT | O_EXCL`
+/// or `O_CREAT | O_TRUNC`, and the creation mode is 0o666 before the umask.
+/// A symbolic link in `basename` fails the open, a FIFO without a reader
+/// fails it with `ENXIO` instead of blocking, and an opened file that is not
+/// a regular file is rejected with `InvalidInput`. Every operation stays
+/// beneath the directory inode the caller opened, even when that directory's
+/// pathname is replaced.
 #[cfg(unix)]
 fn open_embedded_file_at(
     directory: &File,
@@ -135,7 +234,7 @@ fn open_embedded_file_at(
     let mut flags = OFlag::O_WRONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     match mode {
         EmbeddedFileOpenMode::CreateNew => flags |= OFlag::O_CREAT | OFlag::O_EXCL,
-        EmbeddedFileOpenMode::Truncate => flags |= OFlag::O_CREAT | OFlag::O_TRUNC,
+        EmbeddedFileOpenMode::CreateOrTruncate => flags |= OFlag::O_CREAT | OFlag::O_TRUNC,
     }
     let file = openat(
         directory.as_fd(),
@@ -149,9 +248,11 @@ fn open_embedded_file_at(
     Ok(file)
 }
 
-/// Verify a stat result obtained with `AT_SYMLINK_NOFOLLOW`.
+/// Check a stat result obtained with `AT_SYMLINK_NOFOLLOW`: a symbolic link
+/// is `ELOOP`, and any other type that is not a regular file is
+/// [`not_a_regular_file_error`].
 #[cfg(unix)]
-fn validate_existing_file_type(stat: &nix::libc::stat) -> Result<(), std::io::Error> {
+fn ensure_regular_file_stat(stat: &nix::libc::stat) -> Result<(), std::io::Error> {
     use nix::sys::stat::SFlag;
 
     let kind = stat.st_mode & SFlag::S_IFMT.bits();
@@ -159,10 +260,7 @@ fn validate_existing_file_type(stat: &nix::libc::stat) -> Result<(), std::io::Er
         return Err(std::io::Error::from_raw_os_error(nix::libc::ELOOP));
     }
     if kind != SFlag::S_IFREG.bits() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "embedded-file path is not a regular file",
-        ));
+        return Err(not_a_regular_file_error());
     }
     Ok(())
 }
@@ -180,7 +278,7 @@ fn ensure_file_exists_at(
 }
 
 /// [`ensure_file_exists_at`] with a hook run after the existence check and
-/// before the exclusive create, so tests can exercise a concurrent replacement.
+/// before the exclusive create, so tests can exercise a concurrent creation.
 #[cfg(unix)]
 fn ensure_file_exists_at_with(
     directory: &File,
@@ -198,7 +296,7 @@ fn ensure_file_exists_at_with(
             nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
         ) {
             Ok(stat) => {
-                validate_existing_file_type(&stat)?;
+                ensure_regular_file_stat(&stat)?;
                 Ok(true)
             }
             Err(nix::errno::Errno::ENOENT) => Ok(false),
@@ -211,19 +309,19 @@ fn ensure_file_exists_at_with(
         }
         open_embedded_file_at(directory, basename, EmbeddedFileOpenMode::CreateNew).map(drop)
     };
-    ensure_file_presence_with(exists, create)
+    create_unless_exists(exists, create)
 }
 
-/// Ensure a file exists, given `exists`, which reports whether an acceptable
-/// file is already present (or fails for one that is not), and `create`,
-/// which creates the file exclusively.
+/// Create a file unless it exists, given `exists`, which reports whether an
+/// acceptable file is already present (or fails for one that is not), and
+/// `create`, which creates the file exclusively.
 ///
 /// `create` runs only when `exists` reports no file. An `AlreadyExists`
 /// failure from `create` means another process created the path in between,
 /// so `exists` runs again and decides the outcome. Every other error is
 /// returned as it is.
 #[cfg(unix)]
-fn ensure_file_presence_with(
+fn create_unless_exists(
     mut exists: impl FnMut() -> Result<bool, std::io::Error>,
     mut create: impl FnMut() -> Result<(), std::io::Error>,
 ) -> Result<(), std::io::Error> {
@@ -265,8 +363,11 @@ fn materialize_embedded_file(
     Ok(file)
 }
 
+/// Ensure a named file with no data exists at `path`, by name: an existing
+/// path is left alone, and a missing one is created empty. Platforms other
+/// than POSIX use it in place of [`ensure_file_exists_at`].
 #[cfg(any(not(unix), test))]
-fn ensure_named_file_without_data_non_posix(path: &Path) -> Result<(), std::io::Error> {
+fn ensure_file_exists_by_path(path: &Path) -> Result<(), std::io::Error> {
     if !path.exists() {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -276,75 +377,92 @@ fn ensure_named_file_without_data_non_posix(path: &Path) -> Result<(), std::io::
     Ok(())
 }
 
-/// Write an embedded file to disk.
+/// Write an embedded file to disk, creating missing parent directories.
 ///
-/// On POSIX, refuses to follow a symbolic link in the final path component.
+/// The file is written with mode 0o600 on POSIX. See
+/// [`write_embedded_file_with_options`] for what POSIX rejects.
 pub fn write_embedded_file(path: &Path, data: &str) -> Result<(), std::io::Error> {
     write_embedded_file_with_options(path, data, false, None)
 }
 
-/// Write an embedded file to disk with options.
+/// Write an embedded file to disk with options, creating missing parent
+/// directories.
 ///
-/// On POSIX, refuses to follow a symbolic link in the final path component.
+/// On POSIX the file gets mode 0o700 when `runnable` is true and 0o600
+/// otherwise, and only the final path component is protected:
+///
+/// - A symbolic link there is rejected without changing its target (`ELOOP`
+///   on Linux and macOS).
+/// - A FIFO there fails without blocking: with no reader the open fails with
+///   `ENXIO`, and with a reader the open succeeds and the path is rejected
+///   with `InvalidInput` before anything is written.
+/// - Any other existing path that is not a regular file, such as a socket
+///   or a device, is rejected with `InvalidInput`.
+/// - A path whose final component is empty, `.`, or `..` is rejected with
+///   `InvalidInput`.
+///
+/// A symbolic link elsewhere in the path is followed. The process needs read
+/// permission on the parent directory, which it opens to create the file
+/// beneath it, unless it can bypass permission checks.
 pub fn write_embedded_file_with_options(
     path: &Path,
     data: &str,
     #[cfg_attr(not(unix), allow(unused))] runnable: bool,
     end_of_line: Option<EndOfLine>,
 ) -> Result<(), std::io::Error> {
-    let file = open_embedded_file(path, EmbeddedFileOpenMode::Truncate)?;
+    let file = open_embedded_file(path, EmbeddedFileOpenMode::CreateOrTruncate)?;
     materialize_embedded_file(file, data, runnable, end_of_line).map(drop)
 }
 
+/// Reject an open descriptor that is not a regular file with
+/// [`not_a_regular_file_error`].
 #[cfg(unix)]
 fn ensure_regular_file(file: &File) -> Result<(), std::io::Error> {
     if file.metadata()?.file_type().is_file() {
         Ok(())
     } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "embedded-file path is not a regular file",
-        ))
+        Err(not_a_regular_file_error())
     }
 }
 
+/// Why [`open_path_no_follow`] refused a path.
 #[cfg(unix)]
-fn ensure_regular_file_or_directory(file: &File) -> Result<(), std::io::Error> {
-    let file_type = file.metadata()?.file_type();
-    if file_type.is_symlink() {
-        Err(std::io::Error::from_raw_os_error(nix::libc::ELOOP))
-    } else if file_type.is_file() || file_type.is_dir() {
-        Ok(())
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "permission path is neither a regular file nor a directory",
-        ))
-    }
+#[derive(Debug)]
+enum PermissionPathError {
+    /// The open failed, or the final path component is a symbolic link
+    /// (`ELOOP`).
+    Open(std::io::Error),
+    /// The path opened, and it is neither a regular file nor a directory.
+    NotRegularFileOrDirectory,
 }
 
-// Open a path without following a symbolic link in its final component.
-// Linux `O_PATH` obtains a metadata descriptor without requiring read
-// permission on the file or directory. Other POSIX targets open the path
-// read-only, so the caller must already hold read permission there.
+/// Open a path for ownership and mode changes without following a symbolic
+/// link in its final component. The path must be a regular file or a
+/// directory.
+///
+/// Linux opens with `O_PATH`, which needs no read permission on the path.
+/// Other POSIX targets open the path read-only, so the process needs read
+/// permission there unless it can bypass permission checks.
 #[cfg(unix)]
-fn open_path_no_follow(path: &Path) -> Result<File, std::io::Error> {
+fn open_path_no_follow(path: &Path) -> Result<File, PermissionPathError> {
     open_path_no_follow_with(path, || {})
 }
 
 /// The flag that makes [`open_path_no_follow`] return a metadata-only
-/// descriptor, which needs no read permission: `O_PATH` on Linux. Other POSIX
-/// targets have no such flag, so it is 0 there.
+/// descriptor, which needs no read permission. The code uses `O_PATH` on
+/// Linux only, and opens the path read-only on other POSIX targets.
 #[cfg(target_os = "linux")]
 const METADATA_DESCRIPTOR_FLAG: nix::libc::c_int = nix::libc::O_PATH;
 #[cfg(all(unix, not(target_os = "linux")))]
 const METADATA_DESCRIPTOR_FLAG: nix::libc::c_int = 0;
 
+/// [`open_path_no_follow`] with a hook run right before the open, so tests
+/// can replace the path first.
 #[cfg(unix)]
 fn open_path_no_follow_with(
     path: &Path,
     before_open: impl FnOnce(),
-) -> Result<File, std::io::Error> {
+) -> Result<File, PermissionPathError> {
     use std::os::unix::fs::OpenOptionsExt;
 
     before_open();
@@ -352,11 +470,43 @@ fn open_path_no_follow_with(
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(flags)
-        .open(path)?;
-    ensure_regular_file_or_directory(&file)?;
-    Ok(file)
+        .open(path)
+        .map_err(PermissionPathError::Open)?;
+    let file_type = file
+        .metadata()
+        .map_err(PermissionPathError::Open)?
+        .file_type();
+    if file_type.is_symlink() {
+        // Linux `O_PATH | O_NOFOLLOW` opens the link itself instead of
+        // failing, so the link is refused here as the open would be.
+        Err(PermissionPathError::Open(
+            std::io::Error::from_raw_os_error(nix::libc::ELOOP),
+        ))
+    } else if file_type.is_file() || file_type.is_dir() {
+        Ok(file)
+    } else {
+        Err(PermissionPathError::NotRegularFileOrDirectory)
+    }
 }
 
+/// Where Linux exposes this process's open descriptors as paths.
+#[cfg(target_os = "linux")]
+const PROC_SELF_FD_DIRECTORY: &str = "/proc/self/fd";
+
+/// Set the session user's group on the file open as `file`, then widen its
+/// mode to `mode`.
+///
+/// The single implementation of the cross-user permission rule. Every POSIX
+/// path that grants the session group access to a session file or directory
+/// reaches it: embedded-file materialization passes the descriptor it wrote
+/// through, and path-based callers go through [`chown_group_then_widen`].
+/// `path` names the file in error messages only. It fails closed: the mode
+/// is widened only after the group change succeeds, so group access is never
+/// granted to a group other than the session user's.
+///
+/// Linux changes the mode through the descriptor's alias under
+/// `/proc/self/fd` (see [`chown_file_then_widen_through_proc_fd_directory`]).
+/// Other POSIX platforms use `fchmod`.
 #[cfg(unix)]
 fn chown_file_then_widen(
     file: &File,
@@ -364,7 +514,68 @@ fn chown_file_then_widen(
     user: &dyn SessionUser,
     mode: u32,
 ) -> Result<(), SessionError> {
-    let grp = nix::unistd::Group::from_name(user.group())
+    #[cfg(target_os = "linux")]
+    {
+        chown_file_then_widen_through_proc_fd_directory(
+            file,
+            path,
+            user,
+            mode,
+            Path::new(PROC_SELF_FD_DIRECTORY),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        set_session_group(file, path, user)?;
+        // Widen only after the group change succeeds. The Linux twin of this
+        // order is in `chown_file_then_widen_through_proc_fd_directory`.
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|e| SessionError::PathPermissions {
+                path: path.display().to_string(),
+                reason: e.to_string(),
+            })
+    }
+}
+
+/// [`chown_file_then_widen`] on Linux, changing the mode through the
+/// descriptor's alias in `proc_fd_directory`, which is `/proc/self/fd`
+/// outside tests. The alias needs the proc filesystem to be mounted. Without
+/// it the mode change fails with a reason that says so, and the mode is not
+/// widened.
+#[cfg(target_os = "linux")]
+fn chown_file_then_widen_through_proc_fd_directory(
+    file: &File,
+    path: &Path,
+    user: &dyn SessionUser,
+    mode: u32,
+    proc_fd_directory: &Path,
+) -> Result<(), SessionError> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+
+    set_session_group(file, path, user)?;
+    // Widen only after the group change succeeds. The other POSIX twin of
+    // this order is in `chown_file_then_widen`.
+    let alias = proc_fd_directory.join(file.as_raw_fd().to_string());
+    fs::set_permissions(&alias, fs::Permissions::from_mode(mode)).map_err(|e| {
+        SessionError::PathPermissions {
+            path: path.display().to_string(),
+            reason: format!(
+                "Could not change the mode through the descriptor alias {} (error: {e}). This mode change needs the proc filesystem to be mounted.",
+                alias.display()
+            ),
+        }
+    })
+}
+
+/// Set the group of the file open as `file` to the session user's group,
+/// leaving its owner unchanged. Linux uses `fchownat` with `AT_EMPTY_PATH`,
+/// and other POSIX platforms use `fchown`.
+#[cfg(unix)]
+fn set_session_group(file: &File, path: &Path, user: &dyn SessionUser) -> Result<(), SessionError> {
+    let group = nix::unistd::Group::from_name(user.group())
         .map_err(|e| SessionError::PathPermissions {
             path: path.display().to_string(),
             reason: format!("Could not look up group '{}': {e}", user.group()),
@@ -373,88 +584,98 @@ fn chown_file_then_widen(
             path: path.display().to_string(),
             reason: format!("Group '{}' not found", user.group()),
         })?;
+    let ownership_error = |e: nix::errno::Errno| {
+        SessionError::PathPermissions {
+        path: path.display().to_string(),
+        reason: format!(
+            "Could not change ownership (error: {e}). Please ensure that uid {} is a member of group {}.",
+            nix::unistd::geteuid(),
+            user.group()
+        ),
+    }
+    };
     #[cfg(target_os = "linux")]
     nix::unistd::fchownat(
         file,
         "",
         None,
-        Some(grp.gid),
+        Some(group.gid),
         nix::fcntl::AtFlags::AT_EMPTY_PATH,
     )
-    .map_err(|e| SessionError::PathPermissions {
-        path: path.display().to_string(),
-        reason: format!(
-            "Could not change ownership (error: {e}). Please ensure that uid {} is a member of group {}.",
-            nix::unistd::geteuid(), user.group()
-        ),
-    })?;
-    #[cfg(all(unix, not(target_os = "linux")))]
-    nix::unistd::fchown(file, None, Some(grp.gid)).map_err(|e| {
-        SessionError::PathPermissions {
-            path: path.display().to_string(),
-            reason: format!(
-                "Could not change ownership (error: {e}). Please ensure that uid {} is a member of group {}.",
-                nix::unistd::geteuid(), user.group()
-            ),
-        }
-    })?;
-    // Only widen permissions after the group change succeeds.
-    use std::os::unix::fs::PermissionsExt;
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        fs::set_permissions(
-            format!("/proc/self/fd/{}", file.as_raw_fd()),
-            fs::Permissions::from_mode(mode),
-        )
-        .map_err(|e| SessionError::PathPermissions {
-            path: path.display().to_string(),
-            reason: e.to_string(),
-        })?;
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    file.set_permissions(fs::Permissions::from_mode(mode))
-        .map_err(|e| SessionError::PathPermissions {
-            path: path.display().to_string(),
-            reason: e.to_string(),
-        })?;
+    .map_err(ownership_error)?;
+    #[cfg(not(target_os = "linux"))]
+    nix::unistd::fchown(file, None, Some(group.gid)).map_err(ownership_error)?;
     Ok(())
 }
 
 /// Set `path`'s group to the session user's group, then widen its mode to
 /// `mode`.
 ///
-/// On POSIX, opens the path without following a symbolic link in its final
-/// component, then applies both changes to that descriptor. It fails closed:
-/// the mode is never widened unless the group change succeeds.
+/// On POSIX, opens the path with [`open_path_no_follow`], which rejects a
+/// symbolic link in the final component and any path that is neither a
+/// regular file nor a directory, then applies both changes to that
+/// descriptor through [`chown_file_then_widen`]. It fails closed: the mode is
+/// never widened unless the group change succeeds.
 #[cfg(unix)]
 pub(crate) fn chown_group_then_widen(
     path: &Path,
     user: &dyn SessionUser,
     mode: u32,
 ) -> Result<(), SessionError> {
-    let file = open_path_no_follow(path).map_err(|e| SessionError::PathPermissions {
+    let file = open_path_no_follow(path).map_err(|error| SessionError::PathPermissions {
         path: path.display().to_string(),
-        reason: format!("Could not open path without following symbolic links (error: {e})"),
+        reason: match error {
+            PermissionPathError::Open(e) => {
+                format!("Could not open path without following symbolic links (error: {e})")
+            }
+            PermissionPathError::NotRegularFileOrDirectory => {
+                String::from("The path is neither a regular file nor a directory")
+            }
+        },
     })?;
     chown_file_then_widen(&file, path, user, mode)
 }
 
+/// The mode that gives the session user's group access to an embedded file:
+/// 0o660 (owner and group read and write), or 0o770 (owner and group read,
+/// write, and execute) when `runnable` is true. [`chown_for_user`] and
+/// [`EmbeddedFiles::write_file_contents`] both use it.
+#[cfg(unix)]
+fn cross_user_file_mode(runnable: bool) -> u32 {
+    if runnable {
+        0o770
+    } else {
+        0o660
+    }
+}
+
 /// Change ownership and permissions of a file for cross-user access.
 ///
-/// Sets the group to the user's group and adds group read/write (and execute if runnable).
-/// On POSIX, rejects a symbolic link in the final path component and applies the
-/// ownership and mode changes to one open descriptor. Errors are propagated to
-/// match Python's behavior — if chown fails, permissions are NOT widened
-/// (security: don't grant group access to the wrong group).
+/// On POSIX, sets the group to the user's group, then the mode to 0o660, or
+/// 0o770 if `runnable`. Both changes go through one descriptor, opened
+/// without following a symbolic link in the final path component. Errors are
+/// propagated to match Python's behavior: if the group change fails, the
+/// mode is not widened (security: don't grant group access to the wrong
+/// group).
+///
+/// On POSIX it fails with [`SessionError::PathPermissions`] when:
+///
+/// - the final path component is a symbolic link;
+/// - the path is neither a regular file nor a directory, such as a FIFO,
+///   socket, or device;
+/// - the group cannot be found or set;
+/// - on Linux, the proc filesystem is not mounted, because the mode change
+///   goes through `/proc/self/fd/<fd>`;
+/// - on other POSIX platforms, the process cannot read the path, because the
+///   path is opened read-only, unless the process can bypass permission
+///   checks.
 #[cfg(unix)]
 pub fn chown_for_user(
     path: &Path,
     user: &dyn SessionUser,
     runnable: bool,
 ) -> Result<(), SessionError> {
-    let mode = if runnable { 0o770 } else { 0o660 };
-    chown_group_then_widen(path, user, mode)
+    chown_group_then_widen(path, user, cross_user_file_mode(runnable))
 }
 
 /// Set ACL permissions on a file for cross-user access (Windows).
@@ -655,7 +876,7 @@ struct FileRecord {
     filename: PathBuf,
     /// The final component of `filename`: the validated `filename` of a named
     /// file, or the generated name of an unnamed one. POSIX writes open it
-    /// beneath the directory anchor. Other platforms open `filename`.
+    /// beneath the files directory anchor. Other platforms open `filename`.
     #[cfg_attr(
         not(unix),
         allow(dead_code, reason = "only POSIX writes open the basename")
@@ -675,11 +896,12 @@ pub struct EmbeddedFiles {
     user: Option<Arc<dyn SessionUser>>,
     session_id: String,
     limits: crate::limits::SessionLimits,
-    /// Anchor for the embedded-files directory. On POSIX, every file
-    /// operation resolves through this descriptor, so replacing the
-    /// directory's pathname cannot redirect writes elsewhere.
+    /// The files directory anchor, an open descriptor for
+    /// `target_directory` (see [`open_files_directory_anchor`]). On POSIX,
+    /// every file operation resolves beneath it, so replacing the directory's
+    /// pathname cannot redirect writes elsewhere.
     #[cfg(unix)]
-    directory_handle: std::sync::OnceLock<Arc<File>>,
+    files_directory_anchor: std::sync::OnceLock<Arc<File>>,
 }
 
 impl EmbeddedFiles {
@@ -692,11 +914,14 @@ impl EmbeddedFiles {
     /// [`Session::with_config`](crate::Session::with_config) get this for free
     /// — it absolutizes the configured session root.
     ///
-    /// On POSIX, [`Self::allocate_file_paths`] opens the directory, creating
-    /// it if needed, before it allocates any path, and every later write
-    /// resolves beneath that descriptor. Replacing the directory pathname
-    /// after allocation therefore cannot redirect materialization. Sessions
-    /// supply a long-lived anchor opened before any job-user code runs.
+    /// On POSIX, [`Self::allocate_file_paths`] opens the files directory
+    /// anchor when it allocates the first file, creating the directory if
+    /// needed, and every later file operation resolves beneath that
+    /// descriptor. Replacing the directory pathname after that open therefore
+    /// cannot redirect materialization. A materializer that a session builds
+    /// uses the session's anchor instead, which
+    /// [`Session::with_config`](crate::Session::with_config) opens before the
+    /// session runs any action.
     pub fn new(
         scope: EmbeddedFilesScope,
         session_files_directory: PathBuf,
@@ -710,70 +935,110 @@ impl EmbeddedFiles {
             session_id: session_id.to_string(),
             limits: crate::limits::SessionLimits::default(),
             #[cfg(unix)]
-            directory_handle: std::sync::OnceLock::new(),
+            files_directory_anchor: std::sync::OnceLock::new(),
         }
     }
 
-    /// Use the session's long-lived anchor for the embedded-files directory.
-    ///
-    /// The anchor is opened before any job-user code can replace the
-    /// directory, and every subsequent basename operation resolves beneath
-    /// that original directory inode.
+    /// Build a materializer wired to a session: its user, its limits, and
+    /// its files directory anchor. The session and its runners build their
+    /// materializers through this constructor, in
+    /// `Session::new_embedded_files_materializer` and
+    /// `ScriptRunnerBase::new_embedded_files_materializer`, so the anchor is
+    /// an argument at every such site rather than an optional builder call.
+    pub(crate) fn for_session(
+        scope: EmbeddedFilesScope,
+        files_directory: PathBuf,
+        session_id: &str,
+        user: Option<Arc<dyn SessionUser>>,
+        limits: crate::limits::SessionLimits,
+        files_directory_anchor: Option<Arc<File>>,
+    ) -> Self {
+        Self::new(scope, files_directory, session_id)
+            .with_user(user)
+            .with_limits(limits)
+            .with_files_directory_anchor(files_directory_anchor)
+    }
+
+    /// Use an already-open files directory anchor, such as the session's,
+    /// instead of opening one at the first allocation. `None` leaves the
+    /// materializer to open its own.
     #[cfg(unix)]
-    pub(crate) fn with_directory_handle(mut self, handle: Option<Arc<File>>) -> Self {
-        if let Some(handle) = handle {
-            self.directory_handle = std::sync::OnceLock::from(handle);
+    pub(crate) fn with_files_directory_anchor(mut self, anchor: Option<Arc<File>>) -> Self {
+        if let Some(anchor) = anchor {
+            self.files_directory_anchor = std::sync::OnceLock::from(anchor);
         }
         self
     }
 
     /// Non-POSIX platforms resolve embedded-file paths by name and take no
-    /// directory anchor, so `handle` is ignored.
+    /// files directory anchor, so `anchor` is ignored.
     #[cfg(not(unix))]
-    pub(crate) fn with_directory_handle(self, _handle: Option<Arc<File>>) -> Self {
+    pub(crate) fn with_files_directory_anchor(self, _anchor: Option<Arc<File>>) -> Self {
         self
     }
 
-    /// Return the directory anchor, opening it if this materializer has none.
+    /// Return the files directory anchor, creating the directory and opening
+    /// the anchor when this materializer has none yet.
     ///
-    /// A session supplies its long-lived anchor through
-    /// [`Self::with_directory_handle`]. Otherwise
-    /// [`Self::allocate_file_paths`] calls this before it allocates any path,
-    /// so the writes in [`Self::write_file_contents`] resolve beneath the
-    /// directory that existed at allocation.
+    /// A failure is an `std::io::Error` of the original kind whose message
+    /// names the directory and the step that failed, the create or the open.
     #[cfg(unix)]
-    fn anchored_directory(&self) -> Result<&Arc<File>, std::io::Error> {
-        if let Some(handle) = self.directory_handle.get() {
-            return Ok(handle);
+    fn ensure_files_directory_anchor(&self) -> Result<&Arc<File>, std::io::Error> {
+        if let Some(anchor) = self.files_directory_anchor.get() {
+            return Ok(anchor);
         }
-        fs::create_dir_all(&self.target_directory)?;
-        let directory = Arc::new(open_directory(&self.target_directory)?);
-        Ok(self.directory_handle.get_or_init(|| directory))
+        let directory = &self.target_directory;
+        fs::create_dir_all(directory).map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!(
+                    "could not create the embedded-files directory {}: {e}",
+                    directory.display()
+                ),
+            )
+        })?;
+        let anchor = open_files_directory_anchor(directory).map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!(
+                    "could not open the embedded-files directory {}: {e}",
+                    directory.display()
+                ),
+            )
+        })?;
+        Ok(self.files_directory_anchor.get_or_init(|| anchor))
     }
 
-    fn open_record_for_write(
+    /// Open the file `basename` of the files directory for writing: on POSIX
+    /// beneath the files directory anchor with [`open_embedded_file_at`], and
+    /// on other platforms by its full path, `path`.
+    fn open_in_files_directory(
         &self,
-        record: &FileRecord,
+        #[cfg_attr(not(unix), allow(unused))] basename: &std::ffi::OsStr,
+        #[cfg_attr(unix, allow(unused))] path: &Path,
         mode: EmbeddedFileOpenMode,
     ) -> Result<File, std::io::Error> {
         #[cfg(unix)]
         {
-            open_embedded_file_at(self.anchored_directory()?, &record.basename, mode)
+            open_embedded_file_at(self.ensure_files_directory_anchor()?, basename, mode)
         }
         #[cfg(not(unix))]
         {
-            open_embedded_file(&record.filename, mode)
+            open_embedded_file(path, mode)
         }
     }
 
+    /// Ensure a named file without `data` exists: on POSIX beneath the files
+    /// directory anchor with [`ensure_file_exists_at`], and on other
+    /// platforms by path with [`ensure_file_exists_by_path`].
     fn ensure_record_without_data(&self, record: &FileRecord) -> Result<(), std::io::Error> {
         #[cfg(unix)]
         {
-            ensure_file_exists_at(self.anchored_directory()?, &record.basename)
+            ensure_file_exists_at(self.ensure_files_directory_anchor()?, &record.basename)
         }
         #[cfg(not(unix))]
         {
-            ensure_named_file_without_data_non_posix(&record.filename)
+            ensure_file_exists_by_path(&record.filename)
         }
     }
 
@@ -805,9 +1070,15 @@ impl EmbeddedFiles {
     /// reserved with an exclusive create that never replaces an existing
     /// path.
     ///
-    /// On POSIX, the directory anchor is opened first, creating the target
-    /// directory if needed, unless a session supplied one. A failure to
-    /// create or open the directory is [`SessionError::WorkingDirectory`].
+    /// On POSIX, the first file opens the files directory anchor, creating
+    /// the target directory if needed, unless a session supplied an anchor.
+    /// An empty `files` touches nothing on disk. The target directory's final
+    /// component must not be a symbolic link, and the process needs read
+    /// permission on the directory unless it can bypass permission checks. A
+    /// failure to create or open the directory is
+    /// [`SessionError::EmbeddedFile`] for the first file, with a message that
+    /// names the directory.
+    ///
     /// An unsafe filename is [`SessionError::EmbeddedFilePath`], a failed
     /// reservation is [`SessionError::EmbeddedFile`], and a path the symbol
     /// table rejects is [`SessionError::Runtime`].
@@ -838,17 +1109,17 @@ impl EmbeddedFiles {
             "Writing embedded files for {} to disk.",
             scope_name
         );
-        // Open the anchor before allocating anything, so the writes in phase
-        // 2 resolve beneath the directory that exists now, even if code that
-        // runs between the phases replaces the directory's pathname.
-        #[cfg(unix)]
-        let directory = Arc::clone(self.anchored_directory().map_err(|source| {
-            SessionError::WorkingDirectory {
-                path: self.target_directory.clone(),
-                source,
-            }
-        })?);
         for file in files {
+            // Open the anchor at the first file, so the writes in phase 2
+            // resolve beneath the directory that exists now, even if code
+            // that runs between the phases replaces the directory's
+            // pathname. Later files reuse the same anchor.
+            #[cfg(unix)]
+            self.ensure_files_directory_anchor()
+                .map_err(|source| SessionError::EmbeddedFile {
+                    name: file.name.clone(),
+                    source,
+                })?;
             let symbol = symtab_key(self.scope, &file.name);
             let (filename, basename) = if let Some(ref fname) = file.filename {
                 // `filename` is a plain string per the 2023-09 schema (not
@@ -879,20 +1150,10 @@ impl EmbeddedFiles {
                 })?;
                 (joined, std::ffi::OsString::from(fname))
             } else {
-                let name = next_unnamed_name();
+                let name = std::ffi::OsString::from(next_unnamed_name());
                 let path = self.target_directory.join(&name);
-                #[cfg(unix)]
-                let file_handle = open_embedded_file_at(
-                    &directory,
-                    std::ffi::OsStr::new(&name),
-                    EmbeddedFileOpenMode::CreateNew,
-                )
-                .map_err(|e| SessionError::EmbeddedFile {
-                    name: file.name.clone(),
-                    source: e,
-                })?;
-                #[cfg(not(unix))]
-                let _file_handle = open_embedded_file(&path, EmbeddedFileOpenMode::CreateNew)
+                let reservation = self
+                    .open_in_files_directory(&name, &path, EmbeddedFileOpenMode::CreateNew)
                     .map_err(|e| SessionError::EmbeddedFile {
                         name: file.name.clone(),
                         source: e,
@@ -900,14 +1161,16 @@ impl EmbeddedFiles {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    file_handle
+                    reservation
                         .set_permissions(fs::Permissions::from_mode(0o600))
                         .map_err(|e| SessionError::EmbeddedFile {
                             name: file.name.clone(),
                             source: e,
                         })?;
                 }
-                (path, std::ffi::OsString::from(name))
+                #[cfg(not(unix))]
+                drop(reservation);
+                (path, name)
             };
             symtab
                 .set(
@@ -960,10 +1223,25 @@ impl EmbeddedFiles {
         Ok(())
     }
 
-    #[allow(
-        missing_docs,
-        reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
-    )]
+    /// Phase 2: resolve each file's `data` against `symtab` and write it.
+    ///
+    /// A named file with `data` is created, or truncated when it exists as a
+    /// regular file, then set to mode 0o600, or 0o700 when it is runnable
+    /// (POSIX). With a user that is not the process user, its group becomes
+    /// the user's group and its mode 0o660 or 0o770 (POSIX). A named file
+    /// without `data` is created empty when absent and otherwise left
+    /// unchanged. An unnamed file without `data` keeps the empty
+    /// reservation from phase 1.
+    ///
+    /// On POSIX every operation resolves the file name beneath the files
+    /// directory anchor, so a directory replaced after phase 1 cannot
+    /// redirect it. A symbolic link at the file name is rejected, a FIFO
+    /// fails without blocking, and any other existing path that is not a
+    /// regular file is rejected, each as [`SessionError::EmbeddedFile`]. A
+    /// failed group or mode change is [`SessionError::PathPermissions`], and
+    /// a `data` value that cannot be resolved, or that resolves past
+    /// [`SessionLimits::max_resolved_data_len`](crate::SessionLimits::max_resolved_data_len),
+    /// is [`SessionError::FormatString`].
     pub fn write_file_contents(
         &self,
         symtab: &SymbolTable,
@@ -1006,20 +1284,34 @@ impl EmbeddedFiles {
                 );
                 let eol = record.file.end_of_line;
                 let runnable = record.file.runnable.unwrap_or(false);
-                let _file_handle = self
-                    .open_record_for_write(record, EmbeddedFileOpenMode::Truncate)
+                let written_file = self
+                    .open_in_files_directory(
+                        &record.basename,
+                        &record.filename,
+                        EmbeddedFileOpenMode::CreateOrTruncate,
+                    )
                     .and_then(|file| materialize_embedded_file(file, &resolved, runnable, eol))
                     .map_err(|e| SessionError::EmbeddedFile {
                         name: record.file.name.clone(),
                         source: e,
                     })?;
+                // The cross-user group and mode change go through the
+                // descriptor the contents were written through, so they
+                // reach the same inode even if the directory entry was
+                // replaced since.
                 #[cfg(unix)]
                 if let Some(ref user) = self.user {
                     if !user.is_process_user() {
-                        let mode = if runnable { 0o770 } else { 0o660 };
-                        chown_file_then_widen(&_file_handle, &record.filename, &**user, mode)?;
+                        chown_file_then_widen(
+                            &written_file,
+                            &record.filename,
+                            &**user,
+                            cross_user_file_mode(runnable),
+                        )?;
                     }
                 }
+                #[cfg(not(unix))]
+                drop(written_file);
             } else if record.file.filename.is_some() {
                 self.ensure_record_without_data(record).map_err(|e| {
                     SessionError::EmbeddedFile {
@@ -1147,7 +1439,7 @@ mod tests {
     }
 
     #[test]
-    fn non_posix_no_data_path_preserves_an_existing_read_only_file() {
+    fn ensure_file_exists_by_path_preserves_an_existing_read_only_file() {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("existing.txt");
         fs::write(&path, "existing").unwrap();
@@ -1155,7 +1447,7 @@ mod tests {
         permissions.set_readonly(true);
         fs::set_permissions(&path, permissions).unwrap();
 
-        ensure_named_file_without_data_non_posix(&path).unwrap();
+        ensure_file_exists_by_path(&path).unwrap();
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "existing");
         assert!(fs::metadata(&path).unwrap().permissions().readonly());
@@ -1177,11 +1469,11 @@ mod tests {
     }
 
     #[test]
-    fn non_posix_no_data_path_creates_an_absent_file() {
+    fn ensure_file_exists_by_path_creates_an_absent_file() {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("created.txt");
 
-        ensure_named_file_without_data_non_posix(&path).unwrap();
+        ensure_file_exists_by_path(&path).unwrap();
 
         assert_eq!(fs::read(&path).unwrap(), b"");
     }
@@ -1241,7 +1533,10 @@ mod tests {
         })
         .unwrap_err();
 
-        assert_eq!(error.raw_os_error(), Some(nix::libc::ELOOP));
+        match error {
+            PermissionPathError::Open(e) => assert_eq!(e.raw_os_error(), Some(nix::libc::ELOOP)),
+            other => panic!("unexpected error: {other:?}"),
+        }
         assert_eq!(fs::read_to_string(&held_path).unwrap(), "original");
         assert_eq!(fs::read_to_string(&target_path).unwrap(), "target");
     }
@@ -1262,9 +1557,13 @@ mod tests {
             .open(&fifo)
             .unwrap();
 
-        let error = open_embedded_file(&fifo, EmbeddedFileOpenMode::Truncate).unwrap_err();
+        let error = open_embedded_file(&fifo, EmbeddedFileOpenMode::CreateOrTruncate).unwrap_err();
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(
+            error.to_string(),
+            "embedded-file path is not a regular file"
+        );
     }
 
     #[cfg(unix)]
@@ -1280,7 +1579,9 @@ mod tests {
         mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = open_embedded_file(&fifo, EmbeddedFileOpenMode::Truncate);
+            let result = open_embedded_file(&fifo, EmbeddedFileOpenMode::CreateOrTruncate);
+            // A failed send means the receiver timed out and the test has
+            // already failed, so the send result cannot change the outcome.
             sender.send(result.map(drop)).ok();
         });
 
@@ -1300,6 +1601,10 @@ mod tests {
         let error = ensure_regular_file(&file).unwrap_err();
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(
+            error.to_string(),
+            "embedded-file path is not a regular file"
+        );
     }
 
     #[cfg(unix)]
@@ -1319,13 +1624,16 @@ mod tests {
         })
         .unwrap_err();
 
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(
+            matches!(error, PermissionPathError::NotRegularFileOrDirectory),
+            "unexpected error: {error:?}"
+        );
         assert_eq!(fs::read_to_string(&held_path).unwrap(), "original");
     }
 
     #[cfg(unix)]
     #[test]
-    fn open_path_no_follow_rejects_special_files() {
+    fn open_path_no_follow_rejects_a_fifo_and_a_device() {
         use nix::sys::stat::Mode;
         use nix::unistd::mkfifo;
 
@@ -1333,9 +1641,15 @@ mod tests {
         let fifo = tmp.path().join("fifo");
         mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
 
-        let error = open_path_no_follow(&fifo).unwrap_err();
+        for path in [fifo.as_path(), Path::new("/dev/null")] {
+            let error = open_path_no_follow(path).unwrap_err();
 
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(
+                matches!(error, PermissionPathError::NotRegularFileOrDirectory),
+                "unexpected error for {}: {error:?}",
+                path.display()
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -1364,6 +1678,52 @@ mod tests {
         assert!(!original_path.exists());
     }
 
+    /// The Linux mode change goes through the descriptor's alias under
+    /// `/proc/self/fd`. Without the proc filesystem the alias is missing, so
+    /// the change fails with a reason that names the alias and the proc
+    /// filesystem, and the mode is not widened.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn chown_file_then_widen_reports_a_missing_proc_filesystem_without_widening() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("embedded.txt");
+        fs::write(&path, "data").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let opened = open_path_no_follow(&path).unwrap();
+        let missing_proc_fd_directory = tmp.path().join("no-proc").join("self").join("fd");
+        let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+            .unwrap()
+            .expect("the process group must have a name");
+        let user = crate::session_user::FakeSessionUser::with_group(&group.name);
+
+        let error = chown_file_then_widen_through_proc_fd_directory(
+            &opened,
+            &path,
+            &user,
+            0o660,
+            &missing_proc_fd_directory,
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to set permissions on '{}': Could not change the mode through the descriptor alias {}/{} (error: No such file or directory (os error 2)). This mode change needs the proc filesystem to be mounted.",
+                path.display(),
+                missing_proc_fd_directory.display(),
+                opened.as_raw_fd()
+            )
+        );
+        assert!(matches!(error, SessionError::PathPermissions { .. }));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn test_chown_for_user_nonexistent_group_returns_error() {
@@ -1379,16 +1739,64 @@ mod tests {
     }
 }
 
+/// POSIX tests of the descriptor-based helpers: the files directory anchor,
+/// `openat` and `fstatat` beneath it, and the create-unless-exists logic.
 #[cfg(all(test, unix))]
-mod anchored_directory_tests {
+mod posix_tests {
     use super::*;
+
+    fn named_file(name: &str, filename: &str, data: Option<&str>) -> EmbeddedFile {
+        use openjd_expr::format_string::FormatString;
+        use openjd_model::types::FileType;
+
+        EmbeddedFile {
+            name: name.to_string(),
+            file_type: FileType::Text,
+            filename: Some(filename.to_string()),
+            data: data.map(|d| FormatString::new(d).unwrap()),
+            runnable: None,
+            end_of_line: None,
+        }
+    }
+
+    /// Whether `file`'s descriptor is closed on `exec`, read with
+    /// `fcntl(F_GETFD)`.
+    fn close_on_exec(file: &File) -> bool {
+        use nix::fcntl::{fcntl, FcntlArg, FdFlag};
+
+        let flags = fcntl(file, FcntlArg::F_GETFD).unwrap();
+        FdFlag::from_bits_truncate(flags).contains(FdFlag::FD_CLOEXEC)
+    }
+
+    /// The close-on-exec tests rely on `close_on_exec`, so it must report a
+    /// descriptor whose flag is cleared.
+    #[test]
+    fn close_on_exec_reports_a_cleared_flag() {
+        use nix::fcntl::{fcntl, FcntlArg, FdFlag};
+
+        let file = File::open("/dev/null").unwrap();
+        assert!(close_on_exec(&file));
+
+        fcntl(&file, FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
+
+        assert!(!close_on_exec(&file));
+    }
+
+    fn file_names(directory: &Path) -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    }
 
     #[test]
     fn open_embedded_file_at_create_new_does_not_truncate_an_existing_file() {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("file.txt");
         fs::write(&path, "keep").unwrap();
-        let directory = open_directory(tmp.path()).unwrap();
+        let directory = open_directory_no_follow(tmp.path()).unwrap();
 
         let error = open_embedded_file_at(
             &directory,
@@ -1402,16 +1810,16 @@ mod anchored_directory_tests {
     }
 
     #[test]
-    fn open_embedded_file_at_truncate_replaces_existing_contents() {
+    fn open_embedded_file_at_create_or_truncate_replaces_existing_contents() {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("file.txt");
         fs::write(&path, "a much longer original value").unwrap();
-        let directory = open_directory(tmp.path()).unwrap();
+        let directory = open_directory_no_follow(tmp.path()).unwrap();
 
         let file = open_embedded_file_at(
             &directory,
             std::ffi::OsStr::new("file.txt"),
-            EmbeddedFileOpenMode::Truncate,
+            EmbeddedFileOpenMode::CreateOrTruncate,
         )
         .unwrap();
         drop(file);
@@ -1420,7 +1828,44 @@ mod anchored_directory_tests {
     }
 
     #[test]
-    fn open_directory_rejects_a_symbolic_link() {
+    fn open_embedded_file_at_sets_close_on_exec() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let directory = open_directory_no_follow(tmp.path()).unwrap();
+
+        let file = open_embedded_file_at(
+            &directory,
+            std::ffi::OsStr::new("file.txt"),
+            EmbeddedFileOpenMode::CreateOrTruncate,
+        )
+        .unwrap();
+
+        assert!(close_on_exec(&file));
+    }
+
+    #[test]
+    fn open_embedded_file_sets_close_on_exec() {
+        let tmp = tempfile::TempDir::new().unwrap();
+
+        let file = open_embedded_file(
+            &tmp.path().join("file.txt"),
+            EmbeddedFileOpenMode::CreateOrTruncate,
+        )
+        .unwrap();
+
+        assert!(close_on_exec(&file));
+    }
+
+    #[test]
+    fn open_files_directory_anchor_sets_close_on_exec() {
+        let tmp = tempfile::TempDir::new().unwrap();
+
+        let anchor = open_files_directory_anchor(tmp.path()).unwrap();
+
+        assert!(close_on_exec(&anchor));
+    }
+
+    #[test]
+    fn open_directory_no_follow_rejects_a_symbolic_link() {
         use std::os::unix::fs::symlink;
 
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1429,14 +1874,32 @@ mod anchored_directory_tests {
         fs::create_dir(&real).unwrap();
         symlink(&real, &link).unwrap();
 
-        let error = open_directory(&link).unwrap_err();
+        let error = open_directory_no_follow(&link).unwrap_err();
 
-        // Linux reports ENOTDIR for `O_NOFOLLOW | O_DIRECTORY` on a symlink;
-        // other POSIX systems may report ELOOP.
+        // Linux reports ENOTDIR for `O_NOFOLLOW | O_DIRECTORY` on a symbolic
+        // link. Apple's open(2) documents ELOOP for `O_NOFOLLOW` and ENOTDIR
+        // for `O_DIRECTORY`, so either is accepted.
         assert!(
             matches!(error.raw_os_error(), Some(code) if code == nix::libc::ELOOP || code == nix::libc::ENOTDIR),
             "unexpected error: {error:?}"
         );
+    }
+
+    #[test]
+    fn open_directory_with_flags_rejects_a_regular_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("file.txt");
+        fs::write(&path, "not a directory").unwrap();
+
+        // Both directory opens pass `O_DIRECTORY`, so a regular file is
+        // refused instead of becoming the descriptor that names resolve
+        // beneath.
+        for result in [
+            open_directory_no_follow(&path),
+            open_directory_follow_symlinks(&path),
+        ] {
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(nix::libc::ENOTDIR));
+        }
     }
 
     #[test]
@@ -1447,7 +1910,7 @@ mod anchored_directory_tests {
         let path = tmp.path().join("file.txt");
         fs::write(&path, "keep").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-        let directory = open_directory(tmp.path()).unwrap();
+        let directory = open_directory_no_follow(tmp.path()).unwrap();
 
         ensure_file_exists_at(&directory, std::ffi::OsStr::new("file.txt")).unwrap();
 
@@ -1460,9 +1923,6 @@ mod anchored_directory_tests {
 
     #[test]
     fn anchored_embedded_files_write_through_a_replaced_directory() {
-        use openjd_expr::format_string::FormatString;
-        use openjd_model::job::EmbeddedFile;
-        use openjd_model::types::FileType;
         use std::os::unix::fs::symlink;
 
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1472,19 +1932,15 @@ mod anchored_directory_tests {
         fs::create_dir(&embedded).unwrap();
         fs::create_dir(&victim).unwrap();
         fs::write(victim.join("script.sh"), "victim").unwrap();
-        let handle = Arc::new(open_directory(&embedded).unwrap());
+        let anchor = open_files_directory_anchor(&embedded).unwrap();
         let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session")
-            .with_directory_handle(Some(handle));
-        let file = EmbeddedFile {
-            name: "script".to_string(),
-            file_type: FileType::Text,
-            filename: Some("script.sh".to_string()),
-            data: Some(FormatString::new("safe").unwrap()),
-            runnable: None,
-            end_of_line: None,
-        };
+            .with_files_directory_anchor(Some(anchor));
         let mut symtab = SymbolTable::new();
-        ef.allocate_file_paths(&[file], &mut symtab).unwrap();
+        ef.allocate_file_paths(
+            &[named_file("script", "script.sh", Some("safe"))],
+            &mut symtab,
+        )
+        .unwrap();
 
         // The session user can rename the directory because the working
         // directory is group-writable. Replace it with a symlink to a
@@ -1500,10 +1956,75 @@ mod anchored_directory_tests {
         );
     }
 
+    /// With the anchor opened before the directory is replaced, an unnamed
+    /// file's reservation is created beneath the anchor, not in the
+    /// directory the replacement symbolic link points to.
+    #[test]
+    fn anchored_allocation_reserves_an_unnamed_file_in_the_original_directory() {
+        use openjd_model::types::FileType;
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let embedded = tmp.path().join("embedded_files");
+        let held = tmp.path().join("embedded_files.held");
+        let victim = tmp.path().join("victim");
+        fs::create_dir(&embedded).unwrap();
+        fs::create_dir(&victim).unwrap();
+        let anchor = open_files_directory_anchor(&embedded).unwrap();
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session")
+            .with_files_directory_anchor(Some(anchor));
+        fs::rename(&embedded, &held).unwrap();
+        symlink(&victim, &embedded).unwrap();
+        let unnamed = EmbeddedFile {
+            name: "unnamed".to_string(),
+            file_type: FileType::Text,
+            filename: None,
+            data: None,
+            runnable: None,
+            end_of_line: None,
+        };
+        let mut symtab = SymbolTable::new();
+
+        ef.allocate_file_paths_with(&[unnamed], &mut symtab, || "reserved".to_string())
+            .unwrap();
+
+        assert_eq!(file_names(&held), ["reserved"]);
+        assert!(file_names(&victim).is_empty());
+    }
+
+    /// With the anchor opened before the directory is replaced, a named file
+    /// without `data` is created beneath the anchor, not in the directory
+    /// the replacement symbolic link points to.
+    #[test]
+    fn anchored_write_creates_a_named_file_without_data_in_the_original_directory() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let embedded = tmp.path().join("embedded_files");
+        let held = tmp.path().join("embedded_files.held");
+        let victim = tmp.path().join("victim");
+        fs::create_dir(&embedded).unwrap();
+        fs::create_dir(&victim).unwrap();
+        let anchor = open_files_directory_anchor(&embedded).unwrap();
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session")
+            .with_files_directory_anchor(Some(anchor));
+        fs::rename(&embedded, &held).unwrap();
+        symlink(&victim, &embedded).unwrap();
+        let mut symtab = SymbolTable::new();
+        ef.allocate_file_paths(&[named_file("empty", "empty.txt", None)], &mut symtab)
+            .unwrap();
+
+        ef.write_file_contents(&symtab, None).unwrap();
+
+        assert_eq!(file_names(&held), ["empty.txt"]);
+        assert_eq!(fs::read(held.join("empty.txt")).unwrap(), b"");
+        assert!(file_names(&victim).is_empty());
+    }
+
     #[test]
     fn ensure_file_exists_at_creates_an_absent_file() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let directory = open_directory(tmp.path()).unwrap();
+        let directory = open_directory_no_follow(tmp.path()).unwrap();
 
         ensure_file_exists_at(&directory, std::ffi::OsStr::new("new.txt")).unwrap();
 
@@ -1518,7 +2039,7 @@ mod anchored_directory_tests {
         let target = tmp.path().join("target.txt");
         let path = tmp.path().join("file.txt");
         fs::write(&target, "sensitive").unwrap();
-        let directory = open_directory(tmp.path()).unwrap();
+        let directory = open_directory_no_follow(tmp.path()).unwrap();
 
         let error =
             ensure_file_exists_at_with(&directory, std::ffi::OsStr::new("file.txt"), || {
@@ -1530,6 +2051,23 @@ mod anchored_directory_tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "sensitive");
     }
 
+    /// Another process that creates the regular file between the existence
+    /// check and the exclusive create wins: its contents are kept, which an
+    /// open with `O_TRUNC` in place of `O_EXCL` would erase.
+    #[test]
+    fn ensure_file_exists_at_keeps_a_regular_file_created_before_the_exclusive_create() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("file.txt");
+        let directory = open_directory_no_follow(tmp.path()).unwrap();
+
+        ensure_file_exists_at_with(&directory, std::ffi::OsStr::new("file.txt"), || {
+            fs::write(&path, "keep").unwrap();
+        })
+        .unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
+    }
+
     #[test]
     fn open_embedded_file_at_rejects_a_symbolic_link() {
         use std::os::unix::fs::symlink;
@@ -1539,12 +2077,12 @@ mod anchored_directory_tests {
         let path = tmp.path().join("link.txt");
         fs::write(&target, "sensitive").unwrap();
         symlink(&target, &path).unwrap();
-        let directory = open_directory(tmp.path()).unwrap();
+        let directory = open_directory_no_follow(tmp.path()).unwrap();
 
         let error = open_embedded_file_at(
             &directory,
             std::ffi::OsStr::new("link.txt"),
-            EmbeddedFileOpenMode::Truncate,
+            EmbeddedFileOpenMode::CreateOrTruncate,
         )
         .unwrap_err();
 
@@ -1561,14 +2099,16 @@ mod anchored_directory_tests {
 
         let tmp = tempfile::TempDir::new().unwrap();
         mkfifo(&tmp.path().join("fifo"), Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
-        let directory = open_directory(tmp.path()).unwrap();
+        let directory = open_directory_no_follow(tmp.path()).unwrap();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             let result = open_embedded_file_at(
                 &directory,
                 std::ffi::OsStr::new("fifo"),
-                EmbeddedFileOpenMode::Truncate,
+                EmbeddedFileOpenMode::CreateOrTruncate,
             );
+            // A failed send means the receiver timed out and the test has
+            // already failed, so the send result cannot change the outcome.
             sender.send(result.map(drop)).ok();
         });
 
@@ -1581,11 +2121,11 @@ mod anchored_directory_tests {
     }
 
     #[test]
-    fn ensure_file_presence_with_skips_create_when_the_file_exists() {
+    fn create_unless_exists_skips_create_when_the_file_exists() {
         use std::cell::Cell;
 
         let create_called = Cell::new(false);
-        ensure_file_presence_with(
+        create_unless_exists(
             || Ok(true),
             || {
                 create_called.set(true);
@@ -1598,11 +2138,11 @@ mod anchored_directory_tests {
     }
 
     #[test]
-    fn ensure_file_presence_with_creates_an_absent_file() {
+    fn create_unless_exists_creates_an_absent_file() {
         use std::cell::Cell;
 
         let create_calls = Cell::new(0);
-        ensure_file_presence_with(
+        create_unless_exists(
             || Ok(false),
             || {
                 create_calls.set(create_calls.get() + 1);
@@ -1615,7 +2155,7 @@ mod anchored_directory_tests {
     }
 
     #[test]
-    fn ensure_file_presence_with_propagates_existence_errors_without_creating() {
+    fn create_unless_exists_propagates_existence_errors_without_creating() {
         use std::cell::Cell;
 
         for existence_error in [
@@ -1626,7 +2166,7 @@ mod anchored_directory_tests {
             let mut existence_error = Some(existence_error);
             let create_called = Cell::new(false);
 
-            let error = ensure_file_presence_with(
+            let error = create_unless_exists(
                 || Err(existence_error.take().expect("exists is called once")),
                 || {
                     create_called.set(true);
@@ -1641,11 +2181,11 @@ mod anchored_directory_tests {
     }
 
     #[test]
-    fn ensure_file_presence_with_accepts_concurrent_creation() {
+    fn create_unless_exists_accepts_concurrent_creation() {
         use std::cell::Cell;
 
         let exists_calls = Cell::new(0);
-        ensure_file_presence_with(
+        create_unless_exists(
             || {
                 exists_calls.set(exists_calls.get() + 1);
                 Ok(exists_calls.get() > 1)
@@ -1658,8 +2198,8 @@ mod anchored_directory_tests {
     }
 
     #[test]
-    fn ensure_file_presence_with_rejects_a_create_race_that_leaves_no_file() {
-        let error = ensure_file_presence_with(
+    fn create_unless_exists_rejects_a_create_race_that_leaves_no_file() {
+        let error = create_unless_exists(
             || Ok(false),
             || Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
         )
@@ -1669,11 +2209,11 @@ mod anchored_directory_tests {
     }
 
     #[test]
-    fn ensure_file_presence_with_propagates_other_create_errors() {
+    fn create_unless_exists_propagates_other_create_errors() {
         use std::cell::Cell;
 
         let exists_calls = Cell::new(0);
-        let error = ensure_file_presence_with(
+        let error = create_unless_exists(
             || {
                 exists_calls.set(exists_calls.get() + 1);
                 Ok(false)

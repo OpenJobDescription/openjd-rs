@@ -57,22 +57,16 @@ impl EnvironmentScriptRunner {
         }
     }
 
-    /// Use the session's long-lived anchor for the embedded-files directory.
-    pub(crate) fn with_files_directory_handle(mut self, handle: Option<Arc<File>>) -> Self {
-        self.base = self.base.with_files_directory_handle(handle);
+    /// Use the session's files directory anchor.
+    pub(crate) fn with_files_directory_anchor(mut self, anchor: Option<Arc<File>>) -> Self {
+        self.base = self.base.with_files_directory_anchor(anchor);
         self
     }
 
-    /// Build the materializer for this runner's environment embedded files.
-    pub(crate) fn embedded_files(&self) -> EmbeddedFiles {
-        EmbeddedFiles::new(
-            EmbeddedFilesScope::Env,
-            self.base.files_directory.clone(),
-            &self.base.session_id,
-        )
-        .with_user(self.base.user.clone())
-        .with_limits(self.base.limits)
-        .with_directory_handle(self.base.files_directory_handle.clone())
+    /// Build a new materializer for this runner's environment embedded files.
+    pub(crate) fn new_embedded_files_materializer(&self) -> EmbeddedFiles {
+        self.base
+            .new_embedded_files_materializer(EmbeddedFilesScope::Env)
     }
 
     #[allow(
@@ -294,7 +288,7 @@ impl EnvironmentScriptRunner {
         let final_symtab = match (let_bindings, embedded_files) {
             (Some(bindings), Some(files)) => {
                 let mut st = symtab.clone();
-                let mut ef = self.embedded_files();
+                let mut ef = self.new_embedded_files_materializer();
                 ef.allocate_file_paths(files, &mut st)?;
                 let st = evaluate_let_bindings(
                     bindings,
@@ -325,7 +319,7 @@ impl EnvironmentScriptRunner {
             })?,
             (None, Some(files)) => {
                 let mut st = symtab.clone();
-                let mut ef = self.embedded_files();
+                let mut ef = self.new_embedded_files_materializer();
                 ef.allocate_file_paths(files, &mut st)?;
                 ef.write_file_contents(&st, library)?;
                 st

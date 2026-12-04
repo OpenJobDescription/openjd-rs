@@ -153,7 +153,10 @@ impl TempDir {
     ///   not the process user, the directory's group is set to the user's
     ///   group and the mode to 0o770; if the group cannot be resolved or
     ///   set, the call fails with [`SessionError::PathPermissions`] and the
-    ///   mode is never widened
+    ///   mode is never widened. On POSIX other than Linux, the directory is
+    ///   opened read-only for those changes, so the call also fails that way
+    ///   when the process cannot read it (a `umask` that clears owner read),
+    ///   unless the process can bypass permission checks
     pub fn new(
         dir: Option<&Path>,
         prefix: Option<&str>,

@@ -105,10 +105,14 @@ pub(crate) struct ScriptRunnerBase {
     pub session_id: String,
     pub working_directory: PathBuf,
     pub files_directory: PathBuf,
-    /// Long-lived anchor for `files_directory`; see
-    /// [`crate::Session::with_config`]. `None` in test-only sessions and on
-    /// non-POSIX platforms.
-    pub files_directory_handle: Option<Arc<File>>,
+    /// The files directory anchor for `files_directory`, which
+    /// [`crate::Session::with_config`] opens on POSIX and passes to the
+    /// runners it builds. `None` on other platforms, in sessions built by
+    /// `Session::new_for_test`, and for runners built with the public
+    /// `EnvironmentScriptRunner::new` or `StepScriptRunner::new`. A
+    /// materializer without an anchor opens its own when it allocates its
+    /// first file.
+    pub files_directory_anchor: Option<Arc<File>>,
     pub helpers_directory: Option<PathBuf>,
     pub user: Option<Arc<dyn SessionUser>>,
     pub redactions_enabled: bool,
@@ -145,7 +149,7 @@ impl ScriptRunnerBase {
             session_id: session_id.to_string(),
             working_directory,
             files_directory,
-            files_directory_handle: None,
+            files_directory_anchor: None,
             helpers_directory: None,
             user,
             redactions_enabled: false,
@@ -158,10 +162,26 @@ impl ScriptRunnerBase {
         }
     }
 
-    /// Use the session's long-lived anchor for the embedded-files directory.
-    pub(crate) fn with_files_directory_handle(mut self, handle: Option<Arc<File>>) -> Self {
-        self.files_directory_handle = handle;
+    /// Use the session's files directory anchor.
+    pub(crate) fn with_files_directory_anchor(mut self, anchor: Option<Arc<File>>) -> Self {
+        self.files_directory_anchor = anchor;
         self
+    }
+
+    /// Build a new embedded-file materializer for `scope`, wired to this
+    /// runner's user, limits, and files directory anchor.
+    pub(crate) fn new_embedded_files_materializer(
+        &self,
+        scope: crate::embedded_files::EmbeddedFilesScope,
+    ) -> crate::embedded_files::EmbeddedFiles {
+        crate::embedded_files::EmbeddedFiles::for_session(
+            scope,
+            self.files_directory.clone(),
+            &self.session_id,
+            self.user.clone(),
+            self.limits,
+            self.files_directory_anchor.clone(),
+        )
     }
 
     /// Run a resolved action as a subprocess, updating runner state.

@@ -48,22 +48,16 @@ impl StepScriptRunner {
         }
     }
 
-    /// Use the session's long-lived anchor for the embedded-files directory.
-    pub(crate) fn with_files_directory_handle(mut self, handle: Option<Arc<File>>) -> Self {
-        self.base = self.base.with_files_directory_handle(handle);
+    /// Use the session's files directory anchor.
+    pub(crate) fn with_files_directory_anchor(mut self, anchor: Option<Arc<File>>) -> Self {
+        self.base = self.base.with_files_directory_anchor(anchor);
         self
     }
 
-    /// Build the materializer for this runner's step embedded files.
-    pub(crate) fn embedded_files(&self) -> EmbeddedFiles {
-        EmbeddedFiles::new(
-            EmbeddedFilesScope::Step,
-            self.base.files_directory.clone(),
-            &self.base.session_id,
-        )
-        .with_user(self.base.user.clone())
-        .with_limits(self.base.limits)
-        .with_directory_handle(self.base.files_directory_handle.clone())
+    /// Build a new materializer for this runner's step embedded files.
+    pub(crate) fn new_embedded_files_materializer(&self) -> EmbeddedFiles {
+        self.base
+            .new_embedded_files_materializer(EmbeddedFilesScope::Step)
     }
 
     #[allow(
@@ -186,7 +180,7 @@ impl StepScriptRunner {
         // This matches the environment runner's ordering for `Env.File.*`.
         let mut final_symtab = symtab.clone();
         let ef = if let Some(files) = &script.embedded_files {
-            let mut ef = self.embedded_files();
+            let mut ef = self.new_embedded_files_materializer();
             ef.allocate_file_paths(files, &mut final_symtab)?;
             Some(ef)
         } else {

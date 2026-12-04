@@ -264,6 +264,7 @@ and expose identical builder methods:
 | `with_helper(CrossUserHelper)` | Transfer the cross-user helper process to this runner |
 | `take_helper() -> Option<CrossUserHelper>` | Take the helper back after the action completes |
 | `with_helper_run_gate(Arc<HelperRunGate>)` | The action's run gate, which orders a session-side cancel against the Run command ([Cancel before Run](embedded-cross-user-helper.md#cancel-before-run); crate-private) |
+| `with_files_directory_anchor(Option<Arc<File>>)` | The session's files directory anchor, beneath which the runner's embedded files resolve on POSIX. Without one, the runner's `EmbeddedFiles` opens its own at the first file ([embedded-files.md](embedded-files.md#posix-operations-that-reject-symbolic-links-and-directory-replacement); crate-private) |
 
 The `with_helper` / `take_helper` pair transfers ownership of the persistent cross-user
 helper process between the session and the runner for each action, avoiding the need to

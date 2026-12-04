@@ -604,6 +604,21 @@ fn derive_library(
     openjd_expr::FunctionLibrary::for_profile(&expr_profile)
 }
 
+/// The error [`Session::with_config`] returns when it cannot open the files
+/// directory anchor for `files_directory`, which `TempDir` created just
+/// before: [`SessionError::TempDir`] for that directory, with a source of
+/// the same kind that says the anchor open failed.
+#[cfg(unix)]
+fn files_directory_anchor_error(files_directory: &Path, source: std::io::Error) -> SessionError {
+    SessionError::TempDir {
+        path: files_directory.to_path_buf(),
+        source: std::io::Error::new(
+            source.kind(),
+            format!("could not open the embedded-files directory: {source}"),
+        ),
+    }
+}
+
 #[allow(
     missing_docs,
     reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
@@ -619,10 +634,12 @@ pub struct Session {
     ending_only: bool,
     working_directory: PathBuf,
     files_directory: PathBuf,
-    /// Long-lived anchor for `files_directory`, opened before any job-user
-    /// code runs. POSIX embedded-file writes resolve through this descriptor
-    /// so replacing the directory's pathname cannot redirect them.
-    files_directory_handle: Option<Arc<File>>,
+    /// The files directory anchor: a long-lived descriptor for
+    /// `files_directory`, opened by [`Session::with_config`] before the
+    /// session runs any action. POSIX embedded-file writes resolve beneath
+    /// it, so replacing the directory's pathname cannot redirect them. `None`
+    /// on other platforms and in sessions built by `Session::new_for_test`.
+    files_directory_anchor: Option<Arc<File>>,
     retain_working_dir: bool,
     cleanup_called: bool,
     // TempDir ownership (only when created via with_config)
@@ -681,7 +698,7 @@ impl Session {
             ending_only: false,
             working_directory,
             files_directory,
-            files_directory_handle: None,
+            files_directory_anchor: None,
             retain_working_dir: false,
             cleanup_called: false,
             _working_dir: None,
@@ -858,21 +875,17 @@ impl Session {
         let working_directory = working_dir.path().to_path_buf();
         let files_directory = files_dir.path().to_path_buf();
 
-        // Anchor the embedded-files directory before any job-user code can
-        // replace it. Cross-user sessions give the session user write access
-        // to the working directory, so the directory's pathname is not a
-        // stable identity; the open descriptor is.
+        // Anchor the embedded-files directory right after creating it, before
+        // the session runs any action. Cross-user sessions give the session
+        // user write access to the working directory, so the directory's
+        // pathname is not a stable identity; the open descriptor is.
         #[cfg(unix)]
-        let files_directory_handle = Some(Arc::new(
-            crate::embedded_files::open_directory(&files_directory).map_err(|source| {
-                SessionError::WorkingDirectory {
-                    path: files_directory.clone(),
-                    source,
-                }
-            })?,
-        ));
+        let files_directory_anchor = Some(
+            crate::embedded_files::open_files_directory_anchor(&files_directory)
+                .map_err(|source| files_directory_anchor_error(&files_directory, source))?,
+        );
         #[cfg(not(unix))]
-        let files_directory_handle = None;
+        let files_directory_anchor = None;
 
         let profile = config.profile.take();
         let library = derive_library(profile.as_ref(), &path_mapper);
@@ -969,7 +982,7 @@ impl Session {
             ending_only: false,
             working_directory,
             files_directory,
-            files_directory_handle,
+            files_directory_anchor,
             retain_working_dir: config.retain_working_dir,
             cleanup_called: false,
             _working_dir: Some(working_dir),
@@ -1149,8 +1162,8 @@ impl Session {
         &self.files_directory
     }
 
-    /// Build an environment-script runner wired to this session's
-    /// embedded-files directory anchor.
+    /// Build an environment-script runner wired to this session's files
+    /// directory anchor.
     fn environment_script_runner(&self) -> EnvironmentScriptRunner {
         EnvironmentScriptRunner::new(
             &self.session_id,
@@ -1158,11 +1171,11 @@ impl Session {
             self.files_directory.clone(),
             self.cross_user.user.clone(),
         )
-        .with_files_directory_handle(self.files_directory_handle.clone())
+        .with_files_directory_anchor(self.files_directory_anchor.clone())
     }
 
-    /// Build a step-script runner wired to this session's embedded-files
-    /// directory anchor.
+    /// Build a step-script runner wired to this session's files directory
+    /// anchor.
     fn step_script_runner(&self) -> StepScriptRunner {
         StepScriptRunner::new(
             &self.session_id,
@@ -1170,7 +1183,20 @@ impl Session {
             self.files_directory.clone(),
             self.cross_user.user.clone(),
         )
-        .with_files_directory_handle(self.files_directory_handle.clone())
+        .with_files_directory_anchor(self.files_directory_anchor.clone())
+    }
+
+    /// Build a new embedded-file materializer for `scope`, wired to this
+    /// session's user, limits, and files directory anchor.
+    fn new_embedded_files_materializer(&self, scope: EmbeddedFilesScope) -> EmbeddedFiles {
+        EmbeddedFiles::for_session(
+            scope,
+            self.files_directory.clone(),
+            &self.session_id,
+            self.cross_user.user.clone(),
+            self.limits,
+            self.files_directory_anchor.clone(),
+        )
     }
 
     #[allow(
@@ -3347,10 +3373,7 @@ impl Session {
     ) -> Result<SymbolTable, SessionError> {
         let mut st = base.clone();
         let ef = if let Some(files) = embedded_files {
-            let mut ef = EmbeddedFiles::new(scope, self.files_directory.clone(), &self.session_id)
-                .with_user(self.cross_user.user.clone())
-                .with_limits(self.limits)
-                .with_directory_handle(self.files_directory_handle.clone());
+            let mut ef = self.new_embedded_files_materializer(scope);
             ef.allocate_file_paths(files, &mut st)?;
             Some(ef)
         } else {
@@ -3467,14 +3490,7 @@ impl Session {
             cached.register_file_paths(symtab)?;
         } else {
             // Cache miss: allocate paths and insert into cache.
-            let mut ef = EmbeddedFiles::new(
-                EmbeddedFilesScope::Env,
-                self.files_directory.clone(),
-                &self.session_id,
-            )
-            .with_user(self.cross_user.user.clone())
-            .with_limits(self.limits)
-            .with_directory_handle(self.files_directory_handle.clone());
+            let mut ef = self.new_embedded_files_materializer(EmbeddedFilesScope::Env);
             ef.allocate_file_paths(files, symtab)?;
             self.wrap_env_file_records.insert(wrap_env_id.clone(), ef);
         }
@@ -5557,9 +5573,41 @@ mod embedded_files_anchor_tests {
         let session = session_in(&tmp);
 
         #[cfg(unix)]
-        assert!(session.files_directory_handle.is_some());
+        assert!(session.files_directory_anchor.is_some());
         #[cfg(not(unix))]
-        assert!(session.files_directory_handle.is_none());
+        assert!(session.files_directory_anchor.is_none());
+    }
+
+    /// `Session::with_config` reports a failed anchor open as
+    /// `SessionError::TempDir` for the embedded-files directory, with the
+    /// kind of the original error and a reason that says the open failed.
+    #[cfg(unix)]
+    #[test]
+    fn files_directory_anchor_error_names_the_directory_and_the_failed_open() {
+        let files_directory = std::path::Path::new("/session/embedded_files1234");
+
+        let error = files_directory_anchor_error(
+            files_directory,
+            std::io::Error::from_raw_os_error(nix::libc::EMFILE),
+        );
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to create temp directory in /session/embedded_files1234: could not open the embedded-files directory: {}",
+                std::io::Error::from_raw_os_error(nix::libc::EMFILE)
+            )
+        );
+        match error {
+            SessionError::TempDir { path, source } => {
+                assert_eq!(path, files_directory);
+                assert_eq!(
+                    source.kind(),
+                    std::io::Error::from_raw_os_error(nix::libc::EMFILE).kind()
+                );
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 
     /// The session's runner-built materializers must use the anchor opened by
@@ -5585,10 +5633,17 @@ mod embedded_files_anchor_tests {
         symlink(&victim, &embedded).unwrap();
 
         let runners = [
-            ("step.sh", session.step_script_runner().embedded_files()),
+            (
+                "step.sh",
+                session
+                    .step_script_runner()
+                    .new_embedded_files_materializer(),
+            ),
             (
                 "env.sh",
-                session.environment_script_runner().embedded_files(),
+                session
+                    .environment_script_runner()
+                    .new_embedded_files_materializer(),
             ),
         ];
         for (filename, mut files) in runners {

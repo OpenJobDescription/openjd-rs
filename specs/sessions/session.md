@@ -312,7 +312,11 @@ per action and does not have this effect.
    session user for cross-user permissions. Its name is 8 random characters from
    `[a-z0-9_]` and carries no part of the session ID (see
    [tempdir.md](tempdir.md#session-working-directory-name))
-4. Creates the files subdirectory within the working directory
+4. Creates the files subdirectory within the working directory, then, on POSIX, opens it
+   as the files directory anchor that every embedded-file operation resolves beneath (see
+   [embedded-files.md](embedded-files.md#posix-operations-that-reject-symbolic-links-and-directory-replacement)).
+   A failed open is `SessionError::TempDir` for that directory, whose source reads
+   `could not open the embedded-files directory: <error>`
 5. Validates sticky bit on parent directories (POSIX security check)
 6. Logs host info (version, platform, architecture)
 7. Stores job parameter values, the path mapper, and other config for later use

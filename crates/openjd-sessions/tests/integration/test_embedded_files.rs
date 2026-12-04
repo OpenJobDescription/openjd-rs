@@ -59,6 +59,128 @@ fn test_write_rejects_symlink_without_modifying_target() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "sensitive");
 }
 
+/// The public write functions protect only the final path component: a
+/// symbolic link to a directory earlier in the path is followed.
+#[cfg(unix)]
+#[test]
+fn test_write_follows_a_symbolic_link_in_the_parent_directory() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let real = tmp.path().join("real");
+    let link = tmp.path().join("link");
+    fs::create_dir(&real).unwrap();
+    symlink(&real, &link).unwrap();
+
+    write_embedded_file_with_options(&link.join("embedded.txt"), "data", false, None).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(real.join("embedded.txt")).unwrap(),
+        "data"
+    );
+}
+
+/// A path whose final component is empty, `.`, or `..` names no file, so the
+/// public write functions reject it before touching the disk.
+#[cfg(unix)]
+#[test]
+fn test_write_rejects_a_path_without_a_file_name() {
+    let tmp = TempDir::new().unwrap();
+    let missing = tmp.path().join("missing");
+    let paths = [
+        std::path::PathBuf::from("/"),
+        std::path::PathBuf::from(format!("{}/", missing.display())),
+        std::path::PathBuf::from(format!("{}/.", missing.display())),
+        std::path::PathBuf::from(format!("{}/..", missing.display())),
+    ];
+
+    for path in paths {
+        let error = write_embedded_file(&path, "data").unwrap_err();
+
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{}",
+            path.display()
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("embedded-file path '{}' has no file name", path.display())
+        );
+    }
+    assert!(!missing.exists());
+}
+
+/// A FIFO with a reader at the final component opens without blocking and is
+/// then rejected before anything is written to it.
+#[cfg(unix)]
+#[test]
+fn test_write_rejects_a_fifo_with_a_reader() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let fifo = tmp.path().join("embedded.txt");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+
+    let error = write_embedded_file(&fifo, "secret-data").unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        "embedded-file path is not a regular file"
+    );
+    assert!(read_available(&mut reader).is_empty());
+}
+
+/// A FIFO without a reader fails the open with `ENXIO` instead of blocking.
+#[cfg(unix)]
+#[test]
+fn test_write_does_not_block_on_a_fifo_without_a_reader() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let tmp = TempDir::new().unwrap();
+    let fifo = tmp.path().join("embedded.txt");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = write_embedded_file(&fifo, "data");
+        // A failed send means the receiver timed out and the test has already
+        // failed, so the send result cannot change the outcome.
+        sender.send(result).ok();
+    });
+
+    let error = receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("writing to a FIFO must not block")
+        .unwrap_err();
+
+    assert_eq!(error.raw_os_error(), Some(nix::libc::ENXIO));
+}
+
+/// Read what a non-blocking FIFO reader has received, stopping at end of
+/// file or when nothing more is available.
+#[cfg(unix)]
+fn read_available(reader: &mut fs::File) -> Vec<u8> {
+    use std::io::Read;
+
+    let mut received = Vec::new();
+    let mut buffer = [0u8; 64];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => return received,
+            Ok(n) => received.extend_from_slice(&buffer[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return received,
+            Err(e) => panic!("reading the FIFO failed: {e}"),
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn test_chown_rejects_symlink_without_modifying_target_permissions() {
@@ -167,6 +289,97 @@ fn test_chown_mode_zero_directory_updates_group_and_permissions() {
     assert_eq!(metadata.permissions().mode() & 0o777, 0o770);
 }
 
+/// `chown_for_user` refuses a path that opens but is neither a regular file
+/// nor a directory, and leaves its mode unchanged.
+#[cfg(unix)]
+#[test]
+fn test_chown_rejects_a_fifo_without_changing_its_mode() {
+    use openjd_sessions::session_user::PosixSessionUser;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let fifo = tmp.path().join("embedded.txt");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = PosixSessionUser::new("test-user", Some(&group.name));
+
+    let error = chown_for_user(&fifo, &user, false).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Failed to set permissions on '{}': The path is neither a regular file nor a directory",
+            fifo.display()
+        )
+    );
+    assert_eq!(
+        fs::symlink_metadata(&fifo).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+/// The supplementary groups of this process, from `getgroups(2)`.
+#[cfg(unix)]
+fn process_groups() -> Vec<nix::libc::gid_t> {
+    // SAFETY: a zero-length call writes nothing and returns the group count,
+    // and the second call writes at most `capacity` entries into a buffer of
+    // that length.
+    let count = unsafe { nix::libc::getgroups(0, std::ptr::null_mut()) };
+    let capacity = usize::try_from(count).expect("getgroups(0, NULL) failed");
+    let mut groups: Vec<nix::libc::gid_t> = vec![0; capacity];
+    let filled = unsafe { nix::libc::getgroups(count, groups.as_mut_ptr()) };
+    groups.truncate(usize::try_from(filled).expect("getgroups failed"));
+    groups
+}
+
+/// A group change that the kernel refuses fails the call before the mode is
+/// widened: the file keeps mode 0o600 and its group. Group 0 stands in for a
+/// group the process is not in, so the test skips itself when the process
+/// runs as root or belongs to group 0.
+#[cfg(unix)]
+#[test]
+fn test_chown_does_not_widen_the_mode_after_a_failed_group_change() {
+    use openjd_sessions::session_user::PosixSessionUser;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let euid = nix::unistd::geteuid();
+    if euid.is_root() || nix::unistd::getegid().as_raw() == 0 || process_groups().contains(&0) {
+        eprintln!(
+            "skipping: this process may set group 0, so the group change cannot be made to fail"
+        );
+        return;
+    }
+    let group = nix::unistd::Group::from_gid(nix::unistd::Gid::from_raw(0))
+        .unwrap()
+        .expect("group 0 must have a name");
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("embedded.txt");
+    fs::write(&path, "data").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let gid_before = fs::metadata(&path).unwrap().gid();
+    let user = PosixSessionUser::new("test-user", Some(&group.name));
+
+    let error = chown_for_user(&path, &user, false).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Failed to set permissions on '{}': Could not change ownership (error: {}). Please ensure that uid {} is a member of group {}.",
+            path.display(),
+            nix::errno::Errno::EPERM,
+            euid,
+            group.name
+        )
+    );
+    assert!(matches!(error, SessionError::PathPermissions { .. }));
+    let metadata = fs::metadata(&path).unwrap();
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    assert_eq!(metadata.gid(), gid_before);
+}
+
 #[cfg(unix)]
 #[test]
 fn test_materialization_applies_cross_user_permissions() {
@@ -245,6 +458,69 @@ fn test_materialization_applies_cross_user_permissions_runnable() {
     let metadata = fs::metadata(tmp.path().join("cross-user-runnable.sh")).unwrap();
     assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
     assert_eq!(metadata.permissions().mode() & 0o777, 0o770);
+}
+
+/// The cross-user group and mode change go through the descriptor the
+/// contents were written through. After the directory is replaced with a
+/// symbolic link to another directory that holds a file of the same name,
+/// the written file gets the session group and mode 0o660, and the other
+/// directory's file keeps mode 0o600.
+#[cfg(unix)]
+#[test]
+fn direct_caller_cross_user_permissions_ignore_a_symlink_swapped_in_after_allocation() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use openjd_sessions::session_user::PosixSessionUser;
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    use std::sync::Arc;
+
+    let tmp = TempDir::new().unwrap();
+    let embedded = tmp.path().join("embedded_files");
+    let held = tmp.path().join("embedded_files.held");
+    let victim = tmp.path().join("victim");
+    fs::create_dir(&embedded).unwrap();
+    fs::create_dir(&victim).unwrap();
+    fs::write(victim.join("script.sh"), "victim").unwrap();
+    fs::set_permissions(victim.join("script.sh"), fs::Permissions::from_mode(0o600)).unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = Arc::new(PosixSessionUser::new("test-user", Some(&group.name)));
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session")
+        .with_user(Some(user));
+    let file = EmbeddedFile {
+        name: "script".to_string(),
+        file_type: FileType::Text,
+        filename: Some("script.sh".to_string()),
+        data: Some(FormatString::new("safe").unwrap()),
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[file], &mut st).unwrap();
+    fs::rename(&embedded, &held).unwrap();
+    symlink(&victim, &embedded).unwrap();
+
+    ef.write_file_contents(&st, None).unwrap();
+
+    let written = fs::metadata(held.join("script.sh")).unwrap();
+    assert_eq!(fs::read_to_string(held.join("script.sh")).unwrap(), "safe");
+    assert_eq!(written.permissions().mode() & 0o777, 0o660);
+    assert_eq!(written.gid(), group.gid.as_raw());
+    assert_eq!(
+        fs::read_to_string(victim.join("script.sh")).unwrap(),
+        "victim"
+    );
+    assert_eq!(
+        fs::metadata(victim.join("script.sh"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
 }
 
 /// Mirrors Python TestMaterializeFilePosix::test_writes_file uid/gid assertions.
@@ -556,10 +832,64 @@ fn named_file_with_data_rejects_symlink_through_write_file_contents() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "sensitive");
 }
 
-/// A materializer built with `EmbeddedFiles::new` opens its directory anchor
-/// in `allocate_file_paths`. Replacing the directory with a symbolic link
-/// between the two phases cannot redirect the write: the data lands in the
-/// original directory, and the link's target directory is unchanged.
+/// A job user that replaces a named data-bearing file with a FIFO that has a
+/// reader cannot receive the data: the open succeeds without blocking, the
+/// path is rejected as not a regular file, and nothing is written.
+#[cfg(unix)]
+#[test]
+fn named_file_with_data_rejects_a_fifo_with_a_reader() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let file = EmbeddedFile {
+        name: "script".to_string(),
+        file_type: FileType::Text,
+        filename: Some("script.sh".to_string()),
+        data: Some(FormatString::new("secret-data").unwrap()),
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[file], &mut st).unwrap();
+    let fifo = tmp.path().join("script.sh");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+
+    let error = ef.write_file_contents(&st, None).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "Failed to write embedded file 'script': embedded-file path is not a regular file"
+    );
+    match error {
+        SessionError::EmbeddedFile { name, source } => {
+            assert_eq!(name, "script");
+            assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    assert!(read_available(&mut reader).is_empty());
+}
+
+/// A materializer built with `EmbeddedFiles::new` opens its files directory
+/// anchor when `allocate_file_paths` reaches the first file. Replacing the
+/// directory with a symbolic link between the two phases cannot redirect the
+/// write: the data lands in the original directory, and the link's target
+/// directory is unchanged.
 #[cfg(unix)]
 #[test]
 fn direct_caller_write_ignores_a_symlink_swapped_in_after_allocation() {
@@ -602,8 +932,8 @@ fn direct_caller_write_ignores_a_symlink_swapped_in_after_allocation() {
 
 /// Like `direct_caller_write_ignores_a_symlink_swapped_in_after_allocation`,
 /// with a real directory moved into the files directory's place. `O_NOFOLLOW`
-/// does not reject a directory, so only the anchor opened at allocation keeps
-/// the write in the original directory.
+/// does not reject a directory, so only the anchor opened during allocation
+/// keeps the write in the original directory.
 #[cfg(unix)]
 #[test]
 fn direct_caller_write_ignores_a_directory_swapped_in_after_allocation() {
@@ -715,6 +1045,10 @@ fn named_file_without_data_rejects_fifo() {
         .write_file_contents(&st, None)
         .expect_err("named files without data must reject FIFOs");
 
+    assert_eq!(
+        error.to_string(),
+        "Failed to write embedded file 'empty': embedded-file path is not a regular file"
+    );
     match error {
         SessionError::EmbeddedFile { name, source } => {
             assert_eq!(name, "empty");
@@ -833,6 +1167,208 @@ fn named_file_without_data_preserves_mode_zero_regular_file() {
     );
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "existing");
+}
+
+/// Allocating no files creates nothing on disk, not even the target
+/// directory.
+#[test]
+fn allocate_file_paths_with_no_files_creates_no_directory() {
+    use openjd_model::symbol_table::SymbolTable;
+
+    let tmp = TempDir::new().unwrap();
+    let missing = tmp.path().join("embedded_files");
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, missing.clone(), "test-session");
+    let mut st = SymbolTable::new();
+
+    ef.allocate_file_paths(&[], &mut st).unwrap();
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert!(!missing.exists());
+}
+
+/// On POSIX the first file opens the target directory with `O_NOFOLLOW`, so
+/// a target directory whose final component is a symbolic link fails
+/// allocation. The error names the first file and the directory.
+#[cfg(unix)]
+#[test]
+fn allocate_file_paths_rejects_a_target_directory_that_is_a_symbolic_link() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let real = tmp.path().join("real");
+    let link = tmp.path().join("link");
+    fs::create_dir(&real).unwrap();
+    symlink(&real, &link).unwrap();
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, link.clone(), "test-session");
+    let file = EmbeddedFile {
+        name: "script".to_string(),
+        file_type: FileType::Text,
+        filename: Some("script.sh".to_string()),
+        data: Some(FormatString::new("safe").unwrap()),
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+
+    let error = ef.allocate_file_paths(&[file], &mut st).unwrap_err();
+
+    // Linux reports ENOTDIR for `O_NOFOLLOW | O_DIRECTORY` on a symbolic
+    // link. Apple's open(2) documents ELOOP for `O_NOFOLLOW`, so either
+    // message is accepted.
+    let message = error.to_string();
+    let expected = |code| {
+        format!(
+            "Failed to write embedded file 'script': could not open the embedded-files directory {}: {}",
+            link.display(),
+            std::io::Error::from_raw_os_error(code)
+        )
+    };
+    assert!(
+        message == expected(nix::libc::ENOTDIR) || message == expected(nix::libc::ELOOP),
+        "unexpected message: {message}"
+    );
+    assert!(matches!(error, SessionError::EmbeddedFile { ref name, .. } if name == "script"));
+    assert!(st.get_value("Task.File.script").is_none());
+    assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
+}
+
+/// On POSIX a target path that exists but is not a directory fails
+/// allocation at the first file, when the directory would be created.
+#[cfg(unix)]
+#[test]
+fn allocate_file_paths_rejects_a_target_path_that_is_a_regular_file() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use openjd_sessions::SessionError;
+
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("embedded_files");
+    fs::write(&target, "not a directory").unwrap();
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, target.clone(), "test-session");
+    let file = EmbeddedFile {
+        name: "unnamed".to_string(),
+        file_type: FileType::Text,
+        filename: None,
+        data: Some(FormatString::new("safe").unwrap()),
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+
+    let error = ef.allocate_file_paths(&[file], &mut st).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Failed to write embedded file 'unnamed': could not create the embedded-files directory {}: {}",
+            target.display(),
+            std::io::Error::from_raw_os_error(nix::libc::EEXIST)
+        )
+    );
+    match error {
+        SessionError::EmbeddedFile { name, source } => {
+            assert_eq!(name, "unnamed");
+            assert_eq!(source.kind(), std::io::ErrorKind::AlreadyExists);
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    assert_eq!(fs::read_to_string(&target).unwrap(), "not a directory");
+}
+
+/// An unnamed file's reservation is mode 0o600 once allocation returns.
+#[cfg(unix)]
+#[test]
+fn unnamed_file_reservation_is_mode_0o600() {
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let file = EmbeddedFile {
+        name: "unnamed".to_string(),
+        file_type: FileType::Text,
+        filename: None,
+        data: None,
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+
+    ef.allocate_file_paths(&[file], &mut st).unwrap();
+
+    let entries: Vec<_> = fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        fs::metadata(&entries[0]).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+/// The umask of this process, from the `Umask:` line of
+/// `/proc/self/status`. No test in this workspace changes the umask.
+#[cfg(target_os = "linux")]
+fn process_umask() -> u32 {
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let umask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Umask:"))
+        .expect("/proc/self/status has a Umask line");
+    u32::from_str_radix(umask.trim(), 8).unwrap()
+}
+
+/// A named file without `data` that phase 2 creates gets the creation mode
+/// 0o666 less the umask, as `fs::write` would give it.
+#[cfg(target_os = "linux")]
+#[test]
+fn named_file_without_data_is_created_with_mode_0o666_less_the_umask() {
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let file = EmbeddedFile {
+        name: "empty".to_string(),
+        file_type: FileType::Text,
+        filename: Some("empty.txt".to_string()),
+        data: None,
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[file], &mut st).unwrap();
+
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert_eq!(
+        fs::metadata(tmp.path().join("empty.txt"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o666 & !process_umask()
+    );
 }
 
 // === Path traversal defense-in-depth (CWE-22) ===

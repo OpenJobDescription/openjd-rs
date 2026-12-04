@@ -96,14 +96,25 @@ users locate the problem in their template.
 
 ### EmbeddedFile
 
-Wraps `std::io::Error` from file creation, writing, or permission changes. The `name`
-field is the embedded file's `name` from the template, not the filesystem path.
+Wraps `std::io::Error` from reserving, creating, or writing an embedded file, or from
+setting its owner-only mode. The `name` field is the embedded file's `name` from the
+template, not the filesystem path. On POSIX it also reports an `EmbeddedFiles` without a
+session anchor that cannot create or open its directory when it allocates its first file
+(see [embedded-files.md § Phase 1](embedded-files.md#phase-1-allocate_file_paths)). The
+source then keeps the original error kind, and its message gives the directory and the
+step that failed. Cross-user group and mode changes report `PathPermissions` instead.
 
 ### WorkingDirectory and TempDir
 
-Both wrap `std::io::Error` with the path that failed. They're separate variants because
-they occur at different lifecycle points (construction vs. cleanup) and may need different
-handling by consumers.
+Both wrap `std::io::Error` with the path that failed. `WorkingDirectory` reports a session
+root that cannot be made absolute, and a failed create or write of a session file outside
+the temporary-directory code: the helpers directory, the helper binary, and the file that
+stores the path mapping rules. `TempDir` reports creating, securing, or removing a
+temporary directory, which includes the session working directory and the embedded-files
+directory. On POSIX it also reports `Session::with_config` failing to open the
+embedded-files directory as the files directory anchor right after creating it. The
+source then keeps the original error kind and reads
+`could not open the embedded-files directory: <error>`.
 
 ### SubprocessStart
 

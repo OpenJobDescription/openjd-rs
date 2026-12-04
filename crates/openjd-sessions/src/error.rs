@@ -42,7 +42,13 @@ pub enum SessionError {
     #[error("Failed to resolve {context}: {reason}")]
     FormatString { context: String, reason: String },
 
-    /// Failed to write an embedded file.
+    /// Failed to reserve, create, write, or set the mode of an embedded file.
+    ///
+    /// `name` is the embedded file's `name` from the template. On POSIX it is
+    /// also the error when an [`EmbeddedFiles`](crate::embedded_files::EmbeddedFiles)
+    /// without a session anchor cannot create or open its target directory at
+    /// the first file it allocates; `name` is then that file's name, and the
+    /// source's message names the directory.
     #[error("Failed to write embedded file '{name}': {source}")]
     EmbeddedFile {
         name: String,
@@ -80,7 +86,12 @@ pub enum SessionError {
         source: std::io::Error,
     },
 
-    /// Failed to create or manage a temp directory.
+    /// Failed to create, secure, or remove a temp directory.
+    ///
+    /// On POSIX it is also the error when
+    /// [`Session::with_config`](crate::Session::with_config) cannot open the
+    /// embedded-files directory it just created as the session's anchor;
+    /// `path` is then that directory.
     #[error("Failed to create temp directory in {path}: {source}")]
     TempDir {
         path: PathBuf,
