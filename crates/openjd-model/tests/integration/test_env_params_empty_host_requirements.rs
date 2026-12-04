@@ -614,11 +614,20 @@ fn an_any_of_that_is_neither_a_list_nor_a_string_is_a_decode_error() {
 
 // ── Job creation of the expression form (§3.3.2) ─────────────────────
 
+/// The path options these tests create Jobs with. `PathParameterOptions::new`
+/// reads paths in the host path format, so the job template directory must
+/// be absolute on the host: `C:\tmp` on Windows and `/tmp` elsewhere, as in
+/// `test_caller_limits.rs`.
+fn path_options() -> openjd_model::PathParameterOptions<'static> {
+    let dir = if cfg!(windows) { r"C:\tmp" } else { "/tmp" };
+    openjd_model::PathParameterOptions::new(dir, dir)
+}
+
 /// Create the Job from `src`, with its defaults, and return its first
 /// Step's attribute requirements or the error's text.
 fn created_attributes(src: &str) -> Result<String, String> {
     let jt = job_ok(src);
-    let opts = openjd_model::PathParameterOptions::new("/t", "/t");
+    let opts = path_options();
     let params =
         openjd_model::preprocess_job_parameters(&jt, &Default::default(), &[], &opts).unwrap();
     let ctx = jt
@@ -745,7 +754,7 @@ fn the_expression_forms_evaluation_error_carries_the_expression() {
     let jt = job_ok(&expression_job(&format!(
         "{{name: attr.custom, anyOf: \"{raw}\"}}"
     )));
-    let opts = openjd_model::PathParameterOptions::new("/t", "/t");
+    let opts = path_options();
     let params =
         openjd_model::preprocess_job_parameters(&jt, &Default::default(), &[], &opts).unwrap();
     let ctx = jt
