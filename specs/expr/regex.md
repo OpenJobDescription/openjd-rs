@@ -255,21 +255,23 @@ build the meta regex can make; it doesn't follow the meta regex's choices among 
    first element whose prefilter is fast, and then stops.
 6. The prefilters the compiled regex keeps are at most the prefixes', the Aho-Corasick
    automaton and one reverse-inner candidate's, so `entry_bytes` gains 2,048 bytes
-   (`REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE`; Teddy kept about 1,000 per literal byte
-   and Aho-Corasick up to about 2,050) per literal byte of those, with the largest
-   candidate. The 99-byte pattern above is charged 62.4 MB, and 40 distinct such
+   (`REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE`; Teddy over 10 literals of 100 bytes kept
+   about 1,000 per literal byte, and an Aho-Corasick DFA up to about 2,050) per literal
+   byte of the prefixes' and the largest candidate's, and 64
+   (`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE`; the contiguous NFA built for more
+   than 500 literals kept 13 to 34) per literal byte of the alternation's. The 99-byte pattern above is charged 62.4 MB, and 40 distinct such
    patterns in one comprehension stay within the 100 MB default limit (26 MB of heap
    at most, as the cache releases entries).
 
-`re_search('', '[a-j]{2}')` is charged 1,280 operations, 1,200 of them for its literals,
+`re_search('', '[a-j]{2}') == null` is charged 1,280 operations, 1,200 of them for its literals,
 and 10,000 distinct such patterns are refused under the default limits. In a release
 build, for 49 shapes measured whose literals can branch, including those whose
 reverse-inner work a heuristic-following charge missed, the compile took 0.01 to 0.74
 of the time charged (at 0.25 µs per operation), with a median of 0.13. The bound
 overcharges where the meta regex's choices skip work it counts: a case-insensitive word
 is charged for every reverse-inner candidate though none is fast, so
-`re_search('', '(?i)kkkkkkkkkk')` is charged 20,277 operations for a 171 µs compile, and
-a comprehension of 500 such searches uses the default operation budget.
+`re_search('', '(?i)kkkkkkkkkk') == null` is charged 20,277 operations for a 171 µs
+compile, and a comprehension of 500 such searches uses the default operation budget.
 
 ### Capture Search
 

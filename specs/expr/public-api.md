@@ -417,7 +417,8 @@ pub trait EvalContext {
 /// size limit, charging `count_ops` and `check_memory` for its parse,
 /// `count_ops` an estimate of the compile's cost from the pattern's HIR
 /// (64 plus its compiled program size, capped at 65,536 and at least the
-/// pattern's length), and `check_memory` the build's memory (the compiled
+/// pattern's length, plus its literal extraction and prefilters), and
+/// `check_memory` the build's memory (the compiled
 /// regex's estimated size, at least 1 MiB, plus the compiler's working
 /// state) first. The default `get_or_compile_regex`.
 pub fn compile_regex<C: EvalContext + ?Sized>(ctx: &mut C, pattern: &str)
