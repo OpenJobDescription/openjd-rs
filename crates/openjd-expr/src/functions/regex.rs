@@ -1285,9 +1285,11 @@ fn capture_name_ops(pattern: &str) -> usize {
 /// bytes: 8.2 ms), and an Aho-Corasick DFA over a wide alphabet (200
 /// literals of 96 bytes, about 140 byte classes) about 1.5 µs per literal
 /// byte. At 0.25 µs per operation, 64 plus 6 per byte covers the DFA and
-/// charges the narrow-alphabet builds about 4 times their time: whole
+/// charges the narrow-alphabet builds about 4 times their time. Whole
 /// compiles of 65 to 500 alternated literals of 8 to 96 bytes over about
-/// 128 byte classes took at most 0.70 of their charge.
+/// 128 byte classes took at most 0.70 of their charge, and of 180 to 250
+/// literals of 40 to 48 bytes over about 220 (all of ASCII and two-byte
+/// UTF-8), timed with the charge's own estimate, up to about 0.9.
 pub(crate) const REGEX_PREFILTER_BASE_OPS: usize = 64;
 
 /// Operations charged per literal byte of a multi-literal prefilter; see
