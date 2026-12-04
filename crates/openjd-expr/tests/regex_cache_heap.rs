@@ -420,6 +420,25 @@ fn regex_cache_and_search_heap() {
         r.peak_memory
     );
 
+    // Each of 40 distinct patterns keeps a 20.3 MB Aho-Corasick prefilter;
+    // charged with their entries, they stay within the 100 MB default
+    // (unchecked, they reached 831 MB).
+    let base = CUR.load(Relaxed);
+    PEAK.store(base, Relaxed);
+    ParsedExpression::new(
+        "len([re_search('', '(?:[a-e][a-e][a-j]ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#%&,-/:;<=>@_~GHIJKLMNOPQRSTUVW' + string(100 + i) + ')') == null for i in range(40)])",
+    )
+    .unwrap()
+    .with_memory_limit(100_000_000)
+    .with_operation_limit(usize::MAX)
+    .evaluate_with_metrics(&[&st])
+    .unwrap();
+    let peak = PEAK.load(Relaxed) - base;
+    assert!(
+        peak <= 100_000_000,
+        "{peak} bytes of heap under a 100 MB limit"
+    );
+
     // At each expression's first passing limit, the real heap stays within
     // the limit: a compile's build (projected before it runs), and nested
     // lists of strings (charged for their buffers).

@@ -128,13 +128,13 @@ the budgets can't pay for never starts:
    then its memory without the fold walk projected with `check_memory`, then (under
    case-insensitive matching) the fold walk, computed from the AST, to `count_ops`,
    then its memory with the fold walk projected, before translating.
-4. The rest of the compile's `ops`, from the HIR, then the build's memory projected with
+4. The rest of the compile's `ops`, from the HIR, then the literal extraction and the
+   prefilters the regex crate builds for the pattern, to `count_ops` (see
+   [Literal Prefilters](#literal-prefilters)), then the build's memory projected with
    `check_memory` (`build_bytes`: `entry_bytes` plus `REGEX_BUILD_BYTES_PER_COST_UNIT`,
    200, per unit, for the compiler's working state beside the finished programs;
    `[ab]{0,8193}` peaked at 2,812,869 bytes in its build for a 1,311,052-byte entry),
    before building the regex.
-   Then the literal extraction and the prefilters the regex crate builds for the
-   pattern, to `count_ops` (see [Literal Prefilters](#literal-prefilters)).
 5. For a built-in function's pattern with an explicit capture group, its program units
    again, to `count_ops`, before building the NFA its search cost is read from (see
    [Capture Search](#capture-search)).
@@ -176,17 +176,15 @@ From the units, with crate-internal constants in `functions/regex.rs`:
   the pattern. The compiled pattern is the one `RegexBuilder` builds, so for
   `re_match` it includes the `^(?:...)` wrapper (5 bytes).
 - **`entry_bytes`** = max(`REGEX_SIZE_LIMIT` (1 MiB), the estimated size) + the compiled
-  pattern length. The estimated size is min(units × `REGEX_BYTES_PER_COST_UNIT` (160),
+  pattern length + the kept prefilters' projection (see
+  [Literal Prefilters](#literal-prefilters)). The estimated size is min(units × `REGEX_BYTES_PER_COST_UNIT` (160),
   `MAX_REGEX_PROGRAM_BYTES` (3 MiB)) plus a one-pass part. The per-unit figure covers
   the most program heap per unit measured (up to about 145 bytes, for a pattern with
   an inner literal, for which the regex crate also keeps a reverse program of the part
   before the literal). The program cap is those three programs at `REGEX_SIZE_LIMIT`
   each. The compiled pattern length pays for the cache key (the pattern as given, no
-  longer than the compiled one). The 1 MiB floor is there because the HIR does not
-  show everything a compiled regex keeps: a multi-literal prefilter, which the regex
-  crate builds for an alternation of literals or a case-insensitive literal, can hold
-  several times what the program does (`(?i)hello|world` held 26,736 bytes for 32
-  units), and the floor covers those up to 1 MiB.
+  longer than the compiled one). The 1 MiB floor covers what a small compiled regex
+  keeps beside its program.
 - **The one-pass part** is charged when the HIR has an explicit capture group or a
   Unicode word boundary, the patterns for which the regex crate tries to build a
   one-pass DFA (it keeps none when the program isn't one-pass):
@@ -205,68 +203,73 @@ stay empty; what a search allocates is charged per call (see
 `regex::Regex` does not report its heap size, so `entry_bytes` is an estimate, not a
 measurement. The constants' doc comments give the measurements they come from.
 
-The estimate does not cover these costs:
-
-- **Prefilter memory.** For alternations of 65 to 240 literals, a compiled regex held
-  up to about 1,000 bytes per unit, depending on the literals, so past the 1 MiB floor
-  these can be charged less memory than they hold: 240 literals of 8 bytes held 1.8 MB,
-  and 240 literals of 80 bytes 19.5 MB.
-
 ### Literal Prefilters
 
 The regex crate builds a prefilter from literals it extracts from the pattern, before
 the program. A prefilter for many literals (Teddy, a byte set or an Aho-Corasick
-automaton) costs far more to build than a short pattern's program: in a release build,
-`[a-j]{2}`, whose prefixes are 100 two-byte literals, took 128 µs to compile and 18 µs
-without its prefilter. The reverse-inner optimization extracts and builds one for each
-element of a top-level concatenation until one is fast: `[a-j]{2}` repeated 300 times
-took 9.5 ms against 0.4 ms without prefilters. `functions::regex::charge_prefilters`
-charges this after the program's units and before the compile, following
-regex-automata 0.4.19's meta regex (the exact version the crate pins), which both the
-built-in functions' regexes and the regex crate's `Regex` use:
+automaton) costs far more to build, and can hold far more, than a short pattern's
+program: in a release build, `[a-j]{2}`, whose prefixes are 100 two-byte literals, took
+128 µs to compile and 18 µs without its prefilter, and `(?:[a-e][a-e][a-j]` followed by
+97 distinct bytes and `)`, 250 literals of 100 bytes, keeps a 20.3 MB Aho-Corasick
+automaton. The reverse-inner optimization extracts and builds one for each element of a
+top-level concatenation until one is fast: `[a-j]{2}` repeated 300 times took 9.5 ms
+against 0.4 ms without prefilters.
 
-1. `extract_bound` bounds, from the HIR alone, what extracting a node's prefixes or
-   suffixes gives and costs, following `regex_syntax`'s extractor and its limits (250
+`functions::regex::charge_prefilters` charges this after the program's units and before
+the build's memory projection, for regex-automata 0.4.19's meta regex (the exact version
+the crate pins), which both the built-in functions' regexes and the regex crate's
+`Regex` use. The charge is an upper bound from the HIR alone of every extraction and
+build the meta regex can make; it doesn't follow the meta regex's choices among them:
+
+1. A pattern anchored at the start is charged nothing: the meta regex extracts no
+   literals for one. So `re_match`, which anchors its pattern, is charged nothing for
+   literals.
+2. `extract_bound` bounds, following `regex_syntax`'s extractor and its limits (250
    literals, of 100 bytes, from classes of at most 10 codepoints, repetitions crossed
-   at most 10 times): the number of literals and their longest length, and the bytes
-   its crossings and unions write. It is bounded for the whole pattern's prefixes and
-   suffixes, and, unless the pattern is anchored at the start, for each element of its
-   top-level concatenation with captures flattened, as the meta regex builds it. When
-   none of these can be more than one literal, nothing is extracted and nothing is
-   charged, so `\w+=\w+` and `[a-z]{2}` are charged nothing for literals.
-2. Otherwise each extraction is charged before it runs: 2 operations per literal of
-   its bound plus 1 per 512 bytes written (`REGEX_EXTRACT_OPS_PER_LITERAL`,
-   `REGEX_EXTRACT_BYTES_PER_OP`). Three extractions of the whole pattern are charged:
-   this estimate's prefixes, and the meta regex's prefixes and suffixes.
-3. Each multi-literal prefilter is charged 64 plus 3 per byte of its literals
-   (`REGEX_PREFILTER_BASE_OPS`, `REGEX_PREFILTER_OPS_PER_LITERAL_BYTE`): a release build
-   took 14 µs plus 0.33 to 0.4 µs per literal byte for 2 to 500 literals of 2 to 100
-   bytes. A memchr or memmem prefilter (one literal, or two or three one-byte literals)
-   isn't charged. The prefilters charged are the one from the pattern's prefixes, which
-   are extracted here as the meta regex extracts them; an Aho-Corasick automaton of
-   every literal for an alternation of at least 3,000 plain literals (the meta regex
-   builds it when the prefixes don't give a strategy on their own; it is charged
-   whenever the alternation qualifies); and, unless the pattern is anchored at the
-   start or its prefix prefilter is a memchr or memmem one, the reverse-inner
-   optimization's: each element's after the first of the top-level concatenation,
-   whose extractions are charged twice, here and in the meta regex, until one is a
-   memchr or memmem one; and for each element whose prefilter may be fast (Teddy, at
-   most 64 literals of at least 3 bytes), one from the concatenation from it on,
-   bounded without extracting it. Teddy is missing on some targets, where the loop
-   goes on past such an element; charging every candidate keeps the charge the same on
-   every target.
+   at most 10 times), what extracting a node's prefixes or suffixes gives: the number
+   of literals and their longest length, whether every literal is certainly inexact,
+   whether the empty literal is certainly among them, and the bytes the crossings
+   write. It bounds the whole pattern's prefixes and suffixes, each element of the
+   top-level concatenation (captures flattened, as the meta regex flattens them), and,
+   from the last element back, the concatenation from each element on.
+3. When none of these can be more than one literal, nothing is charged; so `\w+=\w+`
+   and `[a-z]{2}` are charged nothing for literals.
+4. Otherwise each extraction is charged 2 operations per literal of its bound, 1 per
+   3 bytes of its literals (count × longest length; optimizing a sequence builds a trie
+   of its literals, about 70 ns per byte for 100-byte literals) and 1 per 512 bytes its
+   crossings write (`REGEX_EXTRACT_OPS_PER_LITERAL`,
+   `REGEX_EXTRACT_LITERAL_BYTES_PER_OP`, `REGEX_EXTRACT_BYTES_PER_OP`); and each
+   prefilter build 64 plus 3 per byte of its literals (`REGEX_PREFILTER_BASE_OPS`,
+   `REGEX_PREFILTER_OPS_PER_LITERAL_BYTE`; a release build took 14 µs plus 0.33 to
+   0.4 µs per literal byte for 2 to 500 literals of 2 to 100 bytes). A build of one
+   literal or none (memchr, memmem) isn't charged, nor is one from a sequence that
+   holds the empty literal, which optimizing makes infinite; a sequence of inexact
+   literals is trimmed to at most 10 literals of 100 bytes (`MAX_INEXACT_PREFILTER_BYTES`,
+   1,000) before its prefilter is built.
+5. The charges are: the prefixes' extraction and build; the suffixes' extraction (the
+   reverse-suffix optimization builds a memmem prefilter of one literal); an
+   Aho-Corasick build of every literal of an alternation of at least 3,000 plain
+   literals; the extraction and build of each element's prefixes after the first; and
+   the extraction and build of the concatenation from one of those elements on, at
+   the costliest, since the reverse-inner optimization extracts that only at the
+   first element whose prefilter is fast, and then stops.
+6. The prefilters the compiled regex keeps are at most the prefixes', the Aho-Corasick
+   automaton and one reverse-inner candidate's, so `entry_bytes` gains 2,048 bytes
+   (`REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE`; Teddy kept about 1,000 per literal byte
+   and Aho-Corasick up to about 2,050) per literal byte of those, with the largest
+   candidate. The 99-byte pattern above is charged 62.4 MB, and 40 distinct such
+   patterns in one comprehension stay within the 100 MB default limit (26 MB of heap
+   at most, as the cache releases entries).
 
-So `re_search('', '[a-j]{2}')` is charged 1,347 operations, 1,267 of them for its
-literals, and 10,000 distinct such patterns are refused after about 7,400 compiles
-under the default limits. In a release build, for 40 shapes measured whose literals
-can branch, including patterns whose ends can't branch around inner elements that
-can, the compile took 0.09 to 0.90 of the time charged (at 0.25 µs per operation): `x?`
-repeated 5,000 times, whose extraction keeps about 100 literals of up to 100 bytes and
-took 40 ms, is charged 794,328 operations; `[a-j]{2}` repeated 300 times about 322,000
-for 9.4 ms; `(?i)kkkkkkkkkk` about 3,200 for 168 µs. The bound is conservative where
-the extractor deduplicates literals or stops at a limit the HIR alone doesn't show:
-`re_search('', r'\.(exr|png)$')` is charged 390 operations, 286 of them for its
-literals, for a 72 µs compile.
+`re_search('', '[a-j]{2}')` is charged 1,280 operations, 1,200 of them for its literals,
+and 10,000 distinct such patterns are refused under the default limits. In a release
+build, for 49 shapes measured whose literals can branch, including those whose
+reverse-inner work a heuristic-following charge missed, the compile took 0.01 to 0.74
+of the time charged (at 0.25 µs per operation), with a median of 0.13. The bound
+overcharges where the meta regex's choices skip work it counts: a case-insensitive word
+is charged for every reverse-inner candidate though none is fast, so
+`re_search('', '(?i)kkkkkkkkkk')` is charged 20,277 operations for a 171 µs compile, and
+a comprehension of 500 such searches uses the default operation budget.
 
 ### Capture Search
 

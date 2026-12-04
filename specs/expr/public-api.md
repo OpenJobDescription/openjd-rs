@@ -1898,7 +1898,7 @@ merely recommendations:
    `ceil(len / 256)` ops; compiling a regex adds 64 plus its estimated
    program size (capped at 65,536, and at least the compiled pattern's
    length, which for `re_match` includes its `^(?:...)` wrapper)
-   plus its translation's and its literal prefilters' estimated cost, and for a built-in function's
+   plus its translation's, literal extraction's and prefilters' estimated cost, and for a built-in function's
    pattern with a capture group its program units again; and each search
    with such a pattern adds its capture-slot copies (see
    `specs/expr/regex.md`). Many-match iterations of a capture pattern can
@@ -1909,7 +1909,8 @@ merely recommendations:
    path; regex caches are local to each `Evaluator` instance, bounded to
    32 entries, and charged to the memory budget. Every compiled regex a
    built-in or host function holds is charged while the function runs, at
-   least 1 MiB, so a regex function needs a memory limit above that. A
+   least 1 MiB and more for the literal prefilters it may keep, so a regex
+   function needs a memory limit above that. A
    regex a host function keeps after it returns stays charged only while
    the evaluator's cache holds it; otherwise it is the host's memory.
 5. **No user-defined functions** — `FunctionLibrary::register` exists
