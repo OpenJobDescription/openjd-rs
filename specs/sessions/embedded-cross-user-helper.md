@@ -637,6 +637,25 @@ checks `cancel_request_rx.has_changed()` and skips a second write when the
 watch channel already delivered — only a bare token cancel reaches the helper
 through this branch.
 
+### Helper exit during an action
+
+The helper can exit while it runs a command without sending the command's
+`exited` response, so its stdout closes first. When
+the timeout has fired or a cancel was requested (the same three conditions as
+an `exited` response: the watch channel, the token, or a cancel held before
+Run), `run_via_helper` classifies the action as an `exited` response would,
+`Timeout` before `Canceled`, through the same `stop_requested_state`. The
+result has no exit code and keeps the output read so far, and the session
+logs a warning that the helper exited during the cancel or timeout. The
+action ended as the caller asked, so the closed pipe is not reported as a
+helper failure.
+
+With no timeout and no cancel, closed stdout is a helper failure:
+`SessionError::HelperCommunication("Helper process closed stdout unexpectedly")`.
+
+The session doesn't restart the helper in either case (see
+[Resolved Decisions](#resolved-decisions)).
+
 ### Helper ownership during actions
 
 The helper struct is moved to runners via a take/give-back pattern to avoid
@@ -739,7 +758,9 @@ async fn run_via_helper(
                 // process pid/out/exited/error, feed through ActionFilter;
                 // classify Timeout if the timeout fired, else Canceled when
                 // the watch channel fired, the token is cancelled, OR a
-                // cancel held before Run was written
+                // cancel held before Run was written. Closed stdout (None)
+                // is classified the same way, with no exit code, and is a
+                // HelperCommunication error only when neither happened.
             }
             // The reader future is dropped before a branch body runs, so
             // the bodies below can call send_command on the helper.
@@ -814,7 +835,10 @@ Additional token-focused tests added in `helper/tests/test_helper_protocol.rs`:
 ## Resolved Decisions
 
 - **stderr**: Merged into stdout via `dup2(1, 2)` in `pre_exec`
-- **Helper crash**: Fail the session (no restart)
+- **Helper crash**: No restart. The action the helper was running fails with
+  `HelperCommunication`, unless its timeout fired or a cancel was requested
+  for it, in which case it ends `Timeout` or `Canceled` (see
+  [Helper exit during an action](#helper-exit-during-an-action))
 - **Signal forwarding**: `killpg` on child process group, matching non-cross-user path
 - **Environment**: Job-user login env from `sudo -i` + per-action overrides
 - **Stdin sharing**: Single `BufReader` shared between main loop and runner (critical for cancel)

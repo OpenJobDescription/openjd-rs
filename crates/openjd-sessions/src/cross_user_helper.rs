@@ -641,14 +641,51 @@ pub(crate) async fn run_via_helper(
     let mut stdout_collected = String::new();
     let mut saw_fail = false;
 
+    // A cancel reaches a cross-user action over either the watch channel
+    // (`cancel_action` / `SessionCancelHandle`) or the session-wide/per-action
+    // `CancellationToken` (an external `SessionConfig.cancel_token.cancel()`).
+    // Mirror the same-user loop and count either. `pending_cancel_sent` makes
+    // a held cancel count on its own. The canceller sends the watch value
+    // before its gate call, so this is a guard for a canceller that doesn't,
+    // not a case the session's cancellers produce.
+    let cancel_requested = || {
+        pending_cancel_sent
+            || config
+                .cancel_request_rx
+                .as_ref()
+                .is_some_and(|rx| rx.has_changed().unwrap_or(false))
+            || cancel_token.is_cancelled()
+    };
+
     loop {
         tokio::select! {
             biased;
             resp = helper.async_reader().next_response() => {
                 let resp = match resp {
-                    None => return Err(SessionError::HelperCommunication(
-                        "Helper process closed stdout unexpectedly".into(),
-                    )),
+                    // The helper exited without reporting the command's exit.
+                    // After a timeout or a cancel, the action ended as asked,
+                    // so it is classified as an `exited` response would be.
+                    // Otherwise the helper failed.
+                    None => {
+                        let Some(state) = stop_requested_state(timed_out, cancel_requested())
+                        else {
+                            return Err(SessionError::HelperCommunication(
+                                "Helper process closed stdout unexpectedly".into(),
+                            ));
+                        };
+                        session_log!(
+                            warn,
+                            session_id,
+                            LogContent::PROCESS_CONTROL,
+                            "Cross-user helper exited during the {} without reporting the command's exit code",
+                            if timed_out { "timeout" } else { "cancel" }
+                        );
+                        return Ok(crate::subprocess::SubprocessResult {
+                            state,
+                            exit_code: None,
+                            stdout: stdout_collected,
+                        });
+                    }
                     Some(r) => r?,
                 };
 
@@ -692,29 +729,10 @@ pub(crate) async fn run_via_helper(
                         exit_code
                     );
 
-                    // A cancel reaches a cross-user action over either the
-                    // watch channel (`cancel_action` / `SessionCancelHandle`)
-                    // or the session-wide/per-action `CancellationToken` (an
-                    // external `SessionConfig.cancel_token.cancel()`). Mirror
-                    // the same-user loop and classify Canceled on either.
-                    // `pending_cancel_sent` makes a held cancel count on its
-                    // own. The canceller sends the watch value before its
-                    // gate call, so this is a guard for a canceller that
-                    // doesn't, not a case the session's cancellers produce.
-                    let canceled = pending_cancel_sent
-                        || config
-                            .cancel_request_rx
-                            .as_ref()
-                            .is_some_and(|rx| rx.has_changed().unwrap_or(false))
-                        || cancel_token.is_cancelled();
-
-                    // Timeout before Canceled, matching the same-user loop
-                    // (`subprocess.rs`): a cancel that lands while a
-                    // timed-out action is still exiting doesn't relabel it.
-                    let state = if timed_out {
-                        ActionState::Timeout
-                    } else if canceled {
-                        ActionState::Canceled
+                    let state = if let Some(state) =
+                        stop_requested_state(timed_out, cancel_requested())
+                    {
+                        state
                     } else if saw_fail {
                         ActionState::Failed
                     } else if exit_code == 0 {
@@ -769,6 +787,23 @@ pub(crate) async fn run_via_helper(
                 send_cancel_command(helper, &config.cancel_method, None, session_id);
             }
         }
+    }
+}
+
+/// The state of a helper-run action that ended after its timeout fired or a
+/// cancel was requested, or `None` when neither happened.
+///
+/// [`run_via_helper`] uses it for an `exited` response and for a helper that
+/// exits without one. Timeout comes before Canceled, matching the same-user
+/// loop (`subprocess.rs`): a cancel that lands while a timed-out action is
+/// still exiting doesn't relabel it.
+fn stop_requested_state(timed_out: bool, cancel_requested: bool) -> Option<ActionState> {
+    if timed_out {
+        Some(ActionState::Timeout)
+    } else if cancel_requested {
+        Some(ActionState::Canceled)
+    } else {
+        None
     }
 }
 
@@ -836,7 +871,8 @@ pub(crate) fn helper_cancel_line(
 ///
 /// A failed write is logged and doesn't fail the action: Run is already
 /// written, so the run loop goes on reading the helper's responses, and a
-/// helper that has gone away shows there as closed stdout.
+/// helper that has gone away shows there as closed stdout, which ends the
+/// action as the timeout or cancel being sent (see [`stop_requested_state`]).
 ///
 /// A bare token cancel and a timeout carry no `time_limit` (the same-user
 /// loop reads `None` from the watch channel too), so they get the action's
@@ -1544,6 +1580,125 @@ mod run_via_helper_gate_tests {
         let mut written = false;
         gate.deliver_cancel(None, || written = true);
         assert!(written, "after Run the canceller writes the command itself");
+    }
+
+    /// Send `responses`, then close the fake helper's stdout after `delay`,
+    /// as a helper process that exits without an `exited` response does.
+    fn helper_exits_after(s: &mut Setup, responses: &[serde_json::Value], delay: Duration) {
+        for resp in responses {
+            s.responses.send(resp.clone()).unwrap();
+        }
+        // Swap in a sender of another channel, so the task below holds the
+        // reader's last sender and dropping it closes the stream.
+        let (other, _) = tokio::sync::mpsc::unbounded_channel();
+        let last_sender = std::mem::replace(&mut s.responses, other);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            drop(last_sender);
+        });
+    }
+
+    async fn try_run(
+        s: &mut Setup,
+        gate: Option<&HelperRunGate>,
+        token: &tokio_util::sync::CancellationToken,
+    ) -> Result<crate::subprocess::SubprocessResult, SessionError> {
+        let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        run_via_helper(&mut s.helper, &s.config, &mut filter, "s", tx, gate, token).await
+    }
+
+    /// A helper that exits after `cancel_action` / `SessionCancelHandle`
+    /// fired the watch channel ends the action Canceled, with no exit code
+    /// and the output read before it exited.
+    #[tokio::test]
+    async fn helper_exit_after_a_cancel_request_is_canceled() {
+        let mut s = setup(ntt(8), None);
+        s.config.debug_collect_stdout = true;
+        s.cancel_tx.send(Some(Duration::from_secs(2))).unwrap();
+        helper_exits_after(
+            &mut s,
+            &[
+                serde_json::json!({"pid": 7}),
+                serde_json::json!({"out": "partial"}),
+            ],
+            Duration::from_millis(50),
+        );
+        let r = try_run(&mut s, Some(&HelperRunGate::new()), &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(r.state, ActionState::Canceled);
+        assert_eq!(r.exit_code, None);
+        assert_eq!(r.stdout, "partial\n");
+    }
+
+    /// A helper that exits after a bare token cancel ends the action
+    /// Canceled; the token branch has sent its one command.
+    #[tokio::test]
+    async fn helper_exit_after_a_bare_token_cancel_is_canceled() {
+        let mut s = setup(ntt(8), None);
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        helper_exits_after(&mut s, &[], Duration::from_millis(100));
+        let r = try_run(&mut s, Some(&HelperRunGate::new()), &token)
+            .await
+            .unwrap();
+        assert_eq!(pipe(&s), [run_line(), cancel(&ntt(8), None)]);
+        assert_eq!(r.state, ActionState::Canceled);
+        assert_eq!(r.exit_code, None);
+    }
+
+    /// A helper that exits after a cancel held before Run ends the action
+    /// Canceled from the held cancel alone.
+    #[tokio::test]
+    async fn helper_exit_after_a_held_cancel_is_canceled() {
+        let mut s = setup(CancelMethod::Terminate, None);
+        let gate = HelperRunGate::new();
+        gate.deliver_cancel(None, || panic!("before Run"));
+        helper_exits_after(&mut s, &[], Duration::from_millis(50));
+        let r = try_run(&mut s, Some(&gate), &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            pipe(&s),
+            [run_line(), cancel(&CancelMethod::Terminate, None)]
+        );
+        assert_eq!(r.state, ActionState::Canceled);
+    }
+
+    /// A helper that exits after the action's timeout fired ends the action
+    /// Timeout, as an `exited` response would.
+    #[tokio::test]
+    async fn helper_exit_after_a_timeout_is_timeout() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(10)));
+        helper_exits_after(&mut s, &[], Duration::from_millis(100));
+        let r = try_run(&mut s, Some(&HelperRunGate::new()), &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            pipe(&s),
+            [run_line(), cancel(&CancelMethod::Terminate, None)]
+        );
+        assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(r.exit_code, None);
+    }
+
+    /// A helper that exits with no cancel requested is a helper failure.
+    #[tokio::test]
+    async fn helper_exit_without_a_cancel_is_a_helper_error() {
+        let mut s = setup(CancelMethod::Terminate, None);
+        helper_exits_after(
+            &mut s,
+            &[serde_json::json!({"pid": 7})],
+            Duration::from_millis(10),
+        );
+        let err = try_run(&mut s, Some(&HelperRunGate::new()), &Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Cross-user helper error: Helper process closed stdout unexpectedly"
+        );
     }
 }
 
