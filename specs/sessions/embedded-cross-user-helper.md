@@ -640,15 +640,33 @@ through this branch.
 ### Helper exit during an action
 
 The helper can exit while it runs a command without sending the command's
-`exited` response, so its stdout closes first. When
+`exited` response, so its stdout closes first. A final line with no newline
+counts as that close: the helper exited partway through writing it, so the
+reader thread (`relay_helper_responses`, shared by both platforms) drops it
+and ends the stream. When
 the timeout has fired or a cancel was requested (the same three conditions as
 an `exited` response: the watch channel, the token, or a cancel held before
 Run), `run_via_helper` classifies the action as an `exited` response would,
-`Timeout` before `Canceled`, through the same `stop_requested_state`. The
+`Timeout` before `Canceled`, through `subprocess::stop_requested_state`, which
+the same-user loop uses too. The
 result has no exit code and keeps the output read so far, and the session
-logs a warning that the helper exited during the cancel or timeout. The
-action ended as the caller asked, so the closed pipe is not reported as a
-helper failure.
+logs a warning that the helper exited during the cancel or timeout. The stop
+was asked for, so the closed pipe is not reported as a helper failure.
+
+The helper's exit does not end the command on every platform:
+
+- **Windows**: the helper's Job Object (`KILL_ON_JOB_CLOSE`, see
+  [Windows runner: Job Object kill-on-close](#windows-runner-job-object-kill-on-close)) terminates
+  the command when the helper exits. Creating the job is best-effort, and a
+  helper without one leaves the command running.
+- **POSIX**: the runner starts the command in its own process group
+  (`process_group(0)` in `helper/src/runner.rs`) and sets no parent-death
+  signal, so the command keeps running after the helper exits, including
+  through the rest of a `NOTIFY_THEN_TERMINATE` grace period.
+
+This differs from the Python reference, which has no helper. It reports
+`CANCELED` or `TIMEOUT` only after the process it started has exited, and
+always with that process's exit code.
 
 With no timeout and no cancel, closed stdout is a helper failure:
 `SessionError::HelperCommunication("Helper process closed stdout unexpectedly")`.
