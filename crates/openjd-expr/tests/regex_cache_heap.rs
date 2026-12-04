@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 struct Counting;
 static CUR: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+/// Every byte allocated, never decreased.
+static TOTAL: AtomicUsize = AtomicUsize::new(0);
 
 // SAFETY: every method forwards to `System` with the same arguments and
 // only adds bookkeeping on the counters.
@@ -25,6 +27,7 @@ unsafe impl GlobalAlloc for Counting {
         // SAFETY: as for `System.alloc`; the caller upholds its contract.
         let p = unsafe { System.alloc(l) };
         if !p.is_null() {
+            TOTAL.fetch_add(l.size(), Relaxed);
             PEAK.fetch_max(CUR.fetch_add(l.size(), Relaxed) + l.size(), Relaxed);
         }
         p
@@ -38,6 +41,7 @@ unsafe impl GlobalAlloc for Counting {
         // SAFETY: as for `System.realloc`; the caller upholds its contract.
         let q = unsafe { System.realloc(p, l, n) };
         if !q.is_null() {
+            TOTAL.fetch_add(n.saturating_sub(l.size()), Relaxed);
             if n >= l.size() {
                 PEAK.fetch_max(CUR.fetch_add(n - l.size(), Relaxed) + n - l.size(), Relaxed);
             } else {
@@ -99,6 +103,28 @@ fn heap(_ctx: &mut dyn EvalContext, _args: &[ExprValue]) -> Result<ExprValue, Ex
     Ok(ExprValue::Int(i64::try_from(CUR.load(Relaxed)).unwrap()))
 }
 
+/// Bytes allocated by 20 cache hits in `hits`: portable, then host.
+static HIT_BYTES: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
+/// `hits(P)`: look `P` up once through each hook, then 20 times more,
+/// recording what the 20 hits allocated in `HIT_BYTES`.
+fn hits(ctx: &mut dyn EvalContext, args: &[ExprValue]) -> Result<ExprValue, ExpressionError> {
+    let p = string_arg(args)?;
+    drop(ctx.get_or_compile_portable_regex(p, false)?);
+    let before = TOTAL.load(Relaxed);
+    for _ in 0..20 {
+        drop(ctx.get_or_compile_portable_regex(p, false)?);
+    }
+    HIT_BYTES[0].store(TOTAL.load(Relaxed) - before, Relaxed);
+    drop(ctx.get_or_compile_regex(p)?);
+    let before = TOTAL.load(Relaxed);
+    for _ in 0..20 {
+        drop(ctx.get_or_compile_regex(p)?);
+    }
+    HIT_BYTES[1].store(TOTAL.load(Relaxed) - before, Relaxed);
+    Ok(ExprValue::Bool(true))
+}
+
 fn library() -> FunctionLibrary {
     let mut lib = (*FunctionLibrary::for_profile(&ExprProfile::current())).clone();
     lib.register_sig("check", "(string, bool) -> bool", check)
@@ -106,6 +132,7 @@ fn library() -> FunctionLibrary {
     lib.register_sig("host", "(string, bool) -> bool", host)
         .unwrap();
     lib.register_sig("heap", "() -> int", heap).unwrap();
+    lib.register_sig("hits", "(string) -> bool", hits).unwrap();
     lib
 }
 
@@ -419,6 +446,37 @@ fn regex_cache_and_search_heap() {
         "re_sub held {peak} bytes, charged {}",
         r.peak_memory
     );
+
+    // A cache hit copies nothing the size of its pattern: after the first
+    // lookup, 20 more of a 40,000-byte pattern, through the built-in
+    // functions' hook and through `get_or_compile_regex`, allocate less
+    // than one copy more than 20 hits of a one-byte pattern do (a host hit
+    // clones a `regex::Regex`, which allocates its own search pool).
+    {
+        let lib = library();
+        let hit_bytes = |pattern: String| {
+            let mut st = SymbolTable::new();
+            st.set("P", pattern).unwrap();
+            let done = ParsedExpression::new("hits(P)")
+                .unwrap()
+                .with_library(&lib)
+                .with_memory_limit(usize::MAX)
+                .with_operation_limit(usize::MAX)
+                .evaluate(&[&st])
+                .unwrap();
+            assert_eq!(done, ExprValue::Bool(true));
+            (HIT_BYTES[0].load(Relaxed), HIT_BYTES[1].load(Relaxed))
+        };
+        // Verbose mode ignores the spaces: a long pattern, a small program.
+        let long = hit_bytes(format!("(?x)a{}", " ".repeat(40_000)));
+        let short = hit_bytes("a".to_string());
+        for (path, long, short) in [("portable", long.0, short.0), ("host", long.1, short.1)] {
+            assert!(
+                long < short + 40_000,
+                "20 {path} hits of a 40,000-byte pattern allocated {long} bytes, of a 1-byte one {short}"
+            );
+        }
+    }
 
     // Each of 40 distinct patterns keeps a 20.3 MB Aho-Corasick prefilter;
     // charged with their entries, they stay within the 100 MB default

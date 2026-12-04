@@ -289,7 +289,7 @@ fn builtins_match_the_regex_crate_on_chosen_cases() {
 }
 
 /// The errors a built-in reports keep their order: argument types, then
-/// validation, then the compile, then (for `re_sub`) the replacement, then
+/// (for `re_sub`) the replacement, then validation, then the compile, then
 /// the search's budget.
 #[test]
 fn builtin_regex_errors_and_their_precedence() {
@@ -321,6 +321,10 @@ fn builtin_regex_errors_and_their_precedence() {
     );
     assert_eq!(
         err("re_sub('a', '(?:a{1000}){1000}', '\\\\1')"),
+        "Group references in replacement strings are not supported"
+    );
+    assert_eq!(
+        err("re_sub('a', '(?:a{1000}){1000}', 'x')"),
         err(too_big).replace("re_search", "re_sub")
     );
     assert_eq!(
