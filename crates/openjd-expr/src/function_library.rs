@@ -152,10 +152,12 @@ pub trait EvalContext {
 /// `ctx` first: [`EvalContext::count_ops`] an estimate of the parse's and
 /// the compile's operations, and [`EvalContext::check_memory`] the parse's
 /// memory and then the build's (the compiled regex's estimated size, at
-/// least 1 MiB, plus the compiler's working state), so a compile the
-/// budgets can't pay for never starts.
+/// least 1 MiB, with the literal prefilters it may keep, plus the
+/// compiler's working state), so a compile the budgets can't pay for never
+/// starts.
 ///
-/// After the compile, it holds the regex's estimated size with
+/// After the compile, it holds the regex's estimated size, prefilters
+/// included, with
 /// [`EvalContext::hold_call_memory`] for the rest of the running function.
 ///
 /// This is the default [`EvalContext::get_or_compile_regex`]. An override

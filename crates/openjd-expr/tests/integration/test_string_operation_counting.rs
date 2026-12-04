@@ -1129,38 +1129,42 @@ fn regex_translation_ops_are_charged_before_its_memory() {
 }
 #[test]
 fn re_sub_checks_its_replacement_before_compiling_its_pattern() {
+    let refused = |expr: &str, ops: usize| {
+        eval_bounded(expr, 100_000_000, ops)
+            .unwrap_err()
+            .to_string()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let group_refs = "Group references in replacement strings are not supported";
     // The replacement is refused before the compile, even for a pattern
     // over the size limit, and the pattern is not compiled: under a
     // 200-operation budget the 10,101-unit pattern's compile would be
     // refused.
     for pattern in ["(?:a{100}){100}", r"\w{100}"] {
-        let e = eval_bounded(
-            &format!("re_sub('ab', r'{pattern}', r'\\1')"),
-            100_000_000,
-            200,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            e.starts_with("Group references in replacement strings are not supported"),
-            "{pattern}: {e}"
-        );
+        let expr = format!("re_sub('ab', r'{pattern}', r'\\1')");
+        assert_eq!(refused(&expr, 200), group_refs, "{pattern}");
     }
+    // The pattern is validated first, and charged for it: the call, its
+    // string, 64 plus the pattern's length and the parse come to 70, so a
+    // 69-operation budget refuses `xyz` before the replacement is
+    // reported.
+    let expr = r"re_sub('a', 'xyz', r'\1')";
+    assert_eq!(
+        refused(expr, 69),
+        "Expression operation count (70) exceeded limit (69)"
+    );
+    assert_eq!(refused(expr, 70), group_refs);
     // A pattern the dialect excludes, or that doesn't parse, is reported
     // before the replacement.
-    for (pattern, error) in [
-        ("(?=a)", "Unsupported regex feature: lookahead"),
-        ("(", "Invalid regex pattern"),
-    ] {
-        let e = eval_bounded(
-            &format!("re_sub('a', '{pattern}', r'\\1')"),
-            100_000_000,
-            10_000_000,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(e.starts_with(error), "{pattern}: {e}");
-    }
+    assert_eq!(
+        refused(r"re_sub('a', '(?=a)', r'\1')", 10_000_000),
+        "Unsupported regex feature: lookahead"
+    );
+    assert!(refused(r"re_sub('a', '(', r'\1')", 10_000_000)
+        .starts_with("Invalid regex pattern: regex parse error:"),);
 }
 #[test]
 fn regex_extraction_work_is_charged_when_no_prefilter_can_be_built() {

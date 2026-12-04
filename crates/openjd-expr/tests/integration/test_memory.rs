@@ -2875,8 +2875,8 @@ fn re_split_charges_the_rest_before_copying_it() {
 }
 
 /// A prefilter the compiled regex keeps is charged with its entry, at
-/// 2,048 bytes per literal byte: `(?:[a-e][a-e][a-j]` and 97 more distinct
-/// bytes `)` keeps a 20.3 MB Aho-Corasick automaton of its 250 literals of
+/// 2,048 bytes per literal byte: `(?:[a-e][a-e][a-j]`, 97 more bytes (77
+/// of them distinct) and `)` keeps a 20.3 MB Aho-Corasick automaton of its 250 literals of
 /// 100 bytes, and is charged 51.2 MB for it, and 10.1 MB for the largest
 /// reverse-inner candidate's (`[a-e]` and what follows: 50 literals of 99
 /// bytes), beside its program.

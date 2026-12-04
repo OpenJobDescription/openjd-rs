@@ -146,7 +146,8 @@ before step 3, and those on the HIR right after translating, so a pattern the di
 excludes is reported as such unless steps 1 and 2 exceed a budget. `re_sub` reports,
 in order, a pattern the dialect excludes, an invalid replacement, and the compile's
 errors (such as the size limit): with an invalid replacement it validates the pattern
-(charged as above) but doesn't compile or cache it.
+(charged as above, so a budget error from that validation comes first) but doesn't
+compile or cache it.
 
 The estimate is in *program units*, roughly one compiled automaton state each:
 
@@ -272,8 +273,8 @@ build the meta regex can make; it doesn't follow the meta regex's choices among 
 
 `re_search('', '[a-j]{2}') == null` is charged 1,280 operations, 1,200 of them for its literals,
 and 10,000 distinct such patterns are refused under the default limits. In a release
-build, for 49 shapes measured whose literals can branch, including those whose
-reverse-inner work a heuristic-following charge missed, the compile took 0.01 to 0.74
+build, for 49 shapes measured whose literals can branch, including ones that skip a
+fast-looking prefix and then build reverse-inner prefilters, the compile took 0.01 to 0.74
 of the time charged (at 0.25 µs per operation), with a median of 0.13. The bound
 overcharges where the meta regex's choices skip work it counts: a case-insensitive word
 is charged for every reverse-inner candidate though none is fast, so
