@@ -855,8 +855,19 @@ openjd-sessions/
 
 ### build.rs
 
-Compiles the helper as a standalone binary via `cargo build --release`,
-targeting `$OUT_DIR/helper_build` with `--target $TARGET` for cross-compilation.
+Compiles the helper as a standalone binary via `cargo build --release`, with
+`$OUT_DIR/h` as its target directory and `--target $TARGET`, except for a
+Windows build whose `$TARGET` is the host, which leaves `--target` out. The
+nested tree is inside the caller's, and on Windows its paths must stay under
+the 260-character `MAX_PATH`, or `link.exe` fails with `LNK1104`. The short
+directory name, and the missing target triple in every path of a host Windows
+build, keep them there. Other builds keep
+`--target`. With it, the caller's rustflags reach only the helper and not its build
+scripts and proc macros (a Linux `-C target-feature=+crt-static` cannot build a
+proc macro). Without `--target`, Cargo writes the binary to `release/`, or to
+`$TARGET/release/` when a `build.target` in the Cargo configuration is the
+host, so `build.rs` removes both before the build and takes the one the build
+wrote. It removes an inherited `CARGO_BUILD_TARGET` for that build.
 On non-unix targets, writes an empty placeholder so `include_bytes!` doesn't fail.
 
 ### Binary size
