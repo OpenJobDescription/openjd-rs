@@ -1292,57 +1292,50 @@ pub(crate) const REGEX_PREFILTER_BASE_OPS: usize = 64;
 /// [`REGEX_PREFILTER_BASE_OPS`].
 pub(crate) const REGEX_PREFILTER_OPS_PER_LITERAL_BYTE: usize = 3;
 
-/// The prefix literals `regex_automata` 0.4.19 extracts from `hir` for a
-/// prefilter (`util::prefilter::prefixes`): `regex_syntax`'s extractor
-/// with its default limits, optimized for leftmost-first matching.
-fn prefilter_prefixes(hir: &regex_syntax::hir::Hir) -> regex_syntax::hir::literal::Seq {
-    use regex_syntax::hir::literal::{ExtractKind, Extractor};
-    let mut extractor = Extractor::new();
-    extractor.kind(ExtractKind::Prefix);
-    let mut seq = extractor.extract(hir);
-    seq.optimize_for_prefix_by_preference();
-    seq
-}
+/// Heap bytes charged, as a projection, per literal byte of a prefilter
+/// the compiled regex keeps. In a release build, Teddy kept about 1,000
+/// bytes per literal byte (64 literals of 100 bytes: 6.6 MB) and an
+/// Aho-Corasick automaton up to about 2,050 (250 of 100 bytes: 51 MB;
+/// `(?:[a-e][a-e][a-j]` and 97 more bytes`)`, 250 literals of 100 bytes,
+/// kept 20.3 MB).
+pub(crate) const REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE: usize = 2048;
 
-/// How `regex_automata` 0.4.19's prefilter choice treats a literal
-/// sequence: no prefilter (infinite, empty, or with an empty literal); a
-/// memchr or memmem prefilter (one literal, or two or three one-byte
-/// literals), which is cheap to build and fast; or a multi-literal one
-/// (Teddy, a byte set or Aho-Corasick), which is charged, and which is
-/// fast only as Teddy, which some targets lack, with every literal at
-/// least 3 bytes long and at most 64 of them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PrefilterKind {
-    None,
-    Single,
-    Multi { bytes: usize, maybe_fast: bool },
-}
-
-fn prefilter_kind(seq: &regex_syntax::hir::literal::Seq) -> PrefilterKind {
-    let Some(lits) = seq.literals() else {
-        return PrefilterKind::None;
-    };
-    if lits.is_empty() || lits.iter().any(|l| l.is_empty()) {
-        return PrefilterKind::None;
-    }
-    if lits.len() == 1 || (lits.len() <= 3 && lits.iter().all(|l| l.len() == 1)) {
-        return PrefilterKind::Single;
-    }
-    PrefilterKind::Multi {
-        bytes: lits.iter().fold(0usize, |n, l| n.saturating_add(l.len())),
-        maybe_fast: lits.len() <= 64 && lits.iter().all(|l| l.len() >= 3),
-    }
-}
-
-/// Operations to charge for building a prefilter for `kind`.
-fn prefilter_build_ops(kind: PrefilterKind) -> usize {
-    match kind {
-        PrefilterKind::Multi { bytes, .. } => bytes
+/// Operations to charge for building a prefilter from the literals `bound`
+/// bounds: none when [`prefilter_bytes`] is (one literal or none, a memchr
+/// or memmem prefilter or none; or no literals after optimization), and
+/// otherwise [`REGEX_PREFILTER_BASE_OPS`] plus
+/// [`REGEX_PREFILTER_OPS_PER_LITERAL_BYTE`] per byte of
+/// [`prefilter_bytes`].
+fn prefilter_build_ops(bound: &ExtractBound) -> usize {
+    if prefilter_bytes(bound) > 0 {
+        prefilter_bytes(bound)
             .saturating_mul(REGEX_PREFILTER_OPS_PER_LITERAL_BYTE)
-            .saturating_add(REGEX_PREFILTER_BASE_OPS),
-        _ => 0,
+            .saturating_add(REGEX_PREFILTER_BASE_OPS)
+    } else {
+        0
     }
 }
+
+/// The literal bytes of a prefilter built from what `bound` bounds: none
+/// when it can't have more than one literal or certainly holds the empty
+/// literal, and otherwise
+/// [`ExtractBound::bytes`], or for a sequence whose literals are all
+/// inexact at most [`MAX_INEXACT_PREFILTER_BYTES`].
+fn prefilter_bytes(bound: &ExtractBound) -> usize {
+    match (bound.may_branch() && !bound.empty, bound.inexact) {
+        (false, _) => 0,
+        (true, true) => bound.bytes().min(MAX_INEXACT_PREFILTER_BYTES),
+        (true, false) => bound.bytes(),
+    }
+}
+
+/// The most literal bytes `regex_syntax`'s `optimize_by_preference` keeps
+/// from a sequence whose literals are all inexact: it keeps a sequence of
+/// at most 10 literals (of at most 100 bytes) as it is, and trims a longer
+/// one to literals of 5, 4, 3, 2 and then 1 byte while it has more than
+/// 10, 10, 64, 64 and 10, so at most 10 × 100 bytes. Only an exact
+/// sequence can be restored to its untrimmed literals.
+const MAX_INEXACT_PREFILTER_BYTES: usize = 1000;
 
 /// `hir` with every capture group replaced by what it holds, as
 /// `regex_automata` 0.4.19's reverse-inner optimization flattens it.
@@ -1389,20 +1382,31 @@ pub(crate) const REGEX_EXTRACT_OPS_PER_LITERAL: usize = 2;
 /// and 25,000 / 512 charges 49.
 pub(crate) const REGEX_EXTRACT_BYTES_PER_OP: usize = 512;
 
+/// Literal bytes an extraction's optimization handles per operation
+/// charged: `optimize_for_prefix_by_preference` builds a trie of every
+/// literal before trimming them, about 60 to 80 ns per literal byte in a
+/// release build (250 literals of 100 bytes from
+/// `(?:[a-e][a-e][a-j]x{97}){2}`: 1.5 to 2.0 ms), about a third of an
+/// operation's 0.25 µs.
+pub(crate) const REGEX_EXTRACT_LITERAL_BYTES_PER_OP: usize = 3;
+
 /// An upper bound, from the HIR alone, on what extracting `regex_syntax`
 /// literals from a node gives and costs: the literals' count and longest
 /// length (`None` when the extractor gives up, for a class over its
 /// limit), and the bytes its crossings and unions write. `uniform` is set
-/// when the count is exact and every literal has the same length, so
-/// crossing two such sequences gives exactly the product of their counts;
-/// `inexact` when every literal is certainly inexact, which ends a
-/// concatenation's crossing.
+/// when the count is exact (a literal, a class, or a crossing of them
+/// within the limit), so crossing two such sequences gives exactly the
+/// product of their counts; `inexact` when every literal is certainly
+/// inexact, which ends a concatenation's crossing; `empty` when the
+/// sequence certainly holds the empty literal, which makes
+/// `optimize_by_preference` give no literals, so no prefilter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ExtractBound {
     lits: Option<(usize, usize)>,
     work: usize,
     uniform: bool,
     inexact: bool,
+    empty: bool,
 }
 
 impl ExtractBound {
@@ -1411,6 +1415,7 @@ impl ExtractBound {
         work: 0,
         uniform: false,
         inexact: false,
+        empty: false,
     };
 
     fn finite(count: usize, len: usize, work: usize) -> ExtractBound {
@@ -1422,15 +1427,26 @@ impl ExtractBound {
             work,
             uniform: false,
             inexact: false,
+            empty: false,
         }
     }
 
+    /// The bytes of the node's literals: their count times their longest
+    /// length, 0 when there are none.
+    fn bytes(&self) -> usize {
+        self.lits.map_or(0, |(c, l)| c.saturating_mul(l))
+    }
+
     /// The operations to charge for one extraction of the node's literals,
-    /// optimization included.
+    /// optimization included: [`REGEX_EXTRACT_OPS_PER_LITERAL`] per literal,
+    /// one per [`REGEX_EXTRACT_LITERAL_BYTES_PER_OP`] of their bytes, and
+    /// one per [`REGEX_EXTRACT_BYTES_PER_OP`] of the bytes the crossings
+    /// write.
     fn ops(&self) -> usize {
         let count = self.lits.map_or(0, |(c, _)| c);
         count
             .saturating_mul(REGEX_EXTRACT_OPS_PER_LITERAL)
+            .saturating_add(self.bytes().div_ceil(REGEX_EXTRACT_LITERAL_BYTES_PER_OP))
             .saturating_add(self.work.div_ceil(REGEX_EXTRACT_BYTES_PER_OP))
     }
 
@@ -1451,6 +1467,7 @@ struct Crossing {
     uniform: bool,
     inexact: bool,
     infinite: bool,
+    empty: bool,
 }
 
 impl Crossing {
@@ -1462,6 +1479,7 @@ impl Crossing {
             uniform: true,
             inexact: false,
             infinite: false,
+            empty: true,
         }
     }
 
@@ -1490,6 +1508,7 @@ impl Crossing {
         self.count = product.min(EXTRACT_LIMIT_TOTAL);
         self.len = self.len.saturating_add(len).min(EXTRACT_LIMIT_LITERAL_LEN);
         self.uniform &= next.uniform && product <= EXTRACT_LIMIT_TOTAL;
+        self.empty &= next.empty;
         self.work = self
             .work
             .saturating_add(self.count.saturating_mul(self.len));
@@ -1510,6 +1529,7 @@ impl Crossing {
         ExtractBound {
             uniform: self.uniform,
             inexact: self.inexact,
+            empty: self.empty,
             ..ExtractBound::finite(self.count, self.len, self.work)
         }
     }
@@ -1527,6 +1547,7 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
     match hir.kind() {
         HirKind::Empty | HirKind::Look(_) => ExtractBound {
             uniform: true,
+            empty: true,
             ..ExtractBound::finite(1, 0, 0)
         },
         HirKind::Literal(lit) => ExtractBound {
@@ -1534,12 +1555,11 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
             ..ExtractBound::finite(1, lit.0.len(), lit.0.len())
         },
         HirKind::Class(class) => {
-            let (count, shortest, longest) = match class {
+            let (count, longest) = match class {
                 Class::Unicode(c) => (
                     c.ranges()
                         .iter()
                         .fold(0usize, |n, r| n.saturating_add(r.len())),
-                    c.ranges().first().map_or(0, |r| r.start().len_utf8()),
                     c.ranges().last().map_or(0, |r| r.end().len_utf8()),
                 ),
                 Class::Bytes(c) => (
@@ -1547,14 +1567,14 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
                         .iter()
                         .fold(0usize, |n, r| n.saturating_add(r.len())),
                     1,
-                    1,
                 ),
             };
             if count > EXTRACT_LIMIT_CLASS {
                 ExtractBound::INFINITE
             } else {
+                // One literal per codepoint, whatever their lengths.
                 ExtractBound {
-                    uniform: shortest == longest,
+                    uniform: true,
                     ..ExtractBound::finite(count, longest, count.saturating_mul(longest))
                 }
             }
@@ -1563,14 +1583,23 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
         HirKind::Repetition(rep) => {
             let sub = extract_bound(&rep.sub, reverse);
             if rep.min == 0 {
-                // The sub-sequence, unioned with the empty literal.
-                let (count, len) = sub.lits.unwrap_or((0, 0));
+                // The sub-sequence, unioned with the empty literal: infinite
+                // when the sub-sequence is.
+                let Some((count, len)) = sub.lits else {
+                    return ExtractBound {
+                        work: sub.work,
+                        ..ExtractBound::INFINITE
+                    };
+                };
                 let union = count.saturating_add(1);
-                return ExtractBound::finite(
-                    union,
-                    len,
-                    sub.work.saturating_add(union.saturating_mul(len)),
-                );
+                return ExtractBound {
+                    empty: true,
+                    ..ExtractBound::finite(
+                        union,
+                        len,
+                        sub.work.saturating_add(union.saturating_mul(len)),
+                    )
+                };
             }
             if sub.lits.is_none() {
                 return ExtractBound {
@@ -1610,7 +1639,7 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
         }
         HirKind::Alternation(subs) => {
             let (mut c, mut l, mut work) = (0usize, 0usize, 0usize);
-            let mut inexact = true;
+            let (mut inexact, mut empty) = (true, false);
             for sub in subs {
                 let b = extract_bound(sub, reverse);
                 work = work.saturating_add(b.work);
@@ -1623,10 +1652,12 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
                 c = c.saturating_add(count);
                 l = l.max(len);
                 inexact &= b.inexact;
+                empty |= b.empty;
                 work = work.saturating_add(c.min(EXTRACT_LIMIT_TOTAL).saturating_mul(l));
             }
             ExtractBound {
                 inexact,
+                empty,
                 ..ExtractBound::finite(c, l, work)
             }
         }
@@ -1634,171 +1665,140 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
 }
 
 /// Charge `ctx`, before compiling `hir`, for the literal extraction and
-/// the prefilters `regex_automata` 0.4.19's meta regex may build for it;
-/// the regex crate's `Regex` builds the same ones. A short pattern can
-/// compile to a small program and still get a multi-literal prefilter
-/// costing far more: `[a-j]{2}` (100 two-byte literals) took 128 µs to
-/// compile, 18 without its prefilter.
+/// the prefilters `regex_automata` 0.4.19's meta regex may build for it
+/// (the regex crate's `Regex` uses it too), and return the literal bytes of
+/// the prefilters the compiled regex may keep, for its memory. A short
+/// pattern can compile to a small program and still get a multi-literal
+/// prefilter costing far more: `[a-j]{2}` (100 two-byte literals) took
+/// 128 µs to compile, 18 without its prefilter.
 ///
-/// First, from [`extract_bound`] alone: when neither the pattern's prefixes
-/// nor its suffixes, nor (unless the pattern is anchored at the start) the
-/// prefixes of an element after the first of its top-level concatenation,
-/// can be more than one literal, nothing is extracted and nothing is
-/// charged. Otherwise each extraction the meta regex or this estimate runs
-/// is charged its bound's [`ExtractBound::ops`] before it runs, and each
-/// multi-literal prefilter [`REGEX_PREFILTER_BASE_OPS`] plus
-/// [`REGEX_PREFILTER_OPS_PER_LITERAL_BYTE`] per byte of the literals it
-/// would be built from, before the compile, for:
+/// The charge is an upper bound from the HIR alone, by [`extract_bound`],
+/// of every extraction and build the meta regex can make, whatever its
+/// heuristics choose. A pattern anchored at the start is charged nothing:
+/// the meta regex extracts no literals for one. Otherwise, unless no
+/// sequence below can have more than one literal:
 ///
-/// - the pattern's prefix literals (extracted here and by the meta regex;
-///   its suffixes, for the reverse-suffix optimization, by the meta regex);
+/// - the pattern's prefixes: an extraction and a prefilter build;
+/// - its suffixes, for the reverse-suffix optimization: an extraction (that
+///   optimization builds a memmem prefilter of one literal);
 /// - an alternation of at least 3,000 plain literals: an Aho-Corasick
-///   automaton of every literal, which the meta regex builds when the
-///   prefixes don't give a strategy on their own;
-/// - unless the pattern is anchored at the start or its prefix prefilter
-///   is a memchr or memmem one (which is fast), the reverse-inner
-///   optimization's: for each element after the first of the pattern's
-///   top-level concatenation (with captures flattened), the prefilter of
-///   that element's prefixes, until one is a memchr or memmem one; and for
-///   each element whose prefilter may be fast, the prefilter of the
-///   prefixes of the concatenation from it on (extracted here when the
-///   element's is a memchr or memmem one, which ends the loop, and
-///   otherwise bounded by [`concat_prefix_bytes_bound`]).
+///   automaton of every literal;
+/// - for the reverse-inner optimization, each element after the first of
+///   the top-level concatenation, with captures flattened: the extraction
+///   and the prefilter build of its prefixes; and the extraction and build
+///   of the prefixes of the concatenation from one of them on, bounded
+///   right to left, at the costliest. The optimization extracts those only
+///   at the first element whose prefilter is fast, and then stops, so it
+///   does that at most once.
 ///
-/// This charges each candidate the reverse-inner loop may build, whether it
-/// stops early or not, so the charge doesn't depend on which targets have
-/// Teddy.
+/// Each extraction is charged [`ExtractBound::ops`] and each build
+/// [`prefilter_build_ops`]. The kept prefilters are at most the prefixes',
+/// the Aho-Corasick automaton and one reverse-inner candidate's, so the
+/// bytes returned are those, with the largest candidate.
 fn charge_prefilters<C: EvalContext + ?Sized>(
     ctx: &mut C,
     hir: &regex_syntax::hir::Hir,
-) -> Result<(), ExpressionError> {
+) -> Result<usize, ExpressionError> {
     use regex_syntax::hir::{HirKind, Look};
     let props = hir.properties();
-    let prefix_bound = extract_bound(hir, false);
-    let suffix_bound = extract_bound(hir, true);
-    // The reverse-inner optimization's top-level concatenation, with
-    // captures flattened, as the meta regex builds it; none when the
-    // pattern is anchored at the start, which it skips.
-    let flat = if props.look_set_prefix().contains(Look::Start) {
-        None
-    } else {
-        let mut top = hir;
-        while let HirKind::Capture(cap) = top.kind() {
-            top = &cap.sub;
-        }
-        match top.kind() {
-            HirKind::Concat(_) => Some(without_captures(top)),
-            _ => None,
-        }
-    };
+    if props.look_set_prefix().contains(Look::Start) {
+        return Ok(0);
+    }
+    let prefixes = extract_bound(hir, false);
+    let suffixes = extract_bound(hir, true);
+    let mut top = hir;
+    while let HirKind::Capture(cap) = top.kind() {
+        top = &cap.sub;
+    }
+    let flat = matches!(top.kind(), HirKind::Concat(_)).then(|| without_captures(top));
     let children: &[regex_syntax::hir::Hir] = match flat.as_ref().map(|h| h.kind()) {
         Some(HirKind::Concat(children)) => children,
         _ => &[],
     };
-    let bounds: Vec<ExtractBound> = children.iter().map(|c| extract_bound(c, false)).collect();
-    let inner_may_branch = bounds.iter().skip(1).any(ExtractBound::may_branch);
-    if !prefix_bound.may_branch() && !suffix_bound.may_branch() && !inner_may_branch {
-        return Ok(());
+    // Each element's prefixes, and those of the concatenation from it on,
+    // from the last element back.
+    let elements: Vec<ExtractBound> = children.iter().map(|c| extract_bound(c, false)).collect();
+    let mut rests = vec![ExtractBound::INFINITE; elements.len()];
+    let mut next: Option<ExtractBound> = None;
+    for i in (0..elements.len()).rev() {
+        let rest = cross_rest(&elements[i], next.as_ref());
+        rests[i] = rest;
+        next = Some(rest);
     }
-    ctx.count_ops(
-        prefix_bound
-            .ops()
-            .saturating_mul(2)
-            .saturating_add(suffix_bound.ops()),
-    )?;
-    let whole = if prefix_bound.may_branch() {
-        prefilter_kind(&prefilter_prefixes(hir))
-    } else {
-        bound_kind(&prefix_bound)
-    };
-    let mut builds = prefilter_build_ops(whole);
-    // The meta regex builds an Aho-Corasick automaton of every literal of
-    // an alternation of at least 3,000 plain literals whose prefixes don't
-    // give it a strategy on their own (`meta::literal::alternation_literals`);
-    // this charges it for every such alternation.
-    if props.is_alternation_literal()
-        && matches!(hir.kind(), HirKind::Alternation(subs) if subs.len() >= 3000)
-    {
-        builds = builds.saturating_add(prefilter_build_ops(PrefilterKind::Multi {
-            bytes: alternation_literal_bytes(hir),
-            maybe_fast: false,
-        }));
-    }
-    ctx.count_ops(builds)?;
-    if children.is_empty() || whole == PrefilterKind::Single {
-        return Ok(());
-    }
-    // The children's extractions, here and in the meta regex, and the
-    // meta regex's extraction of the concatenation from a candidate on,
-    // which is at most the concatenation from the second element on.
-    let rest = concat_bound(&bounds[1.min(bounds.len())..]);
-    ctx.count_ops(
-        bounds
+    let candidates: Vec<(&ExtractBound, &ExtractBound)> =
+        elements.iter().zip(&rests).skip(1).collect();
+    let alternation = props.is_alternation_literal()
+        && matches!(hir.kind(), HirKind::Alternation(subs) if subs.len() >= 3000);
+    if !prefixes.may_branch()
+        && !suffixes.may_branch()
+        && !alternation
+        && candidates
             .iter()
-            .skip(1)
-            .fold(0usize, |n, b| n.saturating_add(b.ops()))
-            .saturating_mul(2),
+            .all(|(e, r)| !e.may_branch() && !r.may_branch())
+    {
+        return Ok(0);
+    }
+    ctx.count_ops(
+        prefixes
+            .ops()
+            .saturating_add(prefilter_build_ops(&prefixes))
+            .saturating_add(suffixes.ops()),
     )?;
-    let kinds: Vec<(PrefilterKind, usize, usize, bool)> = children
-        .iter()
-        .zip(&bounds)
-        .map(|(child, bound)| {
-            if !bound.may_branch() {
-                let (count, len) = bound.lits.unwrap_or((0, 0));
-                return (bound_kind(bound), count, len, true);
-            }
-            let seq = prefilter_prefixes(child);
-            let count = seq.len().unwrap_or(0);
-            let longest = seq.max_literal_len().unwrap_or(0);
-            (prefilter_kind(&seq), count, longest, seq.is_exact())
-        })
-        .collect();
-    let suffix_bounds = concat_prefix_bytes_bound(&kinds);
-    let mut builds = 0usize;
-    for i in 1..children.len() {
-        let kind = kinds[i].0;
-        builds = builds.saturating_add(prefilter_build_ops(kind));
-        match kind {
-            PrefilterKind::Single => {
-                ctx.count_ops(builds.saturating_add(rest.ops().saturating_mul(2)))?;
-                let suffix = regex_syntax::hir::Hir::concat(children[i..].to_vec());
-                let suffix = prefilter_kind(&prefilter_prefixes(&suffix));
-                return ctx.count_ops(prefilter_build_ops(suffix));
-            }
-            PrefilterKind::Multi {
-                maybe_fast: true, ..
-            } => {
-                builds = builds
-                    .saturating_add(rest.ops())
-                    .saturating_add(prefilter_build_ops(PrefilterKind::Multi {
-                        bytes: suffix_bounds[i],
-                        maybe_fast: false,
-                    }));
-            }
-            _ => {}
-        }
+    let mut bytes = prefilter_bytes(&prefixes);
+    if alternation {
+        let literal_bytes = alternation_literal_bytes(hir);
+        ctx.count_ops(
+            literal_bytes
+                .saturating_mul(REGEX_PREFILTER_OPS_PER_LITERAL_BYTE)
+                .saturating_add(REGEX_PREFILTER_BASE_OPS),
+        )?;
+        bytes = bytes.saturating_add(literal_bytes);
     }
-    ctx.count_ops(builds)
+    let (mut elements_ops, mut rest_ops, mut largest) = (0usize, 0usize, 0usize);
+    for (element, rest) in candidates {
+        elements_ops = elements_ops
+            .saturating_add(element.ops())
+            .saturating_add(prefilter_build_ops(element));
+        rest_ops = rest_ops.max(rest.ops().saturating_add(prefilter_build_ops(rest)));
+        largest = largest
+            .max(prefilter_bytes(element))
+            .max(prefilter_bytes(rest));
+    }
+    ctx.count_ops(elements_ops.saturating_add(rest_ops))?;
+    Ok(bytes.saturating_add(largest))
 }
 
-/// The prefix [`ExtractBound`] of a concatenation of elements with these
-/// bounds.
-fn concat_bound(bounds: &[ExtractBound]) -> ExtractBound {
-    let mut crossing = Crossing::new();
-    for b in bounds {
-        if !crossing.cross(b) {
-            break;
-        }
+/// The prefix bound of the concatenation of an element with bound
+/// `element` and the concatenation after it, with bound `next` (none for
+/// the last element). The extractor crosses left to right and stops after
+/// an inexact element, after an infinite one, or where an exact product of
+/// counts passes its limit, each of which leaves every literal inexact;
+/// this gives an upper bound on the count, length and work of that, and
+/// sets `inexact` only where the extractor certainly stops.
+fn cross_rest(element: &ExtractBound, next: Option<&ExtractBound>) -> ExtractBound {
+    let (Some((count, len)), Some(next)) = (element.lits, next) else {
+        return *element;
+    };
+    if element.inexact {
+        return *element;
     }
-    crossing.bound()
-}
-
-/// The prefilter kind of a sequence whose bound can't branch: one literal
-/// or none, so a memchr or memmem prefilter, or none.
-fn bound_kind(bound: &ExtractBound) -> PrefilterKind {
-    match bound.lits {
-        Some((_, len)) if len > 0 => PrefilterKind::Single,
-        _ => PrefilterKind::None,
+    let work = element.work.saturating_add(next.work);
+    let Some((c, l)) = next.lits else {
+        return ExtractBound {
+            inexact: true,
+            empty: element.empty,
+            ..ExtractBound::finite(count, len, work)
+        };
+    };
+    let product = count.saturating_mul(c);
+    let over = element.uniform && next.uniform && product > EXTRACT_LIMIT_TOTAL;
+    let count = product.min(EXTRACT_LIMIT_TOTAL);
+    let len = len.saturating_add(l).min(EXTRACT_LIMIT_LITERAL_LEN);
+    ExtractBound {
+        uniform: element.uniform && next.uniform && !over,
+        inexact: over || next.inexact,
+        empty: element.empty && (over || next.empty),
+        ..ExtractBound::finite(count, len, work.saturating_add(count.saturating_mul(len)))
     }
 }
 
@@ -1814,44 +1814,11 @@ fn alternation_literal_bytes(hir: &regex_syntax::hir::Hir) -> usize {
     }
 }
 
-/// For each element `i` of a concatenation, a bound on the bytes of the
-/// prefix literals of the concatenation from `i` on, from each element's
-/// own (prefilter kind, literal count, longest literal, exact): the
-/// extractor crosses the elements' literals left to right, stopping after
-/// the first inexact one, and keeps at most 250 literals of at most 100
-/// bytes, so the result has at most min(250, the product of the counts)
-/// literals of at most min(100, the sum of the longest) bytes. An element
-/// with no finite literals ends the crossing too.
-fn concat_prefix_bytes_bound(kinds: &[(PrefilterKind, usize, usize, bool)]) -> Vec<usize> {
-    let mut bounds = vec![0; kinds.len()];
-    // (count, longest) of the crossing from i on.
-    let mut next: Option<(usize, usize)> = None;
-    for i in (0..kinds.len()).rev() {
-        let (_, count, longest, exact) = kinds[i];
-        let here = if count == 0 {
-            (0, 0)
-        } else {
-            match (exact, next) {
-                (true, Some((c, l))) if c > 0 => (
-                    count.saturating_mul(c).min(EXTRACT_LIMIT_TOTAL),
-                    longest.saturating_add(l).min(EXTRACT_LIMIT_LITERAL_LEN),
-                ),
-                _ => (
-                    count.min(EXTRACT_LIMIT_TOTAL),
-                    longest.min(EXTRACT_LIMIT_LITERAL_LEN),
-                ),
-            }
-        };
-        bounds[i] = here.0.saturating_mul(here.1);
-        next = Some(here);
-    }
-    bounds
-}
-
 /// Charge the rest of a compile's estimated operations, past the
 /// `length_ops` already charged, then its literal extraction and
 /// prefilters ([`charge_prefilters`]), then project the build's estimated memory
-/// ([`RegexCompileCost::build_bytes`]) to `check_memory`, then, with
+/// ([`RegexCompileCost::build_bytes`], with the kept prefilters' memory
+/// added to it and to `entry_bytes`) to `check_memory`, then, with
 /// `search`, the search cost's
 /// automaton ([`regex_search_cost`]). The HIR is dropped before returning,
 /// so it is not live while the regex builder translates the pattern again.
@@ -1862,10 +1829,13 @@ fn charge_compile<C: EvalContext + ?Sized>(
     length_ops: usize,
     search: bool,
 ) -> Result<(RegexCompileCost, RegexSearchCost), ExpressionError> {
-    let cost = regex_compile_cost(hir.as_ref(), compiled.len());
+    let mut cost = regex_compile_cost(hir.as_ref(), compiled.len());
     ctx.count_ops(cost.ops.saturating_sub(length_ops))?;
     if let Some(hir) = &hir {
-        charge_prefilters(ctx, hir)?;
+        let prefilter =
+            charge_prefilters(ctx, hir)?.saturating_mul(REGEX_PREFILTER_BYTES_PER_LITERAL_BYTE);
+        cost.entry_bytes = cost.entry_bytes.saturating_add(prefilter);
+        cost.build_bytes = cost.build_bytes.saturating_add(prefilter);
     }
     ctx.check_memory(cost.build_bytes)?;
     let search = match (&hir, search) {
@@ -3666,18 +3636,115 @@ mod tests {
         assert!(ctx.ops >= 1_000_000 / 128, "{}", ctx.ops);
     }
 
-    fn prefilter_charges(pattern: &str) -> Vec<usize> {
-        let hir = regex_syntax::Parser::new().parse(pattern).unwrap();
-        let mut ctx = Recorder::default();
-        charge_prefilters(&mut ctx, &hir).unwrap();
-        ctx.ops
-    }
-
     fn bound(pattern: &str, reverse: bool) -> ExtractBound {
         extract_bound(
             &regex_syntax::Parser::new().parse(pattern).unwrap(),
             reverse,
         )
+    }
+
+    fn prefilter_charges(pattern: &str) -> (Vec<usize>, usize) {
+        let hir = regex_syntax::Parser::new().parse(pattern).unwrap();
+        let mut ctx = Recorder::default();
+        let bytes = charge_prefilters(&mut ctx, &hir).unwrap();
+        (ctx.ops, bytes)
+    }
+
+    #[test]
+    fn prefilter_charges_bound_every_build() {
+        // No sequence can branch: nothing charged.
+        for p in ["b", r"\w+=\w+", "[a-z]{2}", "a.|.b"] {
+            assert_eq!(prefilter_charges(p), (vec![], 0), "{p}");
+        }
+        // Anchored at the start: the meta regex extracts nothing.
+        assert_eq!(prefilter_charges("^[a-j]{2}x"), (vec![], 0));
+        // `[a-j]{2}`, 100 literals of 2 bytes, not a concatenation: the
+        // prefixes' extraction (2 × 100 + 200 / 3 + 1 = 268) and build
+        // (64 + 3 × 200), and the suffixes' extraction (268).
+        assert_eq!(prefilter_charges("[a-j]{2}"), (vec![1200, 0], 200));
+        // A memmem prefix doesn't stop the reverse-inner charge: each
+        // element after the first, and the costliest concatenation from
+        // one on (`[a-j]{2}` then `\w+`'s nothing: 268 + 664), are
+        // charged.
+        assert_eq!(prefilter_charges(r"abc\w+[a-j]{2}"), (vec![272, 1864], 200));
+        // A poisonous or other one-byte prefix is charged the same as any.
+        assert_eq!(
+            prefilter_charges("e[0-9a-z][a-j]{2}[0-9a-z]"),
+            prefilter_charges("x[0-9a-z][a-j]{2}[0-9a-z]")
+        );
+        // An optional element over an infinite one is infinite, not an
+        // empty literal, and the elements after it are charged.
+        assert_eq!(
+            prefilter_charges(r"(?:\w*a)+[a-j]{2}[a-j]{2}\w"),
+            (vec![0, 5765], 1000)
+        );
+        // The elements are those of the concatenation with captures
+        // flattened.
+        assert_eq!(prefilter_charges(r"\w(y[a-j]{2})\w"), (vec![0, 2202], 300));
+        assert_eq!(
+            prefilter_charges(r"\w(y[a-j]{2})\w"),
+            prefilter_charges(r"\wy[a-j]{2}\w")
+        );
+        // A sequence that holds the empty literal gives no prefilter: its
+        // extractions are charged, its builds aren't.
+        assert_eq!(prefilter_charges("x?x?x?"), (vec![50, 24], 0));
+        // A sequence of inexact literals is trimmed to at most 1,000 bytes
+        // before its prefilter is built: `(?i)kkkkkkkkkk`'s 243 prefixes of
+        // up to 15 bytes are charged a 1,000-byte build.
+        let (ops, bytes) = prefilter_charges("(?i)kkkkkkkkkk");
+        assert_eq!((ops[0], bytes), (6486, 4645));
+        // An alternation of at least 3,000 plain literals gets the
+        // Aho-Corasick charge, 64 + 3 × 15,000 for 3,000 five-byte words,
+        // and its 15,000 bytes are kept; 2,999 don't.
+        let words: Vec<String> = (0..3000).map(|i| format!("w{i:04}")).collect();
+        assert_eq!(
+            prefilter_charges(&words.join("|")),
+            (vec![19748, 45064, 0], 16250)
+        );
+        assert_eq!(
+            prefilter_charges(&words[1..].join("|")),
+            (vec![19744, 0], 1250)
+        );
+    }
+
+    #[test]
+    fn empty_literals_and_rest_bounds() {
+        // Looks and empty nodes are the empty literal; so is an optional
+        // element, and an alternation with one such branch.
+        assert!(bound("^", false).empty);
+        assert!(bound("x?", false).empty);
+        assert!(bound("a|b?", false).empty);
+        assert!(!bound("a|b", false).empty);
+        assert!(!bound("[ab]", false).empty);
+        // An optional element over an infinite one is infinite, with its
+        // work.
+        let b = bound(r"(?:ab|\w)*", false);
+        assert_eq!((b.lits, b.work), (None, 4));
+        // The concatenation from an element on: exact counts multiply up to
+        // the limit, and a product of exactly 250 is still exact.
+        let rest = |a: &str, b: &str| cross_rest(&bound(a, false), Some(&bound(b, false)));
+        let r = rest("[a-e]", "[a-e][a-j]");
+        assert_eq!(
+            (r.lits, r.uniform, r.inexact),
+            (Some((250, 3)), true, false)
+        );
+        let r = rest("[a-e]", "[a-e][a-j][ab]");
+        assert_eq!(
+            (r.lits, r.uniform, r.inexact),
+            (Some((250, 4)), false, true)
+        );
+        // A count that isn't exact can't show the limit is passed.
+        let r = rest("[a-e]", "x?[a-e][a-j]");
+        assert_eq!((r.uniform, r.inexact), (false, false));
+        // It holds the empty literal only when both parts do, or when the
+        // crossing stops after the element.
+        assert!(rest("x?", "y?").empty);
+        assert!(!rest("x?", "y").empty);
+        assert!(!rest("x", "y?").empty);
+        assert!(rest("x?", r"\w").empty);
+        // So `x?` then `\w` gives no prefilter: the reverse-inner candidate
+        // `x?` is charged its extractions only.
+        assert_eq!(prefilter_charges(r"\wx?\w").1, 0);
     }
 
     #[test]
@@ -3744,120 +3811,8 @@ mod tests {
         assert_eq!((b.lits, b.work), (None, 4));
         // Non-ASCII codepoints are counted by their UTF-8 length.
         assert_eq!(bound("[éè]", false).lits, Some((2, 2)));
-        assert!(bound("[aé]", false).lits == Some((2, 2)) && !bound("[aé]", false).uniform);
-    }
-
-    #[test]
-    fn prefilter_kinds_follow_the_choice() {
-        use regex_syntax::hir::literal::Seq;
-        let seq = |lits: &[&str]| Seq::new(lits.iter().copied());
-        assert_eq!(prefilter_kind(&Seq::infinite()), PrefilterKind::None);
-        assert_eq!(prefilter_kind(&seq(&["ab", ""])), PrefilterKind::None);
-        assert_eq!(prefilter_kind(&seq(&["abc"])), PrefilterKind::Single);
-        assert_eq!(
-            prefilter_kind(&seq(&["a", "b", "c"])),
-            PrefilterKind::Single
-        );
-        assert_eq!(
-            prefilter_kind(&seq(&["a", "b", "c", "d"])),
-            PrefilterKind::Multi {
-                bytes: 4,
-                maybe_fast: false
-            }
-        );
-        assert_eq!(
-            prefilter_kind(&seq(&["abc", "def"])),
-            PrefilterKind::Multi {
-                bytes: 6,
-                maybe_fast: true
-            }
-        );
-        assert_eq!(
-            prefilter_kind(&seq(&["abc", "de"])),
-            PrefilterKind::Multi {
-                bytes: 5,
-                maybe_fast: false
-            }
-        );
-        let many: Vec<String> = (0..65).map(|i| format!("x{i:02}")).collect();
-        assert_eq!(
-            prefilter_kind(&Seq::new(many.iter().map(String::as_str))),
-            PrefilterKind::Multi {
-                bytes: 195,
-                maybe_fast: false
-            }
-        );
-        assert_eq!(prefilter_build_ops(PrefilterKind::Single), 0);
-        assert_eq!(
-            prefilter_build_ops(PrefilterKind::Multi {
-                bytes: 200,
-                maybe_fast: false
-            }),
-            64 + 3 * 200
-        );
-    }
-
-    #[test]
-    fn prefilter_charges_follow_the_meta_regex() {
-        // No literal can branch: nothing extracted or charged.
-        assert_eq!(prefilter_charges("b"), Vec::<usize>::new());
-        assert_eq!(prefilter_charges(r"\w+=\w+"), Vec::<usize>::new());
-        // The three extractions (2 × 100 literals + 1 for 220 bytes, each),
-        // then the prefix prefilter, 64 + 3 × 200. Not a concatenation, so
-        // no reverse-inner charge.
-        assert_eq!(prefilter_charges("[a-j]{2}"), [603, 664]);
-        // An anchored pattern has no reverse-inner charge.
-        assert_eq!(prefilter_charges("^[a-j]{2}x"), [606, 964]);
-        // Unanchored, the reverse-inner optimization's too: the children's
-        // extractions (408); `[a-j]{2}`'s prefilter (64 + 3 × 200), and
-        // then `x`, a memmem prefilter, which ends the loop, with the
-        // extraction of the concatenation from it on (2 × 202); that gives
-        // `x` again, which isn't charged.
-        assert_eq!(prefilter_charges("y[a-j]{2}x"), [606, 1264, 408, 1068, 0]);
-        // `\.(exr|png)$`: the extractions (15), the prefix prefilter
-        // `.exr`/`.png` (64 + 3 × 8); then, for the reverse-inner
-        // optimization, the children's extractions (14) and the prefilters
-        // of `exr|png` (64 + 3 × 6), which may be fast, and of the
-        // concatenation from it on, bounded by 2 × 3 bytes (64 + 18), and
-        // that extraction (5).
-        assert_eq!(prefilter_charges(r"\.(exr|png)$"), [15, 88, 14, 169]);
-        // Suffixes alone can branch: charged.
-        assert_eq!(prefilter_charges(r"\w+[ab]"), [5, 0, 10, 10, 0]);
-        // Neither the whole pattern's prefixes nor its suffixes can branch,
-        // but its inner elements can, and the reverse-inner optimization
-        // builds their prefilters: charged.
-        assert_eq!(
-            prefilter_charges(&format!("[0-9a-z]{}[0-9a-z]", "[a-j]{2}".repeat(3))),
-            [0, 0, 1206, 1992]
-        );
-        // The inner elements are those of the concatenation with captures
-        // flattened: `y[a-j]{2}` in a group is two elements.
-        assert_eq!(prefilter_charges(r"\w(y[a-j]{2})\w"), [0, 0, 408, 404, 124]);
-        assert_eq!(
-            prefilter_charges(r"\w(y[a-j]{2})\w"),
-            prefilter_charges(r"\wy[a-j]{2}\w")
-        );
-        // A memmem prefix prefilter is fast, so the meta regex doesn't try
-        // the inner elements.
-        assert_eq!(prefilter_charges(r"abc\w+[a-j]{2}"), [207, 0]);
-        // A branch that starts with an infinite element makes the
-        // alternation infinite.
-        assert_eq!(prefilter_charges(r"a.|.b"), Vec::<usize>::new());
-        // The concatenation after a candidate that may be fast is bounded
-        // with what follows it, until an element with no literals.
-        // `abc|def` may be fast; the bound of the concatenation from it
-        // on is 2 × 3 bytes before `\w+` (64 + 18) ...
-        assert_eq!(prefilter_charges(r"y(?:abc|def)\w+"), [10, 88, 10, 169]);
-        // ... and 2 × 4 bytes with `x` after it (64 + 24).
-        assert_eq!(prefilter_charges("y(?:abc|def)x"), [15, 94, 16, 185, 0]);
-        // A memchr2 prefix prefilter is fast: no reverse-inner charge.
-        assert_eq!(prefilter_charges("[ab]"), [15, 0]);
-        // An alternation of at least 3,000 plain literals gets the
-        // Aho-Corasick charge, 64 + 3 × 15,000 for 3,000 five-byte words;
-        // 2,999 don't.
-        let words: Vec<String> = (0..3000).map(|i| format!("w{i:04}")).collect();
-        assert_eq!(prefilter_charges(&words.join("|")), [22650, 45064]);
-        assert_eq!(prefilter_charges(&words[1..].join("|"))[1], 0);
+        // A class's count is exact, whatever its literals' lengths.
+        assert!(bound("[aé]", false).lits == Some((2, 2)) && bound("[aé]", false).uniform);
     }
 
     const STRING_OPS: usize = 1 << (usize::BITS - 1);

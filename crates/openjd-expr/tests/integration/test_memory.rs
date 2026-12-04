@@ -2873,3 +2873,20 @@ fn re_split_charges_the_rest_before_copying_it() {
         );
     }
 }
+
+/// A prefilter the compiled regex keeps is charged with its entry, at
+/// 2,048 bytes per literal byte: `(?:[a-e][a-e][a-j]` and 97 more distinct
+/// bytes `)` keeps a 20.3 MB Aho-Corasick automaton of its 250 literals of
+/// 100 bytes, and is charged 51.2 MB for it, and 10.1 MB for the largest
+/// reverse-inner candidate's (`[a-e]` and what follows: 50 literals of 99
+/// bytes), beside its program.
+#[test]
+fn regex_prefilter_memory_is_charged() {
+    let expr = "re_search('', '(?:[a-e][a-e][a-j]ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#%&,-/:;<=>@_~GHIJKLMNOPQRSTUVW' + string(100) + ')') == null";
+    let e = eval_bounded(expr, 30_000_000).unwrap_err().to_string();
+    assert_eq!(
+        e.lines().next().unwrap(),
+        "Expression memory usage (62407092 bytes) exceeded limit (30000000 bytes)"
+    );
+    assert!(eval_bounded(expr, 100_000_000).is_ok());
+}
