@@ -184,7 +184,9 @@ fn ensure_regular_file(file: &File) -> Result<(), std::io::Error> {
 #[cfg(unix)]
 fn ensure_regular_file_or_directory(file: &File) -> Result<(), std::io::Error> {
     let file_type = file.metadata()?.file_type();
-    if file_type.is_file() || file_type.is_dir() {
+    if file_type.is_symlink() {
+        Err(std::io::Error::from_raw_os_error(nix::libc::ELOOP))
+    } else if file_type.is_file() || file_type.is_dir() {
         Ok(())
     } else {
         Err(std::io::Error::new(
@@ -232,10 +234,8 @@ fn ensure_embedded_file(path: &Path) -> Result<File, std::io::Error> {
 }
 
 // Open a path without following a symbolic link in its final component.
-//
-// A path created under a restrictive umask may lack owner-read permission.
-// Temporarily add that bit with a no-follow chmod, open the descriptor, then
-// restore the original mode through the descriptor before returning it.
+// Linux `O_PATH` and Apple `O_EVTONLY` obtain a metadata descriptor without
+// requiring read permission on the file or directory.
 #[cfg(unix)]
 fn open_path_no_follow(path: &Path) -> Result<File, std::io::Error> {
     open_path_no_follow_with(path, || {})
@@ -246,9 +246,7 @@ fn open_path_no_follow_with(
     path: &Path,
     before_open: impl FnOnce(),
 ) -> Result<File, std::io::Error> {
-    use nix::fcntl::AT_FDCWD;
-    use nix::sys::stat::{fchmodat, FchmodatFlags, Mode};
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
 
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {
@@ -260,45 +258,22 @@ fn open_path_no_follow_with(
             "permission path is neither a regular file nor a directory",
         ));
     }
-    let original_mode = metadata.permissions().mode();
-    let needs_owner_read = original_mode & 0o400 == 0;
-    if needs_owner_read {
-        fchmodat(
-            AT_FDCWD,
-            path,
-            Mode::from_bits_truncate(original_mode | 0o400),
-            FchmodatFlags::NoFollowSymlink,
-        )
-        .map_err(std::io::Error::from)?;
-    }
 
     before_open();
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(path);
-    let file = match opened {
-        Ok(file) => file,
-        Err(error) => {
-            if needs_owner_read {
-                if let Err(restore_error) = fchmodat(
-                    AT_FDCWD,
-                    path,
-                    Mode::from_bits_truncate(original_mode),
-                    FchmodatFlags::NoFollowSymlink,
-                ) {
-                    return Err(std::io::Error::other(format!(
-                        "Could not open path ({error}); could not restore its mode ({restore_error})"
-                    )));
-                }
-            }
-            return Err(error);
-        }
-    };
-    ensure_regular_file_or_directory(&file)?;
-    if needs_owner_read {
-        file.set_permissions(fs::Permissions::from_mode(original_mode))?;
+    let mut flags = nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK;
+    #[cfg(target_os = "linux")]
+    {
+        flags |= nix::libc::O_PATH;
     }
+    #[cfg(target_vendor = "apple")]
+    {
+        flags |= nix::libc::O_EVTONLY;
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)?;
+    ensure_regular_file_or_directory(&file)?;
     Ok(file)
 }
 
@@ -318,6 +293,22 @@ fn chown_file_then_widen(
             path: path.display().to_string(),
             reason: format!("Group '{}' not found", user.group()),
         })?;
+    #[cfg(target_os = "linux")]
+    nix::unistd::fchownat(
+        file,
+        "",
+        None,
+        Some(grp.gid),
+        nix::fcntl::AtFlags::AT_EMPTY_PATH,
+    )
+    .map_err(|e| SessionError::PathPermissions {
+        path: path.display().to_string(),
+        reason: format!(
+            "Could not change ownership (error: {e}). Please ensure that uid {} is a member of group {}.",
+            nix::unistd::geteuid(), user.group()
+        ),
+    })?;
+    #[cfg(all(unix, not(target_os = "linux")))]
     nix::unistd::fchown(file, None, Some(grp.gid)).map_err(|e| {
         SessionError::PathPermissions {
             path: path.display().to_string(),
@@ -327,14 +318,27 @@ fn chown_file_then_widen(
             ),
         }
     })?;
-    // Only widen permissions after fchown succeeds — security: don't grant
-    // group access if the group wasn't actually set.
+    // Only widen permissions after the group change succeeds.
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        fs::set_permissions(
+            format!("/proc/self/fd/{}", file.as_raw_fd()),
+            fs::Permissions::from_mode(mode),
+        )
+        .map_err(|e| SessionError::PathPermissions {
+            path: path.display().to_string(),
+            reason: e.to_string(),
+        })?;
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
     file.set_permissions(fs::Permissions::from_mode(mode))
         .map_err(|e| SessionError::PathPermissions {
             path: path.display().to_string(),
             reason: e.to_string(),
-        })
+        })?;
+    Ok(())
 }
 
 /// Set `path`'s group to the session user's group, then widen its mode to
@@ -1095,6 +1099,37 @@ mod tests {
         assert_eq!(error.raw_os_error(), Some(nix::libc::ELOOP));
         assert_eq!(fs::read_to_string(&held_path).unwrap(), "original");
         assert_eq!(fs::read_to_string(&target_path).unwrap(), "target");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_regular_file_rejects_an_open_device() {
+        let file = File::open("/dev/null").unwrap();
+
+        let error = ensure_regular_file(&file).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_path_no_follow_rejects_a_replacement_fifo() {
+        use nix::sys::stat::Mode;
+        use nix::unistd::mkfifo;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let original_path = tmp.path().join("original.txt");
+        let held_path = tmp.path().join("held.txt");
+        fs::write(&original_path, "original").unwrap();
+
+        let error = open_path_no_follow_with(&original_path, || {
+            fs::rename(&original_path, &held_path).unwrap();
+            mkfifo(&original_path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+        })
+        .unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_to_string(&held_path).unwrap(), "original");
     }
 
     #[cfg(unix)]

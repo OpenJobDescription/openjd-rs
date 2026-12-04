@@ -109,18 +109,18 @@ ownership and mode changes. Embedded-file materialization passes the descriptor
 it already opened for writing. Path-based callers use
 `chown_group_then_widen()` to obtain a descriptor first:
 - Opens the path with `O_NOFOLLOW`, rejecting a symbolic link in the final
-  component. If a restrictive `umask` removed owner-read permission, a
-  no-follow `fchmodat` adds that permission only long enough to open the
-  descriptor, then the descriptor restores the original mode. The opened path
-  must be a regular file or directory; FIFO paths, sockets, and device files are
-  rejected.
-- Sets group ownership to the group configured on the session user with
-  `fchown(fd, None, Some(group_gid))`
-- Widens permissions to the caller's mode with `fchmod` on the same descriptor
-- Fails closed: a failed open, group lookup, `fchown`, or `fchmod` is a
-  `SessionError::PathPermissions`, and permissions are never widened without
-  the group set, so group access is never granted to a group other than the
-  session user's
+  component. Linux `O_PATH` and Apple `O_EVTONLY` obtain a metadata descriptor
+  without adding owner-read permission, including under restrictive `umask`
+  settings. The opened path must be a regular file or directory; FIFO paths,
+  sockets, and device files are rejected.
+- Sets group ownership through the descriptor. Linux uses `fchownat` with
+  `AT_EMPTY_PATH`; other POSIX platforms use `fchown`.
+- Widens permissions through the same descriptor. Linux changes the
+  `/proc/self/fd/<fd>` descriptor alias; other POSIX platforms use `fchmod`.
+- Fails closed: a failed open, group lookup, ownership change, or mode change
+  is a `SessionError::PathPermissions`, and permissions are never widened
+  without the group set, so group access is never granted to a group other
+  than the session user's
 
 ### Working directory
 

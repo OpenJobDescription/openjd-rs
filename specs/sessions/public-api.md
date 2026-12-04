@@ -917,8 +917,8 @@ pub mod embedded_files {
 
     /// Adjust ownership/permissions on a file for cross-user access.
     /// POSIX opens refuse a symbolic link in the final path component,
-    /// then use `fchown` and `fchmod` on that descriptor to apply the
-    /// user's group + 0o660/0o770. Windows sets a DACL granting the
+    /// then apply the user's group + 0o660/0o770 through that descriptor.
+    /// Windows sets a DACL granting the
     /// session user Modify access.
     pub fn chown_for_user(
         path: &Path,

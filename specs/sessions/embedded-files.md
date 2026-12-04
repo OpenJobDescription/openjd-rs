@@ -186,7 +186,7 @@ outside the session directory.
 
 Materialization opens a named file once with
 `O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW`, writes its contents, and applies
-`fchown` and `fchmod` through that same descriptor. The descriptor keeps every
+the descriptor-bound ownership and mode operations. The descriptor keeps every
 operation on one inode even if the session user renames the directory entry.
 `O_EXCL` is not used because wrap hooks and successive tasks can rewrite the
 same named embedded file. An existing regular file is truncated, while an
@@ -194,9 +194,9 @@ existing symbolic link is rejected.
 
 An unnamed file is reserved with an exclusive create, which rejects a name
 collision. For a named file with no `data`, phase 2 securely opens an existing
-path without truncating it. The same temporary owner-read procedure used by
-the cross-user permission helper allows mode-000 regular files to be opened
-and restored unchanged. If the path is absent, an exclusive create reserves
+path without truncating it. Linux uses `O_PATH`, and Apple platforms use
+`O_EVTONLY`, to obtain a metadata descriptor without requiring read permission.
+Mode-000 regular files are preserved unchanged. If the path is absent, an exclusive create reserves
 it; if it appears concurrently, phase 2 retries the secure open. A symbolic
 link is rejected in every branch. Embedded-file destinations must be regular
 files. The shared permission helper accepts regular files and directories;
@@ -245,11 +245,12 @@ by `chown_for_user()`. The implementation:
 `chown_for_user()` and the shared `chown_group_then_widen()` entry point open
 their path with `O_NOFOLLOW` and then run both operations on the resulting
 descriptor. A restrictive `umask` can create a path without owner-read
-permission. In that case the open helper uses `fchmodat` with
-`AT_SYMLINK_NOFOLLOW` to add owner-read temporarily, opens the descriptor, and
-restores the original mode through the descriptor before changing the group.
-The temporary step cannot change the target referenced by a symbolic link, and the final
-`fchown` and `fchmod` still apply to one opened inode.
+permission. Linux uses `O_PATH`, and Apple platforms use `O_EVTONLY`, to open
+such paths without changing their modes. On Linux, `fchownat` with
+`AT_EMPTY_PATH` changes the group through that descriptor, and the
+`/proc/self/fd/<fd>` descriptor alias applies the final mode. Other POSIX
+platforms use `fchown` and `fchmod` on the metadata descriptor. The ownership
+and mode operations stay bound to one inode.
 
 Each step fails closed: an open or group-ownership error aborts the sequence,
 so permissions are never widened unless the path is a regular file or
