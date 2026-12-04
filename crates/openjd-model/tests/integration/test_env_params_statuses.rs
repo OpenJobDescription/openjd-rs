@@ -307,3 +307,36 @@ fn a_duplicated_job_environment_name_gets_no_decision_of_its_own() {
         &[&two_wrap_layers("steps[0]", &["'JG'", "'JG'"])],
     );
 }
+
+/// §4 item 4, §7.4.1 step 4: in a Job Template that does not list
+/// ENV_PARAMS every Job Environment behaves as ALWAYS, and a disabled entry
+/// has no effect on it, so an edited template's disabled entries neither
+/// decline an Environment nor are an error, whatever its `activation`. (With
+/// ENV_PARAMS, A's entry, `false` at job creation for the Job `J`, would be
+/// an error.)
+#[test]
+fn without_env_params_a_disabled_entry_has_no_effect() {
+    let src = format!(
+        "{HEAD}jobEnvironments:\n- {{name: B, variables: {{V: b}}}}\n\
+         - {{name: A, activation: ALWAYS, variables: {{V: a}}}}\n\
+         - {{name: R, activation: ON_REQUEST, variables: {{V: r}}}}\n\
+         steps:\n- name: S\n  dependencies:\n  - {{environment: B, enableIf: false}}\n  \
+         - {{environment: A, enableIf: \"Job.Name == 'K'\"}}\n  {RUN}\n"
+    );
+    let mut s = submission(&src, &[]);
+    s.jt.extensions
+        .as_mut()
+        .unwrap()
+        .retain(|x| x.as_str() != "ENV_PARAMS");
+    let created = s.create().unwrap();
+    check_invariants(&created);
+    assert_eq!(
+        statuses(&created, 0),
+        [
+            "job B@JobTemplate: entered",
+            "job A@JobTemplate: entered",
+            "job R@JobTemplate: entered",
+        ]
+    );
+    assert_eq!(created.job.steps[0].entered_job_environments, None);
+}

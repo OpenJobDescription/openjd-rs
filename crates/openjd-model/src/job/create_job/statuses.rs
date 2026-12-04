@@ -110,8 +110,8 @@ pub struct OptionalEntryNotFound {
 /// `ALWAYS` and `BY_DEFAULT` Environment, every `ON_REQUEST` one an enabled
 /// `environment:` entry of the Step requests, and every Step Environment of
 /// the Step. An `ON_REQUEST` Environment the Step does not request is not
-/// listed. A Job Template without `ENV_PARAMS` has no `activation` and no
-/// `environment:` entries, so its Environments are all `Entered`.
+/// listed. In a Job Template without `ENV_PARAMS` every Job Environment
+/// behaves as `ALWAYS` (§4 item 4), so its Environments are all `Entered`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StepEnvironmentStatuses {
     /// The considered Environments in the Job's Environment order: the Job
@@ -223,15 +223,20 @@ fn check_wrap_layers(
         // By name, as a Step's `entered_job_environments` names them, so a
         // `jobEnvironments` entry whose name an earlier one has (a
         // template-validation error) counts when either is entered.
-        let enters = |cand: &super::Candidate<'_>| {
-            sub.candidates.iter().enumerate().any(|(d, other)| {
-                state.enters(d) && other.environment.name == cand.environment.name
-            })
-        };
+        let entered: std::collections::HashSet<&str> = sub
+            .candidates
+            .iter()
+            .enumerate()
+            .filter(|(c, _)| state.enters(*c))
+            .map(|(_, cand)| cand.environment.name.as_str())
+            .collect();
         let mut layers: Vec<String> = sub
             .candidates
             .iter()
-            .filter(|cand| cand.environment.defines_wrap_hooks() && enters(cand))
+            .filter(|cand| {
+                cand.environment.defines_wrap_hooks()
+                    && entered.contains(cand.environment.name.as_str())
+            })
             .map(|cand| format!("'{}'", cand.environment.name))
             .collect();
         layers.extend(

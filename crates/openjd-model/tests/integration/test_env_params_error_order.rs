@@ -19,7 +19,9 @@
 //!
 //! [`create`], which most tests here use, also creates every failing Job
 //! Template that lists `ENV_PARAMS` again with `ENV_PARAMS` removed in
-//! code, and checks that the error is the same, so each of these tests also
+//! code, and checks that the error is the same (except when it has a
+//! disabled entry for an `ALWAYS` Environment, which has no effect without
+//! `ENV_PARAMS`), so each of these tests also
 //! pins the order for a Job Template without `ENV_PARAMS`. (When the
 //! template has entries or Environment parameters, that twin is one
 //! template validation would reject, a template built or edited in code.)
@@ -39,8 +41,11 @@ fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<CreatedJob, ModelErro
     // Every error order test is also a test of a Job Template without
     // ENV_PARAMS: the one-pass order applies to every Job Template, so with
     // ENV_PARAMS removed in code the template's errors are the same.
+    // A disabled entry for an ALWAYS Environment is a step 4 error only with
+    // ENV_PARAMS: without it the entry has no effect (§4 item 4), so a
+    // template with one has no twin.
     if let Err(e) = &result {
-        if lists_env_params(&sub.jt) {
+        if lists_env_params(&sub.jt) && !e.to_string().contains("would decline Environment") {
             let mut plain = sub.jt.clone();
             plain
                 .extensions

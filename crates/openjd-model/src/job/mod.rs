@@ -142,14 +142,13 @@ pub struct Step {
     /// [`Job::job_environments`]: every one with `activation: ALWAYS`,
     /// every one with `activation: BY_DEFAULT` that the Step does not decline
     /// with a disabled `environment:` entry (§3.2 item 3.2), and every one with
-    /// `activation: ON_REQUEST` that an enabled entry of the Step requests,
+    /// `activation: ON_REQUEST` that an enabled entry of the Step requests.
     /// Each names an entry of `Job::job_environments` by `(document,
     /// environment)`.
     ///
     /// `None` means every Job Environment, which is every Step of a Job
     /// whose Job Template uses no `activation: ON_REQUEST` and no disabled
-    /// `environment:` entry,
-    /// so such a Job serializes exactly as before. A Job from
+    /// `environment:` entry; then the field is not serialized. A Job from
     /// [`create_job`](crate::create_job()) never holds `Some` of the full
     /// list, so [`Step::enters_same_job_environments`] can compare the field directly.
     /// The Step's own `step_environments` are also in its Environment set,

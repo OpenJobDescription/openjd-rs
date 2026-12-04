@@ -20,9 +20,10 @@ worker-host-agnostic way. An `openjd-model` caller's typical flow is:
 4. Call [`preprocess_job_parameters`] to coerce inputs against the
    merged parameter definitions.
 5. Call [`create_job`] with the preprocessed values and the
-   [`ValidationContext`], or [`create_job_with_environment_statuses`] to
-   also get each Step's Environment statuses (ENV_PARAMS). The result is an
-   owned [`job::Job`] ready for the session runtime.
+   [`ValidationContext`]. The result is an owned [`job::Job`] ready for the
+   session runtime. [`create_job_with_environment_statuses`] returns the
+   same Job in a [`CreatedJob`], with each Step's Environment statuses
+   (ENV_PARAMS).
 
 Beyond that core flow, the crate exposes low-level building blocks —
 symbol-table construction, step dependency graphs, lazy parameter-space
@@ -369,7 +370,8 @@ Environments. `StepEnvironmentStatuses::environments` lists them with `scope`
 The `Entered` items of scope `Job` are the Job Environments
 `job::Step::entered_job_environments` lists; every Step Environment is
 `Entered`. Every Environment of a Job Template that does
-not list `ENV_PARAMS` is `Entered`. See [job-creation.md](job-creation.md#the-result).
+not list `ENV_PARAMS` is `Entered`: each behaves as `ALWAYS`, and a disabled entry
+in a template built in code has no effect (§4 item 4). See [job-creation.md](job-creation.md#the-result).
 
 ## Template Types (Unresolved)
 
@@ -772,7 +774,7 @@ pub struct job::EnvironmentRef {
 ```
 
 The ENV_PARAMS fields of `job::Step` and `job::Document` are described in
-[job-types.md](job-types.md#environment-parameter-values-env_params).
+[job-types.md](job-types.md#entered-job-environments-env_params).
 
 ```rust
 pub struct job::StepScript {

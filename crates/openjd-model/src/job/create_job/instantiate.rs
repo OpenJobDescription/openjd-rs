@@ -855,6 +855,12 @@ fn filter_symtab_for_environment(env: &job::Environment, full: &SymbolTable) -> 
     filtered
 }
 
+/// Whether a format string or `let` binding of `env` that job creation
+/// carries forward reads the symbol `name`.
+pub(super) fn reads_symbol(env: &template::Environment, name: &str) -> bool {
+    collect_env_accessed_symbols(&convert_environment(env)).contains(name)
+}
+
 /// Collect all symbol names accessed by an environment's worker-resolved
 /// format strings (host-context fields plus template-scope timeouts) and
 /// script `let` bindings. Covers the same fields as [`copy_env_refs`].

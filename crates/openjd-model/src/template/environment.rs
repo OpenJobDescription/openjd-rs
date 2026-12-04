@@ -29,7 +29,9 @@ pub struct Environment {
     /// `dependencies`. Template validation rejects the field without
     /// `ENV_PARAMS` and on a `stepEnvironments` entry, and checks the
     /// number of definitions, their names and each definition's own
-    /// constraints (§4.5). Job creation does not read it.
+    /// constraints (§4.5). Job creation reads it only to bind each
+    /// parameter's `Env.Param.*` and `Env.RawParam.*` as unresolved for the
+    /// Environment's carried-forward checks.
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub env_parameter_definitions: Option<Vec<EnvironmentParameterDefinition>>,
     /// §4 item 4 `activation` (`ENV_PARAMS` extension): which Sessions enter

@@ -31,32 +31,39 @@ use super::Submission;
 pub(crate) struct DeclaringEnvironment<'a> {
     /// The Environment.
     pub(crate) env: &'a template::Environment,
+    /// Whether the Job Template lists `ENV_PARAMS`. Without it the
+    /// Environment behaves as `activation: ALWAYS`, and a disabled entry for
+    /// it has no effect (§4 item 4, §7.4.1 step 4); only a template built or
+    /// edited in code has such an entry.
     /// The Environment's `name`.
     pub(crate) name: &'a str,
     /// How messages name the Environment: `'Name'`.
     pub(crate) label: String,
+    lists_env_params: bool,
 }
 
 impl<'a> DeclaringEnvironment<'a> {
-    /// Set up `env`.
-    pub(crate) fn new(env: &'a template::Environment) -> Self {
+    /// Set up `env`, of a Job Template that lists `ENV_PARAMS` exactly when
+    /// `lists_env_params`.
+    pub(crate) fn new(env: &'a template::Environment, lists_env_params: bool) -> Self {
         Self {
             env,
             name: &env.name,
             label: format!("'{}'", env.name),
+            lists_env_params,
         }
     }
 
     /// Whether the Environment applies to a Step whose entry for it is
     /// `entry` ([`template::Environment::applies`]).
     pub(crate) fn applies(&self, entry: KnownEntry) -> KnownApplicability {
-        self.env.applies(true, entry)
+        self.env.applies(self.lists_env_params, entry)
     }
 
     /// What a Step's disabled entry naming the Environment does
     /// ([`template::Environment::disabled_entry_effect`]).
     pub(crate) fn disabled_entry_effect(&self) -> DisabledEntryEffect {
-        self.env.disabled_entry_effect(true)
+        self.env.disabled_entry_effect(self.lists_env_params)
     }
 }
 
@@ -129,10 +136,14 @@ impl<'a> Environments<'a> {
 /// The Environments of `sub`, one [`DeclaringEnvironment`] per
 /// `jobEnvironments` entry.
 pub(crate) fn job_environments<'a>(sub: &Submission<'a>) -> Environments<'a> {
+    let lists_env_params = sub
+        .job_template
+        .profile()
+        .has_extension(crate::types::ModelExtension::EnvParams);
     let job: Vec<_> = sub
         .candidates
         .iter()
-        .map(|c| DeclaringEnvironment::new(c.environment))
+        .map(|c| DeclaringEnvironment::new(c.environment, lists_env_params))
         .collect();
     // A duplicated name (a template-validation error) keeps the first.
     let mut names = HashMap::new();

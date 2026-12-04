@@ -373,15 +373,14 @@ finished, which drops its template scope before the next Step's is built.
      typing of these elements (see [validation.md](validation.md)).
    - Step-level let bindings (template scope; a failure is reported at
      `steps[i] -> let[j]` — see the carried-forward checks below)
-3. With EXPR extension: inject `Job.Name` and `Job.EnvNames` (before step instantiation)
-   and `Step.Name` (per step) into the symbol table. `Job.EnvNames` (ENV_PARAMS, Template
-   Schemas §7.3.1) is a `list[string]` of the names of the Job Environments, in written order,
-   whatever their `activation`; a shared name repeats, and Step Environments are not listed. It
-   is concrete before any TEMPLATE-scope expression, including a Step's `let`. It is bound with
-   `EXPR` alone: template validation rejects a reference without ENV_PARAMS, and every
-   `resolved_symtab` keeps only the symbols a field references, so a Job that does not use it
-   is unchanged. It is not in the scope of the Job name or of an Environment parameter
-   `default`.
+3. With EXPR extension: inject `Job.Name` (before step instantiation) and `Step.Name` (per
+   step) into the symbol table, and with ENV_PARAMS `Job.EnvNames` (Template Schemas §7.3.1), a
+   `list[string]` of the names of the Job Environments, in written order, whatever their
+   `activation`; a shared name repeats, and Step Environments are not listed. It is concrete
+   before any TEMPLATE-scope expression, including a Step's `let`, but not in the scope of the
+   Job name. A Job Environment's carried-forward checks (item 5) are given it only when the
+   Environment's fields read it, so their cost does not grow with the number of Job
+   Environments times the length of the list.
 4. Carry forward session/task-scope fields as FormatString (plus action
    `timeout`/`notifyPeriodInSeconds`, which validate in template scope but
    resolve on the worker). A SimpleAction step (§8) is desugared here via
@@ -601,11 +600,14 @@ Job creation takes the steps of Template Schemas §7.4.1 over the Job Template, 
 every Job Template, whether or not it lists `ENV_PARAMS` (see [Without
 ENV_PARAMS](#without-env_params)). The **Environments of the Job**, in the Job's Environment order
 (§1.1 item 7), are `jobEnvironments` in written order; a Step's `stepEnvironments` follow them.
-Job Environments are taken as written: a Job Template that does not list `ENV_PARAMS` has no
-entries, so every Session enters its Environments whichever `activation` they are read as.
-Job creation decides each Step's set of Job Environments from their `activation` and the Step's
-entries; it does not compute Environment parameter values or read an Environment's own
-`enableIf`, `hostRequirements` or `exclusiveGroup`.
+In a Job Template that does not list `ENV_PARAMS`, every Job Environment behaves as
+`activation: ALWAYS`, and a disabled entry has no effect on it (§4 item 4, §7.4.1 step 4), so
+every Session enters every Job Environment. Job creation decides each Step's set of Job
+Environments from their `activation` and the Step's entries. It reads `envParameterDefinitions`
+only to bind each parameter's `Env.Param.<name>` and `Env.RawParam.<name>` as unresolved for
+an Environment's carried-forward checks ([create_job](#create_job)); it does not compute
+Environment parameter values or read an Environment's own `enableIf`, `hostRequirements` or
+`exclusiveGroup`.
 
 The sections below follow §7.4.1: steps 2–4 for each Step in turn, after its `let` bindings,
 then step 7's single-layer rule once every Step is decided, then the result. A Step with an
@@ -747,8 +749,9 @@ Job Template. The warnings have the same paths.
 A Job Template that does not list `ENV_PARAMS` follows the same rule. One that template
 validation accepts has no `environment:` entries, so steps 1–4 file nothing for it, and no Step
 is stopped. (A template built or edited in code can
-still carry entries; they are checked, and a Step with a step 1–4 error is stopped, as with
-`ENV_PARAMS`.) What does apply is filed under the same keys: the template-validation-style
+still carry entries; they are resolved and checked as with `ENV_PARAMS`, and a Step with a step
+1–4 error is stopped, except that a disabled entry has no effect, since every Job Environment
+behaves as `ALWAYS`.) What does apply is filed under the same keys: the template-validation-style
 re-checks (Validation) and the single-layer rule over each Step's set (Step 7). So a template that
 template validation accepts gets the errors of its own checks, for `JobTemplate`, in the order
 they were found, and a caller limit only when there are none.

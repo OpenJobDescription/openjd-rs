@@ -195,8 +195,13 @@ pub(super) struct Submission<'a> {
     /// The resolved `Job.Name`.
     pub(super) job_name: String,
     /// The Job Template's TEMPLATE scope (§7.3.1): the Job Parameters,
-    /// and with `EXPR` `Job.Name` and `Job.EnvNames`.
+    /// with `EXPR` `Job.Name`, and with `ENV_PARAMS` `Job.EnvNames`.
     pub(super) symtab: SymbolTable,
+    /// [`symtab`](Self::symtab) without `Job.EnvNames`: the base of a Job
+    /// Environment's carried-forward checks when its fields do not read it,
+    /// so the cost of those checks does not grow with the number of Job
+    /// Environments times the length of the list.
+    env_check_symtab: SymbolTable,
     /// The Job Environments, in written order.
     pub(super) candidates: Vec<Candidate<'a>>,
     /// Whether `ctx` enables `EXPR`.
@@ -250,12 +255,16 @@ impl<'a> Submission<'a> {
             .collect();
         if has_expr {
             symtab.set("Job.Name", ExprValue::String(job_name.clone()))?;
-            // §7.3.1, §7.4.1: concrete before any TEMPLATE-scope
-            // expression, including a Step's `let` bindings. Template
-            // validation rejects a reference without ENV_PARAMS, and
-            // `resolved_symtab`s keep only the symbols a field references,
-            // so binding it with EXPR alone adds nothing to a Job that does
-            // not use it.
+        }
+        let env_check_symtab = symtab.clone();
+        // §7.3.1, §7.4.1: concrete before any TEMPLATE-scope expression,
+        // including a Step's `let` bindings. Template validation rejects a
+        // reference without ENV_PARAMS, which lists EXPR, so it is bound only
+        // then.
+        if job_template
+            .profile()
+            .has_extension(ModelExtension::EnvParams)
+        {
             let names: Vec<String> = candidates
                 .iter()
                 .map(|c| c.environment.name.clone())
@@ -270,6 +279,7 @@ impl<'a> Submission<'a> {
             ctx,
             job_name,
             symtab,
+            env_check_symtab,
             candidates,
             has_expr,
             template_expr: job_template.profile().has_extension(ModelExtension::Expr),
@@ -290,9 +300,14 @@ impl<'a> Submission<'a> {
         errors: &mut crate::error::ValidationErrors,
     ) -> Result<(), ModelError> {
         for c in &self.candidates {
+            let base = if instantiate::reads_symbol(c.environment, "Job.EnvNames") {
+                &self.symtab
+            } else {
+                &self.env_check_symtab
+            };
             let env_symtab = instantiate::build_env_check_symtab(
                 c.environment,
-                &self.symtab,
+                base,
                 self.has_expr,
                 self.ctx,
                 &c.path,
@@ -301,7 +316,7 @@ impl<'a> Submission<'a> {
             crate::template::validate_v2023_09::format_strings::check_carried_forward_environment(
                 c.environment,
                 &env_symtab,
-                &self.symtab,
+                base,
                 self.ctx,
                 &c.path,
                 errors,

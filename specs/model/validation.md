@@ -865,7 +865,7 @@ Validates or rejects the features of RFC 0010 (`ENV_PARAMS`) that do not involve
 strings; pass 8 checks their format strings and expression fields. A template can list
 `ENV_PARAMS` only when its caller sets `CallerLimits::accept_unreleased_env_params` (see
 [README.md](README.md#specification-version-coverage)). Job creation reads an Environment's
-`activation` and an entry's `enableIf`
+`activation` and `envParameterDefinitions` and an entry's `enableIf`
 ([job-creation.md](job-creation.md#environments-and-their-values-env_params)); it does not read
 the other ENV_PARAMS fields, except that it resolves an
 attribute's `anyOf` or `allOf` written as one expression and accepts an empty
