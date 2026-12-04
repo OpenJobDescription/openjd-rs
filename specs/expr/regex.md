@@ -283,9 +283,12 @@ build the meta regex can make; it doesn't follow the meta regex's choices among 
 and 10,000 distinct such patterns are refused under the default limits. In a release
 build, for 35 shapes measured whose literals can branch, including ones that skip a
 fast-looking prefix and then build reverse-inner prefilters, the compile took under 0.01
-to 0.39 of the time charged (at 0.25 µs per operation), with a median of 0.10; for
-alternations of 65 to 500 literals of 8 to 96 bytes over about 128 byte classes, whose
-Aho-Corasick DFA is the slowest prefilter to build per byte, at most 0.70. The bound
+to 0.40 of the time charged (at 0.25 µs per operation), with a median of 0.10. The
+Aho-Corasick DFA is the slowest prefilter to build per byte, and the more byte classes
+its literals use, the slower: alternations of 65 to 500 literals of 8 to 96 bytes over
+about 128 byte classes compiled in at most 0.70 of their charge, and 180 to 250 literals
+of 40 to 48 bytes over about 220 (all of ASCII and two-byte UTF-8), timed with the
+charge's own estimate, in up to about 0.9. The bound
 overcharges where the meta regex's choices skip work it counts: a case-insensitive word
 is charged for every reverse-inner candidate though none is fast, so
 `re_search('', '(?i)kkkkkkkkkk') == null` is charged 36,166 operations for a 171 µs
@@ -299,7 +302,7 @@ small classes and their repetitions, alternations of words, digit runs, optional
 and captured words, a third of the patterns under `(?i)`), the charge was a median 11
 and a 90th percentile 61 times their compile time in a release build; the largest
 ratios are short patterns that compile in tens of microseconds. The times-its-compile
-column below divides each charge by its measured compile time. Alternations
+column below divides each charge by the pattern's `regex_automata` compile time. Alternations
 crossed inside a repetition are bounded as 250 literals of their summed length, though
 the extractor gives up on them sooner: `win(?:(((?:linux|windows|macos)))(?:linux|windows|macos)(?:abc){2}){7}`
 is charged 496,596 operations for a 0.25 ms compile. Some common patterns,
@@ -308,7 +311,7 @@ L]` refused under the default operation limit:
 
 | Pattern | Operations | Times its compile | List refused at |
 |---|---|---|---|
-| `(?i)linux\|windows\|macos` | 15,807 | 26.9 | about 630 |
+| `(?i)linux\|windows\|macos` | 15,807 | 27.5 | about 630 |
 | `(?i)beauty` | 4,807 | 18.6 | about 2,080 |
 | `_[0-9]{3,4}\.` | 5,924 | 16.8 | about 1,690 |
 | `(?i)\.(?:exr\|png\|jpg\|jpeg\|tif\|tiff\|dpx)$` | 7,368 | 15.3 | about 1,360 |
