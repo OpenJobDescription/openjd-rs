@@ -227,8 +227,8 @@ impl PortableRegex {
     }
 
     /// The memory to charge while the compiled regex is retained, such as
-    /// in a cache: an estimate of its heap, at least 1 MiB, plus the pattern
-    /// as compiled. [`Self::compile`] projects it, with the compiler's
+    /// in a cache: an estimate of its heap, at least 1 MiB, with the literal
+    /// prefilters it may keep, plus the pattern as compiled. [`Self::compile`] projects it, with the compiler's
     /// working state, before building the regex, and holds it after. A custom
     /// cache in [`EvalContext::get_or_compile_portable_regex`] charges it
     /// for each entry it keeps, and releases it when it drops the entry.
