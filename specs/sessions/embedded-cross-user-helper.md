@@ -641,12 +641,13 @@ through this branch.
 
 The helper can exit while it runs a command without sending the command's
 `exited` response, so its stdout closes first. A final line with no newline
-counts as that close: the helper exited partway through writing it, so the
-reader thread (`relay_helper_responses`, shared by both platforms) drops it
-and ends the stream. When
+is a helper that exited while it wrote a response. The reader thread
+(`relay_helper_responses`, shared by both platforms) sends it if it parses as
+a whole response, and otherwise drops it and ends the stream as at EOF. When
 the timeout has fired or a cancel was requested (the same three conditions as
 an `exited` response: the watch channel, the token, or a cancel held before
-Run), `run_via_helper` classifies the action as an `exited` response would,
+Run and written after it), `run_via_helper` classifies the action as an
+`exited` response would,
 `Timeout` before `Canceled`, through `subprocess::stop_requested_state`, which
 the same-user loop uses too. The
 result has no exit code and keeps the output read so far, and the session

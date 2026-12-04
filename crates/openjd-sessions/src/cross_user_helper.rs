@@ -100,11 +100,13 @@ pub(crate) trait AsyncHelperReader: Send {
 /// helper's stdout as one JSON response and send it to `tx`, until EOF, a
 /// read error, or `tx` closing.
 ///
-/// A line longer than [`MAX_RESPONSE_LINE_LENGTH`] is sent as an error and
-/// skipped. A final line with no newline ends the stream as EOF does: the
-/// helper exited partway through writing it, so it holds no whole response,
-/// and [`run_via_helper`] classifies the exit from its cancel and timeout
-/// state rather than from a parse error.
+/// A line of [`MAX_RESPONSE_LINE_LENGTH`] bytes or more, not counting its
+/// newline, is sent as an error and skipped. A final line with no newline is
+/// a helper that exited while it wrote a response (the helper's
+/// `protocol::send` writes the JSON, then the newline). It is sent if it
+/// parses as a whole response. Otherwise it is dropped and the stream ends
+/// as at EOF, so [`run_via_helper`] classifies the exit from its cancel and
+/// timeout state rather than from a parse error.
 fn relay_helper_responses<R: Read>(
     stdout: R,
     tx: &tokio::sync::mpsc::UnboundedSender<Result<serde_json::Value, SessionError>>,
@@ -119,6 +121,11 @@ fn relay_helper_responses<R: Read>(
             Ok(n) => {
                 if !line.ends_with('\n') {
                     if n < MAX_RESPONSE_LINE_LENGTH {
+                        if let Ok(resp) = serde_json::from_str(&line) {
+                            // The stream ends next either way, so a closed
+                            // receiver changes nothing.
+                            let _ = tx.send(Ok(resp));
+                        }
                         break;
                     }
                     // Line exceeded limit — discard remainder and report error
@@ -840,8 +847,9 @@ pub(crate) fn helper_cancel_line(
 ///
 /// A failed write is logged and doesn't fail the action: Run is already
 /// written, so the run loop goes on reading the helper's responses, and a
-/// helper that has gone away shows there as closed stdout, which ends the
-/// action as the timeout or cancel being sent (see [`crate::subprocess::stop_requested_state`]).
+/// helper that has gone away shows there as closed stdout, which
+/// [`run_via_helper`] classifies from its timeout and cancel state (see
+/// [`crate::subprocess::stop_requested_state`]).
 ///
 /// A bare token cancel and a timeout carry no `time_limit` (the same-user
 /// loop reads `None` from the watch channel too), so they get the action's
@@ -1757,6 +1765,28 @@ mod relay_helper_responses_tests {
         assert_eq!(
             relay(b"{\"pid\":7}\n{\"out\":\"par"),
             [Ok(serde_json::json!({"pid": 7}))]
+        );
+    }
+
+    /// The longest torn line the reader can see, one byte under the limit,
+    /// also ends the stream rather than counting as an over-long line.
+    #[test]
+    fn a_torn_line_just_under_the_limit_ends_the_stream() {
+        let mut output = b"{\"out\":\"".to_vec();
+        output.resize(MAX_RESPONSE_LINE_LENGTH - 1, b'x');
+        assert_eq!(relay(&output), []);
+    }
+
+    /// A whole response whose newline the helper didn't write before it
+    /// exited is still sent.
+    #[test]
+    fn a_whole_final_response_with_no_newline_is_sent() {
+        assert_eq!(
+            relay(b"{\"pid\":7}\n{\"exited\":0}"),
+            [
+                Ok(serde_json::json!({"pid": 7})),
+                Ok(serde_json::json!({"exited": 0}))
+            ]
         );
     }
 

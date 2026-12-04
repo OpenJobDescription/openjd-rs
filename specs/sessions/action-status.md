@@ -30,7 +30,7 @@ pub struct ActionStatus {
 | `progress` | `Option<f64>` | `openjd_progress` | 0.0–100.0 progress percentage |
 | `status_message` | `Option<String>` | `openjd_status` | Human-readable status text |
 | `fail_message` | `Option<String>` | `openjd_fail` / `CancelMarkFailed`, or the session on a failure before the action starts | Reason for failure |
-| `exit_code` | `Option<i32>` | Subprocess exit | Process exit code. `None` while running, and after an end with no exit code to report: a POSIX process killed by a signal, or a cross-user helper that exited during a cancel or timeout ([embedded-cross-user-helper.md](embedded-cross-user-helper.md#helper-exit-during-an-action)) |
+| `exit_code` | `Option<i32>` | Subprocess exit | Process exit code. `None` while running, when the action failed before its process started or the cross-user helper failed, and when there is no code to report: a same-user POSIX process killed by a signal, or a cross-user helper that exited during a cancel or timeout ([embedded-cross-user-helper.md](embedded-cross-user-helper.md#helper-exit-during-an-action)). The cross-user POSIX helper reports a process killed by a signal as `-1` (`helper/src/runner.rs`). The Python reference reports it as minus the signal number, such as `-9` |
 | `started_at` | `Option<SystemTime>` | Session | When the action began |
 | `ended_at` | `Option<SystemTime>` | Session | When the action completed |
 
