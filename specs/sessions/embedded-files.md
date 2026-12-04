@@ -71,6 +71,13 @@ use `Env.File.*`, step-scoped files use `Task.File.*`.
 
 ## Phase 1: allocate_file_paths
 
+On POSIX, phase 1 first opens the embedded-files directory as the anchor that
+every later file operation resolves beneath (see
+[POSIX operations that reject symbolic links and directory replacement](#posix-operations-that-reject-symbolic-links-and-directory-replacement)),
+unless the session supplied one. The directory is created if it does not
+exist. A failure to create or open it is `SessionError::WorkingDirectory`
+with the directory's path.
+
 For each embedded file:
 
 1. Determine the file path:
@@ -91,8 +98,13 @@ Reserving a generated path during allocation ensures:
 - Concurrent allocation cannot reuse the same path
 - File permissions are set early for cross-user scenarios
 
-For a named path, phase 1 validates the `basename` and lexical containment.
-Phase 2 securely opens the path for materialization.
+A generated name that already exists is an error
+(`SessionError::EmbeddedFile` whose source is `AlreadyExists`), and the
+existing file is left unchanged.
+
+For a named path, phase 1 validates the file name and its lexical containment
+but does not create the file. Phase 2 opens the file beneath the directory
+anchor.
 
 ### Filename path-traversal defense-in-depth
 
@@ -173,41 +185,60 @@ functioning. It provides protection against:
 - Future regressions or gaps in model-layer validation.
 - Templates that reach the session layer via code paths that skip full model
   validation.
-- Any implementation-level format-string substitution in the filename field
-  (the current model stores `filename` as a `FormatString`, so a resolved
-  value could differ from the raw template).
+- Any implementation-level format-string substitution in the filename field.
+  The 2023-09 model stores `filename` as a plain `Option<String>`, so the
+  value checked here is exactly the template value. A future change that made
+  the field expression-bearing would need this check to keep covering the
+  resolved value.
 
-## POSIX operations that reject symbolic links
+## POSIX operations that reject symbolic links and directory replacement
 
-Every open of an embedded-file path on POSIX includes `O_NOFOLLOW`. A symbolic
-link in the final path component fails the operation with `ELOOP` instead of
-redirecting a process-user write, ownership change, or permission change
-outside the session directory.
+Every open of an embedded-file path on POSIX includes `O_NOFOLLOW` and
+`O_NONBLOCK`. A symbolic link in the final path component fails the operation
+with `ELOOP` instead of redirecting a process-user write, ownership change, or
+permission change outside the session directory. `O_NONBLOCK` keeps a FIFO
+replacement from blocking the open. A FIFO is then rejected as non-regular.
 
-Materialization opens a named file once with
-`O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW`, writes its contents, and applies
-the descriptor-bound ownership and mode operations. The descriptor keeps every
-operation on one inode even if the session user renames the directory entry.
-`O_EXCL` is not used because wrap hooks and successive tasks can rewrite the
-same named embedded file. An existing regular file is truncated, while an
-existing symbolic link is rejected.
+The final component is not the only attacker-controlled name. A cross-user
+session's working directory is group-writable, so the session user can rename
+the `embedded_files` directory itself and replace it with a symbolic link.
+`Session::with_config` opens the embedded-files directory immediately after
+creating it, before any job-user code runs, and keeps that descriptor for the
+session lifetime. Materialization resolves only the validated file name beneath
+that descriptor with `openat`, so replacing the directory pathname cannot
+redirect writes: the write goes to the original directory inode. Paths exposed
+to job code can become stale after such a replacement. The job can lose access
+to its own files, but the process cannot be made to write outside the intended
+directory.
+An `EmbeddedFiles` built directly with `EmbeddedFiles::new` has no session
+anchor. Its `allocate_file_paths` opens the directory before it allocates any
+path, so a replacement made after allocation, such as between the two phases,
+cannot redirect phase 2 either. Directory-replacement protection is POSIX-only. Other
+platforms open each embedded file by its full path.
 
-An unnamed file is reserved with an exclusive create, which rejects a name
-collision. For a named file with no `data`, phase 2 securely opens an existing
-path without truncating it. Linux uses `O_PATH`, and Apple platforms use
-`O_EVTONLY`, to obtain a metadata descriptor without requiring read permission.
-Mode-000 regular files are preserved unchanged. If the path is absent, an exclusive create reserves
-it; if it appears concurrently, phase 2 retries the secure open. A symbolic
-link is rejected in every branch. Embedded-file destinations must be regular
-files. The shared permission helper accepts regular files and directories;
-FIFO paths, sockets, and device files are rejected. POSIX opens use `O_NONBLOCK` as
-a second guard so a file-type replacement cannot block materialization.
+Materialization opens a named file with
+`openat(O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`,
+writes its contents, and applies the descriptor-bound ownership and mode
+operations. The descriptor keeps every operation on one inode even if the
+session user renames the directory entry. `O_EXCL` is not used for named
+data-bearing files because wrap hooks and successive tasks can rewrite the
+same file. An existing regular file is truncated, while an existing symbolic
+link is rejected.
 
-`O_NOFOLLOW` covers the final path component. The component is a direct child
-of the session files directory because phase 1 accepts only a `basename` and
-checks lexical containment. The session creates that directory under its
-private working directory before widening it for the session group, so no
-attacker-controlled intermediate component is traversed.
+An unnamed file is reserved with
+`openat(O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`,
+which rejects a name collision without truncating an existing file.
+
+For a named file with no `data`, phase 2 inspects the final component with
+`fstatat(..., AT_SYMLINK_NOFOLLOW)`, which does not require read permission on
+the file, so mode-000 regular files are preserved unchanged. An absent path is
+created with the same exclusive `openat` flags as an unnamed file. If another
+process creates the path between those calls, phase 2 re-inspects it: a
+regular file is accepted and any other type is rejected. A symbolic link is
+rejected in every branch.
+Embedded-file destinations must be regular files. The shared permission helper
+accepts regular files and directories; FIFO paths, sockets, and device files
+are rejected.
 
 The Python reference uses `O_NOFOLLOW` for the write itself, then performs
 its POSIX ownership and mode changes by path. The Rust implementation keeps
@@ -223,9 +254,9 @@ For each allocated file:
    - `AUTO` / `None`: platform-native (`\n` on POSIX, `\r\n` on Windows)
    - `LF`: force `\n`
    - `CRLF`: force `\r\n`
-3. Open the destination and write the resolved content. POSIX opens reject a
-   symbolic link in the final component and keep the descriptor for all later
-   operations.
+3. Open the destination beneath the directory anchor (POSIX) and write the
+   resolved content. POSIX opens reject a symbolic link in the final
+   component and keep the descriptor for all later operations.
 4. Set owner permissions to 0o600, or 0o700 when `runnable` is true (POSIX)
 5. If cross-user, set group ownership and widen permissions through the same
    descriptor
@@ -245,12 +276,15 @@ by `chown_for_user()`. The implementation:
 `chown_for_user()` and the shared `chown_group_then_widen()` entry point open
 their path with `O_NOFOLLOW` and then run both operations on the resulting
 descriptor. A restrictive `umask` can create a path without owner-read
-permission. Linux uses `O_PATH`, and Apple platforms use `O_EVTONLY`, to open
-such paths without changing their modes. On Linux, `fchownat` with
-`AT_EMPTY_PATH` changes the group through that descriptor, and the
-`/proc/self/fd/<fd>` descriptor alias applies the final mode. Other POSIX
-platforms use `fchown` and `fchmod` on the metadata descriptor. The ownership
-and mode operations stay bound to one inode.
+permission. Linux uses `O_PATH` to open such paths without changing their
+modes; other POSIX platforms open the path read-only, so the caller must
+already hold read permission there. On Linux, `fchownat` with `AT_EMPTY_PATH`
+changes the group through that descriptor, and the `/proc/self/fd/<fd>`
+descriptor alias applies the final mode. That mode change requires the proc
+filesystem to be mounted. Without it the operation fails with
+`SessionError::PathPermissions` and no permission is widened. Other POSIX platforms use `fchown` and `fchmod`
+on the opened descriptor. The ownership and mode operations stay bound to one
+inode.
 
 Each step fails closed: an open or group-ownership error aborts the sequence,
 so permissions are never widened unless the path is a regular file or

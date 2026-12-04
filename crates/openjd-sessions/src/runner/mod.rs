@@ -8,6 +8,7 @@ pub mod env_script;
 pub mod step_script;
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -104,6 +105,10 @@ pub(crate) struct ScriptRunnerBase {
     pub session_id: String,
     pub working_directory: PathBuf,
     pub files_directory: PathBuf,
+    /// Long-lived anchor for `files_directory`; see
+    /// [`crate::Session::with_config`]. `None` in test-only sessions and on
+    /// non-POSIX platforms.
+    pub files_directory_handle: Option<Arc<File>>,
     pub helpers_directory: Option<PathBuf>,
     pub user: Option<Arc<dyn SessionUser>>,
     pub redactions_enabled: bool,
@@ -140,6 +145,7 @@ impl ScriptRunnerBase {
             session_id: session_id.to_string(),
             working_directory,
             files_directory,
+            files_directory_handle: None,
             helpers_directory: None,
             user,
             redactions_enabled: false,
@@ -150,6 +156,12 @@ impl ScriptRunnerBase {
             helper: None,
             helper_run_gate: None,
         }
+    }
+
+    /// Use the session's long-lived anchor for the embedded-files directory.
+    pub(crate) fn with_files_directory_handle(mut self, handle: Option<Arc<File>>) -> Self {
+        self.files_directory_handle = handle;
+        self
     }
 
     /// Run a resolved action as a subprocess, updating runner state.

@@ -352,10 +352,15 @@ pub fn framer(data: &[u8]) {
 /// Embedded-file path allocation and line-ending conversion.
 pub fn embedded_files(data: &[u8]) {
     let mut u = Unstructured::new(data);
+    // On POSIX, `allocate_file_paths` opens the files directory before it
+    // allocates any path, so the root must be a directory that exists or can
+    // be created. The system temporary directory exists, and this target
+    // allocates named files only, which creates nothing in it. On Windows,
+    // allocating a named file does not touch the disk.
     let root: PathBuf = if cfg!(windows) {
         PathBuf::from("C:\\openjd\\session\\files")
     } else {
-        PathBuf::from("/openjd/session/files")
+        std::env::temp_dir()
     };
     let n = upto(&mut u, 3) + 1;
     let mut files = Vec::new();

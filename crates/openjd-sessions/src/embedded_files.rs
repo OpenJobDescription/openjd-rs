@@ -70,13 +70,11 @@ pub fn convert_line_endings(data: &str, eol: EndOfLine) -> Vec<u8> {
     }
 }
 
-/// How an embedded-file path is opened.
+/// How an embedded-file path is opened for writing.
 #[derive(Clone, Copy)]
 enum EmbeddedFileOpenMode {
     /// Create a new file and reject any existing path.
     CreateNew,
-    /// Create the file if absent without truncating an existing regular file.
-    EnsureExists,
     /// Create or truncate a regular file.
     Truncate,
 }
@@ -88,19 +86,11 @@ fn open_embedded_file(path: &Path, mode: EmbeddedFileOpenMode) -> Result<File, s
         fs::create_dir_all(parent)?;
     }
 
-    #[cfg(unix)]
-    if matches!(mode, EmbeddedFileOpenMode::EnsureExists) {
-        return ensure_embedded_file(path);
-    }
-
     let mut options = OpenOptions::new();
     options.write(true);
     match mode {
         EmbeddedFileOpenMode::CreateNew => {
             options.create_new(true);
-        }
-        EmbeddedFileOpenMode::EnsureExists => {
-            options.create(true);
         }
         EmbeddedFileOpenMode::Truncate => {
             options.create(true).truncate(true);
@@ -117,13 +107,149 @@ fn open_embedded_file(path: &Path, mode: EmbeddedFileOpenMode) -> Result<File, s
     Ok(file)
 }
 
+/// Open a directory as an anchor for later basename-only `openat` operations.
+#[cfg(unix)]
+pub(crate) fn open_directory(path: &Path) -> Result<File, std::io::Error> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// Open a basename relative to an already-open directory descriptor.
+///
+/// This keeps every path operation beneath the directory inode the caller
+/// anchored, even when the directory's pathname is replaced.
+#[cfg(unix)]
+fn open_embedded_file_at(
+    directory: &File,
+    basename: &std::ffi::OsStr,
+    mode: EmbeddedFileOpenMode,
+) -> Result<File, std::io::Error> {
+    use nix::fcntl::{openat, OFlag};
+    use nix::sys::stat::Mode;
+    use std::os::fd::AsFd;
+
+    let mut flags = OFlag::O_WRONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    match mode {
+        EmbeddedFileOpenMode::CreateNew => flags |= OFlag::O_CREAT | OFlag::O_EXCL,
+        EmbeddedFileOpenMode::Truncate => flags |= OFlag::O_CREAT | OFlag::O_TRUNC,
+    }
+    let file = openat(
+        directory.as_fd(),
+        basename,
+        flags,
+        Mode::from_bits_truncate(0o666),
+    )
+    .map_err(std::io::Error::from)?;
+    let file = File::from(file);
+    ensure_regular_file(&file)?;
+    Ok(file)
+}
+
+/// Verify a stat result obtained with `AT_SYMLINK_NOFOLLOW`.
+#[cfg(unix)]
+fn validate_existing_file_type(stat: &nix::libc::stat) -> Result<(), std::io::Error> {
+    use nix::sys::stat::SFlag;
+
+    let kind = stat.st_mode & SFlag::S_IFMT.bits();
+    if kind == SFlag::S_IFLNK.bits() {
+        return Err(std::io::Error::from_raw_os_error(nix::libc::ELOOP));
+    }
+    if kind != SFlag::S_IFREG.bits() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "embedded-file path is not a regular file",
+        ));
+    }
+    Ok(())
+}
+
+/// Ensure a named file with no data exists, without opening an existing file.
+///
+/// An absent file is created with the exclusive create that reserves unnamed
+/// files, [`open_embedded_file_at`] with [`EmbeddedFileOpenMode::CreateNew`].
+#[cfg(unix)]
+fn ensure_file_exists_at(
+    directory: &File,
+    basename: &std::ffi::OsStr,
+) -> Result<(), std::io::Error> {
+    ensure_file_exists_at_with(directory, basename, || {})
+}
+
+/// [`ensure_file_exists_at`] with a hook run after the existence check and
+/// before the exclusive create, so tests can exercise a concurrent replacement.
+#[cfg(unix)]
+fn ensure_file_exists_at_with(
+    directory: &File,
+    basename: &std::ffi::OsStr,
+    before_create: impl FnOnce(),
+) -> Result<(), std::io::Error> {
+    use nix::sys::stat::fstatat;
+    use std::os::fd::AsFd;
+
+    let mut before_create = Some(before_create);
+    let exists = || -> Result<bool, std::io::Error> {
+        match fstatat(
+            directory.as_fd(),
+            basename,
+            nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+        ) {
+            Ok(stat) => {
+                validate_existing_file_type(&stat)?;
+                Ok(true)
+            }
+            Err(nix::errno::Errno::ENOENT) => Ok(false),
+            Err(error) => Err(std::io::Error::from(error)),
+        }
+    };
+    let create = || -> Result<(), std::io::Error> {
+        if let Some(before_create) = before_create.take() {
+            before_create();
+        }
+        open_embedded_file_at(directory, basename, EmbeddedFileOpenMode::CreateNew).map(drop)
+    };
+    ensure_file_presence_with(exists, create)
+}
+
+/// Ensure a file exists, given `exists`, which reports whether an acceptable
+/// file is already present (or fails for one that is not), and `create`,
+/// which creates the file exclusively.
+///
+/// `create` runs only when `exists` reports no file. An `AlreadyExists`
+/// failure from `create` means another process created the path in between,
+/// so `exists` runs again and decides the outcome. Every other error is
+/// returned as it is.
+#[cfg(unix)]
+fn ensure_file_presence_with(
+    mut exists: impl FnMut() -> Result<bool, std::io::Error>,
+    mut create: impl FnMut() -> Result<(), std::io::Error>,
+) -> Result<(), std::io::Error> {
+    if exists()? {
+        return Ok(());
+    }
+    match create() {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if exists()? {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn materialize_embedded_file(
-    path: &Path,
+    file: File,
     data: &str,
     #[cfg_attr(not(unix), allow(unused))] runnable: bool,
     end_of_line: Option<EndOfLine>,
 ) -> Result<File, std::io::Error> {
-    let mut file = open_embedded_file(path, EmbeddedFileOpenMode::Truncate)?;
+    let mut file = file;
     match end_of_line {
         Some(eol) => file.write_all(&convert_line_endings(data, eol))?,
         None => file.write_all(data.as_bytes())?,
@@ -166,7 +292,8 @@ pub fn write_embedded_file_with_options(
     #[cfg_attr(not(unix), allow(unused))] runnable: bool,
     end_of_line: Option<EndOfLine>,
 ) -> Result<(), std::io::Error> {
-    materialize_embedded_file(path, data, runnable, end_of_line).map(drop)
+    let file = open_embedded_file(path, EmbeddedFileOpenMode::Truncate)?;
+    materialize_embedded_file(file, data, runnable, end_of_line).map(drop)
 }
 
 #[cfg(unix)]
@@ -196,50 +323,22 @@ fn ensure_regular_file_or_directory(file: &File) -> Result<(), std::io::Error> {
     }
 }
 
-#[cfg(unix)]
-fn ensure_embedded_file_with(
-    mut open_existing: impl FnMut() -> Result<File, std::io::Error>,
-    mut create_new: impl FnMut() -> Result<File, std::io::Error>,
-) -> Result<File, std::io::Error> {
-    match open_existing() {
-        Ok(file) => Ok(file),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match create_new() {
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => open_existing(),
-            result => result,
-        },
-        Err(error) => Err(error),
-    }
-}
-
-#[cfg(unix)]
-fn ensure_embedded_file(path: &Path) -> Result<File, std::io::Error> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    ensure_embedded_file_with(
-        || {
-            let file = open_path_no_follow(path)?;
-            ensure_regular_file(&file)?;
-            Ok(file)
-        },
-        || {
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-                .open(path)?;
-            ensure_regular_file(&file)?;
-            Ok(file)
-        },
-    )
-}
-
 // Open a path without following a symbolic link in its final component.
-// Linux `O_PATH` and Apple `O_EVTONLY` obtain a metadata descriptor without
-// requiring read permission on the file or directory.
+// Linux `O_PATH` obtains a metadata descriptor without requiring read
+// permission on the file or directory. Other POSIX targets open the path
+// read-only, so the caller must already hold read permission there.
 #[cfg(unix)]
 fn open_path_no_follow(path: &Path) -> Result<File, std::io::Error> {
     open_path_no_follow_with(path, || {})
 }
+
+/// The flag that makes [`open_path_no_follow`] return a metadata-only
+/// descriptor, which needs no read permission: `O_PATH` on Linux. Other POSIX
+/// targets have no such flag, so it is 0 there.
+#[cfg(target_os = "linux")]
+const METADATA_DESCRIPTOR_FLAG: nix::libc::c_int = nix::libc::O_PATH;
+#[cfg(all(unix, not(target_os = "linux")))]
+const METADATA_DESCRIPTOR_FLAG: nix::libc::c_int = 0;
 
 #[cfg(unix)]
 fn open_path_no_follow_with(
@@ -249,15 +348,7 @@ fn open_path_no_follow_with(
     use std::os::unix::fs::OpenOptionsExt;
 
     before_open();
-    let mut flags = nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK;
-    #[cfg(target_os = "linux")]
-    {
-        flags |= nix::libc::O_PATH;
-    }
-    #[cfg(target_vendor = "apple")]
-    {
-        flags |= nix::libc::O_EVTONLY;
-    }
+    let flags = nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK | METADATA_DESCRIPTOR_FLAG;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(flags)
@@ -562,6 +653,14 @@ fn ensure_within(base: &Path, candidate: &Path) -> Result<(), String> {
 struct FileRecord {
     symbol: String,
     filename: PathBuf,
+    /// The final component of `filename`: the validated `filename` of a named
+    /// file, or the generated name of an unnamed one. POSIX writes open it
+    /// beneath the directory anchor. Other platforms open `filename`.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "only POSIX writes open the basename")
+    )]
+    basename: std::ffi::OsString,
     file: EmbeddedFile,
 }
 
@@ -576,6 +675,11 @@ pub struct EmbeddedFiles {
     user: Option<Arc<dyn SessionUser>>,
     session_id: String,
     limits: crate::limits::SessionLimits,
+    /// Anchor for the embedded-files directory. On POSIX, every file
+    /// operation resolves through this descriptor, so replacing the
+    /// directory's pathname cannot redirect writes elsewhere.
+    #[cfg(unix)]
+    directory_handle: std::sync::OnceLock<Arc<File>>,
 }
 
 impl EmbeddedFiles {
@@ -587,6 +691,12 @@ impl EmbeddedFiles {
     /// relative directory outright. Callers going through
     /// [`Session::with_config`](crate::Session::with_config) get this for free
     /// — it absolutizes the configured session root.
+    ///
+    /// On POSIX, [`Self::allocate_file_paths`] opens the directory, creating
+    /// it if needed, before it allocates any path, and every later write
+    /// resolves beneath that descriptor. Replacing the directory pathname
+    /// after allocation therefore cannot redirect materialization. Sessions
+    /// supply a long-lived anchor opened before any job-user code runs.
     pub fn new(
         scope: EmbeddedFilesScope,
         session_files_directory: PathBuf,
@@ -599,6 +709,71 @@ impl EmbeddedFiles {
             user: None,
             session_id: session_id.to_string(),
             limits: crate::limits::SessionLimits::default(),
+            #[cfg(unix)]
+            directory_handle: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Use the session's long-lived anchor for the embedded-files directory.
+    ///
+    /// The anchor is opened before any job-user code can replace the
+    /// directory, and every subsequent basename operation resolves beneath
+    /// that original directory inode.
+    #[cfg(unix)]
+    pub(crate) fn with_directory_handle(mut self, handle: Option<Arc<File>>) -> Self {
+        if let Some(handle) = handle {
+            self.directory_handle = std::sync::OnceLock::from(handle);
+        }
+        self
+    }
+
+    /// Non-POSIX platforms resolve embedded-file paths by name and take no
+    /// directory anchor, so `handle` is ignored.
+    #[cfg(not(unix))]
+    pub(crate) fn with_directory_handle(self, _handle: Option<Arc<File>>) -> Self {
+        self
+    }
+
+    /// Return the directory anchor, opening it if this materializer has none.
+    ///
+    /// A session supplies its long-lived anchor through
+    /// [`Self::with_directory_handle`]. Otherwise
+    /// [`Self::allocate_file_paths`] calls this before it allocates any path,
+    /// so the writes in [`Self::write_file_contents`] resolve beneath the
+    /// directory that existed at allocation.
+    #[cfg(unix)]
+    fn anchored_directory(&self) -> Result<&Arc<File>, std::io::Error> {
+        if let Some(handle) = self.directory_handle.get() {
+            return Ok(handle);
+        }
+        fs::create_dir_all(&self.target_directory)?;
+        let directory = Arc::new(open_directory(&self.target_directory)?);
+        Ok(self.directory_handle.get_or_init(|| directory))
+    }
+
+    fn open_record_for_write(
+        &self,
+        record: &FileRecord,
+        mode: EmbeddedFileOpenMode,
+    ) -> Result<File, std::io::Error> {
+        #[cfg(unix)]
+        {
+            open_embedded_file_at(self.anchored_directory()?, &record.basename, mode)
+        }
+        #[cfg(not(unix))]
+        {
+            open_embedded_file(&record.filename, mode)
+        }
+    }
+
+    fn ensure_record_without_data(&self, record: &FileRecord) -> Result<(), std::io::Error> {
+        #[cfg(unix)]
+        {
+            ensure_file_exists_at(self.anchored_directory()?, &record.basename)
+        }
+        #[cfg(not(unix))]
+        {
+            ensure_named_file_without_data_non_posix(&record.filename)
         }
     }
 
@@ -621,14 +796,36 @@ impl EmbeddedFiles {
         self
     }
 
-    #[allow(
-        missing_docs,
-        reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
-    )]
+    /// Phase 1: allocate a path for each file in `files` and register it in
+    /// `symtab` as `Task.File.<name>` or `Env.File.<name>`.
+    ///
+    /// A named file's `filename` is validated as a single path component
+    /// beneath the target directory, and nothing is created for it until
+    /// [`Self::write_file_contents`]. An unnamed file gets a random name,
+    /// reserved with an exclusive create that never replaces an existing
+    /// path.
+    ///
+    /// On POSIX, the directory anchor is opened first, creating the target
+    /// directory if needed, unless a session supplied one. A failure to
+    /// create or open the directory is [`SessionError::WorkingDirectory`].
+    /// An unsafe filename is [`SessionError::EmbeddedFilePath`], a failed
+    /// reservation is [`SessionError::EmbeddedFile`], and a path the symbol
+    /// table rejects is [`SessionError::Runtime`].
     pub fn allocate_file_paths(
         &mut self,
         files: &[EmbeddedFile],
         symtab: &mut SymbolTable,
+    ) -> Result<(), SessionError> {
+        self.allocate_file_paths_with(files, symtab, random_hex_filename)
+    }
+
+    /// [`Self::allocate_file_paths`] with the names of unnamed files supplied
+    /// by `next_unnamed_name`, so tests can force a name collision.
+    fn allocate_file_paths_with(
+        &mut self,
+        files: &[EmbeddedFile],
+        symtab: &mut SymbolTable,
+        mut next_unnamed_name: impl FnMut() -> String,
     ) -> Result<(), SessionError> {
         let scope_name = match self.scope {
             EmbeddedFilesScope::Step => "Task",
@@ -641,9 +838,19 @@ impl EmbeddedFiles {
             "Writing embedded files for {} to disk.",
             scope_name
         );
+        // Open the anchor before allocating anything, so the writes in phase
+        // 2 resolve beneath the directory that exists now, even if code that
+        // runs between the phases replaces the directory's pathname.
+        #[cfg(unix)]
+        let directory = Arc::clone(self.anchored_directory().map_err(|source| {
+            SessionError::WorkingDirectory {
+                path: self.target_directory.clone(),
+                source,
+            }
+        })?);
         for file in files {
             let symbol = symtab_key(self.scope, &file.name);
-            let filename = if let Some(ref fname) = file.filename {
+            let (filename, basename) = if let Some(ref fname) = file.filename {
                 // `filename` is a plain string per the 2023-09 schema (not
                 // @fmtstring) — use it literally, no expression resolution.
                 //
@@ -670,10 +877,21 @@ impl EmbeddedFiles {
                         reason,
                     }
                 })?;
-                joined
+                (joined, std::ffi::OsString::from(fname))
             } else {
-                let name = random_hex_filename();
+                let name = next_unnamed_name();
                 let path = self.target_directory.join(&name);
+                #[cfg(unix)]
+                let file_handle = open_embedded_file_at(
+                    &directory,
+                    std::ffi::OsStr::new(&name),
+                    EmbeddedFileOpenMode::CreateNew,
+                )
+                .map_err(|e| SessionError::EmbeddedFile {
+                    name: file.name.clone(),
+                    source: e,
+                })?;
+                #[cfg(not(unix))]
                 let _file_handle = open_embedded_file(&path, EmbeddedFileOpenMode::CreateNew)
                     .map_err(|e| SessionError::EmbeddedFile {
                         name: file.name.clone(),
@@ -682,14 +900,14 @@ impl EmbeddedFiles {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    _file_handle
+                    file_handle
                         .set_permissions(fs::Permissions::from_mode(0o600))
                         .map_err(|e| SessionError::EmbeddedFile {
                             name: file.name.clone(),
                             source: e,
                         })?;
                 }
-                path
+                (path, std::ffi::OsString::from(name))
             };
             symtab
                 .set(
@@ -700,6 +918,7 @@ impl EmbeddedFiles {
             self.records.push(FileRecord {
                 symbol,
                 filename,
+                basename,
                 file: file.clone(),
             });
         }
@@ -787,13 +1006,13 @@ impl EmbeddedFiles {
                 );
                 let eol = record.file.end_of_line;
                 let runnable = record.file.runnable.unwrap_or(false);
-                let _file_handle =
-                    materialize_embedded_file(&record.filename, &resolved, runnable, eol).map_err(
-                        |e| SessionError::EmbeddedFile {
-                            name: record.file.name.clone(),
-                            source: e,
-                        },
-                    )?;
+                let _file_handle = self
+                    .open_record_for_write(record, EmbeddedFileOpenMode::Truncate)
+                    .and_then(|file| materialize_embedded_file(file, &resolved, runnable, eol))
+                    .map_err(|e| SessionError::EmbeddedFile {
+                        name: record.file.name.clone(),
+                        source: e,
+                    })?;
                 #[cfg(unix)]
                 if let Some(ref user) = self.user {
                     if !user.is_process_user() {
@@ -802,18 +1021,7 @@ impl EmbeddedFiles {
                     }
                 }
             } else if record.file.filename.is_some() {
-                #[cfg(unix)]
-                {
-                    // Ensure a named file exists without truncating regular files.
-                    // The secure open also rejects a symbolic link in the final path.
-                    open_embedded_file(&record.filename, EmbeddedFileOpenMode::EnsureExists)
-                        .map_err(|e| SessionError::EmbeddedFile {
-                            name: record.file.name.clone(),
-                            source: e,
-                        })?;
-                }
-                #[cfg(not(unix))]
-                ensure_named_file_without_data_non_posix(&record.filename).map_err(|e| {
+                self.ensure_record_without_data(record).map_err(|e| {
                     SessionError::EmbeddedFile {
                         name: record.file.name.clone(),
                         source: e,
@@ -959,6 +1167,10 @@ mod tests {
         #[cfg(windows)]
         {
             let mut permissions = fs::metadata(&path).unwrap().permissions();
+            #[allow(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows: clears FILE_ATTRIBUTE_READONLY so the temporary directory can be removed"
+            )]
             permissions.set_readonly(false);
             fs::set_permissions(&path, permissions).unwrap();
         }
@@ -974,97 +1186,41 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"");
     }
 
-    #[cfg(unix)]
     #[test]
-    fn ensure_embedded_file_creates_an_absent_path() {
-        use std::cell::Cell;
+    fn allocate_file_paths_does_not_truncate_a_file_at_a_colliding_unnamed_name() {
+        use openjd_model::types::FileType;
 
-        let create_called = Cell::new(false);
-        let file = ensure_embedded_file_with(
-            || Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
-            || {
-                create_called.set(true);
-                tempfile::tempfile()
-            },
-        )
-        .unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let taken = tmp.path().join("taken");
+        fs::write(&taken, "keep").unwrap();
+        let mut ef = EmbeddedFiles::new(
+            EmbeddedFilesScope::Step,
+            tmp.path().to_path_buf(),
+            "test-session",
+        );
+        let file = EmbeddedFile {
+            name: "unnamed".to_string(),
+            file_type: FileType::Text,
+            filename: None,
+            data: None,
+            runnable: None,
+            end_of_line: None,
+        };
+        let mut symtab = SymbolTable::new();
 
-        assert!(create_called.get());
-        assert!(file.metadata().unwrap().is_file());
-    }
+        let error = ef
+            .allocate_file_paths_with(&[file], &mut symtab, || "taken".to_string())
+            .unwrap_err();
 
-    #[cfg(unix)]
-    #[test]
-    fn ensure_embedded_file_propagates_existing_path_errors() {
-        use std::cell::Cell;
-
-        let create_called = Cell::new(false);
-        let error = ensure_embedded_file_with(
-            || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
-            || {
-                create_called.set(true);
-                tempfile::tempfile()
-            },
-        )
-        .unwrap_err();
-
-        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
-        assert!(!create_called.get());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ensure_embedded_file_propagates_creation_errors() {
-        let error = ensure_embedded_file_with(
-            || Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
-            || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
-        )
-        .unwrap_err();
-
-        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ensure_embedded_file_reopens_after_concurrent_creation() {
-        use std::cell::Cell;
-
-        let open_calls = Cell::new(0);
-        let file = ensure_embedded_file_with(
-            || {
-                let call = open_calls.get();
-                open_calls.set(call + 1);
-                if call == 0 {
-                    Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-                } else {
-                    tempfile::tempfile()
-                }
-            },
-            || Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
-        )
-        .unwrap();
-
-        assert_eq!(open_calls.get(), 2);
-        assert!(file.metadata().unwrap().is_file());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ensure_embedded_file_does_not_retry_symbolic_link_errors() {
-        use std::cell::Cell;
-
-        let create_called = Cell::new(false);
-        let error = ensure_embedded_file_with(
-            || Err(std::io::Error::from_raw_os_error(nix::libc::ELOOP)),
-            || {
-                create_called.set(true);
-                tempfile::tempfile()
-            },
-        )
-        .unwrap_err();
-
-        assert_eq!(error.raw_os_error(), Some(nix::libc::ELOOP));
-        assert!(!create_called.get());
+        match error {
+            SessionError::EmbeddedFile { name, source } => {
+                assert_eq!(name, "unnamed");
+                assert_eq!(source.kind(), std::io::ErrorKind::AlreadyExists);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "keep");
+        assert!(symtab.get_value("Task.File.unnamed").is_none());
     }
 
     #[cfg(unix)]
@@ -1220,5 +1376,313 @@ mod tests {
             msg.contains("nonexistent_group_xyz_12345"),
             "error should mention the group: {msg}"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod anchored_directory_tests {
+    use super::*;
+
+    #[test]
+    fn open_embedded_file_at_create_new_does_not_truncate_an_existing_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("file.txt");
+        fs::write(&path, "keep").unwrap();
+        let directory = open_directory(tmp.path()).unwrap();
+
+        let error = open_embedded_file_at(
+            &directory,
+            std::ffi::OsStr::new("file.txt"),
+            EmbeddedFileOpenMode::CreateNew,
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
+    }
+
+    #[test]
+    fn open_embedded_file_at_truncate_replaces_existing_contents() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("file.txt");
+        fs::write(&path, "a much longer original value").unwrap();
+        let directory = open_directory(tmp.path()).unwrap();
+
+        let file = open_embedded_file_at(
+            &directory,
+            std::ffi::OsStr::new("file.txt"),
+            EmbeddedFileOpenMode::Truncate,
+        )
+        .unwrap();
+        drop(file);
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn open_directory_rejects_a_symbolic_link() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let real = tmp.path().join("real");
+        let link = tmp.path().join("link");
+        fs::create_dir(&real).unwrap();
+        symlink(&real, &link).unwrap();
+
+        let error = open_directory(&link).unwrap_err();
+
+        // Linux reports ENOTDIR for `O_NOFOLLOW | O_DIRECTORY` on a symlink;
+        // other POSIX systems may report ELOOP.
+        assert!(
+            matches!(error.raw_os_error(), Some(code) if code == nix::libc::ELOOP || code == nix::libc::ENOTDIR),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    #[test]
+    fn ensure_file_exists_at_preserves_an_unreadable_regular_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("file.txt");
+        fs::write(&path, "keep").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let directory = open_directory(tmp.path()).unwrap();
+
+        ensure_file_exists_at(&directory, std::ffi::OsStr::new("file.txt")).unwrap();
+
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o000
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn anchored_embedded_files_write_through_a_replaced_directory() {
+        use openjd_expr::format_string::FormatString;
+        use openjd_model::job::EmbeddedFile;
+        use openjd_model::types::FileType;
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let embedded = tmp.path().join("embedded_files");
+        let held = tmp.path().join("embedded_files.held");
+        let victim = tmp.path().join("victim");
+        fs::create_dir(&embedded).unwrap();
+        fs::create_dir(&victim).unwrap();
+        fs::write(victim.join("script.sh"), "victim").unwrap();
+        let handle = Arc::new(open_directory(&embedded).unwrap());
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session")
+            .with_directory_handle(Some(handle));
+        let file = EmbeddedFile {
+            name: "script".to_string(),
+            file_type: FileType::Text,
+            filename: Some("script.sh".to_string()),
+            data: Some(FormatString::new("safe").unwrap()),
+            runnable: None,
+            end_of_line: None,
+        };
+        let mut symtab = SymbolTable::new();
+        ef.allocate_file_paths(&[file], &mut symtab).unwrap();
+
+        // The session user can rename the directory because the working
+        // directory is group-writable. Replace it with a symlink to a
+        // directory the attacker controls.
+        fs::rename(&embedded, &held).unwrap();
+        symlink(&victim, &embedded).unwrap();
+        ef.write_file_contents(&symtab, None).unwrap();
+
+        assert_eq!(fs::read_to_string(held.join("script.sh")).unwrap(), "safe");
+        assert_eq!(
+            fs::read_to_string(victim.join("script.sh")).unwrap(),
+            "victim"
+        );
+    }
+
+    #[test]
+    fn ensure_file_exists_at_creates_an_absent_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let directory = open_directory(tmp.path()).unwrap();
+
+        ensure_file_exists_at(&directory, std::ffi::OsStr::new("new.txt")).unwrap();
+
+        assert_eq!(fs::read(tmp.path().join("new.txt")).unwrap(), b"");
+    }
+
+    #[test]
+    fn ensure_file_exists_at_rejects_a_symlink_created_before_the_exclusive_create() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let target = tmp.path().join("target.txt");
+        let path = tmp.path().join("file.txt");
+        fs::write(&target, "sensitive").unwrap();
+        let directory = open_directory(tmp.path()).unwrap();
+
+        let error =
+            ensure_file_exists_at_with(&directory, std::ffi::OsStr::new("file.txt"), || {
+                symlink(&target, &path).unwrap();
+            })
+            .unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ELOOP));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "sensitive");
+    }
+
+    #[test]
+    fn open_embedded_file_at_rejects_a_symbolic_link() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let target = tmp.path().join("target.txt");
+        let path = tmp.path().join("link.txt");
+        fs::write(&target, "sensitive").unwrap();
+        symlink(&target, &path).unwrap();
+        let directory = open_directory(tmp.path()).unwrap();
+
+        let error = open_embedded_file_at(
+            &directory,
+            std::ffi::OsStr::new("link.txt"),
+            EmbeddedFileOpenMode::Truncate,
+        )
+        .unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ELOOP));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "sensitive");
+    }
+
+    #[test]
+    fn open_embedded_file_at_does_not_block_on_a_fifo_without_a_reader() {
+        use nix::sys::stat::Mode;
+        use nix::unistd::mkfifo;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        mkfifo(&tmp.path().join("fifo"), Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+        let directory = open_directory(tmp.path()).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = open_embedded_file_at(
+                &directory,
+                std::ffi::OsStr::new("fifo"),
+                EmbeddedFileOpenMode::Truncate,
+            );
+            sender.send(result.map(drop)).ok();
+        });
+
+        let error = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("opening a FIFO must not block")
+            .unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ENXIO));
+    }
+
+    #[test]
+    fn ensure_file_presence_with_skips_create_when_the_file_exists() {
+        use std::cell::Cell;
+
+        let create_called = Cell::new(false);
+        ensure_file_presence_with(
+            || Ok(true),
+            || {
+                create_called.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert!(!create_called.get());
+    }
+
+    #[test]
+    fn ensure_file_presence_with_creates_an_absent_file() {
+        use std::cell::Cell;
+
+        let create_calls = Cell::new(0);
+        ensure_file_presence_with(
+            || Ok(false),
+            || {
+                create_calls.set(create_calls.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(create_calls.get(), 1);
+    }
+
+    #[test]
+    fn ensure_file_presence_with_propagates_existence_errors_without_creating() {
+        use std::cell::Cell;
+
+        for existence_error in [
+            std::io::Error::from_raw_os_error(nix::libc::ELOOP),
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        ] {
+            let expected = (existence_error.kind(), existence_error.raw_os_error());
+            let mut existence_error = Some(existence_error);
+            let create_called = Cell::new(false);
+
+            let error = ensure_file_presence_with(
+                || Err(existence_error.take().expect("exists is called once")),
+                || {
+                    create_called.set(true);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+
+            assert_eq!((error.kind(), error.raw_os_error()), expected);
+            assert!(!create_called.get());
+        }
+    }
+
+    #[test]
+    fn ensure_file_presence_with_accepts_concurrent_creation() {
+        use std::cell::Cell;
+
+        let exists_calls = Cell::new(0);
+        ensure_file_presence_with(
+            || {
+                exists_calls.set(exists_calls.get() + 1);
+                Ok(exists_calls.get() > 1)
+            },
+            || Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+        )
+        .unwrap();
+
+        assert_eq!(exists_calls.get(), 2);
+    }
+
+    #[test]
+    fn ensure_file_presence_with_rejects_a_create_race_that_leaves_no_file() {
+        let error = ensure_file_presence_with(
+            || Ok(false),
+            || Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn ensure_file_presence_with_propagates_other_create_errors() {
+        use std::cell::Cell;
+
+        let exists_calls = Cell::new(0);
+        let error = ensure_file_presence_with(
+            || {
+                exists_calls.set(exists_calls.get() + 1);
+                Ok(false)
+            },
+            || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(exists_calls.get(), 1);
     }
 }

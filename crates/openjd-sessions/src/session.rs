@@ -28,6 +28,7 @@
 //! the concept modeled here.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
@@ -618,6 +619,10 @@ pub struct Session {
     ending_only: bool,
     working_directory: PathBuf,
     files_directory: PathBuf,
+    /// Long-lived anchor for `files_directory`, opened before any job-user
+    /// code runs. POSIX embedded-file writes resolve through this descriptor
+    /// so replacing the directory's pathname cannot redirect them.
+    files_directory_handle: Option<Arc<File>>,
     retain_working_dir: bool,
     cleanup_called: bool,
     // TempDir ownership (only when created via with_config)
@@ -676,6 +681,7 @@ impl Session {
             ending_only: false,
             working_directory,
             files_directory,
+            files_directory_handle: None,
             retain_working_dir: false,
             cleanup_called: false,
             _working_dir: None,
@@ -852,6 +858,22 @@ impl Session {
         let working_directory = working_dir.path().to_path_buf();
         let files_directory = files_dir.path().to_path_buf();
 
+        // Anchor the embedded-files directory before any job-user code can
+        // replace it. Cross-user sessions give the session user write access
+        // to the working directory, so the directory's pathname is not a
+        // stable identity; the open descriptor is.
+        #[cfg(unix)]
+        let files_directory_handle = Some(Arc::new(
+            crate::embedded_files::open_directory(&files_directory).map_err(|source| {
+                SessionError::WorkingDirectory {
+                    path: files_directory.clone(),
+                    source,
+                }
+            })?,
+        ));
+        #[cfg(not(unix))]
+        let files_directory_handle = None;
+
         let profile = config.profile.take();
         let library = derive_library(profile.as_ref(), &path_mapper);
         let process_env = config.os_env_vars.unwrap_or_default();
@@ -947,6 +969,7 @@ impl Session {
             ending_only: false,
             working_directory,
             files_directory,
+            files_directory_handle,
             retain_working_dir: config.retain_working_dir,
             cleanup_called: false,
             _working_dir: Some(working_dir),
@@ -1125,6 +1148,31 @@ impl Session {
     pub fn files_directory(&self) -> &Path {
         &self.files_directory
     }
+
+    /// Build an environment-script runner wired to this session's
+    /// embedded-files directory anchor.
+    fn environment_script_runner(&self) -> EnvironmentScriptRunner {
+        EnvironmentScriptRunner::new(
+            &self.session_id,
+            self.working_directory.clone(),
+            self.files_directory.clone(),
+            self.cross_user.user.clone(),
+        )
+        .with_files_directory_handle(self.files_directory_handle.clone())
+    }
+
+    /// Build a step-script runner wired to this session's embedded-files
+    /// directory anchor.
+    fn step_script_runner(&self) -> StepScriptRunner {
+        StepScriptRunner::new(
+            &self.session_id,
+            self.working_directory.clone(),
+            self.files_directory.clone(),
+            self.cross_user.user.clone(),
+        )
+        .with_files_directory_handle(self.files_directory_handle.clone())
+    }
+
     #[allow(
         missing_docs,
         reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
@@ -1714,19 +1762,15 @@ impl Session {
             let action_symtab = Box::new(action_symtab);
             let env_vars = Box::new(env_vars);
             #[allow(unused_mut)]
-            let mut runner = EnvironmentScriptRunner::new(
-                &self.session_id,
-                self.working_directory.clone(),
-                self.files_directory.clone(),
-                self.cross_user.user.clone(),
-            )
-            .with_redactions(self.redactions_enabled())
-            .with_debug_collect_stdout(self.debug_collect_stdout)
-            .with_echo_openjd_directives(self.echo_openjd_directives)
-            .with_limits(self.limits)
-            .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
-            .with_cancel_token(cancel_token)
-            .with_cancel_request_rx(cancel_rx);
+            let mut runner = self
+                .environment_script_runner()
+                .with_redactions(self.redactions_enabled())
+                .with_debug_collect_stdout(self.debug_collect_stdout)
+                .with_echo_openjd_directives(self.echo_openjd_directives)
+                .with_limits(self.limits)
+                .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
+                .with_cancel_token(cancel_token)
+                .with_cancel_request_rx(cancel_rx);
             if let Some(ref hdir) = self.cross_user.helpers_dir {
                 runner = runner.with_helpers_directory(hdir.clone());
             }
@@ -2121,19 +2165,15 @@ impl Session {
             // Box large locals — see run_task for rationale.
             let action_symtab = Box::new(action_symtab);
             #[allow(unused_mut)]
-            let mut runner = EnvironmentScriptRunner::new(
-                &self.session_id,
-                self.working_directory.clone(),
-                self.files_directory.clone(),
-                self.cross_user.user.clone(),
-            )
-            .with_redactions(self.redactions_enabled())
-            .with_debug_collect_stdout(self.debug_collect_stdout)
-            .with_echo_openjd_directives(self.echo_openjd_directives)
-            .with_limits(self.limits)
-            .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
-            .with_cancel_token(cancel_token)
-            .with_cancel_request_rx(cancel_rx);
+            let mut runner = self
+                .environment_script_runner()
+                .with_redactions(self.redactions_enabled())
+                .with_debug_collect_stdout(self.debug_collect_stdout)
+                .with_echo_openjd_directives(self.echo_openjd_directives)
+                .with_limits(self.limits)
+                .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
+                .with_cancel_token(cancel_token)
+                .with_cancel_request_rx(cancel_rx);
             if let Some(ref hdir) = self.cross_user.helpers_dir {
                 runner = runner.with_helpers_directory(hdir.clone());
             }
@@ -2359,19 +2399,15 @@ impl Session {
         let action_symtab = Box::new(action_symtab);
         let env_vars = Box::new(env_vars);
         #[allow(unused_mut)]
-        let mut runner = StepScriptRunner::new(
-            &self.session_id,
-            self.working_directory.clone(),
-            self.files_directory.clone(),
-            self.cross_user.user.clone(),
-        )
-        .with_redactions(self.redactions_enabled())
-        .with_debug_collect_stdout(self.debug_collect_stdout)
-        .with_echo_openjd_directives(self.echo_openjd_directives)
-        .with_limits(self.limits)
-        .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
-        .with_cancel_token(cancel_token)
-        .with_cancel_request_rx(cancel_rx);
+        let mut runner = self
+            .step_script_runner()
+            .with_redactions(self.redactions_enabled())
+            .with_debug_collect_stdout(self.debug_collect_stdout)
+            .with_echo_openjd_directives(self.echo_openjd_directives)
+            .with_limits(self.limits)
+            .with_initial_redacted_values(self.redacted_values.iter().cloned().collect())
+            .with_cancel_token(cancel_token)
+            .with_cancel_request_rx(cancel_rx);
         if let Some(ref hdir) = self.cross_user.helpers_dir {
             runner = runner.with_helpers_directory(hdir.clone());
         }
@@ -3313,7 +3349,8 @@ impl Session {
         let ef = if let Some(files) = embedded_files {
             let mut ef = EmbeddedFiles::new(scope, self.files_directory.clone(), &self.session_id)
                 .with_user(self.cross_user.user.clone())
-                .with_limits(self.limits);
+                .with_limits(self.limits)
+                .with_directory_handle(self.files_directory_handle.clone());
             ef.allocate_file_paths(files, &mut st)?;
             Some(ef)
         } else {
@@ -3436,7 +3473,8 @@ impl Session {
                 &self.session_id,
             )
             .with_user(self.cross_user.user.clone())
-            .with_limits(self.limits);
+            .with_limits(self.limits)
+            .with_directory_handle(self.files_directory_handle.clone());
             ef.allocate_file_paths(files, symtab)?;
             self.wrap_env_file_records.insert(wrap_env_id.clone(), ef);
         }
@@ -5486,5 +5524,143 @@ mod helper_cancel_command_tests {
         assert!(s.clone_cancel_writer().is_some());
         s.fail_cancel_pipe_dup_for_test();
         assert!(s.clone_cancel_writer().is_none());
+    }
+}
+
+#[cfg(test)]
+mod embedded_files_anchor_tests {
+    use super::*;
+
+    fn session_in(tmp: &tempfile::TempDir) -> Session {
+        Session::with_config(SessionConfig {
+            limits: Default::default(),
+            session_id: "anchor-test".into(),
+            job_parameter_values: Default::default(),
+            session_root_directory: Some(tmp.path().to_path_buf()),
+            path_mapping_rules: None,
+            retain_working_dir: false,
+            callback: None,
+            os_env_vars: None,
+            user: None,
+            profile: None,
+            cancel_token: None,
+            debug_collect_stdout: false,
+            echo_openjd_directives: true,
+            sticky_bit_policy: crate::tempdir::StickyBitPolicy::Disabled,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn session_with_config_opens_the_files_directory_anchor() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let session = session_in(&tmp);
+
+        #[cfg(unix)]
+        assert!(session.files_directory_handle.is_some());
+        #[cfg(not(unix))]
+        assert!(session.files_directory_handle.is_none());
+    }
+
+    /// The session's runner-built materializers must use the anchor opened by
+    /// `Session::with_config`, not a fresh path lookup at write time.
+    #[cfg(unix)]
+    #[test]
+    fn session_runners_write_through_the_long_lived_anchor() {
+        use openjd_expr::format_string::FormatString;
+        use openjd_model::job::EmbeddedFile;
+        use openjd_model::types::FileType;
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let session = session_in(&tmp);
+        let embedded = session.files_directory().to_path_buf();
+        let held = tmp.path().join("embedded_files.held");
+        let victim = tmp.path().join("victim");
+        fs::create_dir(&victim).unwrap();
+
+        // Replace the directory pathname after the session opened its anchor.
+        fs::rename(&embedded, &held).unwrap();
+        symlink(&victim, &embedded).unwrap();
+
+        let runners = [
+            ("step.sh", session.step_script_runner().embedded_files()),
+            (
+                "env.sh",
+                session.environment_script_runner().embedded_files(),
+            ),
+        ];
+        for (filename, mut files) in runners {
+            let file = EmbeddedFile {
+                name: filename.to_string(),
+                file_type: FileType::Text,
+                filename: Some(filename.to_string()),
+                data: Some(FormatString::new("safe").unwrap()),
+                runnable: None,
+                end_of_line: None,
+            };
+            let mut symtab = SymbolTable::new();
+            files.allocate_file_paths(&[file], &mut symtab).unwrap();
+
+            files.write_file_contents(&symtab, None).unwrap();
+
+            assert_eq!(fs::read_to_string(held.join(filename)).unwrap(), "safe");
+            assert!(!victim.join(filename).exists());
+        }
+    }
+
+    /// The wrap-environment file cache and the wrapped inner scope build their
+    /// own materializers, which must also use the session's anchor.
+    #[cfg(unix)]
+    #[test]
+    fn session_wrap_materializers_write_through_the_long_lived_anchor() {
+        use openjd_expr::format_string::FormatString;
+        use openjd_model::job::EmbeddedFile;
+        use openjd_model::types::FileType;
+        use std::fs;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut session = session_in(&tmp);
+        let embedded = session.files_directory().to_path_buf();
+        let held = tmp.path().join("embedded_files.held");
+        let replacement = tmp.path().join("replacement");
+        fs::create_dir(&replacement).unwrap();
+        let file = |filename: &str| EmbeddedFile {
+            name: filename.replace('.', "_"),
+            file_type: FileType::Text,
+            filename: Some(filename.to_string()),
+            data: Some(FormatString::new("safe").unwrap()),
+            runnable: None,
+            end_of_line: None,
+        };
+
+        // Swap a real directory into the pathname after the session opened its
+        // anchor. `O_NOFOLLOW` does not reject a directory, so only the anchor
+        // keeps the writes in the original directory.
+        fs::rename(&embedded, &held).unwrap();
+        fs::rename(&replacement, &embedded).unwrap();
+
+        let wrap_env_id = "wrap-env".to_string();
+        let mut symtab = SymbolTable::new();
+        session
+            .ensure_wrap_env_files(&wrap_env_id, Some(&[file("wrap.sh")]), &mut symtab)
+            .unwrap();
+        session
+            .write_wrap_env_file_contents(&wrap_env_id, &symtab, None)
+            .unwrap();
+        session
+            .build_wrapped_inner_scope(
+                EmbeddedFilesScope::Step,
+                None,
+                Some(&[file("inner.sh")]),
+                &SymbolTable::new(),
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(fs::read_to_string(held.join("wrap.sh")).unwrap(), "safe");
+        assert_eq!(fs::read_to_string(held.join("inner.sh")).unwrap(), "safe");
+        assert_eq!(fs::read_dir(&embedded).unwrap().count(), 0);
     }
 }

@@ -123,7 +123,7 @@ fn test_chown_regular_file_updates_group_and_permissions() {
     assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn test_chown_mode_zero_file_updates_group_and_permissions() {
     use openjd_sessions::session_user::PosixSessionUser;
@@ -145,7 +145,7 @@ fn test_chown_mode_zero_file_updates_group_and_permissions() {
     assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn test_chown_mode_zero_directory_updates_group_and_permissions() {
     use openjd_sessions::session_user::PosixSessionUser;
@@ -205,6 +205,46 @@ fn test_materialization_applies_cross_user_permissions() {
     let metadata = fs::metadata(tmp.path().join("cross-user.txt")).unwrap();
     assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
     assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_materialization_applies_cross_user_permissions_runnable() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use openjd_sessions::session_user::PosixSessionUser;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::Arc;
+
+    let tmp = TempDir::new().unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = Arc::new(PosixSessionUser::new("test-user", Some(&group.name)));
+    let mut files = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    )
+    .with_user(Some(user));
+    let file = EmbeddedFile {
+        name: "cross_user_runnable".to_string(),
+        file_type: FileType::Text,
+        filename: Some("cross-user-runnable.sh".to_string()),
+        data: Some(FormatString::new("#!/bin/sh\necho hello").unwrap()),
+        runnable: Some(true),
+        end_of_line: None,
+    };
+    let mut symbols = SymbolTable::new();
+    files.allocate_file_paths(&[file], &mut symbols).unwrap();
+
+    files.write_file_contents(&symbols, None).unwrap();
+
+    let metadata = fs::metadata(tmp.path().join("cross-user-runnable.sh")).unwrap();
+    assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o770);
 }
 
 /// Mirrors Python TestMaterializeFilePosix::test_writes_file uid/gid assertions.
@@ -468,6 +508,136 @@ fn literal_braces_in_filename_are_not_resolved() {
     );
 }
 
+/// A job user that replaces a named data-bearing file with a symbolic link
+/// between the two phases cannot redirect the write: `write_file_contents`
+/// fails with `ELOOP` and the link's target keeps its contents.
+#[cfg(unix)]
+#[test]
+fn named_file_with_data_rejects_symlink_through_write_file_contents() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("target.txt");
+    let path = tmp.path().join("script.sh");
+    fs::write(&target, "sensitive").unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let file = EmbeddedFile {
+        name: "script".to_string(),
+        file_type: FileType::Text,
+        filename: Some("script.sh".to_string()),
+        data: Some(FormatString::new("attacker-controlled").unwrap()),
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[file], &mut st).unwrap();
+    symlink(&target, &path).unwrap();
+
+    let err = ef
+        .write_file_contents(&st, None)
+        .expect_err("named files with data must reject symbolic links");
+
+    match err {
+        SessionError::EmbeddedFile { name, source } => {
+            assert_eq!(name, "script");
+            assert_eq!(source.raw_os_error(), Some(nix::libc::ELOOP));
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    assert_eq!(fs::read_to_string(&target).unwrap(), "sensitive");
+}
+
+/// A materializer built with `EmbeddedFiles::new` opens its directory anchor
+/// in `allocate_file_paths`. Replacing the directory with a symbolic link
+/// between the two phases cannot redirect the write: the data lands in the
+/// original directory, and the link's target directory is unchanged.
+#[cfg(unix)]
+#[test]
+fn direct_caller_write_ignores_a_symlink_swapped_in_after_allocation() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let embedded = tmp.path().join("embedded_files");
+    let held = tmp.path().join("embedded_files.held");
+    let victim = tmp.path().join("victim");
+    fs::create_dir(&embedded).unwrap();
+    fs::create_dir(&victim).unwrap();
+    fs::write(victim.join("script.sh"), "victim").unwrap();
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session");
+    let file = EmbeddedFile {
+        name: "script".to_string(),
+        file_type: FileType::Text,
+        filename: Some("script.sh".to_string()),
+        data: Some(FormatString::new("safe").unwrap()),
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[file], &mut st).unwrap();
+    fs::rename(&embedded, &held).unwrap();
+    symlink(&victim, &embedded).unwrap();
+
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert_eq!(fs::read_to_string(held.join("script.sh")).unwrap(), "safe");
+    assert_eq!(
+        fs::read_to_string(victim.join("script.sh")).unwrap(),
+        "victim"
+    );
+    assert_eq!(fs::read_dir(&victim).unwrap().count(), 1);
+}
+
+/// Like `direct_caller_write_ignores_a_symlink_swapped_in_after_allocation`,
+/// with a real directory moved into the files directory's place. `O_NOFOLLOW`
+/// does not reject a directory, so only the anchor opened at allocation keeps
+/// the write in the original directory.
+#[cfg(unix)]
+#[test]
+fn direct_caller_write_ignores_a_directory_swapped_in_after_allocation() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+
+    let tmp = TempDir::new().unwrap();
+    let embedded = tmp.path().join("embedded_files");
+    let held = tmp.path().join("embedded_files.held");
+    let replacement = tmp.path().join("replacement");
+    fs::create_dir(&embedded).unwrap();
+    fs::create_dir(&replacement).unwrap();
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session");
+    let file = EmbeddedFile {
+        name: "script".to_string(),
+        file_type: FileType::Text,
+        filename: Some("script.sh".to_string()),
+        data: Some(FormatString::new("safe").unwrap()),
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[file], &mut st).unwrap();
+    fs::rename(&embedded, &held).unwrap();
+    fs::rename(&replacement, &embedded).unwrap();
+
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert_eq!(fs::read_to_string(held.join("script.sh")).unwrap(), "safe");
+    assert_eq!(fs::read_dir(&embedded).unwrap().count(), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn named_file_without_data_rejects_symlink() {
@@ -582,6 +752,49 @@ fn named_file_without_data_preserves_existing_regular_file() {
     ef.write_file_contents(&st, None).unwrap();
 
     assert_eq!(fs::read_to_string(&path).unwrap(), "existing");
+}
+
+#[cfg(not(unix))]
+#[test]
+fn named_file_without_data_through_write_file_contents_creates_and_preserves() {
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+
+    let tmp = TempDir::new().unwrap();
+    let existing = tmp.path().join("existing.txt");
+    fs::write(&existing, "existing").unwrap();
+    let created = tmp.path().join("created.txt");
+    let files = [
+        EmbeddedFile {
+            name: "existing".to_string(),
+            file_type: FileType::Text,
+            filename: Some("existing.txt".to_string()),
+            data: None,
+            runnable: None,
+            end_of_line: None,
+        },
+        EmbeddedFile {
+            name: "created".to_string(),
+            file_type: FileType::Text,
+            filename: Some("created.txt".to_string()),
+            data: None,
+            runnable: None,
+            end_of_line: None,
+        },
+    ];
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&files, &mut st).unwrap();
+
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "existing");
+    assert_eq!(fs::read(&created).unwrap(), b"");
 }
 
 #[cfg(unix)]

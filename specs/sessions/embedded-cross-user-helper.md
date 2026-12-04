@@ -79,7 +79,12 @@ Both the chown-then-widen steps go through `chown_group_then_widen()` in
 mode changes through that descriptor, and fails closed: a failed open, group
 lookup, ownership change, or mode change aborts session construction with
 `SessionError::PathPermissions`. The 0o750 widen never happens without the
-group set.
+group set. The helper directory and binary are created before the job user can
+act, and their paths are not reused afterward, so final-component `O_NOFOLLOW`
+is sufficient there. Embedded-file writes also resolve through the session's
+long-lived directory descriptor because the session user can rename the
+embedded-files directory. On Linux, the mode change goes through
+`/proc/self/fd/<fd>` and requires the proc filesystem to be mounted.
 
 ### Windows permissions
 

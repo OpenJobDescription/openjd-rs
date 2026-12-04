@@ -5,6 +5,7 @@
 //! Step script runner — handles onRun actions.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,6 +46,24 @@ impl StepScriptRunner {
         Self {
             base: ScriptRunnerBase::new(session_id, working_directory, files_directory, user),
         }
+    }
+
+    /// Use the session's long-lived anchor for the embedded-files directory.
+    pub(crate) fn with_files_directory_handle(mut self, handle: Option<Arc<File>>) -> Self {
+        self.base = self.base.with_files_directory_handle(handle);
+        self
+    }
+
+    /// Build the materializer for this runner's step embedded files.
+    pub(crate) fn embedded_files(&self) -> EmbeddedFiles {
+        EmbeddedFiles::new(
+            EmbeddedFilesScope::Step,
+            self.base.files_directory.clone(),
+            &self.base.session_id,
+        )
+        .with_user(self.base.user.clone())
+        .with_limits(self.base.limits)
+        .with_directory_handle(self.base.files_directory_handle.clone())
     }
 
     #[allow(
@@ -167,13 +186,7 @@ impl StepScriptRunner {
         // This matches the environment runner's ordering for `Env.File.*`.
         let mut final_symtab = symtab.clone();
         let ef = if let Some(files) = &script.embedded_files {
-            let mut ef = EmbeddedFiles::new(
-                EmbeddedFilesScope::Step,
-                self.base.files_directory.clone(),
-                &self.base.session_id,
-            )
-            .with_user(self.base.user.clone())
-            .with_limits(self.base.limits);
+            let mut ef = self.embedded_files();
             ef.allocate_file_paths(files, &mut final_symtab)?;
             Some(ef)
         } else {

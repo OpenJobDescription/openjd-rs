@@ -966,15 +966,28 @@ pub mod embedded_files {
 }
 ```
 
-On POSIX, `write_file_contents()` rejects a symbolic link in the final path
-component. A named file without `data` is created when absent and preserved
-without content or mode changes when it already exists as a regular file. Any
-existing path that is not a regular file, including a directory or special
-file, is rejected. Open, write, ownership, and mode failures
-return `SessionError::EmbeddedFile` or `SessionError::PathPermissions`, with the
-embedded-file name or filesystem path in the error. Windows keeps its existing
-path behavior for named files without `data`: an existing path is left alone,
-and a missing path is created.
+On POSIX, `write_file_contents()` resolves each destination beneath an open
+descriptor for the embedded-files directory, using `openat` with the validated
+file name. A session supplies a descriptor opened by `Session::with_config`
+before job-user code runs. For an `EmbeddedFiles` built directly with
+`EmbeddedFiles::new`, `allocate_file_paths()` opens one before it allocates
+any path, creating the directory if needed, and fails with
+`SessionError::WorkingDirectory` when it cannot. Renaming or replacing the
+directory pathname after allocation cannot redirect
+writes, ownership changes, or mode changes. A symbolic link in the
+final path component is rejected. A named file without `data` is created when
+absent and preserved without content or mode changes when it already exists as
+a regular file. Any existing path that is not a regular file, including a
+directory or special file, is rejected. An unnamed file whose generated name
+already exists fails allocation with `SessionError::EmbeddedFile`, and the
+existing file is unchanged. Other platforms open each embedded file by its full
+path, so the directory-replacement protection is POSIX-only. Open, write,
+ownership, and mode failures return `SessionError::EmbeddedFile` or
+`SessionError::PathPermissions`, with the embedded-file name or filesystem
+path in the error. On Linux, cross-user mode changes go through
+`/proc/self/fd/<fd>` and require the proc filesystem to be mounted. On
+Windows, a named file without `data` is handled by path: an existing path is
+left alone, and a missing path is created.
 
 ## Let Bindings
 

@@ -67,15 +67,17 @@ impl TempDir {
    - Same-user: 0o700 (owner rwx only)
    - Cross-user: `chown_group_then_widen()` in `embedded_files.rs` — the
      single implementation of the cross-user permission rule — opens the
-     directory with `O_NOFOLLOW`. Linux `O_PATH` and Apple `O_EVTONLY` open
-     directories created under a restrictive `umask` without changing their
-     modes. Ownership and the final 0o770 mode are then applied through the
-     descriptor (owner + group
-     `rwx`). The cross-user subprocess receives read and write access to the
-     directory. It fails closed: a failed open, group lookup, `fchown`, or
-     `fchmod` is a `SessionError::PathPermissions`. The mode is widened only
-     after the group is set, which prevents access from being granted to the
-     wrong group
+     directory with `O_NOFOLLOW`. Linux `O_PATH` opens directories created
+     under a restrictive `umask` without requiring read permission. Other
+     POSIX platforms open the directory read-only, which needs owner-read
+     permission: under a `umask` that clears owner-read, the open fails with
+     `SessionError::PathPermissions` and the mode is never widened. Ownership
+     and the final 0o770 mode (owner + group `rwx`) are then applied through
+     the descriptor. The cross-user subprocess receives read and write access
+     to the directory. It fails closed: a failed open, group lookup, ownership
+     change, or mode change is a `SessionError::PathPermissions`. The mode is
+     widened only after the group is set, which prevents access from being
+     granted to the wrong group
 
 ### Drop implementation — best-effort cleanup
 

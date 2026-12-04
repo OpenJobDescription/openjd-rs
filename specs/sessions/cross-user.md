@@ -109,18 +109,28 @@ ownership and mode changes. Embedded-file materialization passes the descriptor
 it already opened for writing. Path-based callers use
 `chown_group_then_widen()` to obtain a descriptor first:
 - Opens the path with `O_NOFOLLOW`, rejecting a symbolic link in the final
-  component. Linux `O_PATH` and Apple `O_EVTONLY` obtain a metadata descriptor
-  without adding owner-read permission, including under restrictive `umask`
-  settings. The opened path must be a regular file or directory; FIFO paths,
-  sockets, and device files are rejected.
+  component. Linux `O_PATH` obtains a metadata descriptor without requiring
+  read permission, including under restrictive `umask` settings; other POSIX
+  platforms open the path read-only, so the caller must already hold read
+  permission there. The opened path must be a regular file or directory;
+  FIFO paths, sockets, and device files are rejected.
 - Sets group ownership through the descriptor. Linux uses `fchownat` with
   `AT_EMPTY_PATH`; other POSIX platforms use `fchown`.
 - Widens permissions through the same descriptor. Linux changes the
-  `/proc/self/fd/<fd>` descriptor alias; other POSIX platforms use `fchmod`.
+  `/proc/self/fd/<fd>` descriptor alias, which requires the proc filesystem to
+  be mounted; other POSIX platforms use `fchmod`.
 - Fails closed: a failed open, group lookup, ownership change, or mode change
   is a `SessionError::PathPermissions`, and permissions are never widened
   without the group set, so group access is never granted to a group other
   than the session user's
+
+Embedded-file materialization does not resolve the files directory by path at
+write time. `Session::with_config` opens that directory before any job-user
+code runs, and `EmbeddedFiles` uses `openat` on a validated file name beneath
+that descriptor. A session user that renames the directory and replaces it
+with a symbolic link cannot redirect a process-user write, ownership change,
+or mode change. This directory-anchor protection is
+POSIX-only.
 
 ### Working directory
 
