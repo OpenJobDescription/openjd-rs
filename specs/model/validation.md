@@ -755,10 +755,11 @@ Consequences of the target types worth naming:
   checks the elements at job creation; §7.6 rule 6 allows reporting it earlier. A type that
   may be `null` (`list[int]?`) is accepted, since `null` omits the field, and so is a list of
   `bool`, whose string forms are identifiers. A static `[]` gets the empty-list message.
-- **A list of lists in a Step's `anyOf` or `allOf` (`ENV_PARAMS`).** In a document that lists
-  `ENV_PARAMS`, a Step's attribute `anyOf` or `allOf` written as one expression whose static
-  type before coercion is a list of lists of scalars (`list[list[string]]`), or a choice of
-  such lists and the empty list's type `list[nulltype]` with at least one list of lists, is
+- **A list of lists in an `anyOf` or `allOf` (`ENV_PARAMS`).** In a document that lists
+  `ENV_PARAMS`, an attribute `anyOf` or `allOf` written as one expression, in the
+  `hostRequirements` of a Step, a Job Environment or an Environment Template, whose static type
+  before coercion is a list of lists of scalars (`list[list[string]]`), or a choice of such
+  lists and the empty list's type `list[nulltype]` with at least one list of lists, is
   rejected. The error carries job creation's coercion sentence, "Cannot coerce
   list[list[string]] to list[string]?", in template validation's usual form for a failed format
   string ("Failed to parse interpolation expression at [0, 15]. ..."), followed by the
@@ -767,18 +768,21 @@ Consequences of the target types worth naming:
   the branch it evaluated and its sentence names that branch's type, so the two can differ
   there. The type-level coercion accepts every list for a list target, because the empty list
   converts to any list type, so the check with the target passes it. Job creation resolves
-  every Step's `hostRequirements` and fails on every such value, with this error or, when it is
-  empty, as an empty list, so §7.6 rule 6 lets template validation report it. The same field of
-  a Job Environment or an Environment Template is not checked this way: the specification
-  resolves an Environment's `hostRequirements` only for the Steps whose Sessions enter it
-  (§3.3.3, §7.4.1 step 8), so a Job can be created when none does (for example when its `enableIf` is false). A type that may be `null`,
-  or another kind of value, is accepted. A deeper list (`list[list[list[string]]]`) is left to
-  job creation, which stops on it because lists nest at most 2 levels deep. A list item of the
-  list form is not checked this way either: one that resolves to an empty list of lists
-  flattens to no values, which job creation accepts beside other items, so a list item that is
-  a list of lists, with or without `ENV_PARAMS`, passes template validation and fails at job
-  creation only when it is not empty. Action `args` are not checked: they resolve with no target
-  type, so a list of lists becomes one argument per inner list, in its display form.
+  every Step's `hostRequirements`, and every Environment's: for each Step whose Sessions enter
+  the Environment and each Step for which it is superseded, and, when it resolves them for no
+  Step (for example when the Environment's `enableIf` is false for every Step), once for the
+  Job, where it reports an error that holds whatever the unresolved values are (§4
+  `<Environment>` items 5 and 7, §7.4.1 step 8, from openjd-specifications#243). It fails for
+  every value of the parameters the expression reads, with this error or, when the list is
+  empty, as an empty list, so §7.6 rule 6 lets template validation report it for all three. A
+  type that may be `null`, or another kind of value, is accepted. A deeper list
+  (`list[list[list[string]]]`) is left to job creation, which stops on it because lists nest at
+  most 2 levels deep. A list item of the list form is not checked this way either: one that
+  resolves to an empty list of lists flattens to no values, which job creation accepts beside
+  other items, so a list item that is a list of lists, with or without `ENV_PARAMS`, passes
+  template validation and fails at job creation only when it is not empty. Action `args` are
+  not checked: they resolve with no target type, so a list of lists becomes one argument per
+  inner list, in its display form.
 - The length bound for list-item fields only applies when the resolution
   is certainly a string (`StaticResolution::resolved_type` is `string`):
   a list-valued resolution distributes its characters across elements,

@@ -407,10 +407,12 @@ fn list_of_lists(path: &str, expr: &str, own: &str, target: &str) -> String {
 /// the empty list, cannot be coerced to `list[string]?`, so job creation
 /// fails on it whenever it resolves the field: with the coercion error, or,
 /// for an empty list, as an empty `anyOf` or `allOf`. Job creation resolves
-/// a Step's `hostRequirements` for every Job, so with `ENV_PARAMS`, template
-/// validation reports such a Step requirement with job creation's coercion
-/// message (§7.6 rule 6). An Environment's is not, since the specification
-/// resolves it only for the Steps that enter it (§3.3.3). The
+/// a Step's `hostRequirements` for every Job, and an Environment's too: for
+/// the Steps that enter it and those for which it is superseded, or else
+/// once for the Job (§4 `<Environment>` items 5 and 7, §7.4.1 step 8). So
+/// with `ENV_PARAMS`, template validation reports such a requirement of a
+/// Step, a Job Environment or an Environment Template with job creation's
+/// coercion message (§7.6 rule 6). The
 /// type-level coercion lets any list convert to any list type, since the
 /// empty list does, so the check with the target alone passes it. A list
 /// item is not checked this way: one that resolves to an empty list
@@ -421,6 +423,29 @@ fn a_list_of_lists_is_rejected_with_job_creations_coercion_error() {
     let attr = |field: &str| format!("steps[0] -> hostRequirements -> attributes[0] -> {field}");
     let flat = "list[string]?";
     let nested = "list[list[string]]";
+    let job_env_attr =
+        |field: &str| format!("jobEnvironments[0] -> hostRequirements -> attributes[0] -> {field}");
+    let env_template_attr =
+        |field: &str| format!("environment -> hostRequirements -> attributes[0] -> {field}");
+    // A Job Environment and an Environment Template with a LIST[STRING]
+    // parameter `P` and the `hostRequirements` `hr` (YAML flow style).
+    let job_env_hr = |extensions: &str, hr: &str| {
+        jt_with(
+            extensions,
+            &format!(
+                "jobEnvironments:\n- name: E\n  activation: ALWAYS\n  variables: {{V: x}}\n  \
+                 envParameterDefinitions: [{{name: P, type: 'LIST[STRING]', default: [a]}}]\n  \
+                 hostRequirements: {hr}\n\
+                 steps:\n- name: S\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+            ),
+        )
+    };
+    let env_template_hr = |hr: &str| {
+        format!(
+            "{ENV_HEAD}environment:\n  name: E\n  {VARS}\n  envParameterDefinitions: \
+             [{{name: P, type: 'LIST[STRING]', default: [a]}}]\n  hostRequirements: {hr}\n"
+        )
+    };
     decode_table(&[
         (
             "an anyOf expression",
@@ -501,31 +526,65 @@ fn a_list_of_lists_is_rejected_with_job_creations_coercion_error() {
                 &[&list_of_lists(&attr("anyOf"), "[['a']]", nested, flat)],
             ),
         ),
-        // An Environment's requirement is not rejected, since the
-        // specification resolves it only when a Step's Sessions enter the
-        // Environment (§3.3.3).
+        // An Environment's requirement is rejected the same way, since job
+        // creation resolves it for every Job (§4 `<Environment>` item 5).
         (
             "a Job Environment's requirement",
             decoding(
-                &jt_with(
+                &job_env_hr(ep, "{attributes: [{name: attr.a, allOf: \"{{ [Env.Param.P] }}\"}]}"),
+                &[&list_of_lists(&job_env_attr("allOf"), "[Env.Param.P]", nested, flat)],
+            ),
+        ),
+        (
+            "a Job Environment's static list of lists",
+            decoding(
+                &job_env_hr(ep, "{attributes: [{name: attr.a, anyOf: \"{{ [['a']] }}\"}]}"),
+                &[&list_of_lists(&job_env_attr("anyOf"), "[['a']]", nested, flat)],
+            ),
+        ),
+        (
+            "a Job Environment's list of lists that may be empty",
+            decoding(
+                &job_env_hr(
                     ep,
-                    "jobEnvironments:\n- name: E\n  activation: ALWAYS\n  variables: {V: x}\n  \
-                     envParameterDefinitions: [{name: P, type: 'LIST[STRING]', default: [a]}]\n  \
-                     hostRequirements: {attributes: [{name: attr.a, allOf: \"{{ [Env.Param.P] }}\"}]}\n\
-                     steps:\n- name: S\n  script: {actions: {onRun: {command: x}}}\n",
+                    "{attributes: [{name: attr.a, anyOf: \"{{ [Env.Param.P] if Env.Param.P == [] \
+                     else [] }}\"}]}",
                 ),
-                &[],
+                &[&list_of_lists(
+                    &job_env_attr("anyOf"),
+                    "[Env.Param.P] if Env.Param.P == [] else []",
+                    "list[list[string]] | list[nulltype]",
+                    flat,
+                )],
             ),
         ),
         (
             "an Environment Template's requirement",
             decoding(
-                &format!(
-                    "{ENV_HEAD}environment:\n  name: E\n  {VARS}\n  envParameterDefinitions: \
-                     [{{name: P, type: 'LIST[STRING]', default: [a]}}]\n  hostRequirements: \
-                     {{attributes: [{{name: attr.a, anyOf: \"{{{{ [Env.Param.P] }}}}\"}}]}}\n"
+                &env_template_hr("{attributes: [{name: attr.a, anyOf: \"{{ [Env.Param.P] }}\"}]}"),
+                &[&list_of_lists(&env_template_attr("anyOf"), "[Env.Param.P]", nested, flat)],
+            ),
+        ),
+        (
+            "an Environment Template's static list of lists",
+            decoding(
+                &env_template_hr("{attributes: [{name: attr.a, allOf: \"{{ [['a']] }}\"}]}"),
+                &[&list_of_lists(&env_template_attr("allOf"), "[['a']]", nested, flat)],
+            ),
+        ),
+        (
+            "an Environment Template's list of lists that may be empty",
+            decoding(
+                &env_template_hr(
+                    "{attributes: [{name: attr.a, anyOf: \"{{ [Env.Param.P] if Env.Param.P == [] \
+                     else [] }}\"}]}",
                 ),
-                &[],
+                &[&list_of_lists(
+                    &env_template_attr("anyOf"),
+                    "[Env.Param.P] if Env.Param.P == [] else []",
+                    "list[list[string]] | list[nulltype]",
+                    flat,
+                )],
             ),
         ),
         // Valid: a flat list, a list that may be null, and list items.
