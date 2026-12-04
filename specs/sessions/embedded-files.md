@@ -193,9 +193,12 @@ same named embedded file. An existing regular file is truncated, while an
 existing symbolic link is rejected.
 
 An unnamed file is reserved with an exclusive create, which rejects a name
-collision. For a named file with no `data`, phase 2 opens with `O_CREAT` and
-`O_NOFOLLOW` but not `O_TRUNC`: a missing regular file is created, an existing
-regular file is preserved, and a symbolic link is rejected.
+collision. For a named file with no `data`, phase 2 securely opens an existing
+path without truncating it. The same temporary owner-read procedure used by
+the cross-user permission helper allows mode-000 regular files to be opened
+and restored unchanged. If the path is absent, an exclusive create reserves
+it; if it appears concurrently, phase 2 retries the secure open. A symbolic
+link is rejected in every branch.
 
 `O_NOFOLLOW` covers the final path component. The component is a direct child
 of the session files directory because phase 1 accepts only a `basename` and

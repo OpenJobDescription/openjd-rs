@@ -104,8 +104,10 @@ worker-agent → sudo → openjd_helper → script
 
 Every POSIX path that grants the session group access — the working
 directory, embedded files, the helpers directory, and the helper binary —
-goes through one implementation, `chown_group_then_widen()` in
-`embedded_files.rs`:
+uses `chown_file_then_widen()` in `embedded_files.rs` for the descriptor-bound
+ownership and mode changes. Embedded-file materialization passes the descriptor
+it already opened for writing. Path-based callers use
+`chown_group_then_widen()` to obtain a descriptor first:
 - Opens the path with `O_NOFOLLOW`, rejecting a symbolic link in the final
   component. If a restrictive `umask` removed owner-read permission, a
   no-follow `fchmodat` adds that permission only long enough to open the

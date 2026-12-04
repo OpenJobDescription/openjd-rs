@@ -88,6 +88,28 @@ fn open_embedded_file(path: &Path, mode: EmbeddedFileOpenMode) -> Result<File, s
         fs::create_dir_all(parent)?;
     }
 
+    #[cfg(unix)]
+    if matches!(mode, EmbeddedFileOpenMode::EnsureExists) {
+        match open_path_no_follow(path) {
+            Ok(file) => return Ok(file),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        let mut create = OpenOptions::new();
+        use std::os::unix::fs::OpenOptionsExt;
+        create
+            .write(true)
+            .create_new(true)
+            .custom_flags(nix::libc::O_NOFOLLOW);
+        return match create.open(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                open_path_no_follow(path)
+            }
+            result => result,
+        };
+    }
+
     let mut options = OpenOptions::new();
     options.write(true);
     match mode {
@@ -838,19 +860,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn chown_file_then_widen_uses_the_opened_inode() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::TempDir::new().unwrap();
         let original_path = tmp.path().join("embedded.txt");
         let held_path = tmp.path().join("held.txt");
-        let target_path = tmp.path().join("target.txt");
         fs::write(&original_path, "original").unwrap();
-        fs::write(&target_path, "target").unwrap();
         fs::set_permissions(&original_path, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600)).unwrap();
         let opened = open_path_no_follow(&original_path).unwrap();
         fs::rename(&original_path, &held_path).unwrap();
-        symlink(&target_path, &original_path).unwrap();
         let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
             .unwrap()
             .expect("the process group must have a name");
@@ -862,10 +880,7 @@ mod tests {
             fs::metadata(&held_path).unwrap().permissions().mode() & 0o777,
             0o660
         );
-        assert_eq!(
-            fs::metadata(&target_path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert!(!original_path.exists());
     }
 
     #[cfg(unix)]

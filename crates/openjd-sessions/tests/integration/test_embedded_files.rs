@@ -463,6 +463,44 @@ fn named_file_without_data_preserves_existing_regular_file() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "existing");
 }
 
+#[cfg(unix)]
+#[test]
+fn named_file_without_data_preserves_mode_zero_regular_file() {
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("empty.txt");
+    fs::write(&path, "existing").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let file = EmbeddedFile {
+        name: "empty".to_string(),
+        file_type: FileType::Text,
+        filename: Some("empty.txt".to_string()),
+        data: None,
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[file], &mut st).unwrap();
+
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o000
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "existing");
+}
+
 // === Path traversal defense-in-depth (CWE-22) ===
 //
 // Per spec (§6.1.1), embedded file `filename` must be a plain basename and
