@@ -860,7 +860,7 @@ fn check_entry_as_written<'a>(
     }
     // §3.2 item 3.2: a disabled entry for an `ALWAYS` Environment is an
     // error, known here for an entry known to be disabled that names a Job
-    // Environment (§7.6 rule 5); the others are not reported here.
+    // Environment (§7.6 rule 5); job creation reports the others.
     if known == Some(false)
         && job_env.is_some_and(|e| e.env.disabled_entry_effect(true) == DisabledEntryEffect::Error)
     {

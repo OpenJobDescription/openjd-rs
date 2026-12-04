@@ -6,20 +6,27 @@
 //!
 //! Mirrors Python `_create_job.py` and `_merge_job_parameter.py`.
 
+mod env_params;
 mod host_requirements;
 mod instantiate;
 pub mod parameters;
 mod ranges;
+mod staged;
+mod statuses;
 
 use indexmap::IndexMap;
 
 use openjd_expr::path_mapping::PathFormat;
 
-use crate::error::ModelError;
+use openjd_expr::{ExprValue, SymbolTable};
+
+use crate::error::{path_field, path_index, ModelError, PathElement};
 use crate::job;
 use crate::template::validate_v2023_09::EffectiveLimits;
-use crate::template::JobTemplate;
-use crate::types::{JobParameterValues, ValidationContext};
+use crate::template::{Environment, JobTemplate};
+use crate::types::{JobParameterValues, ModelExtension, ValidationContext};
+
+use staged::{Stage, StagedErrors};
 
 // Re-exports — preserve the existing public API
 pub use instantiate::{
@@ -28,6 +35,10 @@ pub use instantiate::{
 pub use parameters::{
     build_symbol_table, merge_job_parameter_definitions, preprocess_job_parameters,
     MergedParameterDefinition, PathParameterOptions,
+};
+pub use statuses::{
+    CreatedJob, EnvironmentScope, EnvironmentStatus, OptionalEntryNotFound, StepEnvironmentStatus,
+    StepEnvironmentStatuses, SubmissionWarning,
 };
 
 /// Caller evaluation budgets applied to every expression evaluation job
@@ -67,47 +78,314 @@ impl EvalBudgets {
     }
 }
 
-/// Create an instantiated Job from a validated JobTemplate and preprocessed parameter values.
+/// Create an instantiated Job from a validated JobTemplate and preprocessed
+/// parameter values.
 ///
-/// Environment template parameters should already be merged into `job_parameter_values`
-/// via [`preprocess_job_parameters`] before calling this function.
+/// Environment template parameters should already be merged into
+/// `job_parameter_values` via [`preprocess_job_parameters`] before calling
+/// this function.
 ///
-/// The `ctx` parameter carries the specification revision, enabled
-/// extensions, and caller limits that apply to this job instance. Its
-/// revision must match the template's, and it must enable every
-/// extension the template declares (enabling more is allowed — extra
-/// extensions only add symbols and functions the template never
-/// references); `create_job` returns a `Compatibility` error otherwise.
-/// A context enabling *fewer* extensions than the template declares
-/// would make every downstream evaluation ambiguous — an error could be
-/// a template defect or a context artifact. An application that does
-/// not support an extension already rejects such templates at decode
-/// via `supported_extensions`; the convenient "do what the template
-/// says" context is [`JobTemplate::default_validation_context`], with
+/// This is [`create_job_with_environment_statuses`], returning only the
+/// Job; `specs/model/job-creation.md`, "create_job", gives every rule.
+/// `ctx` carries the specification revision, enabled extensions, and caller
+/// limits that apply to this job instance. Its revision must match the
+/// template's, and it must enable every extension the template declares
+/// (enabling more is allowed); `create_job` returns a `Compatibility` error
+/// otherwise. The convenient "do what the template says" context is
+/// [`JobTemplate::default_validation_context`], with
 /// [`with_caller_limits`](crate::types::ValidationContext::with_caller_limits)
 /// layered on for caller policy (e.g. "enforce stricter caller limits
 /// on this queue").
-///
-/// When `ctx.caller_limits.max_task_count` is set, the total task count
-/// across all steps is checked after parameter spaces are resolved.
-///
-/// The resolved-value re-checks on carried-forward fields (and the
-/// `let` bindings feeding them) are reported together: every such
-/// failure across job environments, steps, and step environments
-/// becomes one `ModelError::ModelValidation`, in template-validation
-/// order. Failures that make a step uninstantiable (resolving its host
-/// requirements or parameter space) abort immediately and are reported
-/// alone.
 pub fn create_job(
     job_template: &JobTemplate,
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
 ) -> Result<job::Job, ModelError> {
-    // The context must be compatible with what the template declares:
-    // same revision, and at least the template's extensions enabled.
-    // Anything less makes the evaluation passes below ambiguous (an
-    // error could be a context artifact instead of a template defect),
-    // which is why evaluation errors can be reported strictly.
+    create_job_with_environment_statuses(job_template, job_parameter_values, ctx)
+        .map(|created| created.job)
+}
+
+/// Create an instantiated Job as [`create_job`] does, and return it with
+/// what job creation decided about each Step's Environments
+/// ([`CreatedJob`]): for each Step, every Environment it considered and
+/// whether its Sessions enter it or which decision left it out, and the
+/// warnings, such as an enabled `required: false` `environment:` entry
+/// (`ENV_PARAMS`) that names no Environment.
+///
+/// Job creation takes the steps of Template Schemas §7.4.1 over the Job
+/// Template. Every check failure is reported in one
+/// `ModelError::ModelValidation` for `JobTemplate`, in the order of §7.4.1's
+/// steps; a failure that makes a Step uninstantiable (resolving its host
+/// requirements or parameter space) aborts job creation and is reported
+/// alone, and the caller limits are checked only when there is no other
+/// error. In particular, with `ENV_PARAMS` an enabled `environment:` entry
+/// that names no `jobEnvironments` entry is an error unless it has
+/// `required: false`. The steps, the error order and the aborts are in
+/// `specs/model/job-creation.md`, "create_job" and "Error order".
+pub fn create_job_with_environment_statuses(
+    job_template: &JobTemplate,
+    job_parameter_values: &JobParameterValues,
+    ctx: &ValidationContext,
+) -> Result<CreatedJob, ModelError> {
+    let mut staged = StagedErrors::default();
+    let sub = Submission::new(job_template, job_parameter_values, ctx, &mut staged)?;
+    let envs = env_params::job_environments(&sub);
+    let mut warnings = Vec::new();
+    let mut steps = Vec::with_capacity(job_template.steps.len());
+    let mut states = Vec::with_capacity(job_template.steps.len());
+    for (index, st) in job_template.steps.iter().enumerate() {
+        let Some((mut step, mut state)) =
+            instantiate::instantiate_step(st, index, &sub, &mut staged)?
+        else {
+            continue;
+        };
+        take_job_creation_steps(&sub, &envs, &mut state, &mut staged, &mut warnings);
+        instantiate::finish_step(&mut step, &mut state);
+        steps.push(step);
+        states.push(state);
+    }
+    // A Step whose `let` binding failed cannot be instantiated, so the
+    // other Steps get only §7.4.1 step 2, and the errors so far are
+    // reported.
+    if steps.len() < job_template.steps.len() {
+        staged.discard_after(Stage::Step2);
+        staged.finish("JobTemplate")?;
+        return Err(ModelError::DecodeValidation(
+            "internal error: a step was skipped without a recorded error".to_string(),
+        ));
+    }
+    let job = sub.job(steps);
+    statuses::created_job(&sub, job, states, staged, warnings)
+}
+
+/// §7.4.1 steps 2–4 for one Step. A Step with an error from them has no
+/// fixed set of Environments (it is stopped).
+fn take_job_creation_steps<'a>(
+    sub: &Submission<'_>,
+    envs: &env_params::Environments<'a>,
+    state: &mut env_params::StepState<'a>,
+    staged: &mut StagedErrors,
+    warnings: &mut Vec<SubmissionWarning>,
+) {
+    env_params::step2_entry_enable_ifs(sub, state, staged);
+    env_params::step3_resolve_entries(envs, state, staged, warnings);
+    env_params::step4_environment_set(envs, state, staged);
+    state.stopped = staged.stopped(state.index);
+}
+
+/// One Job Environment of the Job, in written order. Its index in
+/// [`Submission::candidates`] is its position in the Job's Environment
+/// order, under which its errors are filed ([`staged`]).
+pub(super) struct Candidate<'a> {
+    /// The Environment as written.
+    pub(super) environment: &'a Environment,
+    /// Its path, `jobEnvironments[k]`.
+    pub(super) path: Vec<PathElement>,
+}
+
+/// One job creation's inputs and what is derived from them once, before
+/// §7.4.1's steps: the symbol tables and the Job Environments
+/// ([`Candidate`]).
+pub(super) struct Submission<'a> {
+    pub(super) job_template: &'a JobTemplate,
+    job_parameter_values: &'a JobParameterValues,
+    /// The Job Template's parameter names, in definition order.
+    parameter_order: Vec<String>,
+    pub(super) ctx: &'a ValidationContext,
+    /// The resolved `Job.Name`.
+    pub(super) job_name: String,
+    /// The Job Template's TEMPLATE scope (§7.3.1): the Job Parameters,
+    /// and with `EXPR` `Job.Name` and `Job.EnvNames`.
+    pub(super) symtab: SymbolTable,
+    /// The Job Environments, in written order.
+    pub(super) candidates: Vec<Candidate<'a>>,
+    /// Whether `ctx` enables `EXPR`.
+    pub(super) has_expr: bool,
+    /// Whether the template itself lists `EXPR`, which decides how a
+    /// numeric range list element resolves
+    /// (`TaskParameterType::range_list_item_target`). Taken from the
+    /// template, as template validation takes it, not from `ctx`, which may
+    /// enable extensions the template does not declare: a template's
+    /// element must resolve the way it was validated.
+    pub(super) template_expr: bool,
+    pub(super) limits: EffectiveLimits,
+    pub(super) budgets: EvalBudgets,
+}
+
+impl<'a> Submission<'a> {
+    /// Check `ctx` and the Job Parameter values, resolve `Job.Name`, build
+    /// the symbol tables and the candidates, and file the Job Environments'
+    /// carried-forward checks in `staged` ([`Stage::Validation`]).
+    fn new(
+        job_template: &'a JobTemplate,
+        job_parameter_values: &'a JobParameterValues,
+        ctx: &'a ValidationContext,
+        staged: &mut StagedErrors,
+    ) -> Result<Self, ModelError> {
+        check_context_compatible(job_template, ctx)?;
+        // Validate parameter values against template constraints.
+        let merged = parameters::merge_job_parameter_definitions(job_template, &[])?;
+        for param in &merged {
+            if let Some(jpv) = job_parameter_values.get(&param.name) {
+                param.check_constraints(&jpv.value)?;
+            }
+        }
+        let parameter_order = merged.into_iter().map(|p| p.name).collect();
+        let limits = EffectiveLimits::from_context(ctx);
+        let budgets = EvalBudgets::from_ctx(ctx);
+        let has_expr = ctx.profile.has_extension(ModelExtension::Expr);
+
+        let mut symtab = build_symbol_table(job_parameter_values)?;
+        let job_name = resolve_job_name(job_template, &symtab, &limits, budgets)?;
+
+        let candidates: Vec<Candidate<'a>> = job_template
+            .job_environments
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(|(k, env)| Candidate {
+                environment: env,
+                path: path_index(&path_field(&[], "jobEnvironments"), k),
+            })
+            .collect();
+        if has_expr {
+            symtab.set("Job.Name", ExprValue::String(job_name.clone()))?;
+            // §7.3.1, §7.4.1: concrete before any TEMPLATE-scope
+            // expression, including a Step's `let` bindings. Template
+            // validation rejects a reference without ENV_PARAMS, and
+            // `resolved_symtab`s keep only the symbols a field references,
+            // so binding it with EXPR alone adds nothing to a Job that does
+            // not use it.
+            let names: Vec<String> = candidates
+                .iter()
+                .map(|c| c.environment.name.clone())
+                .collect();
+            symtab.set("Job.EnvNames", env_names_value(&names))?;
+        }
+
+        let sub = Self {
+            job_template,
+            job_parameter_values,
+            parameter_order,
+            ctx,
+            job_name,
+            symtab,
+            candidates,
+            has_expr,
+            template_expr: job_template.profile().has_extension(ModelExtension::Expr),
+            limits,
+            budgets,
+        };
+        sub.check_job_environments_carried_forward(staged.at(Stage::Validation, 0, 0))?;
+        Ok(sub)
+    }
+
+    /// Re-run the carried-forward resolved-value checks of the Job
+    /// Environments (and evaluate the `let` bindings feeding them) against
+    /// check symbol tables where the Job Parameters are bound to their
+    /// values. A violation template validation could only lower-bound is
+    /// decidable here: fail at submission, not on the worker.
+    fn check_job_environments_carried_forward(
+        &self,
+        errors: &mut crate::error::ValidationErrors,
+    ) -> Result<(), ModelError> {
+        for c in &self.candidates {
+            let env_symtab = instantiate::build_env_check_symtab(
+                c.environment,
+                &self.symtab,
+                self.has_expr,
+                self.ctx,
+                &c.path,
+                errors,
+            )?;
+            crate::template::validate_v2023_09::format_strings::check_carried_forward_environment(
+                c.environment,
+                &env_symtab,
+                &self.symtab,
+                self.ctx,
+                &c.path,
+                errors,
+            );
+        }
+        Ok(())
+    }
+
+    /// `Job.parameters`: the entries given for the Job Template's
+    /// parameters, in definition order, then the rest, such as those
+    /// Environment Templates contribute, in byte-wise name order.
+    /// `job_parameter_values` is a HashMap, so its iteration order can
+    /// differ from one map to the next.
+    fn parameters(&self) -> IndexMap<String, job::JobParameter> {
+        let values = self.job_parameter_values;
+        let defined: std::collections::HashSet<&str> =
+            self.parameter_order.iter().map(String::as_str).collect();
+        let mut others: Vec<_> = values
+            .iter()
+            .filter(|(name, _)| !defined.contains(name.as_str()))
+            .collect();
+        others.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        self.parameter_order
+            .iter()
+            .filter_map(|name| values.get_key_value(name))
+            .chain(others)
+            .map(|(name, pv)| {
+                (
+                    name.clone(),
+                    job::JobParameter {
+                        name: name.clone(),
+                        param_type: pv.param_type,
+                        value: pv.value.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// The Job, with no Step's `entered_job_environments` set yet.
+    fn job(&self, steps: Vec<job::Step>) -> job::Job {
+        let jt = self.job_template;
+        job::Job {
+            name: self.job_name.clone(),
+            description: jt.description.as_ref().map(|d| d.0.clone()),
+            // Every entry has passed decode-time recognition; one that does
+            // not parse (a directly-constructed JobTemplate bypassing
+            // decode) is skipped, since decode is the single source of
+            // truth for extension recognition.
+            extensions: jt.extensions.as_ref().map(|exts| {
+                exts.iter()
+                    .filter_map(|e| std::str::FromStr::from_str(e.as_str()).ok())
+                    .collect()
+            }),
+            parameters: self.parameters(),
+            steps,
+            job_environments: jt.job_environments.as_ref().map(|envs| {
+                envs.iter()
+                    .map(|e| instantiate::convert_environment_with_symtab(e, Some(&self.symtab)))
+                    .collect()
+            }),
+        }
+    }
+}
+
+/// `Job.EnvNames` as an expression value: a `list[string]`.
+fn env_names_value(names: &[String]) -> ExprValue {
+    ExprValue::make_list(
+        names.iter().cloned().map(ExprValue::String).collect(),
+        openjd_expr::ExprType::STRING,
+    )
+    // A list of strings is always constructible.
+    .unwrap_or(ExprValue::Null)
+}
+
+/// The context must be compatible with what the template declares: the
+/// same revision, and at least the template's extensions enabled. Anything
+/// less makes evaluation ambiguous (an error could be a context artifact
+/// instead of a template defect), which is why evaluation errors can be
+/// reported strictly.
+fn check_context_compatible(
+    job_template: &JobTemplate,
+    ctx: &ValidationContext,
+) -> Result<(), ModelError> {
     let template_profile = job_template.profile();
     // Unreachable until a second SpecificationRevision variant exists
     // (V2023_09 is the only one today, so both sides are always equal);
@@ -140,42 +418,29 @@ pub fn create_job(
             missing.join(", "),
         )));
     }
+    Ok(())
+}
 
-    // Validate parameter values against template constraints.
-    let merged = parameters::merge_job_parameter_definitions(job_template, &[])?;
-    for param in &merged {
-        if let Some(jpv) = job_parameter_values.get(&param.name) {
-            param.check_constraints(&jpv.value)?;
-        }
-    }
-
-    let mut symtab = build_symbol_table(job_parameter_values)?;
-
-    let has_expr = ctx
-        .profile
-        .has_extension(crate::types::ModelExtension::Expr);
-    // Whether the template itself enables EXPR, which decides how a numeric
-    // range list element resolves (`TaskParameterType::range_list_item_target`).
-    // Taken from the template, as template validation takes it, not from
-    // `ctx`, which may enable extensions the template does not declare: a
-    // template's element must resolve the way it was validated.
-    let template_expr = template_profile.has_extension(crate::types::ModelExtension::Expr);
-    let limits = EffectiveLimits::from_context(ctx);
-    let budgets = EvalBudgets::from_ctx(ctx);
-
+/// Resolve the Job Template's `name` in `symtab` and check it (§1.1.1).
+fn resolve_job_name(
+    job_template: &JobTemplate,
+    symtab: &SymbolTable,
+    limits: &EffectiveLimits,
+    budgets: EvalBudgets,
+) -> Result<String, ModelError> {
     // Required string field (§1.1.1): a single whole-field expression
     // resolves with target type `string` (Expression Language §1.3.2), so
     // `null` and list values are errors rather than display renderings.
     let job_name = job_template
         .name
         .resolve_with(
-            &symtab,
+            symtab,
             &budgets
                 .fs_options()
                 .with_target_type(&openjd_expr::ExprType::STRING),
         )
         .map(|v| match v {
-            openjd_expr::ExprValue::String(s) => s,
+            ExprValue::String(s) => s,
             other => other.to_display_string(),
         })
         .map_err(|e| ModelError::FormatStringError {
@@ -210,105 +475,24 @@ pub fn create_job(
             "Job name must not contain control characters".to_string(),
         ));
     }
+    Ok(job_name)
+}
 
-    if has_expr {
-        symtab.set("Job.Name", openjd_expr::ExprValue::String(job_name.clone()))?;
-    }
-
-    // `job_parameter_values` is a HashMap, so its iteration order can
-    // differ from one map to the next. List the job template's parameters in
-    // definition order (`merged` is in that order), then the rest, such
-    // as those environment templates contribute, in byte-wise name order.
-    let defined: std::collections::HashSet<&str> = merged.iter().map(|p| p.name.as_str()).collect();
-    let mut others: Vec<_> = job_parameter_values
-        .iter()
-        .filter(|(name, _)| !defined.contains(name.as_str()))
-        .collect();
-    others.sort_unstable_by(|a, b| a.0.cmp(b.0));
-    let parameters: IndexMap<String, job::JobParameter> = merged
-        .iter()
-        .filter_map(|p| job_parameter_values.get_key_value(&p.name))
-        .chain(others)
-        .map(|(name, pv)| {
-            (
-                name.clone(),
-                job::JobParameter {
-                    name: name.clone(),
-                    param_type: pv.param_type,
-                    value: pv.value.clone(),
-                },
-            )
-        })
-        .collect();
-
-    // Re-run the carried-forward resolved-value checks (and evaluate the
-    // `let` bindings feeding them) against check symbol tables where job
-    // parameters are bound to real values. A violation template
-    // validation could only lower-bound is decidable here — fail at
-    // submission, not on the worker.
-    //
-    // Every check failure across the whole template accumulates into
-    // this one collection and is reported together as a single
-    // `ModelValidation` error, in pass 8's order: `jobEnvironments`
-    // first, then each step in turn (step `let`, script, step
-    // environments). Resolution failures that leave a step
-    // uninstantiable (host requirements, parameter space) are not
-    // checks: they abort immediately, reported alone.
-    let mut check_errors = crate::error::ValidationErrors::default();
-    if let Some(envs) = &job_template.job_environments {
-        for (i, env) in envs.iter().enumerate() {
-            let env_path = [
-                crate::error::PathElement::Field("jobEnvironments".to_string()),
-                crate::error::PathElement::Index(i),
-            ];
-            let env_symtab = instantiate::build_env_check_symtab(
-                env,
-                &symtab,
-                has_expr,
-                ctx,
-                &env_path,
-                &mut check_errors,
-            )?;
-            crate::template::validate_v2023_09::format_strings::check_carried_forward_environment(
-                env,
-                &env_symtab,
-                &symtab,
-                ctx,
-                &env_path,
-                &mut check_errors,
-            );
-        }
-    }
-
-    let mut steps = Vec::with_capacity(job_template.steps.len());
-    for (step_index, st) in job_template.steps.iter().enumerate() {
-        steps.push(instantiate::instantiate_step(
-            st,
-            &symtab,
-            has_expr,
-            template_expr,
-            &limits,
-            ctx,
-            step_index,
-            budgets,
-            &mut check_errors,
-        )?);
-    }
-    check_errors.into_result("JobTemplate")?;
-    // `instantiate_step` only declines to build a step after recording
-    // the failure in `check_errors`, so every step is present here.
-    let steps: Vec<job::Step> = steps.into_iter().collect::<Option<_>>().ok_or_else(|| {
-        ModelError::DecodeValidation(
-            "internal error: a step was skipped without a recorded error".to_string(),
-        )
-    })?;
-
-    // Caller-imposed total task count limit across all steps
+/// The caller limits (`ctx.caller_limits`): the total task count across
+/// all steps, each step script's size, and each Environment's size
+/// (JSON-encoded bytes), every Step's Step Environments before the Job
+/// Environments. The first one exceeded is the error; a value equal to its
+/// limit is within it.
+pub(super) fn check_caller_limits(
+    steps: &[job::Step],
+    job_environments: Option<&[job::Environment]>,
+    ctx: &ValidationContext,
+) -> Result<(), ModelError> {
     if let Some(max_task_count) = ctx.caller_limits.max_task_count {
         // u128: each step's count is a u64, so the sum cannot overflow, and
         // the total is compared and reported exactly.
         let mut total: u128 = 0;
-        for step in &steps {
+        for step in steps {
             let step_tasks = step
                 .parameter_space
                 .as_ref()
@@ -329,29 +513,8 @@ pub fn create_job(
             ));
         }
     }
-
-    let job_environments = job_template.job_environments.as_ref().map(|envs| {
-        envs.iter()
-            .map(|e| instantiate::convert_environment_with_symtab(e, Some(&symtab)))
-            .collect()
-    });
-
-    // job_template.extensions is `Option<Vec<ExtensionName>>` where every
-    // entry has already passed decode-time recognition: any string that
-    // isn't a valid ModelExtension would have been rejected in parse.rs.
-    // Map into the typed Job.extensions form; in the unexpected case that
-    // an entry doesn't parse (e.g. directly-constructed JobTemplate
-    // bypassing decode), skip it — the decode path is the single source
-    // of truth for extension recognition.
-    let extensions = job_template.extensions.as_ref().map(|exts| {
-        exts.iter()
-            .filter_map(|e| std::str::FromStr::from_str(e.as_str()).ok())
-            .collect()
-    });
-
-    // Caller-imposed step script size limit (JSON-encoded bytes)
     if let Some(max) = ctx.caller_limits.max_step_script_size {
-        for step in &steps {
+        for step in steps {
             let size = serde_json::to_string(&step.script)
                 .map(|s| s.len())
                 .unwrap_or(0);
@@ -365,13 +528,11 @@ pub fn create_job(
             }
         }
     }
-
-    // Caller-imposed environment size limit (JSON-encoded bytes)
     if let Some(max) = ctx.caller_limits.max_environment_size {
         let all_envs = steps
             .iter()
             .flat_map(|s| s.step_environments.iter().flatten())
-            .chain(job_environments.iter().flatten());
+            .chain(job_environments.into_iter().flatten());
         for env in all_envs {
             let size = serde_json::to_string(env).map(|s| s.len()).unwrap_or(0);
             if size > max {
@@ -384,13 +545,5 @@ pub fn create_job(
             }
         }
     }
-
-    Ok(job::Job {
-        name: job_name,
-        description: job_template.description.as_ref().map(|d| d.0.clone()),
-        extensions,
-        parameters,
-        steps,
-        job_environments,
-    })
+    Ok(())
 }

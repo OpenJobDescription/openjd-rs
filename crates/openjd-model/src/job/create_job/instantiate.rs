@@ -11,45 +11,41 @@ use openjd_expr::symbol_table::SymbolTable;
 use crate::error::{path_field, path_index, ModelError, PathElement, ValidationErrors};
 use crate::job;
 use crate::template;
-use crate::template::validate_v2023_09::EffectiveLimits;
 use openjd_expr::ExpressionError;
 
-use super::{host_requirements, ranges};
-/// Instantiate a StepTemplate into a Step.
+use super::ranges;
+
+/// Instantiate a StepTemplate into a Step, the `step_index`th of `sub`'s
+/// Job Template.
 ///
 /// The step's carried-forward resolved-value checks — and its `let`
-/// bindings, step-level and script/environment-level — report into
-/// `check_errors`, which `create_job` threads through every step and job
-/// environment and converts into one `ModelValidation` error at the end
-/// (whole-template aggregation, as pass 8 reports). Resolution failures
-/// that leave the step uninstantiable — host requirements, the
-/// parameter space — are returned as `Err` and abort job creation
-/// immediately.
+/// bindings, step-level and script/environment-level — are filed in
+/// `staged` under [`Stage::Validation`](super::staged::Stage::Validation),
+/// with the rest of job creation's errors (whole-template aggregation, as
+/// pass 8 reports). Resolution failures that leave the step
+/// uninstantiable — host requirements, the parameter space — are returned
+/// as `Err` and abort job creation immediately.
+///
+/// Returns the Step, with its symbol table left for [`finish_step`] once
+/// its Environments are decided, and its
+/// [`StepState`](super::env_params::StepState) for §7.4.1's steps.
 ///
 /// Returns `Ok(None)` when a step-level `let` binding failed: the
 /// failed names are bound `Unresolved` so the step's carried-forward
 /// checks still run (as at pass 8), but host requirements and the
 /// parameter space need the concrete values, so they are skipped. The
-/// failure is already recorded in `check_errors`, so job creation fails.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn instantiate_step(
-    st: &template::StepTemplate,
-    symtab: &SymbolTable,
-    has_expr: bool,
-    template_expr: bool,
-    limits: &EffectiveLimits,
-    ctx: &crate::types::ValidationContext,
+/// failure is already filed, so job creation fails.
+pub(super) fn instantiate_step<'a>(
+    st: &'a template::StepTemplate,
     step_index: usize,
-    budgets: super::EvalBudgets,
-    check_errors: &mut ValidationErrors,
-) -> Result<Option<job::Step>, ModelError> {
-    let mut step_symtab = symtab.clone();
+    sub: &super::Submission<'a>,
+    staged: &mut super::staged::StagedErrors,
+) -> Result<Option<(job::Step, super::env_params::StepState<'a>)>, ModelError> {
+    let (has_expr, ctx, budgets) = (sub.has_expr, sub.ctx, sub.budgets);
+    let mut step_symtab = sub.symtab.clone();
 
     let step_name = st.name.clone();
-    let step_path = [
-        PathElement::Field("steps".to_string()),
-        PathElement::Index(step_index),
-    ];
+    let step_path = path_index(&path_field(&[], "steps"), step_index);
 
     if has_expr {
         step_symtab.set(
@@ -63,6 +59,7 @@ pub(super) fn instantiate_step(
     let mut step_let_failed = false;
     if has_expr {
         if let Some(bindings) = &st.let_bindings {
+            let check_errors = checks(staged);
             let before = check_errors.len();
             crate::template::validate_v2023_09::format_strings::check_carried_forward_let_bindings(
                 bindings,
@@ -101,7 +98,7 @@ pub(super) fn instantiate_step(
         let mut scratch = ValidationErrors::default();
         let (script_path, target): (Vec<PathElement>, &mut ValidationErrors) = match sugar_kind {
             Some(_) => (Vec::new(), &mut scratch),
-            None => (path_field(&step_path, "script"), &mut *check_errors),
+            None => (path_field(&step_path, "script"), checks(staged)),
         };
         // Check symbol table for the step script's carried-forward
         // (session/task-scope) format strings: `step_symtab`'s concrete
@@ -120,7 +117,7 @@ pub(super) fn instantiate_step(
         );
         if let Some(kind) = sugar_kind {
             let sa_path = path_field(&step_path, kind.field_name());
-            check_errors.extend_remapped(scratch, |rel| {
+            checks(staged).extend_remapped(scratch, |rel| {
                 let mut p = sa_path.clone();
                 p.extend(kind.remap_desugared_path(rel));
                 p
@@ -134,6 +131,7 @@ pub(super) fn instantiate_step(
     if let Some(envs) = &st.step_environments {
         for (j, env) in envs.iter().enumerate() {
             let env_path = path_index(&path_field(&step_path, "stepEnvironments"), j);
+            let check_errors = checks(staged);
             let env_symtab =
                 build_env_check_symtab(env, &step_symtab, has_expr, ctx, &env_path, check_errors)?;
             crate::template::validate_v2023_09::format_strings::check_carried_forward_environment(
@@ -158,25 +156,34 @@ pub(super) fn instantiate_step(
         .host_requirements
         .as_ref()
         .map(|hr| {
-            host_requirements::resolve_host_requirements(hr, &step_symtab, ctx, step_index, budgets)
+            super::host_requirements::resolve_host_requirements(
+                hr,
+                &step_symtab,
+                ctx,
+                step_index,
+                budgets,
+            )
         })
         .transpose()?;
 
     let parameter_space = st
         .parameter_space
         .as_ref()
-        .map(|ps| ranges::resolve_parameter_space(ps, &step_symtab, template_expr, limits, budgets))
+        .map(|ps| {
+            ranges::resolve_parameter_space(
+                ps,
+                &step_symtab,
+                sub.template_expr,
+                &sub.limits,
+                budgets,
+            )
+        })
         .transpose()?;
 
     // Validate the resolved parameter space (e.g. association length mismatches)
     if let Some(ref ps) = parameter_space {
         let _ = crate::job::step_param_space::StepParameterSpaceIterator::new(ps)?;
     }
-
-    let step_environments = st
-        .step_environments
-        .as_ref()
-        .map(|envs| envs.iter().map(convert_environment).collect());
 
     // Only Step entries (`dependsOn` and its ENV_PARAMS synonym `step`,
     // §3.2 item 2) become job dependencies, each written `dependsOn`. An
@@ -200,25 +207,44 @@ pub(super) fn instantiate_step(
     let script = script.ok_or_else(|| {
         ModelError::DecodeValidation("Step must have a script or SimpleAction".to_string())
     })?;
-    let filtered_symtab = filter_symtab_for_step(
-        &step_symtab,
-        Some(&script),
-        &step_environments,
-        st.let_bindings.as_deref(),
-    );
-
-    Ok(Some(job::Step {
+    let step = job::Step {
         name: step_name,
         description: st.description.as_ref().map(|d| d.0.clone()),
         script,
-        step_environments,
+        step_environments: st
+            .step_environments
+            .as_ref()
+            .map(|envs| envs.iter().map(convert_environment).collect()),
         parameter_space,
         host_requirements,
         dependencies,
-        resolved_symtab: Some(openjd_expr::SerializedSymbolTable::from_symtab(
-            &filtered_symtab,
-        )),
-    }))
+        // Set by `finish_step`.
+        resolved_symtab: None,
+        // Set once the Environments are decided.
+        entered_job_environments: None,
+    };
+    let state = super::env_params::StepState::new(sub, step_index, st, step_symtab);
+    Ok(Some((step, state)))
+}
+
+/// Finish a Step that [`instantiate_step`] built, once its Environments
+/// are decided (`state`): the Step keeps the symbols of its template scope
+/// that its script, `let` bindings and Step Environments reference. The
+/// scope itself is dropped.
+pub(super) fn finish_step(step: &mut job::Step, state: &mut super::env_params::StepState<'_>) {
+    let filtered = filter_symtab_for_step(
+        &std::mem::take(&mut state.symtab),
+        Some(&step.script),
+        &step.step_environments,
+        state.template.let_bindings.as_deref(),
+    );
+    step.resolved_symtab = Some(openjd_expr::SerializedSymbolTable::from_symtab(&filtered));
+}
+
+/// The bucket job creation's template-validation-style checks are filed in,
+/// first and in the order they are made.
+fn checks(staged: &mut super::staged::StagedErrors) -> &mut ValidationErrors {
+    staged.at(super::staged::Stage::Validation, 0, 0)
 }
 
 /// Add `Unresolved` placeholders for the symbols only a session can
@@ -340,8 +366,9 @@ fn build_task_check_symtab(
 /// environments): the base symtab (concrete `Param.*` / `RawParam.*` /
 /// `Job.Name`, plus `Step.Name` and step-level `let` bindings when
 /// `base` is a step's table) with `Unresolved` placeholders for
-/// `Session.*`, PATH `Param.*`, this environment's `Env.File.*`, and
-/// step-level bindings holding a path (see [`build_task_check_symtab`]),
+/// `Session.*`, PATH `Param.*`, this environment's `Env.File.*` and its
+/// `Env.Param.*` / `Env.RawParam.*` (ENV_PARAMS), and step-level bindings
+/// holding a path (see [`build_task_check_symtab`]),
 /// and the environment's script-level `let` bindings evaluated in —
 /// mirroring what the session runtime binds when it resolves the
 /// environment at run time.
@@ -364,6 +391,17 @@ pub(super) fn build_env_check_symtab(
     let mut symtab = base.clone();
     crate::template::validate_v2023_09::format_strings::unresolve_template_paths(&mut symtab);
     add_unresolved_session_symbols(&mut symtab)?;
+    // `Env.Param.*` / `Env.RawParam.*` (ENV_PARAMS) are bound only when a
+    // Session enters the Environment, so they stay unresolved here.
+    {
+        use crate::template::validate_v2023_09::format_strings as tvfs;
+        tvfs::add_params(
+            &mut symtab,
+            "Env.",
+            tvfs::env_param_names_and_types(env),
+            true,
+        );
+    }
     if let Some(script) = &env.script {
         if let Some(files) = &script.embedded_files {
             for f in files {

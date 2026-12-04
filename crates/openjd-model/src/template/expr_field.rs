@@ -8,13 +8,14 @@
 //! without `{{ }}`, or a boolean, integer, or float scalar used as written.
 //! [`ExprField`] is the value as a template writes it. The crate-private
 //! functions below check it against the field's **target type**: at
-//! template validation ([`validate`]), and before its stage, where it may be
-//! known ([`known_value`]). Each field that uses the type supplies its own target type, scope, and
+//! template validation ([`validate`]), before its stage, where it may be
+//! known ([`known_value`]), and when it is evaluated ([`resolve`]). Each
+//! field that uses the type supplies its own target type, scope, and
 //! stage, so later fields reuse the checker unchanged.
 
 use openjd_expr::{
     ExprProfile, ExprType, ExprValue, ExpressionError, FunctionLibrary, ParsedExpression,
-    PathFormat, SymbolTable, TypeFitError,
+    PathFormat, SymbolTable, TypeFitError, ValueFitError,
 };
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
@@ -149,8 +150,8 @@ pub(crate) fn deserialize_enable_if<'de, D: Deserializer<'de>>(
 /// What an expression field is evaluated with: the profile it parses
 /// under, the function library, and the caller's evaluation budgets. The
 /// scope (the symbol table) is passed per call. Paths are always POSIX:
-/// the expression fields (the two `enableIf`s) are evaluated in template
-/// scope, not a host context (Template Schemas §7.6, the paragraph
+/// both expression fields today (the two `enableIf`s) are evaluated in
+/// template scope, not a host context (Template Schemas §7.6, the paragraph
 /// after its rules).
 pub(crate) struct ExprFieldEval {
     profile: ExprProfile,
@@ -160,8 +161,8 @@ pub(crate) struct ExprFieldEval {
 }
 
 impl ExprFieldEval {
-    /// The evaluator for an expression field of a document validated with
-    /// `ctx`: its profile in template scope and the
+    /// The evaluator for an expression field of a document validated or
+    /// instantiated with `ctx`: its profile in template scope and the
     /// caller's budgets.
     pub(crate) fn for_template_scope(ctx: &ValidationContext) -> Self {
         let profile = ctx.profile.to_expr_profile(openjd_expr::HostContext::None);
@@ -196,7 +197,9 @@ impl ExprFieldEval {
             .with_library(&self.library)
             // Both expression fields (the two `enableIf`s) are evaluated
             // in template scope, not a host context: POSIX paths always
-            // (Template Schemas §7.6, after its rules).
+            // (Template Schemas §7.6, after its rules). A
+            // later expression field in a host context would need a path
+            // format here.
             .with_path_format(PathFormat::Posix);
         if let Some(m) = self.memory_limit {
             builder = builder.with_memory_limit(m);
@@ -307,19 +310,77 @@ pub(crate) fn validate(
     let value = ev
         .evaluate(&parsed, symtab)
         .map_err(|e| format!("Invalid expression: {e}"))?;
-    match value.expr_type().fit_with_int_widening(target) {
-        Ok(()) => Ok(()),
-        // A static type of `any` gives no type to check: a `let` binding
-        // that failed, which pass 8 reports itself, is bound so.
-        Err(TypeFitError::Mismatch(t)) if t.code() == openjd_expr::TypeCode::Any => Ok(()),
-        Err(TypeFitError::NullType) => Err(format!(
-            "has type nulltype, which does not fit type {target} (Template Schemas §7.6)."
-        )),
-        Err(TypeFitError::Mismatch(t)) => Err(format!(
-            "has type {t}, which does not fit type {target}; an expression field converts no \
-             type except int to float (Template Schemas §7.6)."
-        )),
+    // A static type of `any` gives no type to check: a `let` binding
+    // that failed, which pass 8 reports itself, is bound so.
+    if let Err(TypeFitError::Mismatch(t)) = value.expr_type().fit_with_int_widening(target) {
+        if t.code() == openjd_expr::TypeCode::Any {
+            return Ok(());
+        }
     }
+    fit_type(&value, target)
+}
+
+/// `value`'s static type checked against `target`, or the message for a
+/// type that does not fit.
+fn fit_type(value: &ExprValue, target: &ExprType) -> Result<(), String> {
+    value
+        .expr_type()
+        .fit_with_int_widening(target)
+        .map_err(|e| match e {
+            TypeFitError::NullType => {
+                format!(
+                    "has type nulltype, which does not fit type {target} (Template Schemas §7.6)."
+                )
+            }
+            TypeFitError::Mismatch(t) => format!(
+                "has type {t}, which does not fit type {target}; an expression field converts no \
+             type except int to float (Template Schemas §7.6)."
+            ),
+        })
+}
+
+/// Evaluate an expression field against `target` (§7.6), with `symtab`
+/// the field's scope at its stage. Returns the value, an `int` widened
+/// where `target` wants a `float`, or the message to report at the
+/// field's path: a failed evaluation, a `null` result, or a result that
+/// does not fit. A scalar or `null` that template validation would reject
+/// is rejected with its message.
+pub(crate) fn resolve(
+    field: &ExprField,
+    target: &ExprType,
+    symtab: &SymbolTable,
+    ev: &ExprFieldEval,
+) -> Result<ExprValue, String> {
+    let ExprField::Expression(source) = field else {
+        return scalar_value(field, target).expect("every non-expression form is a scalar or null");
+    };
+    fit_result(evaluate_expression(source, symtab, ev)?, target)
+}
+
+/// The value of the expression `source` at job creation, or the message
+/// for a parse or evaluation error.
+fn evaluate_expression(
+    source: &str,
+    symtab: &SymbolTable,
+    ev: &ExprFieldEval,
+) -> Result<ExprValue, String> {
+    let parsed = ev.parse(source)?;
+    ev.evaluate(&parsed, symtab)
+        .map_err(|e| format!("could not be evaluated: {e}"))
+}
+
+/// An evaluated expression field's value checked against `target`, or the
+/// message for a `null` or a value that does not fit.
+fn fit_result(value: ExprValue, target: &ExprType) -> Result<ExprValue, String> {
+    value.fit_with_int_widening(target).map_err(|e| match e {
+        ValueFitError::Null => {
+            format!("resolved to null, which does not fit type {target} (Template Schemas §7.6).")
+        }
+        ValueFitError::Mismatch(t) => format!(
+            "resolved to a value of type {t}, which does not fit type {target} (Template \
+             Schemas §7.6)."
+        ),
+    })
 }
 
 /// The symbols an expression field reads, or `None` for a scalar, a
@@ -359,7 +420,7 @@ pub(crate) fn known_value(
     if value.is_unresolved() {
         return None;
     }
-    value.fit_with_int_widening(target).ok()
+    fit_result(value, target).ok()
 }
 
 /// The value of an optional `bool` expression field (an `enableIf`) when
@@ -626,6 +687,59 @@ mod tests {
                 ),
                 Err(
                     "the float scalar NaN is not a finite number (Template Schemas §7.6)."
+                        .to_string()
+                )
+            );
+        });
+    }
+
+    #[test]
+    fn resolve_values() {
+        let mut st = SymbolTable::new();
+        st.set("Param.Mode", ExprValue::String("off".into()))
+            .expect("set");
+        with_ev(|ev| {
+            assert_eq!(
+                resolve(&expr("Param.Mode == 'on'"), &ExprType::BOOL, &st, ev),
+                Ok(ExprValue::Bool(false))
+            );
+            assert_eq!(
+                resolve(&ExprField::Bool(true), &ExprType::BOOL, &st, ev),
+                Ok(ExprValue::Bool(true))
+            );
+            assert_eq!(
+                resolve(&expr("2"), &ExprType::FLOAT, &st, ev).map(|v| v.expr_type()),
+                Ok(ExprType::FLOAT)
+            );
+            assert_eq!(
+                resolve(&ExprField::Int(2), &ExprType::FLOAT, &st, ev).map(|v| v.expr_type()),
+                Ok(ExprType::FLOAT)
+            );
+            assert_eq!(
+                resolve(
+                    &expr("None if Param.Mode == 'off' else true"),
+                    &ExprType::BOOL,
+                    &st,
+                    ev
+                ),
+                Err(
+                    "resolved to null, which does not fit type bool (Template Schemas §7.6)."
+                        .to_string()
+                )
+            );
+            assert_eq!(
+                resolve(&expr("Param.Mode"), &ExprType::BOOL, &st, ev),
+                Err(
+                    "resolved to a value of type string, which does not fit type bool \
+                     (Template Schemas §7.6)."
+                        .to_string()
+                )
+            );
+            assert_eq!(
+                resolve(&expr("[1][5]"), &ExprType::BOOL, &st, ev),
+                Err(
+                    "could not be evaluated: Index 5 out of bounds for list of length 1\n  \
+                     [1][5]\n  ~~~^~~"
                         .to_string()
                 )
             );

@@ -329,9 +329,13 @@ pub struct StepDependency {
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub required: Option<bool>,
     /// Whether the entry is in effect (`ENV_PARAMS`, §3.2 item 3.2): an
-    /// expression field of type `bool` (§7.6). Absent means enabled. A
-    /// present `null` decodes as [`ExprField::Null`], which template
-    /// validation rejects.
+    /// expression field of type `bool` (§7.6), resolved when the Job is
+    /// created. Absent means enabled. A disabled entry supplies nothing,
+    /// and its effect depends on the `activation` of the Environment it
+    /// names: it requests no `ON_REQUEST` Environment, declines a
+    /// `BY_DEFAULT` one, so the Step's Sessions do not enter it, and is an
+    /// error for an `ALWAYS` one. A present `null` decodes as
+    /// [`ExprField::Null`], which template validation rejects.
     #[serde(default, deserialize_with = "super::expr_field::deserialize_enable_if")]
     pub enable_if: Option<ExprField>,
     /// The parameter values this Step supplies (`ENV_PARAMS`).

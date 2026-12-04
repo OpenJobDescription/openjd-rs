@@ -48,6 +48,7 @@ fn make_job(steps: Vec<(&str, Vec<&str>)>) -> Job {
                     )
                 },
                 resolved_symtab: None,
+                entered_job_environments: None,
             })
             .collect(),
         job_environments: None,

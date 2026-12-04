@@ -36,7 +36,8 @@ pub struct Environment {
     /// this Environment. Absent means [`EnvironmentActivation::ByDefault`] in
     /// a document that lists `ENV_PARAMS`; see [`activation`](Self::activation).
     /// Template validation rejects the field without `ENV_PARAMS` and on a
-    /// `stepEnvironments` entry. Job creation does not read it.
+    /// `stepEnvironments` entry. Job creation decides from it which Steps'
+    /// Sessions enter the Environment.
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub activation: Option<EnvironmentActivation>,
     /// §4 item 5 `hostRequirements` (`ENV_PARAMS` extension): requirements
@@ -192,6 +193,20 @@ pub(crate) enum KnownEntry {
 }
 
 impl KnownEntry {
+    /// The state of a Step's entry for an Environment from what is known of
+    /// it: disabled, else enabled, else not known, else absent.
+    pub(crate) fn from_entry_flags(disabled: bool, enabled: bool, not_known: bool) -> Self {
+        if disabled {
+            Self::Disabled
+        } else if enabled {
+            Self::Enabled
+        } else if not_known {
+            Self::NotKnown
+        } else {
+            Self::Absent
+        }
+    }
+
     /// The state of an entry whose `enableIf` is known to be `known`
     /// (§7.6 rule 5): `Some(true)` enabled, `Some(false)` disabled, `None`
     /// not known.

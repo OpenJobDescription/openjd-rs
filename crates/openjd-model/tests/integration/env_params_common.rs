@@ -9,9 +9,13 @@
 //! expectation must equal one whole error, from the start of its path to
 //! the end of its message, and the errors are matched in order.
 
+use openjd_model::job::{Document, EnvironmentRef, Job};
 use openjd_model::template::parse::{document_string_to_object, DocumentType};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
-use openjd_model::{decode_environment_template, decode_job_template, CallerLimits};
+use openjd_model::{
+    create_job_with_environment_statuses, decode_environment_template, decode_job_template,
+    CallerLimits, CreatedJob, ModelError, ValidationContext,
+};
 
 // ---------------------------------------------------------------------
 // Template validation (decoding)
@@ -175,6 +179,10 @@ pub const RUN: &str = "script: {actions: {onRun: {command: x}}}";
 /// One Step `S` with nothing but [`RUN`].
 pub const STEP: &str = "steps:\n- name: S\n  script: {actions: {onRun: {command: x}}}\n";
 
+/// The wrap hooks that make an Environment a layer (RFC 0008), as a YAML flow mapping entry.
+pub const WRAP: &str = "script: {actions: {onWrapEnvEnter: {command: x}, onWrapTaskRun: {command: \
+                        x}, onWrapEnvExit: {command: x}}}";
+
 /// An Environment's `variables`, as a YAML flow mapping entry.
 pub const VARS: &str = "variables: {V: v}";
 
@@ -245,9 +253,11 @@ pub fn wrap_job(envs: &[String], steps: &str) -> String {
     )
 }
 
-// ---------------------------------------------------------------------
-// Messages
-// ---------------------------------------------------------------------
+/// `result` is an error whose whole message is exactly `expected`.
+pub fn assert_message<T: std::fmt::Debug>(result: Result<T, ModelError>, expected: &str) {
+    let err = result.expect_err("expected an error");
+    assert_eq!(err.to_string(), expected);
+}
 
 /// One error as reported: `message` at `path`.
 pub fn at(path: &str, message: &str) -> String {
@@ -308,6 +318,16 @@ pub fn undeclared(entry: &str, step: &str, key: &str, label: &str, declared: &st
     )
 }
 
+/// The §3.2.1 item 2 error at `path` for a required entry naming `name`, which is not a Job Environment.
+pub fn missing_entry(path: &str, name: &str) -> String {
+    format!(
+        "{path}:\n\tnames Environment '{name}', which is not a jobEnvironments entry of the Job \
+         Template, and no Environment Template is attached. The entry is required; set \
+         'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 \
+         item 2)."
+    )
+}
+
 /// The error at `path` for the parameter `name`'s `value`, below `min`.
 pub fn below_minimum(path: &str, name: &str, value: i64, min: i64) -> String {
     format!("{path}:\n\tParameter '{name}': value {value} is less than minimum {min}")
@@ -337,6 +357,172 @@ pub fn two_wrap_layers(path: &str, layers: &[&str]) -> String {
         layers.len(),
         layers.join(", ")
     )
+}
+
+/// The `WRAP_ACTIONS` single-layer error at `path` for the Steps `steps`
+/// (two or more), whose Sessions all enter the layers `layers`.
+pub fn wrap_layers_for_steps(path: &str, steps: &str, layers: &[&str]) -> String {
+    two_wrap_layers(path, layers).replacen(
+        "its Sessions",
+        &format!("the Sessions of Steps {steps}"),
+        1,
+    )
+}
+
+// ---------------------------------------------------------------------
+// Job creation
+// ---------------------------------------------------------------------
+
+/// Merged Job Parameter values for `jt` from `params`, as `openjd run` computes them.
+pub fn job_params(jt: &JobTemplate, params: &[(&str, &str)]) -> openjd_model::JobParameterValues {
+    let input: openjd_model::JobParameterInputValues = params
+        .iter()
+        .map(|(k, v)| (k.to_string(), openjd_expr::ExprValue::String(v.to_string())))
+        .collect();
+    let mut opts = openjd_model::PathParameterOptions::new("/templates", "/work");
+    opts.path_format = openjd_expr::path_mapping::PathFormat::Posix;
+    openjd_model::preprocess_job_parameters(jt, &input, &[], &opts)
+        .unwrap_or_else(|e| panic!("preprocess_job_parameters failed:\n{e}"))
+}
+
+/// The context the job-creation tests use: the template's own profile.
+pub fn template_ctx(jt: &JobTemplate) -> openjd_model::ValidationContext {
+    jt.default_validation_context()
+}
+
+/// A decoded submission: a Job Template and its merged Job Parameter values.
+pub struct Submission {
+    pub jt: JobTemplate,
+    pub params: openjd_model::JobParameterValues,
+}
+
+/// Decode a submission.
+pub fn submission(jt_src: &str, params: &[(&str, &str)]) -> Submission {
+    Submission::of(job_ok(jt_src), params)
+}
+
+impl Submission {
+    /// A submission of an already decoded (and maybe edited) template.
+    pub fn of(jt: JobTemplate, params: &[(&str, &str)]) -> Self {
+        let params = job_params(&jt, params);
+        Submission { jt, params }
+    }
+
+    /// Create the Job under `ctx`.
+    pub fn create_with(&self, ctx: &ValidationContext) -> Result<CreatedJob, ModelError> {
+        create_job_with_environment_statuses(&self.jt, &self.params, ctx)
+    }
+
+    /// Create the Job under the Job Template's own context.
+    pub fn create(&self) -> Result<CreatedJob, ModelError> {
+        self.create_with(&template_ctx(&self.jt))
+    }
+}
+
+/// Create the Job from `jt_src` with Job Parameter values `params`.
+pub fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<CreatedJob, ModelError> {
+    submission(jt_src, params).create()
+}
+
+/// [`create`], which must succeed.
+pub fn create_ok(jt_src: &str, params: &[(&str, &str)]) -> CreatedJob {
+    create(jt_src, params).unwrap_or_else(|e| panic!("job creation failed:\n{e}"))
+}
+
+/// [`create`], which must fail with exactly `expected`.
+pub fn create_err(jt_src: &str, params: &[(&str, &str)], expected: &[&str]) {
+    let err = create(jt_src, params).expect_err("expected job creation to fail");
+    assert_errors(&err.to_string(), "JobTemplate", expected);
+}
+
+/// The text of each of job creation's warnings.
+pub fn warnings(created: &CreatedJob) -> Vec<String> {
+    created.warnings.iter().map(ToString::to_string).collect()
+}
+
+/// What one job creation of a [`ValidationThenCreation`] gives.
+pub enum Created<'a> {
+    /// It succeeds.
+    Ok,
+    /// It succeeds, and Step 0's `entered_job_environments` is empty.
+    NothingEntered,
+    /// It fails with exactly these errors.
+    Err(&'a [&'a str]),
+}
+
+/// A Job Template's template validation, then its job creations.
+pub struct ValidationThenCreation<'a> {
+    jt: String,
+    validation: Option<&'a [&'a str]>,
+    created: Vec<(&'a [(&'a str, &'a str)], Created<'a>)>,
+}
+
+impl<'a> ValidationThenCreation<'a> {
+    /// `jt`, with nothing to check yet.
+    pub fn of(jt: impl Into<String>) -> Self {
+        ValidationThenCreation {
+            jt: jt.into(),
+            validation: None,
+            created: Vec::new(),
+        }
+    }
+
+    /// Template validation accepts `jt`.
+    pub fn valid(mut self) -> Self {
+        self.validation = Some(&[]);
+        self
+    }
+
+    /// Template validation rejects `jt` with exactly `errors`.
+    pub fn rejects(mut self, errors: &'a [&'a str]) -> Self {
+        self.validation = Some(errors);
+        self
+    }
+
+    /// Then job creation with Job Parameter values `params` gives `outcome`.
+    pub fn creates(mut self, params: &'a [(&'a str, &'a str)], outcome: Created<'a>) -> Self {
+        self.created.push((params, outcome));
+        self
+    }
+
+    /// Check every expectation, in order.
+    pub fn run(&self) {
+        match self.validation {
+            Some([]) => {
+                job_ok(&self.jt);
+            }
+            Some(errors) => job_err(&self.jt, errors),
+            None => {}
+        }
+        for (params, outcome) in &self.created {
+            if let Created::Err(expected) = outcome {
+                create_err(&self.jt, params, expected);
+                continue;
+            }
+            let created = create_ok(&self.jt, params);
+            if let Created::NothingEntered = outcome {
+                assert_eq!(created.job.steps[0].entered_job_environments, Some(vec![]))
+            }
+        }
+    }
+}
+
+/// The Job Environments Step `step` of `job` enters, by name.
+pub fn entered_own(job: &Job, step: usize) -> Vec<String> {
+    job.job_environments
+        .iter()
+        .flatten()
+        .filter(|e| job.steps[step].enters_job_environment(&Document::JobTemplate, &e.name))
+        .map(|e| e.name.clone())
+        .collect()
+}
+
+/// A reference to the Job Template's own Environment `name`.
+pub fn job_env_ref(name: &str) -> EnvironmentRef {
+    EnvironmentRef {
+        document: Document::JobTemplate,
+        environment: name.to_string(),
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -395,11 +581,43 @@ pub fn decode_table(rows: &[(&str, Decoding)]) {
     });
 }
 
-/// A Job Template (or an Environment Template) and what template
-/// validation gives for it.
+/// One thing a [`Stages`] row checks of a Job it creates; each `usize` is a Step index.
+pub enum Expect {
+    /// Whether the Step's Sessions enter the Job Environment of this name.
+    Enters(usize, &'static str, bool),
+}
+
+impl Expect {
+    /// Assert this of `created`.
+    fn check(&self, created: &CreatedJob) {
+        let steps = &created.job.steps;
+        match self {
+            Expect::Enters(s, name, true) => {
+                assert!(steps[*s].enters_job_environment(&Document::JobTemplate, name))
+            }
+            Expect::Enters(s, name, false) => {
+                assert!(!steps[*s].enters_job_environment(&Document::JobTemplate, name))
+            }
+        }
+    }
+}
+
+/// A Job Template (or, for template validation alone, an Environment
+/// Template) and what each stage gives for it: template validation, then
+/// each job creation, in that order.
 pub struct Stages {
     doc: String,
     validation: Option<Vec<String>>,
+    created: Vec<Creation>,
+}
+
+/// One job creation of a [`Stages`] row: its Job Parameter values, and
+/// what it must give (the checks of a success, or exactly these errors).
+type Creation = (Vec<(String, String)>, Result<Vec<Expect>, Vec<String>>);
+
+/// `strs` as owned strings.
+fn owned(strs: &[&str]) -> Vec<String> {
+    strs.iter().map(|s| s.to_string()).collect()
 }
 
 impl Stages {
@@ -408,6 +626,7 @@ impl Stages {
         Stages {
             doc: doc.into(),
             validation: None,
+            created: Vec::new(),
         }
     }
 
@@ -419,16 +638,54 @@ impl Stages {
 
     /// Template validation rejects the document with exactly `errors`.
     pub fn rejects(mut self, errors: &[&str]) -> Self {
-        self.validation = Some(errors.iter().map(|e| e.to_string()).collect());
+        self.validation = Some(owned(errors));
         self
     }
 
-    /// Check every expectation.
+    /// Then job creation with Job Parameter values `params` succeeds, and each of `expects` holds.
+    pub fn creates(mut self, params: &[(&str, &str)], expects: Vec<Expect>) -> Self {
+        self.created.push((pairs(params), Ok(expects)));
+        self
+    }
+
+    /// Then job creation with Job Parameter values `params` fails with exactly `errors`.
+    pub fn fails(mut self, params: &[(&str, &str)], errors: &[&str]) -> Self {
+        self.created.push((pairs(params), Err(owned(errors))));
+        self
+    }
+
+    /// Check every expectation, in order.
     pub fn run(&self) {
         if let Some(expected) = &self.validation {
             doc_expect(&self.doc, expected);
         }
+        for (params, outcome) in &self.created {
+            let params: Vec<(&str, &str)> = params
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            match outcome {
+                Ok(expects) => {
+                    let created = create_ok(&self.doc, &params);
+                    for e in expects {
+                        e.check(&created);
+                    }
+                }
+                Err(errors) => {
+                    let errors: Vec<&str> = errors.iter().map(String::as_str).collect();
+                    create_err(&self.doc, &params, &errors);
+                }
+            }
+        }
     }
+}
+
+/// `params` as owned pairs.
+fn pairs(params: &[(&str, &str)]) -> Vec<(String, String)> {
+    params
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 #[cfg(test)]

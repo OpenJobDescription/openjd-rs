@@ -126,14 +126,137 @@ pub struct Step {
     pub parameter_space: Option<StepParameterSpace>,
     pub host_requirements: Option<HostRequirements>,
     pub dependencies: Option<Vec<StepDependency>>,
-    /// Symbol table at step scope in JSON transport format, filtered to the
-    /// symbols this step's worker-resolved format strings and `let` bindings
-    /// reference, including those of its step environments. Its entries come
-    /// from Param.*, RawParam.*, Job.Name, Step.Name, and step-level let bindings.
-    /// The session deserializes this with PathFormat::host() and layers
-    /// Session.* and Task.* values on top at runtime.
+    /// The step-scope symbols that the `let` bindings and host-side format
+    /// strings of this Step, its script and its Step Environments
+    /// reference, in JSON transport format: the referenced subset of
+    /// non-PATH `Param.*`, `RawParam.*`, `Job.Name`, `Job.EnvNames`
+    /// (`ENV_PARAMS`), `Step.Name`, and the
+    /// step-level `let` bindings, plus `RawParam.X` for each referenced
+    /// PATH `Param.X`. The session deserializes this with
+    /// PathFormat::host() and layers Session.* and Task.* values on top at
+    /// runtime.
     #[serde(rename = "resolvedSymTab", skip_serializing_if = "Option::is_none")]
     pub resolved_symtab: Option<SerializedSymbolTable>,
+    /// The Job Environments this Step's Sessions enter (`ENV_PARAMS`,
+    /// Template Schemas §4 item 4), in the order of
+    /// [`Job::job_environments`]: every one with `activation: ALWAYS`,
+    /// every one with `activation: BY_DEFAULT` that the Step does not decline
+    /// with a disabled `environment:` entry (§3.2 item 3.2), and every one with
+    /// `activation: ON_REQUEST` that an enabled entry of the Step requests,
+    /// Each names an entry of `Job::job_environments` by `(document,
+    /// environment)`.
+    ///
+    /// `None` means every Job Environment, which is every Step of a Job
+    /// whose Job Template uses no `activation: ON_REQUEST` and no disabled
+    /// `environment:` entry,
+    /// so such a Job serializes exactly as before. A Job from
+    /// [`create_job`](crate::create_job()) never holds `Some` of the full
+    /// list, so [`Step::enters_same_job_environments`] can compare the field directly.
+    /// The Step's own `step_environments` are also in its Environment set,
+    /// entered after these, and are not listed here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entered_job_environments: Option<Vec<EnvironmentRef>>,
+}
+
+impl Step {
+    /// Whether this Step's Sessions enter the Job Environment `name`
+    /// declared by `document` (Template Schemas §4 item 4): true for every
+    /// Job Environment when [`entered_job_environments`](Self::entered_job_environments) is `None`,
+    /// else when it lists `(document, name)`.
+    #[must_use]
+    pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool {
+        self.entered_job_environments.as_ref().is_none_or(|refs| {
+            refs.iter()
+                .any(|r| &r.document == document && r.environment == name)
+        })
+    }
+
+    /// Whether this Step's Sessions enter the same Job Environments as
+    /// `other`'s (How Jobs Are Run, Environment Parameters): one Session
+    /// may run Tasks of both Steps without exiting and entering Job
+    /// Environments between them only when this holds. (Each Step's own
+    /// `step_environments` are entered and exited around its Tasks.) Compares
+    /// [`entered_job_environments`](Self::entered_job_environments), whose `None` is the full list.
+    #[must_use]
+    pub fn enters_same_job_environments(&self, other: &Step) -> bool {
+        self.entered_job_environments == other.entered_job_environments
+    }
+}
+
+/// The document of a submission that declares something (Template Schemas
+/// §1.2): the Job Template, or one of the Environment Templates the
+/// scheduler attaches.
+///
+/// Environment names are unique within one document but not across
+/// documents: an attached Environment may share its `name` with a Job
+/// Environment (§3.2.1 item 4) or with another attachment's. A consumer
+/// therefore keys an Environment on `(document, name)`. Job creation
+/// writes only `JobTemplate` today.
+///
+/// `Display` names the document the way the submission-time error paths
+/// do: `JobTemplate`, the attachment's label when it has one (typically the
+/// file path the template was read from), else `EnvironmentTemplate[i]`
+/// with its 0-based attachment index.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all_fields = "camelCase")]
+pub enum Document {
+    /// The Job Template of the submission.
+    #[default]
+    JobTemplate,
+    /// The Environment Template attached at 0-based position `index` in
+    /// the scheduler's order.
+    EnvironmentTemplate {
+        /// Attachment index, the same indexing error paths use.
+        index: usize,
+        /// The label the caller gave the attachment, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+}
+
+impl Document {
+    /// The attached Environment Template at `index`, named `label` when
+    /// given.
+    #[must_use]
+    pub fn environment_template(index: usize, label: Option<&str>) -> Self {
+        Self::EnvironmentTemplate {
+            index,
+            label: label.map(str::to_string),
+        }
+    }
+
+    /// True for the Job Template.
+    #[must_use]
+    pub fn is_job_template(&self) -> bool {
+        matches!(self, Self::JobTemplate)
+    }
+}
+
+impl std::fmt::Display for Document {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::JobTemplate => f.write_str("JobTemplate"),
+            Self::EnvironmentTemplate {
+                label: Some(label), ..
+            } => f.write_str(label),
+            Self::EnvironmentTemplate { index, label: None } => {
+                write!(f, "EnvironmentTemplate[{index}]")
+            }
+        }
+    }
+}
+
+/// One Job Environment of a Job, named by the document that declares it
+/// and its `name` (`ENV_PARAMS`): the key of
+/// [`Step::entered_job_environments`]. Names are unique within one document
+/// but not across documents (Template Schemas §3.2.1 item 4).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentRef {
+    /// The document that declares the Environment.
+    pub document: Document,
+    /// The Environment's `name`.
+    pub environment: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -656,4 +779,33 @@ pub struct AttributeRequirement {
 )]
 pub struct StepDependency {
     pub depends_on: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Document;
+
+    /// `is_job_template`, `Display` and the internally tagged serde form of
+    /// each `Document`.
+    #[test]
+    fn documents_name_themselves_and_round_trip() {
+        let attached = Document::environment_template(1, None);
+        let labelled = Document::environment_template(0, Some("queue/conda.yaml"));
+        assert!(Document::JobTemplate.is_job_template());
+        assert!(!attached.is_job_template());
+        assert_eq!(Document::JobTemplate.to_string(), "JobTemplate");
+        assert_eq!(attached.to_string(), "EnvironmentTemplate[1]");
+        assert_eq!(labelled.to_string(), "queue/conda.yaml");
+        for (doc, json) in [
+            (Document::JobTemplate, r#"{"kind":"JobTemplate"}"#),
+            (attached, r#"{"kind":"EnvironmentTemplate","index":1}"#),
+            (
+                labelled,
+                r#"{"kind":"EnvironmentTemplate","index":0,"label":"queue/conda.yaml"}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&doc).unwrap(), json);
+            assert_eq!(serde_json::from_str::<Document>(json).unwrap(), doc);
+        }
+    }
 }

@@ -79,7 +79,9 @@ Currently implements `2023-09` with extensions:
   lists it only when the caller sets `CallerLimits::accept_unreleased_env_params`, a
   `#[doc(hidden)]` opt-in that only this crate's tests set; for every other caller the name is
   unsupported, as on a build without the extension. It is not in `ModelExtension::ALL`, and
-  `ModelExtension`'s `FromStr` does not parse it. Job creation does not read the ENV_PARAMS
-  fields, except that it resolves an attribute's `anyOf` or `allOf` written as one expression
-  and accepts an empty `hostRequirements`. The Python reference does not implement the extension, so there is no Python behavior
+  `ModelExtension`'s `FromStr` does not parse it. Job creation decides each Step's Job Environments by
+  their `activation` and the Step's entries
+  ([job-creation.md](job-creation.md#environments-and-their-values-env_params)); it does not
+  read the other ENV_PARAMS fields, except that it resolves an attribute's
+  `anyOf` or `allOf` written as one expression and accepts an empty `hostRequirements`. The Python reference does not implement the extension, so there is no Python behavior
   to match.

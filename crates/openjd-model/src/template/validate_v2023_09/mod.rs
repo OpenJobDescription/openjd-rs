@@ -13,14 +13,14 @@
 //! - Pass 10: WRAP_ACTIONS (validate or reject, RFC 0008)
 //! - Pass 11: ENV_PARAMS (validate or reject, RFC 0010)
 
-mod env_params;
+pub(crate) mod env_params;
 mod feature_bundle_1;
 pub(crate) mod format_strings;
 pub(crate) mod helpers;
 mod limits;
 mod structure;
 mod task_chunking;
-mod wrap_actions;
+pub(crate) mod wrap_actions;
 
 use crate::error::{ModelError, ValidationErrors};
 use crate::template::*;

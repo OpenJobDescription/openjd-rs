@@ -220,7 +220,7 @@ is never NaN; `-0.0` and `0.0` are unequal). `as_bool()` returns the boolean sca
 
 The crate-private checker applies §7.6 for a target type, given the field's scope (a symbol
 table), the document's profile and the caller's evaluation budgets. It evaluates in template
-scope with POSIX paths (§7.6, the paragraph after its rules). It is used at two points:
+scope with POSIX paths (§7.6, the paragraph after its rules). It is used at three points:
 
 - **Template validation** (rules 1, 2 and 4). A scalar must fit the target type, and a `null`
   is an error. An expression must parse, its names must be in the scope, and its static type
@@ -238,6 +238,9 @@ scope with POSIX paths (§7.6, the paragraph after its rules). It is used at two
   - "has type T, which does not fit type bool; an expression field converts no type except
     int to float (Template Schemas §7.6).", or for `nulltype` "has type nulltype, which does
     not fit type bool (Template Schemas §7.6)."
+- **Its stage.** The value is evaluated and checked again: a `null` result is an error unless
+  the target type admits `nulltype`, and an `int` result is widened to `float` where only
+  that fits.
 - **Before its stage** (rule 5). With each value not yet known bound to `unresolved[T]` of its
   type, the field is *known* when it is a scalar that fits, or an expression that parses and
   evaluates to a value that is not unresolved and fits. An absent `bool` field is known to be
@@ -303,7 +306,9 @@ pub enum EnvironmentActivation {  // serde: SCREAMING_SNAKE_CASE
 
 The ENV_PARAMS fields have the meaning §4 items 3–7 give them. Pass 11 rejects each without
 ENV_PARAMS, and every one but `enableIf` on a `stepEnvironments` entry, and checks them (see
-[validation.md](validation.md#pass-11-env_params-gating)). Job creation does not read them.
+[validation.md](validation.md#pass-11-env_params-gating)). Job creation reads `activation` (see
+[job-creation.md](job-creation.md#environments-and-their-values-env_params)); it does not read
+the others.
 
 `activation()` applies the default `BY_DEFAULT` (§4 item 4). An unrecognized value, another
 case (`always`) included, is a decode error naming the three values.
