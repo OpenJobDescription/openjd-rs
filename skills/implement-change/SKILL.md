@@ -110,6 +110,9 @@ current behavior follow quality-criteria §3: cite `file:line`, or run it.
   built and the same budget charging on every path (Q14), and checked
   arithmetic and conversions on those sizes (Q6). Keep failures visible
   (Q15).
+- Give behavior that differs by platform a test on every platform that has
+  it, and keep each test independent of the host's defaults (Q17), so that
+  CI's Linux, macOS, and Windows jobs catch a difference on the first push.
 - Write spec text and comments about the code as it is, not about the change
   or what it replaced. That history goes in the commit message (Q10).
 - Strike through resolved report items in the same change (Q9).
@@ -178,10 +181,34 @@ equivalent. If `cargo mutants --version` fails, say so there and in the audit
 inputs, as for any check that cannot run locally.
 
 If a check cannot run locally (no Docker, no test user, no S3 bucket), say so
-in the audit inputs and the final summary, and rely on CI for it. Local
-clippy, `cargo doc`, and `check_public_api.sh` only see the host's `cfg`, so
-a change that touches `#[cfg(unix)]` or `#[cfg(windows)]` public items also
-needs the other platforms' CI results before the gate counts as passed.
+in the audit inputs and the final summary, and rely on CI for it.
+
+**Other platforms.** Local clippy, `cargo doc`, `check_public_api.sh`, and
+`cargo test` see only the host's `cfg`, so a local run cannot show a Q17
+failure on another platform. As part of the local gate, read the lines the
+change adds for these signs of one:
+
+- a platform `#[cfg(..)]` or `cfg!(..)` (`windows`, `unix`, `target_os`,
+  `target_arch`, or a `not(..)` of one), whose other side the local tools
+  never build: check that each side has its test;
+- a fixture read with `include_str!` or `read_to_string` and matched on
+  `"\n"`, without `text eol=lf` in `.gitattributes`;
+- `ExprValue::new_path(.., PathFormat::Posix)` or `PathFormat::Windows` in a
+  test that evaluates an expression reading the path without
+  `.with_path_format(..)`;
+- `display()` or `to_string_lossy()` of a host path in a test's expected text.
+
+The local gate lets steps 5 to 7 and their commits go ahead. CI runs on the
+pull request, when it is opened and on each later push. The change is not
+done, and the PR is not ready for review, until every CI job at the branch
+head is green (Q9). The jobs that run on other platforms than the host matter
+most, since no local run covers them. On a Linux host those are
+`Build & Test`, `Conformance`, `Public API listings` and
+`Cross-User Tests (Windows)` in `ci.yml`, and, when Q9 requires fuzz,
+`Fuzz corpus replay` and `Fuzz build check` in `fuzz.yml`. Until then, write
+"local gates pass; CI pending" rather than "the CI gates pass", in the commit
+body and in the PR description, and give the hash of the commit the local
+results are for.
 
 Record each command and its result. They go into the audit inputs, the
 commit message, and the final summary.
@@ -294,7 +321,8 @@ usually has a scoping or design problem, and more rounds will not solve it.
 Tell the user:
 
 - what changed, in a few sentences;
-- the gate commands and their results;
+- the gate commands and their results, and, while CI is pending, the hash
+  of the commit the local results are for;
 - the number of audit rounds, findings fixed, findings deferred (with
   reasons), and findings withdrawn;
 - any out-of-scope findings that need a decision.
@@ -362,6 +390,8 @@ target branch.
 
 **On submission**, when the PR is opened:
 
+- Open it as a draft, and mark it ready for review once CI at its head is
+  green (step 4, "Other platforms").
 - Give it a conventional-commit title that summarizes the whole change, not
   the last stage.
 - Fill in `.github/PULL_REQUEST_TEMPLATE.md`. List the observable changes and
@@ -376,6 +406,8 @@ reviewer asked for):
   description already describes.
 - Update the title and the description so they describe the change as it
   stands, and add the new audit rounds to the audit summary.
+- Replace "local gates pass; CI pending" with the CI result once it arrives,
+  and give the hash of the commit it ran on (see step 4, "Other platforms").
 - Leave the earlier stage commits as they are (see "Commits"). When their
   messages describe an earlier design, say in the description which commits
   describe the result, so the squash commit's body can be trimmed at merge.
