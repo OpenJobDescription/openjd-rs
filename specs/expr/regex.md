@@ -143,9 +143,10 @@ the budgets can't pay for never starts:
 
 For a built-in function, the dialect checks on the AST come right after parsing,
 before step 3, and those on the HIR right after translating, so a pattern the dialect
-excludes is reported as such unless steps 1 and 2 exceed a budget. `re_sub` checks
-its replacement before it looks up or compiles its pattern, so an invalid replacement
-is reported without the pattern being compiled, charged or cached.
+excludes is reported as such unless steps 1 and 2 exceed a budget. `re_sub` reports,
+in order, a pattern the dialect excludes, an invalid replacement, and the compile's
+errors (such as the size limit): with an invalid replacement it validates the pattern
+(charged as above) but doesn't compile or cache it.
 
 The estimate is in *program units*, roughly one compiled automaton state each:
 
@@ -213,8 +214,8 @@ the program. A prefilter for many literals (Teddy, a byte set or an Aho-Corasick
 automaton) costs far more to build, and can hold far more, than a short pattern's
 program: in a release build, `[a-j]{2}`, whose prefixes are 100 two-byte literals, took
 128 µs to compile and 18 µs without its prefilter, and `(?:[a-e][a-e][a-j]` followed by
-97 distinct bytes and `)`, 250 literals of 100 bytes, keeps a 20.3 MB Aho-Corasick
-automaton. The reverse-inner optimization extracts and builds one for each element of a
+97 more bytes (77 of them distinct) and `)`, 250 literals of 100 bytes, keeps a 20.3 MB
+Aho-Corasick automaton. The reverse-inner optimization extracts and builds one for each element of a
 top-level concatenation until one is fast: `[a-j]{2}` repeated 300 times took 9.5 ms
 against 0.4 ms without prefilters.
 
@@ -235,8 +236,11 @@ build the meta regex can make; it doesn't follow the meta regex's choices among 
    write. It bounds the whole pattern's prefixes and suffixes, each element of the
    top-level concatenation (captures flattened, as the meta regex flattens them), and,
    from the last element back, the concatenation from each element on.
-3. When none of these can be more than one literal, nothing is charged; so `\w+=\w+`
-   and `[a-z]{2}` are charged nothing for literals.
+3. When none of these can be more than one literal, no prefilter is built, and only
+   the bytes the extractions' crossings write are charged, 1 per 512 rounded down;
+   so `\w+=\w+` and `[a-z]{2}` are charged nothing for literals, and
+   `(?:` + `x?` × 2,000 + `|\w)`, whose extraction crosses 2,000 optional elements
+   before the `\w` branch makes it give up, 190,578 (its compile took about 15 ms).
 4. Otherwise each extraction is charged 2 operations per literal of its bound, 1 per
    3 bytes of its literals (count × longest length; optimizing a sequence builds a trie
    of its literals, about 70 ns per byte for 100-byte literals) and 1 per 512 bytes its
@@ -262,7 +266,7 @@ build the meta regex can make; it doesn't follow the meta regex's choices among 
    about 1,000 per literal byte, and an Aho-Corasick DFA up to about 2,050) per literal
    byte of the prefixes' and the largest candidate's, and 64
    (`REGEX_LARGE_ALTERNATION_BYTES_PER_LITERAL_BYTE`; the contiguous NFA built for more
-   than 500 literals kept 13 to 34) per literal byte of the alternation's. The 99-byte pattern above is charged 62.4 MB, and 40 distinct such
+   than 500 literals kept 13 to 34) per literal byte of the alternation's. The 116-byte pattern above is charged 62.4 MB, and 40 distinct such
    patterns in one comprehension stay within the 100 MB default limit (26 MB of heap
    at most, as the cache releases entries).
 
@@ -292,7 +296,10 @@ L]` refused under the default operation limit:
 | `[0-9]{4}` | 1,279 | 3.9 | about 7,800 |
 | `cam[0-9]` | 571 | 4.2 | about 17,400 |
 
-Anchoring such a pattern at the start (`^...`, or `re_match`) removes its literal charge.
+Anchoring such a pattern at the start removes its literal charge, as `re_match` does:
+`(?i)^(?:linux|windows|macos)` or `^(?i:linux|windows|macos)` is charged about 210
+operations. (The dialect allows `(?i)` only at the pattern's start, and `(?i)^linux|...`
+anchors only the first alternative.)
 
 ### Capture Search
 

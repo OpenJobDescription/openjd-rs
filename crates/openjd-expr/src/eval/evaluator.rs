@@ -503,9 +503,10 @@ pub struct Evaluator<'a> {
     /// Compiled regexes, charged to the memory budget on top of
     /// `current_memory` (see [`RegexCache`]).
     regex_cache: RegexCache,
-    /// The host regexes `get_or_compile_regex` has given the running
-    /// function a clone of, which keeps a cached entry's compiled program
-    /// alive. Cleared when each function returns.
+    /// The insertion orders of the cached host regexes
+    /// `get_or_compile_regex` has given the running function a clone of,
+    /// which keeps an entry's compiled program alive. Cleared when each
+    /// function returns.
     regex_lent: std::collections::HashSet<u64>,
     /// The charge for the compiled regexes the running function holds that
     /// are not cached, and anything else it holds with `hold_call_memory`,

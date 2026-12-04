@@ -480,7 +480,7 @@ fn regex_cache_and_search_heap() {
 
     // Each of 40 distinct patterns keeps a 20.3 MB Aho-Corasick prefilter;
     // charged with their entries, they stay within the 100 MB default
-    // (unchecked, they reached 831 MB).
+    // (charged only the 1 MiB floor each, they would hold about 830 MB).
     let base = CUR.load(Relaxed);
     PEAK.store(base, Relaxed);
     ParsedExpression::new(
