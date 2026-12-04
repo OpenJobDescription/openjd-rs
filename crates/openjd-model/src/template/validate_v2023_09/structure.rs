@@ -668,7 +668,7 @@ fn validate_host_requirements(
                 // after discarding (§3.3), so only two amounts that are
                 // certainly kept are duplicates here; job creation
                 // compares the rest.
-                let kept = !rules.env_params_enabled || !amt.may_be_discarded();
+                let kept = !rules.env_params_enabled || !amt.is_nullable();
                 if kept && !names.insert(name.to_lowercase()) {
                     errors.add(&amt_path, format!("duplicate amount name '{name}'."));
                 }
@@ -744,7 +744,7 @@ fn validate_host_requirements(
             if attr.name.is_literal() {
                 let name = attr.name.raw();
                 // As for amounts: only certainly kept attributes here.
-                let kept = !rules.env_params_enabled || !attr.may_be_discarded();
+                let kept = !rules.env_params_enabled || !attr.is_nullable();
                 if kept && !names.insert(name.to_lowercase()) {
                     errors.add(&attr_path, format!("duplicate attribute name '{name}'."));
                 }

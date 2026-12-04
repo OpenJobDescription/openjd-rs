@@ -2506,7 +2506,7 @@ fn validate_host_requirements_fs(
             known_names.push(compared_name(
                 known_capability_name(&amt.name, sr.as_ref()),
                 kept,
-                env_params && amt.may_be_discarded(),
+                env_params && amt.is_nullable(),
             ));
         }
         check_known_names_unique(
@@ -2592,11 +2592,7 @@ fn validate_host_requirements_fs(
             }
             // As for amounts: one that may be discarded is not compared.
             let kept = !env_params || present;
-            known_names.push(compared_name(
-                known,
-                kept,
-                env_params && attr.may_be_discarded(),
-            ));
+            known_names.push(compared_name(known, kept, env_params && attr.is_nullable()));
         }
         check_known_names_unique(
             &known_names,

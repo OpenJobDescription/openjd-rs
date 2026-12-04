@@ -48,14 +48,15 @@ pub struct AmountRequirement {
 }
 
 impl AmountRequirement {
-    /// Whether job creation may discard this amount, judged from its text
-    /// alone: it has a bound, and every bound it has is a format string
-    /// with expressions, which may resolve to `null`. A literal bound never
+    /// Whether this amount is nullable as written: it has a bound, and
+    /// every bound it has is a format string with expressions, which may
+    /// resolve to `null` and be omitted (§3.3), so job creation may discard
+    /// the amount. It is judged from the text alone. A literal bound never
     /// resolves to `null`, so an amount with one is always kept. Only a
     /// document that lists `ENV_PARAMS` discards requirements (§3.3), so
     /// the answer means nothing in any other. Conservative: `true` also
     /// for an expression that can never be `null`, such as `{{ 2 }}`.
-    pub(crate) fn may_be_discarded(&self) -> bool {
+    pub(crate) fn is_nullable(&self) -> bool {
         let bounds: Vec<&FormatString> = self.min.iter().chain(&self.max).collect();
         !bounds.is_empty() && bounds.iter().all(|b| !b.is_literal())
     }
@@ -77,15 +78,16 @@ pub struct AttributeRequirement {
 }
 
 impl AttributeRequirement {
-    /// Whether job creation may discard this attribute, judged from its
-    /// text alone: it has `anyOf` or `allOf`, and each it has is written as
-    /// one expression, which may resolve to `null`. A list is never omitted
-    /// (one that resolves to no values is an error), so an attribute with
-    /// one is always kept. As for
-    /// [`AmountRequirement::may_be_discarded`], only a document that lists
+    /// Whether this attribute is nullable as written: it has `anyOf` or
+    /// `allOf`, and each it has is written as one expression, which may
+    /// resolve to `null` and be omitted (§3.3 item 2), so job creation may
+    /// discard the attribute. It is judged from the text alone. A list is
+    /// never omitted (one that resolves to no values is an error), so an
+    /// attribute with one is always kept. As for
+    /// [`AmountRequirement::is_nullable`], only a document that lists
     /// `ENV_PARAMS` discards requirements (§3.3 item 2), and `true` is
     /// conservative.
-    pub(crate) fn may_be_discarded(&self) -> bool {
+    pub(crate) fn is_nullable(&self) -> bool {
         let fields: Vec<&AttributeValues> = self.any_of.iter().chain(&self.all_of).collect();
         !fields.is_empty()
             && fields
@@ -184,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn may_be_discarded_follows_the_written_form() {
+    fn is_nullable_follows_the_written_form() {
         let amount = |json| serde_json::from_value::<AmountRequirement>(json).unwrap();
         let amounts = [
             amount(serde_json::json!({"name": "amount.a", "min": "1"})),
@@ -196,7 +198,7 @@ mod tests {
             amount(serde_json::json!({"name": "amount.e"})),
         ];
         assert_eq!(
-            amounts.map(|a| a.may_be_discarded()),
+            amounts.map(|a| a.is_nullable()),
             [false, true, false, true, false]
         );
         let attr = |json| serde_json::from_value::<AttributeRequirement>(json).unwrap();
@@ -210,7 +212,7 @@ mod tests {
             attr(serde_json::json!({"name": "attr.e"})),
         ];
         assert_eq!(
-            attrs.map(|a| a.may_be_discarded()),
+            attrs.map(|a| a.is_nullable()),
             [false, true, false, true, false]
         );
     }
