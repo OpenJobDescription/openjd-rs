@@ -354,14 +354,19 @@ pub fn embedded_files(data: &[u8]) {
     let mut u = Unstructured::new(data);
     // On POSIX, `allocate_file_paths` opens the files directory anchor when
     // it allocates the first file, so the root must be a directory that
-    // exists or can be created, and that the process can open. The system
-    // temporary directory exists, and this target allocates named files only,
-    // which creates nothing in it. On Windows, allocating a named file does
-    // not touch the disk.
+    // exists or can be created, whose final component is not a symbolic link,
+    // and that the process can open. The system temporary directory exists,
+    // and this target allocates named files only, which creates nothing in
+    // it. Its path is canonicalized because `TMPDIR` can name a symbolic link
+    // to a directory, which the anchor open refuses. If canonicalizing fails,
+    // the uncanonicalized path is used, and the oracle below prints the
+    // session's error. On Windows, allocating a named file does not touch the
+    // disk.
     let root: PathBuf = if cfg!(windows) {
         PathBuf::from("C:\\openjd\\session\\files")
     } else {
-        std::env::temp_dir()
+        let temp_dir = std::env::temp_dir();
+        std::fs::canonicalize(&temp_dir).unwrap_or(temp_dir)
     };
     let n = upto(&mut u, 3) + 1;
     let mut files = Vec::new();
@@ -471,9 +476,9 @@ pub fn embedded_files(data: &[u8]) {
             name: "F".into(),
             ..f.clone()
         };
-        let session_ok = single
-            .allocate_file_paths(&[one], &mut openjd_expr::SymbolTable::new())
-            .is_ok();
+        let session_result =
+            single.allocate_file_paths(&[one], &mut openjd_expr::SymbolTable::new());
+        let session_ok = session_result.is_ok();
         // The session's documented Windows-only rules (a `:` anywhere; a name
         // of only dots and spaces) are host-specific, so the platform-neutral
         // model cannot apply them.
@@ -481,7 +486,8 @@ pub fn embedded_files(data: &[u8]) {
             cfg!(windows) && (fname.contains(':') || fname.trim_end_matches([' ', '.']).is_empty());
         oracle!(
             !model_ok || session_ok || windows_only,
-            "filename {fname:?} passes template validation but the session rejects it"
+            "filename {fname:?} passes template validation but the session rejects it: {:?}",
+            session_result.err()
         );
     }
 

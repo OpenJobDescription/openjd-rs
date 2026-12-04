@@ -1,0 +1,120 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! Modes that depend on the process umask.
+//!
+//! The umask is process-wide, so these checks live in a test binary of their
+//! own, in one test function that sets each umask in turn and restores the
+//! original when it returns or panics.
+#![cfg(unix)]
+
+use nix::sys::stat::{umask, Mode};
+use openjd_expr::format_string::FormatString;
+use openjd_model::job::EmbeddedFile;
+use openjd_model::symbol_table::SymbolTable;
+use openjd_model::types::FileType;
+use openjd_sessions::embedded_files::{EmbeddedFiles, EmbeddedFilesScope};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+/// Sets the umask back to the one it holds when it is dropped.
+struct RestoreUmask(Mode);
+
+impl Drop for RestoreUmask {
+    fn drop(&mut self) {
+        umask(self.0);
+    }
+}
+
+fn file(name: &str, data: Option<&str>, runnable: bool) -> EmbeddedFile {
+    EmbeddedFile {
+        name: name.to_string(),
+        file_type: FileType::Text,
+        filename: Some(format!("{name}.txt")),
+        data: data.map(|d| FormatString::new(d).unwrap()),
+        runnable: Some(runnable),
+        end_of_line: None,
+    }
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// Materialize a named file without `data`, one with `data`, and a runnable
+/// one with `data`, and return their modes in that order.
+fn materialized_modes() -> [u32; 3] {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(
+        &[
+            file("empty", None, false),
+            file("data", Some("data"), false),
+            file("script", Some("#!/bin/sh"), true),
+        ],
+        &mut st,
+    )
+    .unwrap();
+    ef.write_file_contents(&st, None).unwrap();
+    ["empty", "data", "script"].map(|name| mode(&tmp.path().join(format!("{name}.txt"))))
+}
+
+/// A named file without `data` gets the creation mode 0o666 less the umask,
+/// and a file with `data` gets exactly 0o600, or 0o700 when it is runnable,
+/// whatever the umask. A cross-user `TempDir::new` under a umask that clears
+/// owner read succeeds on Linux and is refused on other POSIX platforms.
+#[test]
+fn modes_follow_the_umask_only_where_documented() {
+    let _restore = RestoreUmask(umask(Mode::empty()));
+
+    assert_eq!(materialized_modes(), [0o666, 0o600, 0o700], "umask 0o000");
+
+    umask(Mode::from_bits_truncate(0o027));
+    assert_eq!(materialized_modes(), [0o640, 0o600, 0o700], "umask 0o027");
+
+    // A umask that clears owner read gives `TempDir::new` a directory the
+    // process cannot read (0o777 less 0o477 is 0o300). Linux opens it with
+    // `O_PATH` for the cross-user group and mode change, which needs no read
+    // permission. Other POSIX platforms open it read-only, so the change
+    // fails there unless the process can bypass permission checks. The
+    // parent is created first, under a umask that keeps it readable.
+    let parent = tempfile::TempDir::new().unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = openjd_sessions::session_user::PosixSessionUser::new(
+        "openjd-test-user-not-the-process-user",
+        Some(&group.name),
+    );
+    umask(Mode::from_bits_truncate(0o477));
+    let result = openjd_sessions::TempDir::new(Some(parent.path()), Some("t-"), Some(&user));
+    umask(Mode::from_bits_truncate(0o022));
+    if cfg!(target_os = "linux") {
+        let directory = result.unwrap();
+        assert_eq!(mode(directory.path()), 0o770);
+    } else if nix::unistd::geteuid().is_root() {
+        eprintln!("skipping the read-only open check: root bypasses permission checks");
+    } else {
+        match result {
+            Err(openjd_sessions::SessionError::PathPermissions { reason, .. }) => assert_eq!(
+                reason,
+                format!(
+                    "Could not open path without following symbolic links (error: {})",
+                    std::io::Error::from_raw_os_error(nix::libc::EACCES)
+                )
+            ),
+            other => panic!("unexpected result: {other:?}"),
+        }
+        // Let the temporary directory's cleanup list the directory.
+        for entry in fs::read_dir(parent.path()).unwrap() {
+            fs::set_permissions(entry.unwrap().path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+}

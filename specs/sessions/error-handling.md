@@ -101,8 +101,10 @@ setting its owner-only mode. The `name` field is the embedded file's `name` from
 template, not the filesystem path. On POSIX it also reports an `EmbeddedFiles` without a
 session anchor that cannot create or open its directory when it allocates its first file
 (see [embedded-files.md § Phase 1](embedded-files.md#phase-1-allocate_file_paths)). The
-source then keeps the original error kind, and its message gives the directory and the
-step that failed. Cross-user group and mode changes report `PathPermissions` instead.
+source then keeps the original error kind, its message gives the directory and the step
+that failed, and its own source is the original error, so the original `raw_os_error()`
+can still be read through the source chain. Cross-user group and mode changes report
+`PathPermissions` instead.
 
 ### WorkingDirectory and TempDir
 
@@ -113,8 +115,9 @@ stores the path mapping rules. `TempDir` reports creating, securing, or removing
 temporary directory, which includes the session working directory and the embedded-files
 directory. On POSIX it also reports `Session::with_config` failing to open the
 embedded-files directory as the files directory anchor right after creating it. The
-source then keeps the original error kind and reads
-`could not open the embedded-files directory: <error>`.
+source then keeps the original error kind, reads
+`could not open the embedded-files directory: <error>`, and has the original error as its
+own source.
 
 ### SubprocessStart
 

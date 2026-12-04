@@ -126,6 +126,11 @@ impl Session {
     /// that gets cleaned up on drop), and, for cross-user sessions, spawns
     /// the embedded helper process. Path mapping rules are written to the
     /// JSON file behind `Session.PathMappingRulesFile` before each action.
+    /// For a cross-user `user` on Linux, the directories' mode changes go
+    /// through `/proc/self/fd` (see `TempDir::new`), so it fails with
+    /// `SessionError::PathPermissions` when the proc filesystem is not
+    /// mounted. On POSIX, a failure to open the embedded-files directory it
+    /// just created is `SessionError::TempDir` for that directory.
     pub fn with_config(config: SessionConfig) -> Result<Self, SessionError>;
 
     // ── Accessors ──
@@ -910,13 +915,17 @@ pub mod embedded_files {
     /// protected, and these fail without writing:
     /// - a symbolic link there (`ELOOP` on Linux and macOS);
     /// - a FIFO with no reader (`ENXIO`, without blocking);
-    /// - a FIFO with a reader, a socket, a device, or any other path that
-    ///   is not a regular file (`InvalidInput`);
+    /// - a FIFO with a reader (`InvalidInput`);
+    /// - any other existing path that is not a regular file, such as a
+    ///   directory, a socket, or a device;
     /// - a path whose final component is empty, `.`, or `..`
     ///   (`InvalidInput`).
     /// A symbolic link earlier in the path is followed. The path is opened
-    /// as `open(2)` opens it, so creating the file needs write and search
-    /// permission on the parent directory, and no read permission on it.
+    /// as `open(2)` opens it: a relative path is resolved against the
+    /// current directory, a path longer than the system allows fails
+    /// (`ENAMETOOLONG` on Linux), and creating the file needs write and
+    /// search permission on the parent directory, and no read permission
+    /// on it.
     pub fn write_embedded_file_with_options(
         path: &Path,
         data: &str,
@@ -995,13 +1004,15 @@ on it, unless it can bypass permission checks. A failure to create or open it
 fails allocation with `SessionError::EmbeddedFile` for the first file, whose
 message names the directory (`could not create the embedded-files directory
 <path>: <error>` or `could not open the embedded-files directory <path>:
-<error>`). A direct caller sees such a target when it allocates, before any
-write. Renaming or replacing the directory pathname after the anchor is open
-cannot redirect writes, ownership changes, or mode changes. A symbolic link in
-the final path component is rejected. A FIFO there fails without blocking:
-with no reader the open fails with `ENXIO`, and with a reader the path is
-rejected as not a regular file before anything is written. Writes follow a
-hard link planted at the final component, which they cannot detect (see
+<error>`). Its source has the kind of the operating-system error, which is the
+next error in the source chain. A direct caller sees such a target when it
+allocates, before any write. Renaming or replacing the directory pathname
+after the anchor is open cannot redirect writes, ownership changes, or mode
+changes. A symbolic link in the final path component is rejected. A FIFO there
+fails without blocking: with no reader the open fails with `ENXIO`, and with a
+reader the path is rejected as not a regular file before anything is written.
+Writes follow a hard link planted at the final component, which they cannot
+detect (see
 [embedded-files.md](embedded-files.md#posix-operations-that-reject-symbolic-links-and-directory-replacement)).
 A named file without `data` is created when absent, with mode 0o666 less the
 `umask`, and preserved without content or mode changes when it already exists as
@@ -1009,17 +1020,18 @@ a regular file. Any existing path that is not a regular file, including a
 directory or special file, is rejected. An unnamed file whose generated name
 already exists fails allocation with `SessionError::EmbeddedFile`, and the
 existing file is unchanged. Other platforms open each embedded file by its full
-path, so the directory-replacement protection is POSIX-only. Open, write,
-ownership, and mode failures return `SessionError::EmbeddedFile` or
-`SessionError::PathPermissions`, with the embedded-file name or filesystem
-path in the error. On Linux, cross-user mode changes go through
-`/proc/self/fd/<fd>` and require the proc filesystem to be mounted. On
-Windows, a named file without `data` is handled by path: an existing path is
-left alone, and a missing path is created.
+path, so the directory-replacement protection is POSIX-only. A path that is
+rejected, or that fails to open, is `SessionError::EmbeddedFile` with the
+embedded file's name. A failed cross-user group or mode change is
+`SessionError::PathPermissions` with the file's path. On Linux, cross-user
+mode changes go through `/proc/self/fd/<fd>` and require the proc filesystem
+to be mounted. On Windows, a named file without `data` is handled by path: an
+existing path is left alone, and a missing path is created.
 
 These behaviors differ from the Python reference, which follows a replaced
 directory, blocks on or writes into a FIFO, doesn't create the directory at
-allocation, and retries a name collision. See
+allocation, doesn't need read permission on it, retries a name collision, and
+changes group and mode by path, without the proc filesystem. See
 [embedded-files.md § Differences from the Python reference](embedded-files.md#differences-from-the-python-reference).
 
 ## Let Bindings
@@ -1076,12 +1088,13 @@ pub struct TempDir { /* private fields */ }
 impl TempDir {
     /// `dir`: parent directory (defaults to `openjd_temp_dir(None)`).
     /// `prefix`: name prefix for the new subdirectory.
-    /// `user`: if cross-user, sets group ownership and 0o770 perms;
-    /// fails with `SessionError::PathPermissions` (never widening the
-    /// mode) when the user's group cannot be resolved or set, and on
-    /// POSIX other than Linux when the process cannot read the new
-    /// directory (a `umask` that clears owner read), unless it can
-    /// bypass permission checks.
+    /// `user`: if cross-user, sets group ownership and 0o770 perms, and
+    /// fails with `SessionError::PathPermissions`, never widening the
+    /// mode, when the user's group cannot be resolved or set; on Linux,
+    /// when the proc filesystem is not mounted, because the mode change
+    /// goes through `/proc/self/fd/<fd>`; and on POSIX other than Linux,
+    /// when the process cannot read the new directory (a `umask` that
+    /// clears owner read), unless it can bypass permission checks.
     pub fn new(
         dir: Option<&Path>,
         prefix: Option<&str>,
@@ -1176,10 +1189,10 @@ pub enum SessionError {
     /// Failed to resolve a format string.
     FormatString { context: String, reason: String },
 
-    /// Failed to reserve, create, write, or set the mode of an embedded
-    /// file. On POSIX also an `EmbeddedFiles` without a session anchor
-    /// that cannot create or open its directory at the first file;
-    /// `name` is that file's name and the source names the directory.
+    /// Failed to reserve, create, or write an embedded file. On POSIX also
+    /// an `EmbeddedFiles` without a session anchor that cannot create or
+    /// open its directory at the first file; `name` is that file's name
+    /// and the source names the directory.
     EmbeddedFile { name: String, source: std::io::Error },
 
     /// Embedded file's `filename` field resolved to an unsafe value

@@ -110,6 +110,43 @@ fn test_write_creates_a_file_in_a_directory_without_read_permission() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "data");
 }
 
+/// Creating a file needs write and search permission on the parent
+/// directory: a parent with mode 0o500 (no write) or 0o600 (no search)
+/// refuses the open with `EACCES`. Root bypasses permission checks, so the
+/// test skips itself when the process runs as root.
+#[cfg(unix)]
+#[test]
+fn test_write_needs_write_and_search_permission_on_the_parent_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if nix::unistd::geteuid().is_root() {
+        eprintln!(
+            "skipping: root bypasses permission checks, so the directory's mode cannot fail the write"
+        );
+        return;
+    }
+    for mode in [0o500, 0o600] {
+        let tmp = TempDir::new().unwrap();
+        let directory = tmp.path().join("parent");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).unwrap();
+
+        let result = write_embedded_file(&directory.join("embedded.txt"), "data");
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(
+            result.unwrap_err().raw_os_error(),
+            Some(nix::libc::EACCES),
+            "parent mode {mode:#o}"
+        );
+        assert_eq!(
+            fs::read_dir(&directory).unwrap().count(),
+            0,
+            "parent mode {mode:#o}"
+        );
+    }
+}
+
 /// The public write functions create the missing parent directories of the
 /// path before they open it.
 #[test]
@@ -203,6 +240,147 @@ fn test_write_does_not_block_on_a_fifo_without_a_reader() {
         .unwrap_err();
 
     assert_eq!(error.raw_os_error(), Some(nix::libc::ENXIO));
+}
+
+/// An existing directory at the final component is rejected, and nothing is
+/// written into it. On Linux the open itself fails with `EISDIR`.
+#[cfg(unix)]
+#[test]
+fn test_write_rejects_a_directory_at_the_final_component() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("embedded.txt");
+    fs::create_dir(&path).unwrap();
+
+    let error = write_embedded_file(&path, "data").unwrap_err();
+
+    #[cfg(target_os = "linux")]
+    assert_eq!(error.raw_os_error(), Some(nix::libc::EISDIR));
+    #[cfg(not(target_os = "linux"))]
+    drop(error);
+    assert!(fs::metadata(&path).unwrap().is_dir());
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+}
+
+/// An existing socket at the final component is rejected and stays a
+/// socket. On Linux the open itself fails with `ENXIO`.
+#[cfg(unix)]
+#[test]
+fn test_write_rejects_a_socket_at_the_final_component() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("embedded.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+
+    let error = write_embedded_file(&path, "data").unwrap_err();
+
+    #[cfg(target_os = "linux")]
+    assert_eq!(error.raw_os_error(), Some(nix::libc::ENXIO));
+    #[cfg(not(target_os = "linux"))]
+    drop(error);
+    assert!(fs::symlink_metadata(&path).unwrap().file_type().is_socket());
+}
+
+/// A device at the final component opens, and is then rejected as not a
+/// regular file.
+#[cfg(unix)]
+#[test]
+fn test_write_rejects_a_device() {
+    let error = write_embedded_file(std::path::Path::new("/dev/null"), "data").unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        "embedded-file path is not a regular file"
+    );
+}
+
+/// Only a final component that is empty, `.`, or `..` names no file: one
+/// that merely ends in a dot, such as `foo.`, is written.
+#[cfg(unix)]
+#[test]
+fn test_write_accepts_a_final_component_that_ends_in_a_dot() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("dir").join("foo.");
+
+    write_embedded_file(&path, "data").unwrap();
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), "data");
+}
+
+/// The public write functions resolve a relative path against the current
+/// directory, as `open(2)` does. The path leaves the current directory with
+/// `..`, comes back by the directory's name, then climbs to `/` and descends
+/// to the temporary directory. The test does not change the current
+/// directory, which the other tests in this binary share.
+#[cfg(unix)]
+#[test]
+fn test_write_resolves_a_relative_path_against_the_current_directory() {
+    use std::path::{Component, PathBuf};
+
+    let current = fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+    let tmp = TempDir::new().unwrap();
+    let target = fs::canonicalize(tmp.path()).unwrap();
+    let mut relative = PathBuf::from("..");
+    relative.push(current.file_name().expect("the current directory is not /"));
+    for _ in current.components().skip(1) {
+        relative.push("..");
+    }
+    for component in target.components() {
+        if let Component::Normal(name) = component {
+            relative.push(name);
+        }
+    }
+    relative.push("sub");
+    relative.push("relative.txt");
+    assert!(relative.is_relative());
+
+    write_embedded_file(&relative, "relative").unwrap();
+
+    assert_eq!(
+        fs::read_to_string(target.join("sub").join("relative.txt")).unwrap(),
+        "relative"
+    );
+}
+
+/// The public write functions open the whole path, as `open(2)` does, so on
+/// Linux a path longer than `PATH_MAX` fails with `ENAMETOOLONG` even when
+/// each component is short and the parent directory exists.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_write_rejects_a_path_longer_than_path_max() {
+    use nix::sys::stat::{mkdirat, Mode};
+    use std::os::unix::ffi::OsStrExt;
+
+    let tmp = TempDir::new().unwrap();
+    let path_max = usize::try_from(nix::libc::PATH_MAX).unwrap();
+    // Create a chain of 200-byte directories, each with `mkdirat` beneath the
+    // descriptor of the one before, so no call sees a path over PATH_MAX. The
+    // chain stops while the parent's path is still shorter than PATH_MAX.
+    let mut parent = tmp.path().to_path_buf();
+    let mut directory = fs::File::open(tmp.path()).unwrap();
+    let component = "d".repeat(200);
+    while parent.as_os_str().as_bytes().len() + 1 + component.len() < path_max - 1 {
+        mkdirat(&directory, component.as_str(), Mode::S_IRWXU).unwrap();
+        directory = nix::fcntl::openat(
+            &directory,
+            component.as_str(),
+            nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_DIRECTORY,
+            Mode::empty(),
+        )
+        .map(fs::File::from)
+        .unwrap();
+        parent.push(&component);
+    }
+    // 250 bytes is under `NAME_MAX`, for which `getconf NAME_MAX` gives 255
+    // on tmpfs and xfs.
+    let path = parent.join("f".repeat(250));
+    assert!(path.as_os_str().as_bytes().len() > path_max);
+    assert!(parent.as_os_str().as_bytes().len() < path_max - 1);
+
+    let error = write_embedded_file(&path, "data").unwrap_err();
+
+    assert_eq!(error.raw_os_error(), Some(nix::libc::ENAMETOOLONG));
 }
 
 /// Read what a non-blocking FIFO reader has received, stopping at end of
@@ -360,6 +538,83 @@ fn test_chown_rejects_a_fifo_without_changing_its_mode() {
         fs::symlink_metadata(&fifo).unwrap().permissions().mode() & 0o777,
         0o600
     );
+}
+
+/// `chown_for_user` refuses a socket and a device with
+/// `SessionError::PathPermissions`. On Linux the `O_PATH` open succeeds and
+/// the type check gives the reason. Other POSIX platforms open the path
+/// read-only, which can fail for a socket, so only the variant is checked
+/// there.
+#[cfg(unix)]
+#[test]
+fn test_chown_rejects_a_socket_and_a_device() {
+    use openjd_sessions::session_user::PosixSessionUser;
+    use openjd_sessions::SessionError;
+
+    let tmp = TempDir::new().unwrap();
+    let socket = tmp.path().join("embedded.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = PosixSessionUser::new("test-user", Some(&group.name));
+
+    for (path, reason_checked) in [
+        (socket.as_path(), cfg!(target_os = "linux")),
+        (std::path::Path::new("/dev/null"), true),
+    ] {
+        let error = chown_for_user(path, &user, false).unwrap_err();
+
+        match error {
+            SessionError::PathPermissions {
+                path: error_path,
+                reason,
+            } => {
+                assert_eq!(error_path, path.display().to_string());
+                if reason_checked {
+                    assert_eq!(reason, "The path is neither a regular file nor a directory");
+                }
+            }
+            other => panic!("unexpected error for {}: {other}", path.display()),
+        }
+    }
+}
+
+/// On POSIX other than Linux, `chown_for_user` opens the path read-only, so
+/// a directory the process cannot read is refused. Root bypasses permission
+/// checks, so the test skips itself when the process runs as root.
+#[cfg(all(unix, not(target_os = "linux")))]
+#[test]
+fn test_chown_rejects_a_directory_without_read_permission_off_linux() {
+    use openjd_sessions::session_user::PosixSessionUser;
+    use std::os::unix::fs::PermissionsExt;
+
+    if nix::unistd::geteuid().is_root() {
+        eprintln!("skipping: root bypasses permission checks");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let directory = tmp.path().join("write-and-search-only");
+    fs::create_dir(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o300)).unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = PosixSessionUser::new("test-user", Some(&group.name));
+
+    let result = chown_for_user(&directory, &user, true);
+    let mode = fs::metadata(&directory).unwrap().permissions().mode() & 0o777;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        format!(
+            "Failed to set permissions on '{}': Could not open path without following symbolic links (error: {})",
+            directory.display(),
+            std::io::Error::from_raw_os_error(nix::libc::EACCES)
+        )
+    );
+    assert_eq!(mode, 0o300);
 }
 
 /// The supplementary groups of this process, from `getgroups(2)`.
@@ -1274,13 +1529,35 @@ fn allocate_file_paths_rejects_a_target_directory_that_is_a_symbolic_link() {
         message == expected(nix::libc::ENOTDIR) || message == expected(nix::libc::ELOOP),
         "unexpected message: {message}"
     );
-    assert!(matches!(error, SessionError::EmbeddedFile { ref name, .. } if name == "script"));
+    match error {
+        SessionError::EmbeddedFile {
+            ref name,
+            ref source,
+        } => {
+            assert_eq!(name, "script");
+            // The source keeps the kind of the operating system error, which
+            // its source chain still holds.
+            let code = original_os_error(source).expect("the source chain holds the OS error");
+            assert!(
+                code == nix::libc::ENOTDIR || code == nix::libc::ELOOP,
+                "unexpected error code: {code}"
+            );
+            assert_eq!(
+                source.kind(),
+                std::io::Error::from_raw_os_error(code).kind()
+            );
+            #[cfg(target_os = "linux")]
+            assert_eq!(source.kind(), std::io::ErrorKind::NotADirectory);
+        }
+        ref other => panic!("unexpected error: {other}"),
+    }
     assert!(st.get_value("Task.File.script").is_none());
     assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
 }
 
 /// On POSIX a target path that exists but is not a directory fails
-/// allocation at the first file, when the directory would be created.
+/// allocation at the first file, named or unnamed, when the directory would
+/// be created.
 #[cfg(unix)]
 #[test]
 fn allocate_file_paths_rejects_a_target_path_that_is_a_regular_file() {
@@ -1290,38 +1567,42 @@ fn allocate_file_paths_rejects_a_target_path_that_is_a_regular_file() {
     use openjd_model::types::FileType;
     use openjd_sessions::SessionError;
 
-    let tmp = TempDir::new().unwrap();
-    let target = tmp.path().join("embedded_files");
-    fs::write(&target, "not a directory").unwrap();
-    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, target.clone(), "test-session");
-    let file = EmbeddedFile {
-        name: "unnamed".to_string(),
-        file_type: FileType::Text,
-        filename: None,
-        data: Some(FormatString::new("safe").unwrap()),
-        runnable: None,
-        end_of_line: None,
-    };
-    let mut st = SymbolTable::new();
+    for filename in [None, Some("script.sh")] {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join("embedded_files");
+        fs::write(&target, "not a directory").unwrap();
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, target.clone(), "test-session");
+        let file = EmbeddedFile {
+            name: "first".to_string(),
+            file_type: FileType::Text,
+            filename: filename.map(str::to_string),
+            data: Some(FormatString::new("safe").unwrap()),
+            runnable: None,
+            end_of_line: None,
+        };
+        let mut st = SymbolTable::new();
 
-    let error = ef.allocate_file_paths(&[file], &mut st).unwrap_err();
+        let error = ef.allocate_file_paths(&[file], &mut st).unwrap_err();
 
-    assert_eq!(
-        error.to_string(),
-        format!(
-            "Failed to write embedded file 'unnamed': could not create the embedded-files directory {}: {}",
-            target.display(),
-            std::io::Error::from_raw_os_error(nix::libc::EEXIST)
-        )
-    );
-    match error {
-        SessionError::EmbeddedFile { name, source } => {
-            assert_eq!(name, "unnamed");
-            assert_eq!(source.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to write embedded file 'first': could not create the embedded-files directory {}: {}",
+                target.display(),
+                std::io::Error::from_raw_os_error(nix::libc::EEXIST)
+            ),
+            "filename {filename:?}"
+        );
+        match error {
+            SessionError::EmbeddedFile { name, source } => {
+                assert_eq!(name, "first");
+                assert_eq!(source.kind(), std::io::ErrorKind::AlreadyExists);
+                assert_eq!(original_os_error(&source), Some(nix::libc::EEXIST));
+            }
+            other => panic!("unexpected error: {other}"),
         }
-        other => panic!("unexpected error: {other}"),
+        assert_eq!(fs::read_to_string(&target).unwrap(), "not a directory");
     }
-    assert_eq!(fs::read_to_string(&target).unwrap(), "not a directory");
 }
 
 /// An unnamed file's reservation is mode 0o600 once allocation returns.
@@ -1362,26 +1643,382 @@ fn unnamed_file_reservation_is_mode_0o600() {
     );
 }
 
-/// The umask of this process, from the `Umask:` line of
-/// `/proc/self/status`. No test in this workspace changes the umask.
-#[cfg(target_os = "linux")]
-fn process_umask() -> u32 {
-    let status = fs::read_to_string("/proc/self/status").unwrap();
-    let umask = status
-        .lines()
-        .find_map(|line| line.strip_prefix("Umask:"))
-        .expect("/proc/self/status has a Umask line");
-    u32::from_str_radix(umask.trim(), 8).unwrap()
+/// A named embedded file with the given `data`, or without `data` when it is
+/// `None`.
+#[cfg(unix)]
+fn named_embedded_file(
+    name: &str,
+    filename: &str,
+    data: Option<&str>,
+) -> openjd_model::job::EmbeddedFile {
+    openjd_model::job::EmbeddedFile {
+        name: name.to_string(),
+        file_type: openjd_model::types::FileType::Text,
+        filename: Some(filename.to_string()),
+        data: data.map(|d| openjd_expr::format_string::FormatString::new(d).unwrap()),
+        runnable: None,
+        end_of_line: None,
+    }
 }
 
-/// A named file without `data` that phase 2 creates gets the creation mode
-/// 0o666 less the umask, as `fs::write` would give it.
-#[cfg(target_os = "linux")]
+/// The names in `directory`, sorted.
+#[cfg(unix)]
+fn sorted_file_names(directory: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A directory or a socket that a job user puts at an embedded file's name
+/// after allocation is rejected by `write_file_contents`, for a named file
+/// with `data` and for one without, and is left as it was.
+#[cfg(unix)]
 #[test]
-fn named_file_without_data_is_created_with_mode_0o666_less_the_umask() {
-    use openjd_model::job::EmbeddedFile;
+fn write_file_contents_rejects_a_directory_or_a_socket_at_a_file_name() {
     use openjd_model::symbol_table::SymbolTable;
-    use openjd_model::types::FileType;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::FileTypeExt;
+
+    for data in [Some("safe"), None] {
+        for planted in ["directory", "socket"] {
+            let tmp = TempDir::new().unwrap();
+            let mut ef = EmbeddedFiles::new(
+                EmbeddedFilesScope::Step,
+                tmp.path().to_path_buf(),
+                "test-session",
+            );
+            let mut st = SymbolTable::new();
+            ef.allocate_file_paths(&[named_embedded_file("planted", "planted", data)], &mut st)
+                .unwrap();
+            let path = tmp.path().join("planted");
+            let _listener = match planted {
+                "directory" => {
+                    fs::create_dir(&path).unwrap();
+                    None
+                }
+                _ => Some(std::os::unix::net::UnixListener::bind(&path).unwrap()),
+            };
+
+            let error = ef.write_file_contents(&st, None).unwrap_err();
+
+            let case = format!("{planted} for a file with data {data:?}");
+            match error {
+                SessionError::EmbeddedFile { name, .. } => assert_eq!(name, "planted", "{case}"),
+                other => panic!("{case}: unexpected error: {other}"),
+            }
+            let file_type = fs::symlink_metadata(&path).unwrap().file_type();
+            match planted {
+                "directory" => {
+                    assert!(file_type.is_dir(), "{case}");
+                    assert!(sorted_file_names(&path).is_empty(), "{case}");
+                }
+                _ => assert!(file_type.is_socket(), "{case}"),
+            }
+        }
+    }
+}
+
+/// The `fstatat` check that phase 2 makes for a named file without `data`
+/// rejects a socket at the file's name as not a regular file.
+#[cfg(unix)]
+#[test]
+fn named_file_without_data_rejects_a_socket() {
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::SessionError;
+
+    let tmp = TempDir::new().unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[named_embedded_file("empty", "empty.txt", None)], &mut st)
+        .unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(tmp.path().join("empty.txt")).unwrap();
+
+    let error = ef.write_file_contents(&st, None).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "Failed to write embedded file 'empty': embedded-file path is not a regular file"
+    );
+    match error {
+        SessionError::EmbeddedFile { name, source } => {
+            assert_eq!(name, "empty");
+            assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+}
+
+/// A FIFO without a reader at the name of a named file with `data` fails
+/// `write_file_contents` with `ENXIO` instead of blocking.
+#[cfg(unix)]
+#[test]
+fn named_file_with_data_does_not_block_on_a_fifo_without_a_reader() {
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::SessionError;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let tmp = TempDir::new().unwrap();
+    let directory = tmp.path().to_path_buf();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut ef =
+            EmbeddedFiles::new(EmbeddedFilesScope::Step, directory.clone(), "test-session");
+        let mut st = SymbolTable::new();
+        ef.allocate_file_paths(
+            &[named_embedded_file("script", "script.sh", Some("data"))],
+            &mut st,
+        )
+        .unwrap();
+        nix::unistd::mkfifo(
+            &directory.join("script.sh"),
+            nix::sys::stat::Mode::from_bits_truncate(0o600),
+        )
+        .unwrap();
+        // A failed send means the receiver timed out and the test has already
+        // failed, so the send result cannot change the outcome.
+        sender.send(ef.write_file_contents(&st, None)).ok();
+    });
+
+    let error = receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("writing to a FIFO must not block")
+        .unwrap_err();
+
+    match error {
+        SessionError::EmbeddedFile { name, source } => {
+            assert_eq!(name, "script");
+            assert_eq!(source.raw_os_error(), Some(nix::libc::ENXIO));
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+}
+
+/// A symbolic link that points outside the directory and already exists at
+/// a named file's name when allocation runs: allocation succeeds and
+/// registers the path, and the write then fails with `ELOOP`, leaving the
+/// link's target unchanged.
+#[cfg(unix)]
+#[test]
+fn named_file_with_a_symbolic_link_at_allocation_fails_at_the_write() {
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let outside = tmp.path().join("outside");
+    let embedded = tmp.path().join("embedded_files");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(&embedded).unwrap();
+    fs::write(outside.join("victim.txt"), "victim").unwrap();
+    symlink(outside.join("victim.txt"), embedded.join("script.sh")).unwrap();
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session");
+    let mut st = SymbolTable::new();
+
+    ef.allocate_file_paths(
+        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &mut st,
+    )
+    .unwrap();
+    assert!(st.get_value("Task.File.script").is_some());
+    let error = ef.write_file_contents(&st, None).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Failed to write embedded file 'script': {}",
+            std::io::Error::from_raw_os_error(nix::libc::ELOOP)
+        )
+    );
+    match error {
+        SessionError::EmbeddedFile { name, source } => {
+            assert_eq!(name, "script");
+            assert_eq!(source.raw_os_error(), Some(nix::libc::ELOOP));
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    assert_eq!(
+        fs::read_to_string(outside.join("victim.txt")).unwrap(),
+        "victim"
+    );
+}
+
+/// A hard link at a named file's name is a regular file, so the write
+/// cannot tell it apart and truncates and writes the linked inode, which is
+/// then set to the owner-only mode.
+#[cfg(unix)]
+#[test]
+fn named_file_with_data_writes_through_a_hard_link_at_its_name() {
+    use openjd_model::symbol_table::SymbolTable;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let outside = tmp.path().join("outside.txt");
+    let embedded = tmp.path().join("embedded_files");
+    fs::create_dir(&embedded).unwrap();
+    fs::write(&outside, "a longer original value").unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session");
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(
+        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &mut st,
+    )
+    .unwrap();
+    fs::hard_link(&outside, embedded.join("script.sh")).unwrap();
+
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "safe");
+    assert_eq!(
+        fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+/// A failed group change during materialization is
+/// `SessionError::PathPermissions` for the embedded file's path. Group 0
+/// stands in for a group the process is not in, so the test skips itself
+/// when the process runs as root or belongs to group 0.
+#[cfg(unix)]
+#[test]
+fn write_file_contents_names_the_file_when_the_group_change_fails() {
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::session_user::PosixSessionUser;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+
+    let euid = nix::unistd::geteuid();
+    if euid.is_root() || nix::unistd::getegid().as_raw() == 0 || process_groups().contains(&0) {
+        eprintln!(
+            "skipping: this process may set group 0, so the group change cannot be made to fail"
+        );
+        return;
+    }
+    let group = nix::unistd::Group::from_gid(nix::unistd::Gid::from_raw(0))
+        .unwrap()
+        .expect("group 0 must have a name");
+    let tmp = TempDir::new().unwrap();
+    let user = Arc::new(PosixSessionUser::new("test-user", Some(&group.name)));
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    )
+    .with_user(Some(user));
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(
+        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &mut st,
+    )
+    .unwrap();
+
+    let error = ef.write_file_contents(&st, None).unwrap_err();
+
+    let path = tmp.path().join("script.sh");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Failed to set permissions on '{}': Could not change ownership (error: {}). Please ensure that uid {} is a member of group {}.",
+            path.display(),
+            nix::errno::Errno::EPERM,
+            euid,
+            group.name
+        )
+    );
+    match error {
+        SessionError::PathPermissions {
+            path: error_path, ..
+        } => {
+            assert_eq!(error_path, path.display().to_string());
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+/// A direct caller's materializer creates a missing target directory when it
+/// allocates the first file.
+#[cfg(unix)]
+#[test]
+fn allocate_file_paths_creates_a_missing_target_directory_at_the_first_file() {
+    use openjd_model::symbol_table::SymbolTable;
+
+    let tmp = TempDir::new().unwrap();
+    let missing = tmp.path().join("missing").join("embedded_files");
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, missing.clone(), "test-session");
+    let mut st = SymbolTable::new();
+
+    ef.allocate_file_paths(
+        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &mut st,
+    )
+    .unwrap();
+
+    // The directory exists after allocation, and a named file is not
+    // created until phase 2.
+    assert!(missing.is_dir());
+    assert!(sorted_file_names(&missing).is_empty());
+    ef.write_file_contents(&st, None).unwrap();
+    assert_eq!(
+        fs::read_to_string(missing.join("script.sh")).unwrap(),
+        "safe"
+    );
+}
+
+/// Allocation registers each path in the symbol table, and a path the
+/// symbol table rejects is `SessionError::Runtime`. Here `Task.File` is
+/// already a value, so `Task.File.script` cannot be set beneath it.
+#[test]
+fn allocate_file_paths_reports_a_path_the_symbol_table_rejects_as_a_runtime_error() {
+    use openjd_expr::ExprValue;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::SessionError;
+
+    let tmp = TempDir::new().unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let mut st = SymbolTable::new();
+    st.set("Task.File", ExprValue::String("not a table".to_string()))
+        .unwrap();
+    let file = openjd_model::job::EmbeddedFile {
+        name: "script".to_string(),
+        file_type: openjd_model::types::FileType::Text,
+        filename: Some("script.sh".to_string()),
+        data: Some(openjd_expr::format_string::FormatString::new("safe").unwrap()),
+        runnable: None,
+        end_of_line: None,
+    };
+
+    let error = ef.allocate_file_paths(&[file], &mut st).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "Failed to set Task.File.script: Cannot set 'Task.File.script': 'File' is not a table"
+    );
+    assert!(matches!(error, SessionError::Runtime(_)));
+}
+
+/// An unnamed file without `data` keeps its empty reservation from phase 1
+/// through phase 2, with mode 0o600.
+#[cfg(unix)]
+#[test]
+fn unnamed_file_without_data_keeps_its_reservation_through_phase_2() {
+    use openjd_model::symbol_table::SymbolTable;
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = TempDir::new().unwrap();
@@ -1390,27 +2027,406 @@ fn named_file_without_data_is_created_with_mode_0o666_less_the_umask() {
         tmp.path().to_path_buf(),
         "test-session",
     );
-    let file = EmbeddedFile {
-        name: "empty".to_string(),
-        file_type: FileType::Text,
-        filename: Some("empty.txt".to_string()),
+    let file = openjd_model::job::EmbeddedFile {
+        name: "unnamed".to_string(),
+        file_type: openjd_model::types::FileType::Text,
+        filename: None,
         data: None,
         runnable: None,
         end_of_line: None,
     };
     let mut st = SymbolTable::new();
     ef.allocate_file_paths(&[file], &mut st).unwrap();
+    let reserved = std::path::PathBuf::from(
+        st.get_value("Task.File.unnamed")
+            .expect("the reservation is registered")
+            .to_display_string(),
+    );
 
     ef.write_file_contents(&st, None).unwrap();
 
+    assert_eq!(sorted_file_names(tmp.path()).len(), 1);
+    assert_eq!(fs::read(&reserved).unwrap(), b"");
     assert_eq!(
-        fs::metadata(tmp.path().join("empty.txt"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o666 & !process_umask()
+        fs::metadata(&reserved).unwrap().permissions().mode() & 0o777,
+        0o600
     );
+}
+
+/// The files directory anchor needs read permission on the target
+/// directory, so a direct caller's allocation fails at the first file for a
+/// target with mode 0o300. Root bypasses permission checks, so the test
+/// skips itself when the process runs as root.
+#[cfg(unix)]
+#[test]
+fn allocate_file_paths_rejects_a_target_directory_without_read_permission() {
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::PermissionsExt;
+
+    if nix::unistd::geteuid().is_root() {
+        eprintln!("skipping: root bypasses permission checks");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("embedded_files");
+    fs::create_dir(&target).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o300)).unwrap();
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, target.clone(), "test-session");
+    let mut st = SymbolTable::new();
+
+    let result = ef.allocate_file_paths(
+        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &mut st,
+    );
+    // Restore read permission before asserting, so a failure still leaves a
+    // directory the temporary directory's cleanup can list and remove.
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Failed to write embedded file 'script': could not open the embedded-files directory {}: {}",
+            target.display(),
+            std::io::Error::from_raw_os_error(nix::libc::EACCES)
+        )
+    );
+    match error {
+        SessionError::EmbeddedFile { name, source } => {
+            assert_eq!(name, "script");
+            assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(original_os_error(&source), Some(nix::libc::EACCES));
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    assert!(sorted_file_names(&target).is_empty());
+}
+
+/// The first operating-system error code in `error`'s source chain,
+/// starting with `error` itself.
+#[cfg(unix)]
+fn original_os_error(error: &std::io::Error) -> Option<i32> {
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = next {
+        if let Some(code) = current
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::raw_os_error)
+        {
+            return Some(code);
+        }
+        next = current.source();
+    }
+    None
+}
+
+// === Session actions write embedded files beneath the session's anchor ===
+//
+// A cross-user session's working directory is group-writable, so its job
+// user can rename the embedded-files directory and put an empty directory in
+// its place. Each test below does that to a session built by
+// `Session::with_config`, then runs one public action with embedded files,
+// and checks that the files land in the renamed original directory.
+
+/// A session built by `Session::with_config` under `root`, with its
+/// embedded-files directory renamed to `held` and replaced by an empty
+/// directory at its path, `replacement`.
+#[cfg(unix)]
+struct SessionWithReplacedFilesDirectory {
+    session: openjd_sessions::session::Session,
+    held: std::path::PathBuf,
+    replacement: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+fn session_with_replaced_files_directory(
+    root: &std::path::Path,
+) -> SessionWithReplacedFilesDirectory {
+    use openjd_sessions::session::{Session, SessionConfig};
+
+    let session = Session::with_config(SessionConfig {
+        limits: Default::default(),
+        session_id: "anchor-test".into(),
+        job_parameter_values: Default::default(),
+        session_root_directory: Some(root.to_path_buf()),
+        path_mapping_rules: None,
+        retain_working_dir: false,
+        callback: None,
+        os_env_vars: None,
+        user: None,
+        profile: None,
+        cancel_token: None,
+        debug_collect_stdout: false,
+        echo_openjd_directives: true,
+        sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+    })
+    .unwrap();
+    let replacement = session.files_directory().to_path_buf();
+    let held = root.join("embedded_files.held");
+    fs::rename(&replacement, &held).unwrap();
+    fs::create_dir(&replacement).unwrap();
+    SessionWithReplacedFilesDirectory {
+        session,
+        held,
+        replacement,
+    }
+}
+
+/// An action that runs `true`.
+#[cfg(unix)]
+fn true_action() -> openjd_model::job::Action {
+    openjd_model::job::Action {
+        command: openjd_expr::format_string::FormatString::new("true").unwrap(),
+        args: None,
+        timeout: None,
+        cancelation: None,
+    }
+}
+
+/// An environment with the given actions, optional `let` bindings, and one
+/// embedded file, `filename`.
+#[cfg(unix)]
+fn environment_with_embedded_file(
+    actions: openjd_model::job::EnvironmentActions,
+    let_bindings: Option<Vec<String>>,
+    filename: &str,
+) -> openjd_model::job::Environment {
+    openjd_model::job::Environment {
+        name: "E".to_string(),
+        description: None,
+        script: Some(openjd_model::job::EnvironmentScript {
+            let_bindings,
+            actions,
+            embedded_files: Some(vec![named_embedded_file("F", filename, Some("safe"))]),
+        }),
+        variables: None,
+        resolved_symtab: None,
+    }
+}
+
+/// `EnvironmentActions` with only the actions given.
+#[cfg(unix)]
+fn environment_actions(
+    on_enter: Option<openjd_model::job::Action>,
+    on_wrap_task_run: Option<openjd_model::job::Action>,
+    on_exit: Option<openjd_model::job::Action>,
+) -> openjd_model::job::EnvironmentActions {
+    openjd_model::job::EnvironmentActions {
+        on_enter,
+        on_wrap_env_enter: None,
+        on_wrap_task_run,
+        on_wrap_env_exit: None,
+        on_exit,
+    }
+}
+
+/// A step script that runs `true` with one embedded file, `filename`.
+#[cfg(unix)]
+fn step_script_with_embedded_file(filename: &str) -> openjd_model::job::StepScript {
+    openjd_model::job::StepScript {
+        let_bindings: None,
+        actions: openjd_model::job::StepActions {
+            on_run: true_action(),
+        },
+        embedded_files: Some(vec![named_embedded_file("Data", filename, Some("safe"))]),
+    }
+}
+
+/// Assert that `held` holds exactly `expected`, each with the contents
+/// `safe`, and that `replacement` is empty.
+#[cfg(unix)]
+fn assert_written_beneath_the_anchor(
+    replaced: &SessionWithReplacedFilesDirectory,
+    expected: &[&str],
+) {
+    assert_eq!(sorted_file_names(&replaced.held), expected);
+    for name in expected {
+        assert_eq!(
+            fs::read_to_string(replaced.held.join(name)).unwrap(),
+            "safe"
+        );
+    }
+    assert!(
+        sorted_file_names(&replaced.replacement).is_empty(),
+        "{:?}",
+        sorted_file_names(&replaced.replacement)
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_task_writes_embedded_files_beneath_the_session_anchor() {
+    let tmp = TempDir::new().unwrap();
+    let mut replaced = session_with_replaced_files_directory(tmp.path());
+
+    let result = replaced
+        .session
+        .run_task(
+            "S",
+            &step_script_with_embedded_file("task.txt"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(result.state, openjd_sessions::action::ActionState::Success);
+    assert_written_beneath_the_anchor(&replaced, &["task.txt"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn enter_environment_writes_embedded_files_beneath_the_session_anchor() {
+    let tmp = TempDir::new().unwrap();
+    let mut replaced = session_with_replaced_files_directory(tmp.path());
+    let environment = environment_with_embedded_file(
+        environment_actions(Some(true_action()), None, None),
+        None,
+        "enter.txt",
+    );
+
+    replaced
+        .session
+        .enter_environment(&environment, None, None, None)
+        .await
+        .unwrap();
+
+    assert_written_beneath_the_anchor(&replaced, &["enter.txt"]);
+}
+
+/// The environment runner materializes files in a separate branch when the
+/// environment also has `let` bindings.
+#[cfg(unix)]
+#[tokio::test]
+async fn enter_environment_with_let_bindings_writes_embedded_files_beneath_the_session_anchor() {
+    let tmp = TempDir::new().unwrap();
+    let mut replaced = session_with_replaced_files_directory(tmp.path());
+    let environment = environment_with_embedded_file(
+        environment_actions(Some(true_action()), None, None),
+        Some(vec!["x = 1".to_string()]),
+        "enter-let.txt",
+    );
+
+    replaced
+        .session
+        .enter_environment(&environment, None, None, None)
+        .await
+        .unwrap();
+
+    assert_written_beneath_the_anchor(&replaced, &["enter-let.txt"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exit_environment_writes_embedded_files_beneath_the_session_anchor() {
+    let tmp = TempDir::new().unwrap();
+    let mut replaced = session_with_replaced_files_directory(tmp.path());
+    let environment = environment_with_embedded_file(
+        environment_actions(None, None, Some(true_action())),
+        None,
+        "exit.txt",
+    );
+    let identifier = replaced
+        .session
+        .enter_environment(&environment, None, None, None)
+        .await
+        .unwrap();
+
+    replaced
+        .session
+        .exit_environment(&identifier, None, false, None)
+        .await
+        .unwrap();
+
+    assert_written_beneath_the_anchor(&replaced, &["exit.txt"]);
+}
+
+/// A task inside a wrap environment materializes the wrap environment's
+/// files for its `onWrapTaskRun` hook and the step's own files for the
+/// wrapped scope, both through the session's anchor.
+#[cfg(unix)]
+#[tokio::test]
+async fn wrapped_run_task_writes_embedded_files_beneath_the_session_anchor() {
+    let tmp = TempDir::new().unwrap();
+    let mut replaced = session_with_replaced_files_directory(tmp.path());
+    let wrap_environment = environment_with_embedded_file(
+        environment_actions(Some(true_action()), Some(true_action()), None),
+        None,
+        "wrap.txt",
+    );
+    replaced
+        .session
+        .enter_environment(&wrap_environment, None, None, None)
+        .await
+        .unwrap();
+    // Entering the wrap environment ran its `onEnter`, which wrote
+    // `wrap.txt` through the anchor. Remove it so the task's write of it
+    // through the wrap-environment cache is what the assertion sees.
+    fs::remove_file(replaced.held.join("wrap.txt")).unwrap();
+
+    let result = replaced
+        .session
+        .run_task(
+            "S",
+            &step_script_with_embedded_file("inner.txt"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(result.state, openjd_sessions::action::ActionState::Success);
+    assert_written_beneath_the_anchor(&replaced, &["inner.txt", "wrap.txt"]);
+}
+
+/// Entering and exiting an environment inside a wrap environment runs the
+/// wrap environment's `onWrapEnvEnter` and `onWrapEnvExit` hooks. Each
+/// materializes the wrap environment's files and the inner environment's
+/// own files for the wrapped scope, both through the session's anchor.
+#[cfg(unix)]
+#[tokio::test]
+async fn wrapped_enter_and_exit_environment_write_embedded_files_beneath_the_session_anchor() {
+    let tmp = TempDir::new().unwrap();
+    let mut replaced = session_with_replaced_files_directory(tmp.path());
+    let mut wrap_actions = environment_actions(Some(true_action()), None, None);
+    wrap_actions.on_wrap_env_enter = Some(true_action());
+    wrap_actions.on_wrap_env_exit = Some(true_action());
+    let wrap_environment = environment_with_embedded_file(wrap_actions, None, "wrap.txt");
+    replaced
+        .session
+        .enter_environment(&wrap_environment, None, None, None)
+        .await
+        .unwrap();
+    fs::remove_file(replaced.held.join("wrap.txt")).unwrap();
+    let inner_environment = openjd_model::job::Environment {
+        name: "Inner".to_string(),
+        ..environment_with_embedded_file(
+            environment_actions(Some(true_action()), None, Some(true_action())),
+            None,
+            "inner.txt",
+        )
+    };
+
+    let identifier = replaced
+        .session
+        .enter_environment(&inner_environment, None, None, None)
+        .await
+        .unwrap();
+
+    assert_written_beneath_the_anchor(&replaced, &["inner.txt", "wrap.txt"]);
+    for name in ["inner.txt", "wrap.txt"] {
+        fs::remove_file(replaced.held.join(name)).unwrap();
+    }
+
+    replaced
+        .session
+        .exit_environment(&identifier, None, false, None)
+        .await
+        .unwrap();
+
+    assert_written_beneath_the_anchor(&replaced, &["inner.txt", "wrap.txt"]);
 }
 
 // === Path traversal defense-in-depth (CWE-22) ===

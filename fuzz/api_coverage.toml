@@ -81,8 +81,8 @@
 "openjd_sessions::LogContent::symmetric_difference" = "bitflags constants and helpers; no input"
 "openjd_sessions::LogContent::toggle" = "bitflags constants and helpers; no input"
 "openjd_sessions::LogContent::union" = "bitflags constants and helpers; no input"
-"openjd_sessions::embedded_files::write_embedded_file" = "writes files; the path validation in front of it is fuzzed by sessions_embedded_files"
-"openjd_sessions::embedded_files::write_embedded_file_with_options" = "writes files; the path validation in front of it is fuzzed by sessions_embedded_files"
+"openjd_sessions::embedded_files::write_embedded_file" = "writes a file at a caller-chosen path; covered by the public-writer tests in crates/openjd-sessions/tests/integration/test_embedded_files.rs"
+"openjd_sessions::embedded_files::write_embedded_file_with_options" = "writes a file at a caller-chosen path; covered by the public-writer tests in crates/openjd-sessions/tests/integration/test_embedded_files.rs"
 "openjd_sessions::embedded_files::chown_for_user" = "changes file ownership"
 "openjd_sessions::embedded_files::EmbeddedFiles::write_file_contents" = "writes files; data resolution is fuzzed through model_job_gen"
 # --- openjd-snapshots: filesystem, SQLite, and S3 ---------------------------

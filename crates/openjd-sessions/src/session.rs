@@ -606,15 +606,16 @@ fn derive_library(
 
 /// The error [`Session::with_config`] returns when it cannot open the files
 /// directory anchor for `files_directory`, which `TempDir` created just
-/// before: [`SessionError::TempDir`] for that directory, with a source of
-/// the same kind that says the anchor open failed.
+/// before: [`SessionError::TempDir`] for that directory, whose source has
+/// the kind of `source`, says that the anchor open failed, and has `source`
+/// as its own source.
 #[cfg(unix)]
 fn files_directory_anchor_error(files_directory: &Path, source: std::io::Error) -> SessionError {
     SessionError::TempDir {
         path: files_directory.to_path_buf(),
-        source: std::io::Error::new(
-            source.kind(),
-            format!("could not open the embedded-files directory: {source}"),
+        source: crate::error::io_error_with_context(
+            String::from("could not open the embedded-files directory"),
+            source,
         ),
     }
 }
@@ -805,6 +806,15 @@ impl Session {
     }
 
     /// Full constructor from SessionConfig.
+    ///
+    /// On POSIX, a `user` that is not the process user gets group access to
+    /// the session's directories through the group and mode changes that
+    /// [`TempDir::new`](crate::TempDir::new) describes. On Linux those mode
+    /// changes go through `/proc/self/fd`, so the call fails with
+    /// [`SessionError::PathPermissions`] when the proc filesystem is not
+    /// mounted. On POSIX, a failure to open the embedded-files directory that
+    /// the call has just created is [`SessionError::TempDir`] for that
+    /// directory.
     pub fn with_config(mut config: SessionConfig) -> Result<Self, SessionError> {
         // Validate the rules before creating any directory for a session
         // that would be rejected.
@@ -1164,7 +1174,7 @@ impl Session {
 
     /// Build an environment-script runner wired to this session's files
     /// directory anchor.
-    fn environment_script_runner(&self) -> EnvironmentScriptRunner {
+    fn new_environment_script_runner(&self) -> EnvironmentScriptRunner {
         EnvironmentScriptRunner::new(
             &self.session_id,
             self.working_directory.clone(),
@@ -1176,7 +1186,7 @@ impl Session {
 
     /// Build a step-script runner wired to this session's files directory
     /// anchor.
-    fn step_script_runner(&self) -> StepScriptRunner {
+    fn new_step_script_runner(&self) -> StepScriptRunner {
         StepScriptRunner::new(
             &self.session_id,
             self.working_directory.clone(),
@@ -1789,7 +1799,7 @@ impl Session {
             let env_vars = Box::new(env_vars);
             #[allow(unused_mut)]
             let mut runner = self
-                .environment_script_runner()
+                .new_environment_script_runner()
                 .with_redactions(self.redactions_enabled())
                 .with_debug_collect_stdout(self.debug_collect_stdout)
                 .with_echo_openjd_directives(self.echo_openjd_directives)
@@ -2192,7 +2202,7 @@ impl Session {
             let action_symtab = Box::new(action_symtab);
             #[allow(unused_mut)]
             let mut runner = self
-                .environment_script_runner()
+                .new_environment_script_runner()
                 .with_redactions(self.redactions_enabled())
                 .with_debug_collect_stdout(self.debug_collect_stdout)
                 .with_echo_openjd_directives(self.echo_openjd_directives)
@@ -2426,7 +2436,7 @@ impl Session {
         let env_vars = Box::new(env_vars);
         #[allow(unused_mut)]
         let mut runner = self
-            .step_script_runner()
+            .new_step_script_runner()
             .with_redactions(self.redactions_enabled())
             .with_debug_collect_stdout(self.debug_collect_stdout)
             .with_echo_openjd_directives(self.echo_openjd_directives)
@@ -5605,9 +5615,70 @@ mod embedded_files_anchor_tests {
                     source.kind(),
                     std::io::Error::from_raw_os_error(nix::libc::EMFILE).kind()
                 );
+                let original = std::error::Error::source(&source)
+                    .and_then(|source| source.downcast_ref::<std::io::Error>())
+                    .expect("the source chain reaches the original error");
+                assert_eq!(original.raw_os_error(), Some(nix::libc::EMFILE));
             }
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    /// A cross-user `Session::with_config` gives the session's directories
+    /// their group access through `/proc/self/fd` on Linux, so without the
+    /// proc filesystem it fails with `SessionError::PathPermissions` for the
+    /// working directory, before it starts a helper.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn session_with_config_cross_user_fails_without_the_proc_filesystem() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let missing_proc_fd_directory = tmp.path().join("no-proc").join("self").join("fd");
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+            .unwrap()
+            .expect("the process group must have a name");
+        let user: Arc<dyn SessionUser> = Arc::new(
+            crate::session_user::FakeSessionUser::with_group(&group.name),
+        );
+
+        let result = crate::embedded_files::test_support::with_proc_fd_directory_for_test(
+            &missing_proc_fd_directory,
+            || {
+                Session::with_config(SessionConfig {
+                    limits: Default::default(),
+                    session_id: "anchor-test".into(),
+                    job_parameter_values: Default::default(),
+                    session_root_directory: Some(root.clone()),
+                    path_mapping_rules: None,
+                    retain_working_dir: false,
+                    callback: None,
+                    os_env_vars: None,
+                    user: Some(user),
+                    profile: None,
+                    cancel_token: None,
+                    debug_collect_stdout: false,
+                    echo_openjd_directives: true,
+                    sticky_bit_policy: crate::tempdir::StickyBitPolicy::Disabled,
+                })
+            },
+        );
+
+        let error = match result {
+            Ok(_) => panic!("a cross-user session must not start without the proc filesystem"),
+            Err(error) => error,
+        };
+        let working_directories: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(working_directories.len(), 1, "{working_directories:?}");
+        assert!(matches!(error, SessionError::PathPermissions { .. }));
+        crate::embedded_files::test_support::assert_missing_proc_fd_directory_message(
+            &error.to_string(),
+            &working_directories[0],
+            &missing_proc_fd_directory,
+        );
     }
 
     /// The session's runner-built materializers must use the anchor opened by
@@ -5636,13 +5707,13 @@ mod embedded_files_anchor_tests {
             (
                 "step.sh",
                 session
-                    .step_script_runner()
+                    .new_step_script_runner()
                     .new_embedded_files_materializer(),
             ),
             (
                 "env.sh",
                 session
-                    .environment_script_runner()
+                    .new_environment_script_runner()
                     .new_embedded_files_materializer(),
             ),
         ];

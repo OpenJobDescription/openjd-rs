@@ -82,7 +82,9 @@ read permission on it, unless the process can bypass permission checks. A
 failure to create or open it is `SessionError::EmbeddedFile` for the first
 file, whose source keeps the original error kind and names the directory:
 `could not create the embedded-files directory <path>: <error>` or
-`could not open the embedded-files directory <path>: <error>`. A direct
+`could not open the embedded-files directory <path>: <error>`. The original
+error is that source's own source, so a caller can still read its
+`raw_os_error()`. A direct
 caller of `EmbeddedFiles` finds a missing target created at allocation. An
 unreadable target, a target of another file type, or a symbolic link at the
 target fails allocation, before any write.
@@ -209,8 +211,10 @@ change outside the session directory. Linux reports `ELOOP`, and Apple's
 open(2) documents `ELOOP` for macOS. Other systems can report another error
 number: FreeBSD's [open(2)](https://man.freebsd.org/cgi/man.cgi?query=open&sektion=2)
 documents `EMLINK`. `O_NONBLOCK` keeps a FIFO from blocking the open. With no
-reader, the open fails with `ENXIO`. With a reader, the open succeeds, and the
-path is then rejected as not a regular file before anything is written.
+reader, a write open fails with `ENXIO`. With a reader, a write open succeeds,
+and the path is then rejected as not a regular file before anything is
+written. The open for ownership and mode changes is not a write open: it opens
+a FIFO whether or not the FIFO has a reader, and then rejects it by file type.
 
 The final component is not the only attacker-controlled name. A cross-user
 session's working directory is group-writable, so the session user can rename
@@ -257,21 +261,25 @@ An unnamed file is reserved with
 which rejects a name collision without truncating an existing file.
 
 `open_embedded_file_at` in `embedded_files.rs` is the one POSIX home of these
-flags and of the check that the opened file is a regular file. It opens a path
-relative to a directory descriptor, as `openat(2)` does. A file that it
-creates gets mode 0o666 less the `umask`. A data-bearing file is then set to
+flags. It opens a path relative to a directory descriptor, as `openat(2)`
+does, and then checks that the opened file is a regular file with
+`ensure_regular_file`. A file that it creates gets mode 0o666 less the
+`umask`. A data-bearing file is then set to
 0o600 or 0o700 through the descriptor, and a named file without `data` keeps
 its creation mode. Materialization passes the files directory anchor and a
 validated file name. The public `write_embedded_file` and
 `write_embedded_file_with_options` functions pass `AT_FDCWD` and the caller's
 whole path. They create missing parent directories, then open the path as
 `open(2)` does, so they protect only the final component: they reject a
-symbolic link in it and follow a symbolic link elsewhere in the path.
-Creating the file needs write and search permission on the parent directory
-and no read permission on it
+symbolic link in it and follow a symbolic link elsewhere in the path. A
+relative path is resolved against the current directory, and a path longer
+than the system allows fails (`ENAMETOOLONG` on Linux). Creating the file
+needs write and search permission on the parent directory and no read
+permission on it
 (`test_write_creates_a_file_in_a_directory_without_read_permission`). A path
 whose final component is empty, `.`, or `..` refers to a directory, so it is
-rejected with `InvalidInput`.
+rejected with `InvalidInput`. A final component that only ends in a dot, such
+as `foo.`, names a file.
 
 For a named file with no `data`, phase 2 inspects the final component with
 `fstatat(..., AT_SYMLINK_NOFOLLOW)`, which does not require read permission on
@@ -281,8 +289,17 @@ process creates the path between those calls, phase 2 re-inspects it: a
 regular file is accepted and any other type is rejected. A symbolic link is
 rejected in every branch.
 Embedded-file destinations must be regular files. The shared permission helper
-accepts regular files and directories. It rejects a FIFO, socket, or device
-file with the reason `The path is neither a regular file nor a directory`.
+accepts regular files and directories, and rejects any other path. On Linux
+its `O_PATH` open succeeds on a FIFO, socket, or device file, and the reason
+is `The path is neither a regular file nor a directory`. Other POSIX
+platforms open the path read-only, so a path that refuses that open is
+rejected with the open's error instead. Every one of these checks reads the file type from a
+`stat` result through one classifier, `PosixFileType::from_stat`: the
+descriptor check `ensure_regular_file` applies the `fstatat` check
+`ensure_regular_file_stat` to `fstat` of the descriptor, and the permission
+helper classifies `fstat` of the descriptor it opened. The unit test
+`file_type_checks_classify_each_file_type_alike` runs the three checks on a
+regular file, a directory, a FIFO, a socket, `/dev/null`, and a symbolic link.
 
 ## Phase 2: write_file_contents
 
@@ -305,7 +322,7 @@ For each allocated file:
 When a `PosixSessionUser` is set via `with_user()`:
 
 The implementation keeps the securely opened file descriptor from the content
-write and passes it to `chown_file_then_widen()`, the internal implementation
+write and passes it to `chown_descriptor_then_widen()`, the internal implementation
 that `chown_for_user()` also reaches. The mode is 0o660, or 0o770 when the
 file is runnable, from `cross_user_file_mode()`, which both callers use. The
 implementation:
@@ -314,7 +331,7 @@ implementation:
 3. Widens group read/write permission through the same descriptor (and execute
    permission if runnable)
 
-`chown_for_user()` and the shared `chown_group_then_widen()` entry point open
+`chown_for_user()` and the shared `chown_path_then_widen()` entry point open
 their path with `O_NOFOLLOW` and then run both operations on the resulting
 descriptor. A restrictive `umask` can create a path without owner-read
 permission. Linux uses `O_PATH` to open such paths without changing their
@@ -338,20 +355,40 @@ the process user.
 
 ## Differences from the Python reference
 
-openjd-sessions for Python 0.14.0 (`_embedded_files.py`) materializes embedded
-files by path. The Rust implementation differs where a path can be replaced or
-leads to something other than a regular file. Each row below comes from
-running the same input through both implementations.
+openjd-sessions for Python 0.14.0 (`_embedded_files.py` and `_tempdir.py`)
+materializes embedded files, and changes the group and mode of session files
+and directories, by path. The Rust implementation differs where a path can be
+replaced or leads to something other than a regular file, and in what its
+descriptor-bound changes need from the system. Each row below comes from
+running the same input through both implementations, except where a row says
+otherwise.
 
 | Input | Python 0.14.0 | Rust |
 |-------|---------------|------|
 | Between allocation and the write, the embedded-files directory is renamed and replaced by a symbolic link to another directory, or by another directory | Writes the file into the replacement | Writes the file into the original directory, beneath the files directory anchor (POSIX) |
 | The path of a named file with `data` is a FIFO with no reader | The write blocks | Fails at once with `ENXIO` (POSIX) |
 | The path of a named file with `data` is a FIFO with a reader | Writes the data into the FIFO | Fails with `embedded-file path is not a regular file`, and the reader receives nothing (POSIX) |
+| A named file's path is already a symbolic link to a file outside the directory when allocation runs | Allocation fails: `Embedded file filename 'script.sh' resolves to a path outside of the session directory` | Allocation succeeds and registers the path. The write fails with `ELOOP` on Linux, and the link's target is unchanged (POSIX) |
 | A directly built `EmbeddedFiles` targets a missing directory | Doesn't create it: an unnamed file fails at allocation and a named file at the write, both with `ENOENT` | Creates the directory at the first file (POSIX) |
-| A directly built `EmbeddedFiles` targets a regular file | Allocation succeeds, and the write fails with `ENOTDIR` | Allocation fails at the first file: `could not create the embedded-files directory <path>: File exists (os error 17)` on Linux (POSIX) |
+| A directly built `EmbeddedFiles` targets a regular file | For a named file, allocation succeeds and the write fails with `ENOTDIR`. For an unnamed file, allocation fails with `ENOTDIR` | Allocation fails at the first file, named or unnamed: `could not create the embedded-files directory <path>: File exists (os error 17)` on Linux (POSIX) |
 | A directly built `EmbeddedFiles` targets a symbolic link to a directory | Writes through the link | Allocation fails at the first file: `could not open the embedded-files directory <path>`, with `ENOTDIR` on Linux (POSIX) |
+| A directly built `EmbeddedFiles` targets a directory with mode 0o300, which the process cannot read | Writes the files | Allocation fails at the first file: `could not open the embedded-files directory <path>: Permission denied (os error 13)`, unless the process can bypass permission checks (POSIX) |
 | An unnamed file's generated name already exists | `mkstemp` retries with another name | Allocation fails with `SessionError::EmbeddedFile` whose source is `AlreadyExists`, and the existing file is unchanged |
+| A cross-user `TempDir` or embedded-file write on Linux without the proc filesystem mounted | Sets the group and the mode | Fails with `SessionError::PathPermissions`, whose reason says that the proc filesystem must be mounted, and leaves the path's mode as it was. A cross-user `Session::with_config` fails the same way at its working directory |
+| On POSIX other than Linux, a cross-user group and mode change on a path the process cannot read, such as a `TempDir` created under a `umask` that clears owner read | Sets the group and the mode | Fails with `SessionError::PathPermissions`, because the path is opened read-only, unless the process can bypass permission checks. This row was established on Linux, by running the open that other POSIX platforms use (`O_RDONLY \| O_NOFOLLOW \| O_NONBLOCK`, without `O_PATH`) on a mode-0o300 directory, which failed with `EACCES`, and Python's `chown` and `chmod` on the same directory, which succeeded |
+
+The public writers, `write_embedded_file` and
+`write_embedded_file_with_options`, correspond to Python's
+`write_file_for_user(path, data, None)`. Rust rejects a path whose final
+component is empty, `.`, or `..` before it touches the disk. Python's `Path` drops a
+trailing `/` or `/.`:
+
+| Path | Python 0.14.0 | Rust (POSIX) |
+|------|---------------|--------------|
+| `<dir>/missing/` | Creates a regular file `<dir>/missing` | `InvalidInput`, `embedded-file path '<dir>/missing/' has no file name`, and nothing is created |
+| `<dir>/missing/.` | Creates a regular file `<dir>/missing` | `InvalidInput`, `embedded-file path '<dir>/missing/.' has no file name`, and nothing is created |
+| `<dir>/missing/..` | `FileNotFoundError` (`ENOENT`) | `InvalidInput`, `embedded-file path '<dir>/missing/..' has no file name` |
+| `/` | `IsADirectoryError` (`EISDIR`) | `InvalidInput`, `embedded-file path '/' has no file name` |
 
 In a cross-user session, the session user can write to the working
 directory. It can rename the embedded-files directory, or replace a file in
@@ -359,19 +396,26 @@ it, at any time. Following a replacement would let the session user aim a
 process-user write, ownership change, or mode change at a directory or file of
 its choosing, and blocking on a FIFO would let it stall the worker. The Rust
 implementation binds every operation to the anchored directory and to one
-descriptor per file, and refuses a destination that is not a regular file.
-Creating the directory and refusing a symbolic link at allocation follow from
-opening the anchor there. They matter only to direct callers of
-`EmbeddedFiles`, because the Python package does not export `EmbeddedFiles`
-and both libraries' sessions pass a directory they created. Each generated
-name is 32 hexadecimal characters from a version 4 UUID. Only an existing
-file of that name collides with it, and refusing the collision keeps that
-file unchanged.
+descriptor per file, and refuses a destination that is not a regular file. A
+symbolic link at a file name is refused when the write opens it rather than at
+allocation, because only the open is bound to the inode it writes.
+Creating the directory, and refusing a symbolic link or an unreadable
+directory at allocation, follow from opening the anchor there. They matter
+only to direct callers of `EmbeddedFiles`, because the Python package does not
+export `EmbeddedFiles` and both libraries' sessions pass a directory they
+created. Each generated name is 32 hexadecimal characters from a version 4
+UUID. Only an existing file of that name collides with it, and refusing the
+collision keeps that file unchanged.
 
 The Python reference uses `O_NOFOLLOW` for the write itself, then performs
 its POSIX ownership and mode changes by path. The Rust implementation keeps
 the descriptor through those changes so a rename between the write and the
-permission changes cannot redirect them.
+permission changes cannot redirect them. Changing a mode through a descriptor
+is why Linux needs the proc filesystem: the mode change goes through an
+alias of the descriptor in `/proc/self/fd`, which works on a metadata-only
+`O_PATH` descriptor that doesn't need read permission. Other POSIX platforms have
+no such descriptor, so they open the path read-only and use `fchmod`, which
+needs read permission on the path.
 
 ## End-of-Line Conversion
 

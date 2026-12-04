@@ -56,7 +56,7 @@ pub(crate) fn create_helpers_dir(
 
         if let Some(u) = user.filter(|u| !u.is_process_user()) {
             // Group ownership, then owner rwx + group r-x.
-            crate::embedded_files::chown_group_then_widen(&dir, u, 0o750)?;
+            crate::embedded_files::chown_path_then_widen(&dir, u, 0o750)?;
         }
     }
 
@@ -123,7 +123,7 @@ pub(crate) fn write_helper(
     #[cfg(unix)]
     {
         // Group ownership, then owner rwx + group r-x.
-        crate::embedded_files::chown_group_then_widen(&path, user, 0o750)?;
+        crate::embedded_files::chown_path_then_widen(&path, user, 0o750)?;
     }
 
     #[cfg(windows)]
@@ -181,7 +181,7 @@ mod tests {
     /// group other than the process egid; the chown itself is pinned against
     /// a real second group by the Docker cross-user suite
     /// (`test_cross_user_tempdir_permissions`), through the same
-    /// `chown_group_then_widen`. This test's teeth are the 0o750 modes.
+    /// `chown_path_then_widen`. This test's teeth are the 0o750 modes.
     #[test]
     fn helpers_dir_and_binary_are_0o750_with_the_session_group() {
         use std::os::unix::fs::MetadataExt;

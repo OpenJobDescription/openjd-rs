@@ -65,8 +65,8 @@ impl TempDir {
    that name is an error; there is no retry
 3. Set permissions:
    - Same-user: 0o700 (owner rwx only)
-   - Cross-user: `chown_group_then_widen()` in `embedded_files.rs`, the
-     path-based entry point to `chown_file_then_widen()`, the single
+   - Cross-user: `chown_path_then_widen()` in `embedded_files.rs`, the
+     path-based entry point to `chown_descriptor_then_widen()`, the single
      implementation of the cross-user permission rule, opens the directory
      with `O_NOFOLLOW`. Linux `O_PATH` opens directories created under a
      restrictive `umask` without requiring read permission. Other POSIX
@@ -76,7 +76,9 @@ impl TempDir {
      and the mode is never widened. A process that can bypass permission
      checks, such as root, opens the directory anyway. Ownership and the
      final 0o770 mode (owner + group `rwx`) are then applied through the
-     descriptor. The cross-user subprocess receives read and write access to
+     descriptor. On Linux the mode change goes through an alias of the
+     descriptor in `/proc/self/fd`, so without the proc filesystem it fails with
+     `SessionError::PathPermissions`. The cross-user subprocess receives read and write access to
      the directory. It fails closed: a failed open, group lookup, ownership
      change, or mode change is a `SessionError::PathPermissions`. The mode is
      widened only after the group is set, which prevents access from being

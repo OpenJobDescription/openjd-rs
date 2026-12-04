@@ -42,7 +42,7 @@ pub enum SessionError {
     #[error("Failed to resolve {context}: {reason}")]
     FormatString { context: String, reason: String },
 
-    /// Failed to reserve, create, write, or set the mode of an embedded file.
+    /// Failed to reserve, create, or write an embedded file.
     ///
     /// `name` is the embedded file's `name` from the template. On POSIX it is
     /// also the error when an [`EmbeddedFiles`](crate::embedded_files::EmbeddedFiles)
@@ -166,5 +166,68 @@ fn format_expected(states: &[SessionState]) -> String {
             .map(|s| s.to_string())
             .collect::<Vec<_>>()
             .join(" or "),
+    }
+}
+
+/// The payload of an `std::io::Error` built by [`io_error_with_context`]: a
+/// context string and the error it describes.
+#[cfg(unix)]
+#[derive(Debug)]
+struct IoErrorWithContext {
+    context: String,
+    source: std::io::Error,
+}
+
+#[cfg(unix)]
+impl std::fmt::Display for IoErrorWithContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.context, self.source)
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for IoErrorWithContext {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// Wrap `source` in an `std::io::Error` of the same kind whose message is
+/// `<context>: <source>`.
+///
+/// `std::io::Error::source` on the result returns `source` itself, so a
+/// caller that walks the error chain can still read `source`'s
+/// `raw_os_error()`.
+#[cfg(unix)]
+pub(crate) fn io_error_with_context(context: String, source: std::io::Error) -> std::io::Error {
+    std::io::Error::new(source.kind(), IoErrorWithContext { context, source })
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+    use std::error::Error as _;
+
+    #[test]
+    fn io_error_with_context_keeps_the_kind_message_and_source() {
+        let error = io_error_with_context(
+            String::from("could not open the thing"),
+            std::io::Error::from_raw_os_error(nix::libc::ENOTDIR),
+        );
+
+        assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "could not open the thing: {}",
+                std::io::Error::from_raw_os_error(nix::libc::ENOTDIR)
+            )
+        );
+        let source = error
+            .source()
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .expect("the source is the original error");
+        assert_eq!(source.raw_os_error(), Some(nix::libc::ENOTDIR));
     }
 }

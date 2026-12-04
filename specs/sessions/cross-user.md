@@ -104,17 +104,20 @@ worker-agent → sudo → openjd_helper → script
 
 Every POSIX path that grants the session group access — the working
 directory, embedded files, the helpers directory, and the helper binary —
-uses `chown_file_then_widen()` in `embedded_files.rs` for the descriptor-bound
+uses `chown_descriptor_then_widen()` in `embedded_files.rs` for the descriptor-bound
 ownership and mode changes. Embedded-file materialization passes the descriptor
 it already opened for writing. Path-based callers use
-`chown_group_then_widen()` to obtain a descriptor first:
+`chown_path_then_widen()` to obtain a descriptor first:
 - Opens the path with `O_NOFOLLOW`, rejecting a symbolic link in the final
   component. Linux `O_PATH` obtains a metadata descriptor without requiring
   read permission, including under restrictive `umask` settings. Other POSIX
   platforms open the path read-only, which needs read permission there unless
   the process can bypass permission checks. The opened path must be a regular
-  file or directory; FIFO paths, sockets, and device files are rejected with
-  the reason `The path is neither a regular file nor a directory`.
+  file or directory, and any other path is rejected. On Linux the `O_PATH`
+  open succeeds on a FIFO, socket, or device file, and the reason is
+  `The path is neither a regular file nor a directory`. Other POSIX platforms
+  can refuse the read-only open itself, and then the reason is the open's
+  error.
 - Sets group ownership through the descriptor. Linux uses `fchownat` with
   `AT_EMPTY_PATH`; other POSIX platforms use `fchown`.
 - Widens permissions through the same descriptor. Linux changes the
@@ -148,9 +151,9 @@ provided and is not the process user, permissions become 0o770
 
 Materialization writes each embedded file through a descriptor beneath the
 files directory anchor, then passes that descriptor to
-`chown_file_then_widen()`, which widens the file to 0o660, or 0o770 if
+`chown_descriptor_then_widen()`, which widens the file to 0o660, or 0o770 if
 `runnable`. The public `chown_for_user()` in `embedded_files.rs` applies the
-same modes to a path through `chown_group_then_widen()`. Both take the mode
+same modes to a path through `chown_path_then_widen()`. Both take the mode
 from `cross_user_file_mode()`.
 
 ### Cleanup

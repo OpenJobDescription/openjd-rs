@@ -151,12 +151,15 @@ impl TempDir {
     /// - `prefix`: optional name prefix
     /// - `user`: optional session user for cross-user ownership. When it is
     ///   not the process user, the directory's group is set to the user's
-    ///   group and the mode to 0o770; if the group cannot be resolved or
-    ///   set, the call fails with [`SessionError::PathPermissions`] and the
-    ///   mode is never widened. On POSIX other than Linux, the directory is
-    ///   opened read-only for those changes, so the call also fails that way
-    ///   when the process cannot read it (a `umask` that clears owner read),
-    ///   unless the process can bypass permission checks
+    ///   group and the mode to 0o770, and the call fails with
+    ///   [`SessionError::PathPermissions`], never widening the mode, when:
+    ///   - the group cannot be resolved or set;
+    ///   - on Linux, the proc filesystem is not mounted, because the mode
+    ///     change goes through `/proc/self/fd/<fd>`;
+    ///   - on POSIX other than Linux, the process cannot read the new
+    ///     directory (a `umask` that clears owner read), because the
+    ///     directory is opened read-only for those changes, unless the
+    ///     process can bypass permission checks.
     pub fn new(
         dir: Option<&Path>,
         prefix: Option<&str>,
@@ -210,7 +213,7 @@ impl TempDir {
         {
             if let Some(u) = user.filter(|u| !u.is_process_user()) {
                 // Cross-user: group ownership, then owner + group rwx.
-                crate::embedded_files::chown_group_then_widen(&path, u, 0o770)?;
+                crate::embedded_files::chown_path_then_widen(&path, u, 0o770)?;
             } else {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).map_err(
@@ -706,6 +709,143 @@ mod tests {
                 && msg.ends_with("': Group 'openjd_nonexistent_group_586' not found"),
             "unexpected error message: {msg}"
         );
+    }
+
+    /// The mode `std::fs::create_dir` gives a new directory in `parent` under
+    /// the process umask, read from a reference directory created there.
+    #[cfg(unix)]
+    fn mode_of_a_new_directory(parent: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+
+        let reference = parent.join("reference");
+        std::fs::create_dir(&reference).unwrap();
+        let mode = std::fs::metadata(&reference).unwrap().permissions().mode() & 0o777;
+        std::fs::remove_dir(&reference).unwrap();
+        mode
+    }
+
+    /// The mode of `path`.
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// The supplementary groups of this process, from `getgroups(2)`.
+    /// `nix::unistd::getgroups` is not available on Apple targets.
+    #[cfg(unix)]
+    fn supplementary_groups() -> Vec<nix::libc::gid_t> {
+        // SAFETY: a zero-length call writes nothing and returns the group
+        // count, and the second call writes at most `count` entries into a
+        // buffer of that length.
+        let count = unsafe { nix::libc::getgroups(0, std::ptr::null_mut()) };
+        let capacity = usize::try_from(count).expect("getgroups(0, NULL) failed");
+        let mut groups: Vec<nix::libc::gid_t> = vec![0; capacity];
+        let filled = unsafe { nix::libc::getgroups(count, groups.as_mut_ptr()) };
+        groups.truncate(usize::try_from(filled).expect("getgroups failed"));
+        groups
+    }
+
+    /// The single directory that `TempDir::new` created in `parent` with
+    /// `prefix`.
+    #[cfg(unix)]
+    fn created_directory(parent: &Path, prefix: &str) -> PathBuf {
+        let created: Vec<PathBuf> = std::fs::read_dir(parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(prefix))
+            })
+            .collect();
+        assert_eq!(created.len(), 1, "{created:?}");
+        created.into_iter().next().unwrap()
+    }
+
+    /// On Linux the cross-user mode change goes through `/proc/self/fd`, so
+    /// without the proc filesystem `TempDir::new` fails with
+    /// `SessionError::PathPermissions` for the new directory, which keeps
+    /// the mode it was created with.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tempdir_new_cross_user_fails_without_the_proc_filesystem() {
+        let parent = tempfile::tempdir().unwrap();
+        let created_mode = mode_of_a_new_directory(parent.path());
+        let missing_proc = tempfile::tempdir().unwrap();
+        let missing_proc_fd_directory = missing_proc.path().join("self").join("fd");
+        let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+            .unwrap()
+            .expect("the process group must have a name");
+        let user = crate::session_user::FakeSessionUser::with_group(&group.name);
+
+        let result = crate::embedded_files::test_support::with_proc_fd_directory_for_test(
+            &missing_proc_fd_directory,
+            || TempDir::new(Some(parent.path()), Some("t-"), Some(&user)),
+        );
+
+        let error = match result {
+            Ok(td) => panic!(
+                "a cross-user TempDir must fail without the proc filesystem, created {}",
+                td.path().display()
+            ),
+            Err(error) => error,
+        };
+        assert!(matches!(error, SessionError::PathPermissions { .. }));
+        let created = created_directory(parent.path(), "t-");
+        crate::embedded_files::test_support::assert_missing_proc_fd_directory_message(
+            &error.to_string(),
+            &created,
+            &missing_proc_fd_directory,
+        );
+        assert_eq!(mode_of(&created), created_mode);
+    }
+
+    /// A group change that the kernel refuses fails `TempDir::new` with
+    /// `SessionError::PathPermissions`. Group 0 stands in for a group the
+    /// process is not in, so the test skips itself when the process runs as
+    /// root or has group 0.
+    #[cfg(unix)]
+    #[test]
+    fn tempdir_new_cross_user_fails_when_the_group_cannot_be_set() {
+        let euid = nix::unistd::geteuid();
+        if euid.is_root()
+            || nix::unistd::getegid().as_raw() == 0
+            || supplementary_groups().contains(&0)
+        {
+            eprintln!(
+                "skipping: this process may set group 0, so the group change cannot be made to fail"
+            );
+            return;
+        }
+        let group = nix::unistd::Group::from_gid(nix::unistd::Gid::from_raw(0))
+            .unwrap()
+            .expect("group 0 must have a name");
+        let user = crate::session_user::FakeSessionUser::with_group(&group.name);
+        let parent = tempfile::tempdir().unwrap();
+        let created_mode = mode_of_a_new_directory(parent.path());
+
+        let error = match TempDir::new(Some(parent.path()), Some("t-"), Some(&user)) {
+            Ok(td) => panic!(
+                "a cross-user TempDir must fail when its group cannot be set, created {}",
+                td.path().display()
+            ),
+            Err(error) => error,
+        };
+
+        assert!(matches!(error, SessionError::PathPermissions { .. }));
+        let created = created_directory(parent.path(), "t-");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to set permissions on '{}': Could not change ownership (error: {}). Please ensure that uid {} is a member of group {}.",
+                created.display(),
+                nix::errno::Errno::EPERM,
+                euid,
+                group.name
+            )
+        );
+        assert_eq!(mode_of(&created), created_mode);
     }
 
     fn sharing_violation() -> std::io::Error {
