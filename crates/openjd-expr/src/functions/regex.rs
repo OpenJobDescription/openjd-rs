@@ -1678,8 +1678,10 @@ fn extract_bound(hir: &regex_syntax::hir::Hir, reverse: bool) -> ExtractBound {
 /// The charge is an upper bound from the HIR alone, by [`extract_bound`],
 /// of every extraction and build the meta regex can make, whatever its
 /// heuristics choose. A pattern anchored at the start is charged nothing:
-/// the meta regex extracts no literals for one. Otherwise, unless no
-/// sequence below can have more than one literal:
+/// the meta regex extracts no literals for one. When no sequence below can
+/// have more than one literal, no prefilter is built and only the bytes the
+/// extractions' crossings write are charged, one per
+/// [`REGEX_EXTRACT_BYTES_PER_OP`], rounded down. Otherwise:
 ///
 /// - the pattern's prefixes: an extraction and a prefilter build;
 /// - its suffixes, for the reverse-suffix optimization: an extraction (that
@@ -1742,6 +1744,19 @@ fn charge_prefilters<C: EvalContext + ?Sized>(
             .iter()
             .all(|(e, r)| !e.may_branch() && !r.may_branch())
     {
+        // No prefilter can be built, but the extractions still run, and
+        // can cross long sequences before they give up: charge the bytes
+        // their crossings write, rounded down, so a short pattern is
+        // charged nothing.
+        let work = candidates
+            .iter()
+            .fold(prefixes.work.saturating_add(suffixes.work), |n, (e, r)| {
+                n.saturating_add(e.work).saturating_add(r.work)
+            });
+        let ops = work / REGEX_EXTRACT_BYTES_PER_OP;
+        if ops > 0 {
+            ctx.count_ops(ops)?;
+        }
         return Ok(0);
     }
     ctx.count_ops(
@@ -2052,6 +2067,23 @@ fn validated_hir<C: EvalContext + ?Sized>(
     validate_regex_source(pattern)?;
     ctx.count_ops(length_ops)?;
     parse_charged(ctx, pattern, true, wrapper_len)
+}
+
+/// Validate `pattern` for a built-in regex function, charging its parse
+/// as [`compile_portable_regex`] does, without compiling or caching it.
+/// `re_sub` calls this when its replacement is invalid, so a pattern the
+/// dialect excludes is still reported first.
+pub(crate) fn validate_portable_pattern<C: EvalContext + ?Sized>(
+    ctx: &mut C,
+    pattern: &str,
+) -> Result<(), ExpressionError> {
+    validated_hir(
+        ctx,
+        pattern,
+        REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len()),
+        None,
+    )
+    .map(drop)
 }
 
 /// The checks on the pattern's source that come before parsing it.
@@ -2725,9 +2757,14 @@ pub fn re_replace_fn(ctx: Ctx, a: &[ExprValue]) -> R {
         ExprValue::String(s) => s.clone(),
         _ => return Err(ExpressionError::new("re_replace() requires strings")),
     };
-    // The replacement is checked first, so an invalid one is reported
-    // without compiling, charging or caching the pattern.
-    validate_regex_replacement(&repl)?;
+    // A pattern the dialect excludes is reported first, then an invalid
+    // replacement, then the compile's errors. An invalid replacement is
+    // reported after the pattern is validated, without compiling or
+    // caching it.
+    if let Err(e) = validate_regex_replacement(&repl) {
+        validate_portable_pattern(ctx, &pat)?;
+        return Err(e);
+    }
     let portable = ctx.get_or_compile_portable_regex(&pat, false)?;
     // The regex crate's `replace_all` with `NoExpand`, which is
     // `replacen(haystack, 0, ..)`: the text between matches, with `repl`
@@ -3724,8 +3761,14 @@ mod tests {
         );
         // An element that branches is charged even when the concatenation
         // from it on can't, here because an empty class gives no literal.
-        let (ops, _) = prefilter_charges(r"x[a-j]{2}[^\s\S]");
+        let (ops, bytes) = prefilter_charges(r"x[a-j]{2}[^\s\S]");
         assert!(ops[1] >= 664, "{ops:?}");
+        // Its prefilter is kept, as the largest candidate's: 200 bytes.
+        assert_eq!(bytes, 200 * 2048);
+        // An alternation over infinite literals is charged only for its
+        // extraction's crossings.
+        let (ops, bytes) = prefilter_charges(&format!("(?:{}|\\w)", "x?".repeat(2000)));
+        assert_eq!((ops, bytes), (vec![190_578], 0));
         // A sequence that holds the empty literal gives no prefilter: its
         // extractions are charged, its builds aren't.
         assert_eq!(prefilter_charges("x?x?x?"), (vec![50, 24], 0));
