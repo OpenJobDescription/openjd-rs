@@ -238,9 +238,9 @@ The implementation keeps the securely opened file descriptor from the content
 write and passes it to the same internal chown-then-widen implementation used
 by `chown_for_user()`. The implementation:
 1. Looks up the user's group GID
-2. Calls `fchown(fd, -1, gid)` without changing the owner
-3. Calls `fchmod` through `File::set_permissions` to allow group read/write
-   (and execute if runnable)
+2. Applies the group change through the open descriptor without changing the owner
+3. Widens group read/write permission through the same descriptor (and execute
+   permission if runnable)
 
 `chown_for_user()` and the shared `chown_group_then_widen()` entry point open
 their path with `O_NOFOLLOW` and then run both operations on the resulting

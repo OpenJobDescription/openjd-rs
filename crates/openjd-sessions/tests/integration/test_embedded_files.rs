@@ -167,6 +167,46 @@ fn test_chown_mode_zero_directory_updates_group_and_permissions() {
     assert_eq!(metadata.permissions().mode() & 0o777, 0o770);
 }
 
+#[cfg(unix)]
+#[test]
+fn test_materialization_applies_cross_user_permissions() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_model::types::FileType;
+    use openjd_sessions::session_user::PosixSessionUser;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::Arc;
+
+    let tmp = TempDir::new().unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user = Arc::new(PosixSessionUser::new("test-user", Some(&group.name)));
+    let mut files = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    )
+    .with_user(Some(user));
+    let file = EmbeddedFile {
+        name: "cross_user".to_string(),
+        file_type: FileType::Text,
+        filename: Some("cross-user.txt".to_string()),
+        data: Some(FormatString::new("data").unwrap()),
+        runnable: None,
+        end_of_line: None,
+    };
+    let mut symbols = SymbolTable::new();
+    files.allocate_file_paths(&[file], &mut symbols).unwrap();
+
+    files.write_file_contents(&symbols, None).unwrap();
+
+    let metadata = fs::metadata(tmp.path().join("cross-user.txt")).unwrap();
+    assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
+}
+
 /// Mirrors Python TestMaterializeFilePosix::test_writes_file uid/gid assertions.
 #[cfg(unix)]
 #[test]

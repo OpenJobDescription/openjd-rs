@@ -248,17 +248,6 @@ fn open_path_no_follow_with(
 ) -> Result<File, std::io::Error> {
     use std::os::unix::fs::OpenOptionsExt;
 
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() {
-        return Err(std::io::Error::from_raw_os_error(nix::libc::ELOOP));
-    }
-    if !metadata.file_type().is_file() && !metadata.file_type().is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "permission path is neither a regular file nor a directory",
-        ));
-    }
-
     before_open();
     let mut flags = nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK;
     #[cfg(target_os = "linux")]
@@ -1099,6 +1088,52 @@ mod tests {
         assert_eq!(error.raw_os_error(), Some(nix::libc::ELOOP));
         assert_eq!(fs::read_to_string(&held_path).unwrap(), "original");
         assert_eq!(fs::read_to_string(&target_path).unwrap(), "target");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_embedded_file_rejects_an_open_fifo() {
+        use nix::sys::stat::Mode;
+        use nix::unistd::mkfifo;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fifo = tmp.path().join("fifo");
+        mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+        let _reader = OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+
+        let error = open_embedded_file(&fifo, EmbeddedFileOpenMode::Truncate).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_embedded_file_does_not_block_on_a_fifo_without_a_reader() {
+        use nix::sys::stat::Mode;
+        use nix::unistd::mkfifo;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fifo = tmp.path().join("fifo");
+        mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = open_embedded_file(&fifo, EmbeddedFileOpenMode::Truncate);
+            sender.send(result.map(drop)).ok();
+        });
+
+        let error = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("opening a FIFO must not block")
+            .unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ENXIO));
     }
 
     #[cfg(unix)]
