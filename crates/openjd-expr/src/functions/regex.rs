@@ -3759,6 +3759,11 @@ mod tests {
             prefilter_charges(r"(\w[a-j]{2}[a-j]{2}\w)"),
             prefilter_charges(r"\w[a-j]{2}[a-j]{2}\w")
         );
+        // Every level of it.
+        assert_eq!(
+            prefilter_charges(r"((\w[a-j]{2}[a-j]{2}\w))"),
+            prefilter_charges(r"\w[a-j]{2}[a-j]{2}\w")
+        );
         // An element that branches is charged even when the concatenation
         // from it on can't, here because an empty class gives no literal.
         let (ops, bytes) = prefilter_charges(r"x[a-j]{2}[^\s\S]");
