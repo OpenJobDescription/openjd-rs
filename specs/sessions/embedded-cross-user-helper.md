@@ -640,8 +640,10 @@ through this branch.
 ### Helper exit during an action
 
 The helper can exit while it runs a command without sending the command's
-`exited` response, so its stdout closes first. A final line with no newline
-is a helper that exited while it wrote a response. The reader thread
+`exited` response, so its stdout closes first. A final line with no newline,
+under `MAX_RESPONSE_LINE_LENGTH` bytes (the helper's `fit_out_payload` keeps
+each `out` response, newline included, within that size), is a helper that
+exited while it wrote a response. The reader thread
 (`relay_helper_responses`, shared by both platforms) sends it if it parses as
 a whole response, and otherwise drops it and ends the stream as at EOF. When
 the timeout has fired or a cancel was requested (the same three conditions as
@@ -713,28 +715,24 @@ struct UnixAsyncHelperReader {
 impl UnixAsyncHelperReader {
     fn new(stdout: ChildStdout) -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let thread = std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => { if tx.send(serde_json::from_str(&line)).is_err() { break; } }
-                    Err(_) => break,
-                }
-            }
-        });
+        let thread = std::thread::spawn(move || relay_helper_responses(stdout, &tx));
         Self { rx, _thread: Some(thread) }
     }
 }
 ```
+
+`relay_helper_responses` is the thread body on both platforms. It reads
+the pipe a line at a time, sends each whole line as a parsed response (or a
+parse error), and sends an error for a line of `MAX_RESPONSE_LINE_LENGTH`
+bytes or more and skips it. A final line with no newline is handled as
+[Helper exit during an action](#helper-exit-during-an-action) describes.
 
 The reader thread performs blocking I/O on the anonymous pipe. The async code
 receives from the channel with `.recv().await`, which yields to the tokio
 runtime between responses. This allows `drive_action`'s `select!` loop to
 interleave message processing naturally.
 
-Windows uses the identical pattern (`WindowsAsyncHelperReader`) over its
+Windows uses the same thread body (`WindowsAsyncHelperReader`) over its
 anonymous pipe, preserving the same security model as `std::process::Stdio::piped()`.
 
 ### Async `run_via_helper`

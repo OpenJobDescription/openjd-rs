@@ -671,7 +671,7 @@ pub(crate) async fn run_via_helper(
                             session_id,
                             LogContent::PROCESS_CONTROL,
                             "Cross-user helper exited during the {} without reporting the command's exit code",
-                            if timed_out { "timeout" } else { "cancel" }
+                            if state == ActionState::Timeout { "timeout" } else { "cancel" }
                         );
                         return Ok(crate::subprocess::SubprocessResult {
                             state,
@@ -1697,6 +1697,7 @@ mod run_via_helper_gate_tests {
             tokio::time::sleep(Duration::from_millis(60)).await;
             cancel_tx.send(None).unwrap();
         });
+        testing_logger::setup();
         let r = try_run(&mut s, Some(&HelperRunGate::new()), &Default::default())
             .await
             .unwrap();
@@ -1705,6 +1706,30 @@ mod run_via_helper_gate_tests {
             [run_line(), cancel(&CancelMethod::Terminate, None)]
         );
         assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(
+            captured_warnings(),
+            ["Cross-user helper exited during the timeout without reporting the command's exit code"]
+        );
+    }
+
+    /// A cancel held before Run counts only once it is written: if that
+    /// write fails and the helper then exits, with no other cancel source,
+    /// closed stdout is a helper failure.
+    #[tokio::test]
+    async fn helper_exit_after_a_failed_held_cancel_write_is_a_helper_error() {
+        let mut s = setup(CancelMethod::Terminate, None);
+        s.helper.fail_after_run = true;
+        let gate = HelperRunGate::new();
+        gate.deliver_cancel(None, || panic!("before Run"));
+        helper_exits_after(&mut s, &[], Duration::from_millis(50));
+        let err = try_run(&mut s, Some(&gate), &Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(pipe(&s), [run_line()]);
+        assert_eq!(
+            err.to_string(),
+            "Cross-user helper error: Helper process closed stdout unexpectedly"
+        );
     }
 
     /// A helper that exits with no cancel requested is a helper failure, and
@@ -1768,8 +1793,10 @@ mod relay_helper_responses_tests {
         );
     }
 
-    /// The longest torn line the reader can see, one byte under the limit,
-    /// also ends the stream rather than counting as an over-long line.
+    /// A torn line one byte under the limit, the longest a real helper's
+    /// `out` response can be torn to (its `fit_out_payload` keeps the whole
+    /// line, newline included, within the limit), also ends the stream
+    /// rather than counting as an over-long line.
     #[test]
     fn a_torn_line_just_under_the_limit_ends_the_stream() {
         let mut output = b"{\"out\":\"".to_vec();
