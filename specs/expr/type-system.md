@@ -62,6 +62,38 @@ ExprType::new(code, params)?                     // any code, normalized
 ExprType::parse("(list[T1], int) -> T1")?        // From spec notation (Err is a String)
 ```
 
+### Text form
+
+`Display` writes the spec notation and `parse` reads it back: for a type
+`parse` can build, `ExprType::parse(&t.to_string())` returns `t` whenever that
+text nests no deeper than `parse`'s limit (10 levels, § Depth limit). (A type
+`ExprType::new` builds with other parameters than `parse` gives its code,
+such as a bare `list`, has text that reads back as another type or not at
+all.) Normalization can put a parsed type's text past the limit: a union
+with an `unresolved` member is hoisted into `unresolved[...]`, so
+`list[...[int]...] | unresolved[string]` with nine lists displays as
+`unresolved[list[...[int]...] | string]`, one level deeper, which `parse`
+refuses.
+
+Text that starts with a signature is that signature, and its return type runs
+to the end of the text: `(int) -> int | string` returns `int | string`, and
+`(int) -> int?` returns `int?`. Any other text splits at each ` | ` outside
+brackets and parentheses, so a bare signature after a union's first member
+ends at the next ` | `: `int | (int) -> int | string` is a union of three
+members. `Display` writes a signature that is a member of a union, or the
+inner type of a nullable, in parentheses: `((int) -> int) | string`,
+`((int) -> int)?`. Anywhere else a signature is written bare, including as
+another signature's parameter, where the commas and the parameter list's
+closing parenthesis end it: `((int) -> int, int) -> string`,
+`list[(int) -> int]`. `parse` accepts parentheses only around one signature,
+and they count no level toward its nesting limit. Any other parenthesised
+text, such as `(int)`, is an unknown type string.
+
+Union members sort by their own `to_string()` (§ Union Normalization): a
+member that is a signature sorts by its bare text, and a member with a
+signature inside a union or nullable of its own sorts by the text with the
+parentheses.
+
 ### Depth limit
 
 A type is at most [`MAX_TYPE_DEPTH`](../../crates/openjd-expr/src/types.rs)

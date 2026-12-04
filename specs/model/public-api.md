@@ -1031,9 +1031,10 @@ pub mod parse {
     /// Document format.
     pub enum DocumentType { Json, Yaml }
 
-    /// Maximum structural nesting depth for template documents.
-    /// Matches serde_json's hardcoded recursion limit so YAML and JSON
-    /// behave identically on deeply nested input.
+    /// Maximum structural nesting depth for YAML template documents: a
+    /// YAML document parses up to 128 containers deep, counting the
+    /// top-level mapping. A JSON document parses up to 127 deep, the
+    /// limit of serde_json's own recursion check (parsing.md § Pass 1).
     pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
     /// Parse a document string into a generic JSON value, enforcing the

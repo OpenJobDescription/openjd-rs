@@ -600,3 +600,72 @@ fn decode_errors_name_their_location() {
         )
     );
 }
+
+// ── Document nesting depth ──
+
+/// A document whose top-level object holds `levels - 1` nested lists, so
+/// that it nests `levels` containers deep.
+fn nested_document(levels: usize, doc_type: DocumentType) -> String {
+    let lists = levels - 1;
+    match doc_type {
+        DocumentType::Json => format!("{{\"a\": {}{}}}", "[".repeat(lists), "]".repeat(lists)),
+        DocumentType::Yaml => format!("a: {}{}", "[".repeat(lists), "]".repeat(lists)),
+    }
+}
+
+fn parse_nested(levels: usize, doc_type: DocumentType) -> Result<(), String> {
+    document_string_to_object(
+        &nested_document(levels, doc_type),
+        doc_type,
+        &CallerLimits::default(),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// JSON parses a document up to 127 containers deep, counting the
+/// top-level object: serde_json's own recursion limit.
+#[test]
+fn json_document_nesting_limit_is_127() {
+    assert_eq!(parse_nested(127, DocumentType::Json), Ok(()));
+    assert_eq!(
+        parse_nested(128, DocumentType::Json),
+        Err(
+            "Validation error: The document is not a valid JSON document consisting of \
+             key-value pairs. recursion limit exceeded at line 1 column 133"
+                .to_string()
+        )
+    );
+}
+
+/// YAML parses a document up to `MAX_DOCUMENT_DEPTH` (128) containers deep,
+/// counting the top-level object. A debug build needs more than the test
+/// thread's 2 MiB of stack for that, so this runs on an 8 MiB thread.
+#[test]
+fn yaml_document_nesting_limit_is_max_document_depth() {
+    assert_eq!(openjd_model::template::parse::MAX_DOCUMENT_DEPTH, 128);
+    let (at_limit, past_limit) = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            (
+                parse_nested(128, DocumentType::Yaml),
+                parse_nested(129, DocumentType::Yaml),
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(at_limit, Ok(()));
+    // The message ends with serde-saphyr's excerpt of the line around the
+    // error, with a caret under it.
+    let excerpt = format!("\u{2026}{}{}\u{2026}", "[".repeat(65), "]".repeat(64));
+    assert_eq!(
+        past_limit,
+        Err(format!(
+            "Validation error: The document is not a valid YAML document consisting of \
+             key-value pairs. error: line 1 column 131: budget breached: Depth {{ depth: 129 }}\n \
+             --> <input>:1:66\n  |\n1 | {excerpt}\n  |{}^ budget breached: Depth {{ depth: 129 }}",
+            " ".repeat(66)
+        ))
+    );
+}

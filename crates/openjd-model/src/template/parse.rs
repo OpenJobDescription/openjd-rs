@@ -30,14 +30,20 @@ pub enum DocumentType {
     Yaml,
 }
 
-/// Maximum structural nesting depth for template documents.
+/// Maximum structural nesting depth for YAML template documents.
 ///
 /// A valid OpenJD template reaches at most ~8 levels of nesting
 /// (e.g. `steps[0].script.embeddedFiles[0].data`). 128 is generous
 /// while preventing stack exhaustion from pathological inputs.
 ///
-/// Matches `serde_json`'s hardcoded recursion limit so both formats
-/// behave identically on deeply nested input.
+/// [`document_string_to_object`] parses a YAML document nested up to 128
+/// containers deep, counting the top-level mapping, and fails on a deeper
+/// one. A JSON document has `serde_json`'s own recursion limit instead,
+/// which parses one up to 127 containers deep, so the two formats differ
+/// by one level. Parsing a YAML document at this limit takes up to about
+/// 3.25 MiB of stack in a debug build and up to 512 KiB in a release build,
+/// for nested mappings (measured on Linux aarch64); nested sequences take
+/// somewhat less.
 pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
 /// Parse a string into a generic YAML/JSON object.
