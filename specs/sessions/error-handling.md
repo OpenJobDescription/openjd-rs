@@ -96,17 +96,30 @@ users locate the problem in their template.
 
 ### EmbeddedFile
 
-Wraps `std::io::Error` from reserving, creating, or writing an embedded file. The `name`
-field is the embedded file's `name` from the template, not the filesystem path. It also
-reports a target directory that allocation rejects at its first file: one that is not
-absolute, and on POSIX one that contains a NUL byte or whose final component is `..`; the
-source is then `InvalidInput`. On POSIX it also reports an `EmbeddedFiles` without a
-session anchor that cannot create or open its directory when it allocates its first file
-(see [embedded-files.md § Phase 1](embedded-files.md#phase-1-allocate_file_paths)). The
-source then keeps the original error kind, its message gives the directory and the step
-that failed, and its own source is the original error, so the original `raw_os_error()`
-can still be read through the source chain. Cross-user group and mode changes report
-`PathPermissions` instead.
+Wraps `std::io::Error` when an embedded file cannot be materialized. The `name` field is
+the embedded file's `name` from the template, not the filesystem path. The variant
+reports:
+
+- a target directory that allocation rejects at its first file: one that is not
+  absolute, and on POSIX one that contains a NUL byte or whose final component is `..`;
+  the source is then `InvalidInput`;
+- on POSIX, an `EmbeddedFiles` without a session anchor that cannot create or open its
+  directory when it allocates its first file (see
+  [embedded-files.md § Phase 1](embedded-files.md#phase-1-allocate_file_paths)); the
+  source then keeps the original error kind, its message gives the directory and the
+  step that failed, and its own source is the original error, so the original
+  `raw_os_error()` can still be read through the source chain;
+- a failure to reserve an unnamed file, or to create, write, or set the owner-only mode
+  of an embedded file, including a path there that is not a regular file and, on POSIX,
+  the existence check of a file without `data`;
+- on POSIX, in a cross-user materialization, a failure to open a file without `data`
+  again for its group and mode change, or a path there that is not a regular file; the
+  source's message then reads `could not open '<path>' for the cross-user group and mode
+  change: <error>`, and the source keeps the original error kind and has the original
+  error as its own source.
+
+For the first two, `name` is the first file's name. The group lookup, the group change,
+and the mode change of a cross-user embedded file report `PathPermissions` instead.
 
 ### WorkingDirectory and TempDir
 
@@ -151,7 +164,9 @@ the session.
 ### PathPermissions
 
 Reports a failed cross-user group or mode change: the `chown`/`chmod` step itself, the
-group lookup, or the path check before it (on Windows, the DACL change). The `path` field
+group lookup, or, for `chown_for_user` and the other path-based callers, the check and
+open of the path before it (on Windows, the DACL change). The open of an embedded file
+without `data` for its change reports `EmbeddedFile` instead. The `path` field
 is the filesystem path. `reason` contains the operating system error when a system call
 failed, and otherwise a validation or file-type message, such as
 `Invalid path (error: path '<path>' has '..' as its final component)`,

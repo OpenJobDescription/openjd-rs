@@ -42,13 +42,31 @@ pub enum SessionError {
     #[error("Failed to resolve {context}: {reason}")]
     FormatString { context: String, reason: String },
 
-    /// Failed to reserve, create, or write an embedded file.
+    /// An embedded file could not be materialized. `name` is the embedded
+    /// file's `name` from the template. The variant reports:
     ///
-    /// `name` is the embedded file's `name` from the template. On POSIX it is
-    /// also the error when an [`EmbeddedFiles`](crate::embedded_files::EmbeddedFiles)
-    /// without a session anchor cannot create or open its target directory at
-    /// the first file it allocates; `name` is then that file's name, and the
-    /// source's message names the directory.
+    /// - a target directory that [`EmbeddedFiles::allocate_file_paths`]
+    ///   rejects at its first file: one that is not absolute, and on POSIX
+    ///   one that contains a NUL byte or whose final component is `..`;
+    /// - on POSIX, an [`EmbeddedFiles`] without a session anchor that cannot
+    ///   create or open its target directory at the first file it
+    ///   allocates; the source's message then names the directory;
+    /// - a failure to reserve an unnamed file, or to create, write, or set
+    ///   the owner-only mode of an embedded file, including a path there
+    ///   that is not a regular file and, on POSIX, the existence check of a
+    ///   file without `data`;
+    /// - on POSIX, in a cross-user materialization, a failure to open a file
+    ///   without `data` again for its group and mode change, or a path there
+    ///   that is not a regular file; the source's message then reads
+    ///   `could not open '<path>' for the cross-user group and mode change:
+    ///   <error>`.
+    ///
+    /// For the first two, `name` is the first file's name. A failed group
+    /// lookup, group change, or mode change of a cross-user file is
+    /// [`SessionError::PathPermissions`] instead.
+    ///
+    /// [`EmbeddedFiles`]: crate::embedded_files::EmbeddedFiles
+    /// [`EmbeddedFiles::allocate_file_paths`]: crate::embedded_files::EmbeddedFiles::allocate_file_paths
     #[error("Failed to write embedded file '{name}': {source}")]
     EmbeddedFile {
         name: String,

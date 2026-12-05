@@ -163,9 +163,13 @@ beneath the files directory anchor, then passes that descriptor to
 existing regular file is kept as it is and a missing one is created empty, and
 then phase 2 opens a descriptor for it beneath the anchor, checks that it is a
 regular file, and gives it the same group and mode through that descriptor.
+A failure of that open or of that check is `SessionError::EmbeddedFile`, and a
+failed group lookup, group change, or mode change is
+`SessionError::PathPermissions`.
 Off Linux that descriptor is opened read-only, which needs read permission on
-the file. A same-user session doesn't change any group or mode in phase 2: an
-existing file without `data` keeps its mode. The public
+the file. In a same-user session, phase 2 doesn't change the group: a file
+with `data` gets the owner-only mode 0o600, or 0o700 when it is runnable, and
+an existing file without `data` keeps its mode. The public
 `chown_for_user()` in `embedded_files.rs` applies the same modes to a path
 through `chown_group_then_widen_by_path()`. Both take the mode from
 `cross_user_file_mode()`.

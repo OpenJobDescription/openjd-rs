@@ -81,9 +81,21 @@ lookup, ownership change, or mode change aborts session construction with
 `SessionError::PathPermissions`. The 0o750 widen never happens without the
 group set. `Session::with_config` is the only caller of
 `create_helpers_dir()` and `write_helper()`, and it starts the helper once,
-with `CrossUserHelper::spawn()`, before it returns. No later code opens,
-changes, or runs either path, so final-component `O_NOFOLLOW` is sufficient
-there. Embedded-file writes also resolve beneath the session's files
+with `CrossUserHelper::spawn()`, before it returns; no later code opens,
+changes, or runs either path.
+
+The helpers directory and the helper binary are created and written by path,
+and the files directory anchor that protects embedded files does not cover
+them. `create_helpers_dir()` creates the directory with `mkdir`, and
+`write_helper()` writes the binary with `std::fs::write`, which follows a
+symbolic link in any component of the path, before it changes the binary's
+group and mode. `O_NOFOLLOW` protects only the final component of each path.
+The session group can write to the working directory, so a process
+already running as the session user while `Session::with_config` runs could
+replace the helpers directory with a symbolic link or another directory
+between its creation and the helper write. The process user would then write
+the helper binary into the replacement and give it the session group and mode
+0o750. Embedded-file writes, unlike these, resolve beneath the session's files
 directory anchor, a long-lived descriptor for the embedded-files directory,
 because the session user can rename that directory. On Linux, the mode change
 goes through `/proc/self/fd/<fd>` and requires the proc filesystem to be

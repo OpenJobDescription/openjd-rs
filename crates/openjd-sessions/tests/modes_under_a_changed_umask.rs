@@ -152,7 +152,8 @@ fn materialized_files_and_a_cross_user_temp_dir_under_changed_umasks() {
         assert_eq!(
             error.to_string(),
             format!(
-                "Failed to write embedded file 'empty': {}",
+                "Failed to write embedded file 'empty': could not open '{}' for the cross-user group and mode change: {}",
+                path.display(),
                 std::io::Error::from_raw_os_error(nix::libc::EACCES)
             )
         );

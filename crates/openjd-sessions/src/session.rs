@@ -650,6 +650,12 @@ fn files_directory_anchor_error(
 /// `remove_dir_all` drops any error, which would hide a directory that
 /// remains, and needs descriptors that the failure may have used up.
 ///
+/// A directly built `EmbeddedFiles` whose own anchor open fails leaves the
+/// directories it created (see `EmbeddedFiles::prepare_target_directory` in
+/// embedded_files.rs): its caller named the directory, while the two
+/// directories removed here have random names that the caller of
+/// `Session::with_config` never receives.
+///
 /// [`TempDir::mark_cleaned_up`]: crate::tempdir::TempDir::mark_cleaned_up
 #[cfg(unix)]
 fn remove_session_directories_after_a_failed_anchor_open(
@@ -879,11 +885,14 @@ impl Session {
         )?);
         let root_dir = match &config.session_root_directory {
             // Absolutize a caller-supplied root so every path derived from it
-            // (working directory, embedded-files directory) is rooted. The
-            // embedded-file containment check (`ensure_within`) is only sound
-            // for rooted paths and rejects relative ones outright; without this
-            // a relative `session_root_directory` would surface as a spurious
-            // "unsafe filename" error for every named embedded file. This is a
+            // (working directory, embedded-files directory) is rooted.
+            // Without this, a relative `session_root_directory` would fail
+            // every embedded file: `validated_target_directory` in
+            // embedded_files.rs rejects a relative embedded-files directory
+            // at the first file with "the embedded-files directory '<path>'
+            // must be an absolute path", because the embedded-file
+            // containment check (`ensure_within`) is only sound for rooted
+            // paths. This is a
             // purely lexical operation (`std::path::absolute` joins onto the
             // current directory and does not touch the filesystem or resolve
             // symlinks). `openjd_temp_dir` already returns an absolute path.
@@ -947,7 +956,11 @@ impl Session {
         // open fails, the two directories just created are removed, because
         // the caller gets no session through which to clean them up.
         #[cfg(unix)]
-        let files_directory_anchor =
+        let files_directory_anchor = {
+            #[cfg(test)]
+            crate::embedded_files::test_support::run_before_session_anchor_open_for_test(
+                &files_directory,
+            );
             match crate::embedded_files::open_files_directory_anchor(&files_directory) {
                 Ok(anchor) => Some(anchor),
                 Err(source) => {
@@ -958,7 +971,8 @@ impl Session {
                         source,
                     ));
                 }
-            };
+            }
+        };
         #[cfg(not(unix))]
         let files_directory_anchor = None;
 
@@ -5758,6 +5772,152 @@ mod embedded_files_anchor_tests {
         // The guards were disarmed, so dropping them removed nothing.
         assert!(files_path.join("left-behind").exists());
         std::fs::remove_dir_all(&working_path).unwrap();
+    }
+
+    /// One log record as [`KeyValueLogger`] keeps it.
+    #[cfg(unix)]
+    #[derive(Debug, Clone, PartialEq)]
+    struct KeptRecord {
+        level: log::Level,
+        session_id: Option<String>,
+        message: String,
+    }
+
+    /// The records [`KeyValueLogger`] has kept.
+    #[cfg(unix)]
+    static KEPT_RECORDS: std::sync::Mutex<Vec<KeptRecord>> = std::sync::Mutex::new(Vec::new());
+
+    /// A logger that keeps each record's `session_id` key, which
+    /// `testing_logger` does not capture.
+    #[cfg(unix)]
+    struct KeyValueLogger;
+
+    #[cfg(unix)]
+    impl log::Log for KeyValueLogger {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record) {
+            /// Reads the `session_id` key of a record.
+            struct SessionId(Option<String>);
+            impl<'kvs> log::kv::VisitSource<'kvs> for SessionId {
+                fn visit_pair(
+                    &mut self,
+                    key: log::kv::Key<'kvs>,
+                    value: log::kv::Value<'kvs>,
+                ) -> Result<(), log::kv::Error> {
+                    if key.as_str() == "session_id" {
+                        self.0 = Some(value.to_string());
+                    }
+                    Ok(())
+                }
+            }
+            let mut session_id = SessionId(None);
+            record
+                .key_values()
+                .visit(&mut session_id)
+                .expect("the visitor accepts every pair");
+            KEPT_RECORDS.lock().unwrap().push(KeptRecord {
+                level: record.level(),
+                session_id: session_id.0,
+                message: record.args().to_string(),
+            });
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// After a failed anchor open, `Session::with_config` logs each
+    /// directory it cannot remove with the session's id, which every
+    /// session log record carries (logging.md). Just before the anchor open,
+    /// the test moves the embedded-files directory aside and puts a symbolic
+    /// link at its path, so the open fails, the link cannot be removed as a
+    /// directory, and the working directory is not empty. A process has one
+    /// logger, and this test binary's other tests install `testing_logger`,
+    /// which drops key-value pairs, so the test runs itself again as a child
+    /// process that installs [`KeyValueLogger`].
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_anchor_open_logs_each_cleanup_failure_with_the_session_id() {
+        const CHILD_MARKER: &str =
+            "OPENJD_TEST_CHILD_LOGS_CLEANUP_FAILURES_AFTER_A_FAILED_ANCHOR_OPEN";
+        const TEST_NAME: &str = "session::embedded_files_anchor_tests::a_failed_anchor_open_logs_each_cleanup_failure_with_the_session_id";
+
+        if std::env::var_os(CHILD_MARKER).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env(CHILD_MARKER, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the re-executed child failed: {status}");
+            return;
+        }
+
+        log::set_logger(&KeyValueLogger).expect("the child process installs the only logger");
+        log::set_max_level(log::LevelFilter::Trace);
+        let root = tempfile::TempDir::new().unwrap();
+        let replace = |files_directory: &Path| {
+            let held = files_directory.with_file_name("embedded_files.held");
+            std::fs::rename(files_directory, &held).unwrap();
+            std::os::unix::fs::symlink(&held, files_directory).unwrap();
+        };
+
+        let result = crate::embedded_files::test_support::with_before_session_anchor_open_for_test(
+            replace,
+            || {
+                Session::with_config(SessionConfig {
+                    limits: Default::default(),
+                    session_id: "session-under-test".into(),
+                    job_parameter_values: Default::default(),
+                    session_root_directory: Some(root.path().to_path_buf()),
+                    path_mapping_rules: None,
+                    retain_working_dir: false,
+                    callback: None,
+                    os_env_vars: None,
+                    user: None,
+                    profile: None,
+                    cancel_token: None,
+                    debug_collect_stdout: false,
+                    echo_openjd_directives: true,
+                    sticky_bit_policy: crate::tempdir::StickyBitPolicy::Disabled,
+                })
+            },
+        );
+
+        let files_directory = match result {
+            Ok(_) => panic!("with_config must fail when the anchor open fails"),
+            Err(SessionError::TempDir { path, .. }) => path,
+            Err(other) => panic!("unexpected error: {other}"),
+        };
+        let working_directory = files_directory.parent().unwrap().to_path_buf();
+        // Each removal fails again the same way, which gives the reasons the
+        // records must name.
+        let reason = |directory: &Path| {
+            let error = std::fs::remove_dir(directory).unwrap_err();
+            crate::tempdir::os_error_text(&error)
+        };
+        let expected = [&files_directory, &working_directory].map(|directory| KeptRecord {
+            level: log::Level::Error,
+            session_id: Some("session-under-test".to_string()),
+            message: format!(
+                "Files within temporary directory {} could not be deleted: {}",
+                directory.display(),
+                reason(directory)
+            ),
+        });
+        let kept: Vec<KeptRecord> = KEPT_RECORDS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|record| {
+                record
+                    .message
+                    .starts_with("Files within temporary directory")
+            })
+            .cloned()
+            .collect();
+        assert_eq!(kept, expected);
     }
 
     /// A cross-user `Session::with_config` gives the session's directories

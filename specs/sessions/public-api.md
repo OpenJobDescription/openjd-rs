@@ -1027,14 +1027,18 @@ directory anchor, an open descriptor for the embedded-files directory, using
 `allocate_file_paths()` opens one at the first file, creating the directory if
 needed. Allocation with no files leaves the disk unchanged. The directory's final
 component must not be a symbolic link, and a trailing `/` or `/.` is removed
-before that check so it cannot be bypassed; the process needs read permission
+before that check so it cannot be bypassed; the directory is created and opened
+by the path without those markers, so a missing `<dir>/missing/.` is created as
+`<dir>/missing`, while error messages and the registered file paths keep the
+caller's spelling. The process needs read permission
 on it, unless it can bypass permission checks. A failure to create or open it
 fails allocation with `SessionError::EmbeddedFile` for the first file, whose
 message names the directory (`could not create the embedded-files directory
 <path>: <error>` or `could not open the embedded-files directory <path>:
 <error>`). Its source has the kind of the operating-system error, which is the
 next error in the source chain. A direct caller sees such a target when it
-allocates, before any write. Renaming or replacing the directory pathname
+allocates, before any write. The directories that allocation created stay when
+the open fails. Renaming or replacing the directory pathname
 after the anchor is open cannot redirect writes, ownership changes, or mode
 changes. A symbolic link in the final path component is rejected. A FIFO there
 fails without blocking: with no reader the open fails with `ENXIO`, and with a
@@ -1056,7 +1060,11 @@ which needs read permission on the file, unless the process can bypass
 permission checks. Other platforms open each embedded file by its full
 path, so the directory-replacement protection is POSIX-only. A path that is
 rejected, or that fails to open, is `SessionError::EmbeddedFile` with the
-embedded file's name. A failed cross-user group or mode change is
+embedded file's name. A failure to open a file without `data` again for its
+cross-user change, or a path there that is not a regular file, is
+`SessionError::EmbeddedFile` too, whose source's message reads `could not open
+'<path>' for the cross-user group and mode change: <error>`. A failed group
+lookup, group change, or mode change of a cross-user file is
 `SessionError::PathPermissions` with the file's path. On Linux, cross-user
 mode changes go through `/proc/self/fd/<fd>` and require the proc filesystem
 to be mounted. On Windows, a file without `data` is handled by path: an
@@ -1066,7 +1074,8 @@ These behaviors differ from the Python reference, which follows a replaced
 directory, blocks on or writes into a FIFO, doesn't create the directory at
 allocation, doesn't need read permission on it, resolves a relative target
 directory against the current directory, applies a target directory whose
-final component is `..`, retries a name collision, and changes group and mode
+final component is `..` (for a named file, only when the directory before `..`
+exists), retries a name collision, and changes group and mode
 by path, without the proc filesystem. See
 [embedded-files.md § Differences from the Python reference](embedded-files.md#differences-from-the-python-reference).
 
@@ -1225,10 +1234,21 @@ pub enum SessionError {
     /// Failed to resolve a format string.
     FormatString { context: String, reason: String },
 
-    /// Failed to reserve, create, or write an embedded file. On POSIX also
-    /// an `EmbeddedFiles` without a session anchor that cannot create or
-    /// open its directory at the first file; `name` is that file's name
-    /// and the source names the directory.
+    /// An embedded file could not be materialized; `name` is the file's
+    /// `name` from the template. Reports a target directory that
+    /// allocation rejects at its first file (not absolute; on POSIX, a
+    /// NUL byte or a final `..`); on POSIX, an `EmbeddedFiles` without a
+    /// session anchor that cannot create or open its directory at the
+    /// first file, with the directory named in the source; a failure to
+    /// reserve an unnamed file, or to create, write, or set the
+    /// owner-only mode of an embedded file, including a path that is not
+    /// a regular file and the POSIX existence check of a file without
+    /// `data`; and, in a POSIX cross-user materialization, a failure to
+    /// open a file without `data` again for its group and mode change,
+    /// whose source reads `could not open '<path>' for the cross-user
+    /// group and mode change: <error>`. For the first two, `name` is the
+    /// first file's name. The group lookup and the group and mode change
+    /// of a cross-user file are `PathPermissions`.
     EmbeddedFile { name: String, source: std::io::Error },
 
     /// Embedded file's `filename` field resolved to an unsafe value

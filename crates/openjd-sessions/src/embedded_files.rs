@@ -86,7 +86,8 @@ enum EmbeddedFileOpenMode {
 /// [`PosixFileType::from_stat`] is the one classifier behind every such
 /// check. The embedded-file checks [`ensure_regular_file`] and
 /// [`ensure_regular_file_stat`] accept only a regular file, and the
-/// permission helper [`open_path_no_follow`] also accepts a directory.
+/// permission helper [`open_path_for_permission_change`] also accepts a
+/// directory.
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PosixFileType {
@@ -148,8 +149,8 @@ const NUL_BYTE_IN_PATH_MESSAGE: &str = "file name contained an unexpected NUL by
 /// NUL-terminated string, so every POSIX entry point that takes a caller's
 /// path runs this check before any system call: the public writers (through
 /// [`open_embedded_file_by_path`]), [`chown_for_user`] (through
-/// [`open_path_no_follow`]), and the target directory of an
-/// [`EmbeddedFiles`] (through [`validate_target_directory`]). The error has
+/// [`open_path_for_permission_change`]), and the target directory of an
+/// [`EmbeddedFiles`] (through [`validated_target_directory`]). The error has
 /// no raw OS error, and its message is [`NUL_BYTE_IN_PATH_MESSAGE`].
 #[cfg(unix)]
 fn ensure_path_has_no_nul_byte(path: &Path) -> Result<(), std::io::Error> {
@@ -268,9 +269,10 @@ fn ensure_path_has_a_file_name(path: &Path) -> Result<(), std::io::Error> {
 ///   `..` resolves to is not one that `O_NOFOLLOW` protects.
 ///
 /// This is the one home of the rule for both opens that need it:
-/// [`open_directory_no_follow`] (the anchor) and [`open_path_no_follow`] (the
-/// cross-user permission change). The public writers do not use it; they name
-/// a file, so [`ensure_path_has_a_file_name`] rejects a trailing `/` instead.
+/// [`open_directory_no_follow`] (the anchor) and
+/// [`open_path_for_permission_change`] (the cross-user permission change). The
+/// public writers do not use it; they name a file, so
+/// [`ensure_path_has_a_file_name`] rejects a trailing `/` instead.
 #[cfg(unix)]
 fn path_without_trailing_directory_markers(path: &Path) -> Result<PathBuf, std::io::Error> {
     use std::os::unix::ffi::OsStrExt;
@@ -579,7 +581,7 @@ fn ensure_regular_file(file: &File) -> Result<(), std::io::Error> {
     ensure_regular_file_stat(&nix::sys::stat::fstat(file)?)
 }
 
-/// Why [`open_path_no_follow`] refused a path.
+/// Why [`open_path_for_permission_change`] refused a path.
 #[cfg(unix)]
 #[derive(Debug)]
 enum PermissionPathError {
@@ -617,9 +619,11 @@ fn permission_path_error_reason(error: &PermissionPathError) -> String {
     }
 }
 
-/// Open a path for ownership and mode changes without following a symbolic
-/// link in its final component. The path must be a regular file or a
-/// directory.
+/// Open a caller's path for the cross-user group and mode change without
+/// following a symbolic link in its final component. The path must be a
+/// regular file or a directory. Its sibling for an embedded file without
+/// `data`, which opens a file name beneath the files directory anchor, is
+/// [`EmbeddedFiles::open_file_without_data_for_permission_change`].
 ///
 /// The open is [`open_metadata_descriptor_at`] relative to the current
 /// directory (`AT_FDCWD`). Linux opens with `O_PATH`, which needs no read
@@ -631,8 +635,8 @@ fn permission_path_error_reason(error: &PermissionPathError) -> String {
 /// empty path and a final `..`. Each of these rejections is
 /// [`PermissionPathError::InvalidPath`].
 #[cfg(unix)]
-fn open_path_no_follow(path: &Path) -> Result<File, PermissionPathError> {
-    open_path_no_follow_with(path, || {})
+fn open_path_for_permission_change(path: &Path) -> Result<File, PermissionPathError> {
+    open_path_for_permission_change_with(path, || {})
 }
 
 /// The flag that makes [`open_metadata_descriptor_at`] return a
@@ -653,9 +657,9 @@ const METADATA_DESCRIPTOR_FLAG: nix::fcntl::OFlag = nix::fcntl::OFlag::empty();
 /// symbolic link in the final component, except that Linux opens the link
 /// itself under `O_PATH`, so each caller checks the opened file's type.
 /// `O_NONBLOCK` keeps the read-only open off Linux from waiting for a FIFO's
-/// writer. [`open_path_no_follow`] passes `AT_FDCWD` and a caller's path,
-/// and [`EmbeddedFiles::write_file_contents`] passes the files directory
-/// anchor and the file name of an embedded file without `data`.
+/// writer. [`open_path_for_permission_change`] passes `AT_FDCWD` and a
+/// caller's path, and [`EmbeddedFiles::write_file_contents`] passes the files
+/// directory anchor and the file name of an embedded file without `data`.
 #[cfg(unix)]
 fn open_metadata_descriptor_at(
     directory: impl std::os::fd::AsFd,
@@ -674,9 +678,9 @@ fn open_metadata_descriptor_at(
         .map_err(std::io::Error::from)
 }
 
-/// `fstat` of the descriptor [`open_path_no_follow`] opened. In unit tests,
-/// [`test_support::with_permission_inspect_error_for_test`] can make it
-/// fail, which no real descriptor can be made to do on demand.
+/// `fstat` of the descriptor [`open_path_for_permission_change`] opened. In
+/// unit tests, [`test_support::with_permission_inspect_error_for_test`] can
+/// make it fail, which no real descriptor can be made to do on demand.
 #[cfg(unix)]
 fn inspect_opened_permission_path(file: &File) -> Result<nix::libc::stat, std::io::Error> {
     #[cfg(test)]
@@ -686,10 +690,10 @@ fn inspect_opened_permission_path(file: &File) -> Result<nix::libc::stat, std::i
     nix::sys::stat::fstat(file).map_err(std::io::Error::from)
 }
 
-/// [`open_path_no_follow`] with a hook run right before the open, so tests
-/// can replace the path first.
+/// [`open_path_for_permission_change`] with a hook run right before the open,
+/// so tests can replace the path first.
 #[cfg(unix)]
-fn open_path_no_follow_with(
+fn open_path_for_permission_change_with(
     path: &Path,
     before_open: impl FnOnce(),
 ) -> Result<File, PermissionPathError> {
@@ -728,8 +732,11 @@ fn proc_fd_directory() -> PathBuf {
 /// Unit-test support: the one mechanism through which a unit test replaces
 /// a system behavior it cannot otherwise control, on its own thread. It
 /// covers the directory behind the Linux mode change, to drive the change as
-/// it behaves when the proc filesystem is not mounted, and a failure of the
-/// `fstat` that inspects a descriptor the permission helper opened.
+/// it behaves when the proc filesystem is not mounted, a failure of the
+/// `fstat` that inspects a descriptor the permission helper opened, and two
+/// points at which a test changes the disk as another process could: before
+/// the cross-user group and mode change of an embedded file in phase 2, and
+/// before `Session::with_config` opens the files directory anchor.
 ///
 /// `cfg(test)` is an attribute of its own, not part of `cfg(all(test,
 /// unix))`, so that tools which skip test-only code, such as cargo-mutants,
@@ -737,8 +744,14 @@ fn proc_fd_directory() -> PathBuf {
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) mod test_support {
+    use std::path::Path;
     #[cfg(target_os = "linux")]
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    /// Code a unit test runs at one point of the code under test, given a
+    /// path there.
+    type PathAction = Rc<dyn Fn(&Path)>;
 
     /// What a unit test has replaced on this thread. Each field is unset
     /// outside the `with_*_for_test` functions below.
@@ -752,6 +765,13 @@ pub(crate) mod test_support {
         /// its opened descriptor returns instead of `fstat`'s result, set by
         /// [`with_permission_inspect_error_for_test`].
         permission_inspect_errno: Option<i32>,
+        /// Run by `EmbeddedFiles::write_file_contents` before the cross-user
+        /// group and mode change of each file, set by
+        /// [`with_before_cross_user_change_for_test`].
+        before_cross_user_change: Option<PathAction>,
+        /// Run by `Session::with_config` before it opens the files directory
+        /// anchor, set by [`with_before_session_anchor_open_for_test`].
+        before_session_anchor_open: Option<PathAction>,
     }
 
     thread_local! {
@@ -817,6 +837,55 @@ pub(crate) mod test_support {
         f: impl FnOnce() -> T,
     ) -> T {
         with_test_hooks(|hooks| hooks.permission_inspect_errno = Some(errno), f)
+    }
+
+    /// Run the action that `select` picks from this thread's hooks, if one
+    /// is set, with `path`. The hooks are not borrowed while it runs, so the
+    /// action can set hooks of its own.
+    fn run_path_action(select: impl FnOnce(&TestHooks) -> Option<PathAction>, path: &Path) {
+        if let Some(action) = TEST_HOOKS.with(|hooks| select(&hooks.borrow())) {
+            action(path);
+        }
+    }
+
+    /// Run the action that [`with_before_cross_user_change_for_test`] set
+    /// for this thread, if any, with the path of the embedded file whose
+    /// cross-user group and mode change comes next.
+    pub(super) fn run_before_cross_user_change_for_test(path: &Path) {
+        run_path_action(|hooks| hooks.before_cross_user_change.clone(), path);
+    }
+
+    /// Run `f` with `action` run before the cross-user group and mode change
+    /// of each embedded file that `EmbeddedFiles::write_file_contents`
+    /// materializes on this thread, after the file's contents are written,
+    /// or its existence is checked when it has no `data`. `action` gets the
+    /// file's path, so a test can replace the file or its directory there,
+    /// as the session user could.
+    pub(crate) fn with_before_cross_user_change_for_test<T>(
+        action: impl Fn(&Path) + 'static,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let action: PathAction = Rc::new(action);
+        with_test_hooks(|hooks| hooks.before_cross_user_change = Some(action), f)
+    }
+
+    /// Run the action that [`with_before_session_anchor_open_for_test`] set
+    /// for this thread, if any, with the path of the embedded-files
+    /// directory whose anchor `Session::with_config` opens next.
+    pub(crate) fn run_before_session_anchor_open_for_test(path: &Path) {
+        run_path_action(|hooks| hooks.before_session_anchor_open.clone(), path);
+    }
+
+    /// Run `f` with `action` run by `Session::with_config` on this thread
+    /// after it creates the embedded-files directory and before it opens the
+    /// files directory anchor. `action` gets the directory's path, so a test
+    /// can replace the directory there, as another process could.
+    pub(crate) fn with_before_session_anchor_open_for_test<T>(
+        action: impl Fn(&Path) + 'static,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let action: PathAction = Rc::new(action);
+        with_test_hooks(|hooks| hooks.before_session_anchor_open = Some(action), f)
     }
 
     /// Assert that `message` is the error a cross-user mode change on `path`
@@ -965,7 +1034,7 @@ fn set_session_group(file: &File, path: &Path, user: &dyn SessionUser) -> Result
 /// Set `path`'s group to the session user's group, then widen its mode to
 /// `mode`.
 ///
-/// On POSIX, opens the path with [`open_path_no_follow`], which rejects a
+/// On POSIX, opens the path with [`open_path_for_permission_change`], which rejects a
 /// symbolic link in the final component and any path that is neither a
 /// regular file nor a directory, then applies both changes to that
 /// descriptor through [`chown_group_then_widen_by_descriptor`]. Only the
@@ -977,10 +1046,11 @@ pub(crate) fn chown_group_then_widen_by_path(
     user: &dyn SessionUser,
     mode: u32,
 ) -> Result<(), SessionError> {
-    let file = open_path_no_follow(path).map_err(|error| SessionError::PathPermissions {
-        path: path.display().to_string(),
-        reason: permission_path_error_reason(&error),
-    })?;
+    let file =
+        open_path_for_permission_change(path).map_err(|error| SessionError::PathPermissions {
+            path: path.display().to_string(),
+            reason: permission_path_error_reason(&error),
+        })?;
     chown_group_then_widen_by_descriptor(&file, path, user, mode)
 }
 
@@ -1214,7 +1284,7 @@ fn ensure_within(base: &Path, candidate: &Path) -> Result<(), String> {
     // (`PathBuf::pop` on an empty buffer is a no-op), so an escaping path like
     // `files/../../x` would normalize to `files/x` and spuriously compare as
     // contained. Rooted paths clamp at the root instead. Allocation never
-    // reaches this branch: `validate_target_directory` rejects a target
+    // reaches this branch: `validated_target_directory` rejects a target
     // directory that is not absolute at the first file, before this check,
     // and `candidate` is that directory joined with a file name. The check
     // is kept as a fail-closed backstop rather than a silently-relied-upon
@@ -1232,10 +1302,10 @@ fn ensure_within(base: &Path, candidate: &Path) -> Result<(), String> {
 }
 
 /// Check the target directory of an [`EmbeddedFiles`] before its first file
-/// touches the disk. [`EmbeddedFiles::allocate_file_paths`] runs it at the
-/// first file, before it creates the directory, opens the files directory
-/// anchor, or reserves an unnamed file, so a rejected directory leaves the
-/// disk unchanged.
+/// touches the disk, and return the path to create and open it by.
+/// [`EmbeddedFiles::allocate_file_paths`] runs it at the first file, before
+/// it creates the directory, opens the files directory anchor, or reserves
+/// an unnamed file, so a rejected directory leaves the disk unchanged.
 ///
 /// Each failure is `InvalidInput`:
 ///
@@ -1247,7 +1317,14 @@ fn ensure_within(base: &Path, candidate: &Path) -> Result<(), String> {
 /// - on POSIX, a directory that [`path_without_trailing_directory_markers`]
 ///   rejects: one whose final component, once trailing `/` and `/.`
 ///   markers are removed, is `..`.
-fn validate_target_directory(directory: &Path) -> Result<(), std::io::Error> {
+///
+/// On POSIX the returned path is the one
+/// [`path_without_trailing_directory_markers`] returns: `directory` without
+/// trailing `/` and `/.` markers. `create_dir_all` fails with `ENOENT` on a
+/// missing directory spelled with a trailing `/.`, so the directory is
+/// created by this path, and the anchor is opened by it too. On other
+/// platforms the returned path is `directory` unchanged.
+fn validated_target_directory(directory: &Path) -> Result<PathBuf, std::io::Error> {
     #[cfg(unix)]
     ensure_path_has_no_nul_byte(directory)?;
     if !directory.is_absolute() {
@@ -1260,8 +1337,13 @@ fn validate_target_directory(directory: &Path) -> Result<(), std::io::Error> {
         ));
     }
     #[cfg(unix)]
-    path_without_trailing_directory_markers(directory)?;
-    Ok(())
+    {
+        path_without_trailing_directory_markers(directory)
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(directory.to_path_buf())
+    }
 }
 
 struct FileRecord {
@@ -1370,44 +1452,22 @@ impl EmbeddedFiles {
         self
     }
 
-    /// Return the files directory anchor, creating the directory and opening
-    /// the anchor when this materializer has none yet.
+    /// Return the files directory anchor that this materializer holds.
     ///
-    /// [`Self::prepare_target_directory`] runs it at the first file, after
-    /// [`validate_target_directory`], so the directory is checked before it
-    /// is created. Phase 2 runs it only for records that allocation made, by
-    /// which point the materializer holds an anchor, so there it returns
-    /// that anchor.
-    ///
-    /// A failure is an `std::io::Error` of the original kind whose message
-    /// names the directory and the step that failed, the create or the open,
-    /// and whose source is the original error (see
-    /// [`io_error_with_context`](crate::error::io_error_with_context)).
+    /// [`Self::prepare_target_directory`] gives the materializer its anchor
+    /// at the first file, unless a session supplied one, and every record
+    /// is made after that, so every caller, the unnamed reservation in
+    /// allocation and each operation of phase 2, finds one. Without one the
+    /// result is an error of kind `Other`, so a future caller that runs
+    /// earlier fails instead of resolving a file name by path.
     #[cfg(unix)]
-    fn ensure_files_directory_anchor(&self) -> Result<&Arc<File>, std::io::Error> {
-        if let Some(anchor) = self.files_directory_anchor.get() {
-            return Ok(anchor);
-        }
-        let directory = &self.target_directory;
-        fs::create_dir_all(directory).map_err(|e| {
-            crate::error::io_error_with_context(
-                format!(
-                    "could not create the embedded-files directory {}",
-                    directory.display()
-                ),
-                e,
-            )
-        })?;
-        let anchor = open_files_directory_anchor(directory).map_err(|e| {
-            crate::error::io_error_with_context(
-                format!(
-                    "could not open the embedded-files directory {}",
-                    directory.display()
-                ),
-                e,
-            )
-        })?;
-        Ok(self.files_directory_anchor.get_or_init(|| anchor))
+    fn held_files_directory_anchor(&self) -> Result<&Arc<File>, std::io::Error> {
+        self.files_directory_anchor.get().ok_or_else(|| {
+            std::io::Error::other(format!(
+                "the embedded-files directory {} has no open anchor",
+                self.target_directory.display()
+            ))
+        })
     }
 
     /// Open the file `basename` of the files directory for writing: on POSIX
@@ -1422,7 +1482,7 @@ impl EmbeddedFiles {
         #[cfg(unix)]
         {
             open_embedded_file_at(
-                self.ensure_files_directory_anchor()?,
+                self.held_files_directory_anchor()?,
                 Path::new(basename),
                 mode,
             )
@@ -1442,7 +1502,7 @@ impl EmbeddedFiles {
     fn ensure_file_without_data_exists(&self, record: &FileRecord) -> Result<(), std::io::Error> {
         #[cfg(unix)]
         {
-            ensure_file_exists_at(self.ensure_files_directory_anchor()?, &record.basename)
+            ensure_file_exists_at(self.held_files_directory_anchor()?, &record.basename)
         }
         #[cfg(not(unix))]
         {
@@ -1454,18 +1514,34 @@ impl EmbeddedFiles {
     /// mode change: [`open_metadata_descriptor_at`] beneath the files
     /// directory anchor, then [`ensure_regular_file`], which refuses a
     /// symbolic link (`ELOOP`) and any other file that is not a regular
-    /// file.
+    /// file. [`open_path_for_permission_change`] is the path-based sibling.
+    ///
+    /// A failure keeps the original error's kind and has it as its source,
+    /// and its message names the file and this step:
+    /// `could not open '<path>' for the cross-user group and mode change:
+    /// <error>`.
     #[cfg(unix)]
     fn open_file_without_data_for_permission_change(
         &self,
         record: &FileRecord,
     ) -> Result<File, std::io::Error> {
-        let file = open_metadata_descriptor_at(
-            self.ensure_files_directory_anchor()?,
-            Path::new(&record.basename),
-        )?;
-        ensure_regular_file(&file)?;
-        Ok(file)
+        let open = || -> Result<File, std::io::Error> {
+            let file = open_metadata_descriptor_at(
+                self.held_files_directory_anchor()?,
+                Path::new(&record.basename),
+            )?;
+            ensure_regular_file(&file)?;
+            Ok(file)
+        };
+        open().map_err(|e| {
+            crate::error::io_error_with_context(
+                format!(
+                    "could not open '{}' for the cross-user group and mode change",
+                    record.filename.display()
+                ),
+                e,
+            )
+        })
     }
 
     #[allow(
@@ -1512,13 +1588,18 @@ impl EmbeddedFiles {
     ///
     /// On POSIX, the first file then opens the files directory anchor,
     /// creating the target directory if needed, unless a session supplied an
-    /// anchor. An empty `files` touches nothing on disk. The target
+    /// anchor. The directory is created and opened by its path without
+    /// trailing `/` and `/.` markers, so a missing `<dir>/missing/.` is
+    /// created as `<dir>/missing`; the error messages and the registered
+    /// file paths keep the caller's spelling. An empty `files` touches
+    /// nothing on disk. The target
     /// directory's final component must not be a symbolic link, and the
     /// process needs read permission on the directory unless it can bypass
     /// permission checks. A failure to create or open the directory is
     /// [`SessionError::EmbeddedFile`] for the first file, with a message that
     /// names the directory. Its source has the kind of the operating system
-    /// error, which is the next error in the source chain.
+    /// error, which is the next error in the source chain. The directories
+    /// that allocation created stay when the open fails.
     ///
     /// An unsafe filename is [`SessionError::EmbeddedFilePath`], a failed
     /// reservation is [`SessionError::EmbeddedFile`], and a path the symbol
@@ -1531,15 +1612,59 @@ impl EmbeddedFiles {
         self.allocate_file_paths_with(files, symtab, random_hex_filename)
     }
 
-    /// Check the target directory with [`validate_target_directory`], then,
-    /// on POSIX, return the files directory anchor, opening it when this
-    /// materializer has none yet. [`Self::allocate_file_paths`] runs it at
-    /// the first file, so the check comes before any directory is created,
-    /// any anchor is opened, and any unnamed file is reserved.
+    /// Check the target directory with [`validated_target_directory`], then,
+    /// on POSIX, give this materializer its files directory anchor unless it
+    /// holds one already. [`Self::allocate_file_paths`] runs it at the first
+    /// file, so the check comes before any directory is created, any anchor
+    /// is opened, and any unnamed file is reserved.
+    ///
+    /// The directory is created with `create_dir_all`, and then opened as the
+    /// anchor with [`open_files_directory_anchor`], both by the path that
+    /// [`validated_target_directory`] returns, which has no trailing `/` or
+    /// `/.` marker. A failure is an `std::io::Error` of the original kind
+    /// whose message names the directory as the caller spelled it and the
+    /// step that failed, the create or the open, and whose source is the
+    /// original error (see
+    /// [`io_error_with_context`](crate::error::io_error_with_context)).
+    ///
+    /// When the open fails, the directories that `create_dir_all` created
+    /// stay. `remove_session_directories_after_a_failed_anchor_open` in
+    /// `session.rs` removes the directories `Session::with_config` created
+    /// in the same case, because their names are random and that caller
+    /// doesn't get a session to remove them through. A direct caller of
+    /// [`EmbeddedFiles`] named this directory itself, so it can remove it,
+    /// and `create_dir_all` does not report which of the missing directories
+    /// it created, so this function cannot tell them from directories that
+    /// already existed or that another process created while it ran
+    /// (`direct_caller_allocation_reports_a_failed_anchor_open_and_leaves_the_directories_it_created`
+    /// checks this).
     fn prepare_target_directory(&self) -> Result<(), std::io::Error> {
-        validate_target_directory(&self.target_directory)?;
+        let directory = validated_target_directory(&self.target_directory)?;
         #[cfg(unix)]
-        self.ensure_files_directory_anchor()?;
+        if self.files_directory_anchor.get().is_none() {
+            let spelled = &self.target_directory;
+            fs::create_dir_all(&directory).map_err(|e| {
+                crate::error::io_error_with_context(
+                    format!(
+                        "could not create the embedded-files directory {}",
+                        spelled.display()
+                    ),
+                    e,
+                )
+            })?;
+            let anchor = open_files_directory_anchor(&directory).map_err(|e| {
+                crate::error::io_error_with_context(
+                    format!(
+                        "could not open the embedded-files directory {}",
+                        spelled.display()
+                    ),
+                    e,
+                )
+            })?;
+            self.files_directory_anchor.get_or_init(|| anchor);
+        }
+        #[cfg(not(unix))]
+        drop(directory);
         Ok(())
     }
 
@@ -1698,10 +1823,13 @@ impl EmbeddedFiles {
     /// regular file is rejected, each as [`SessionError::EmbeddedFile`]. A
     /// cross-user change to a file without `data` opens it again for the
     /// change, and a failure of that open, or a path there that is not a
-    /// regular file, is [`SessionError::EmbeddedFile`] too. Off Linux that
-    /// open is read-only, so it needs read permission on the file unless the
-    /// process can bypass permission checks. A failed cross-user group or
-    /// mode change is [`SessionError::PathPermissions`] for the file's path.
+    /// regular file, is [`SessionError::EmbeddedFile`] too, whose source's
+    /// message reads `could not open '<path>' for the cross-user group and
+    /// mode change: <error>`. Off Linux that open is read-only, so it needs
+    /// read permission on the file unless the process can bypass permission
+    /// checks. A failed group lookup, group change, or mode change of a
+    /// cross-user file is [`SessionError::PathPermissions`] for the file's
+    /// path.
     /// On Linux the cross-user mode change goes through `/proc/self/fd`, so
     /// it fails that way when the proc filesystem is not mounted. A `data`
     /// value that cannot be resolved, or that resolves past
@@ -1713,7 +1841,9 @@ impl EmbeddedFiles {
         library: Option<&FunctionLibrary>,
     ) -> Result<(), SessionError> {
         // The user whose group the files get, when it is not the process
-        // user. A same-user session changes no group or mode in phase 2.
+        // user. In a same-user session, phase 2 doesn't change the group: a
+        // file with `data` still gets its owner-only mode, 0o600 or 0o700,
+        // and a file without `data` keeps its mode.
         #[cfg(unix)]
         let cross_user = self.user.as_deref().filter(|user| !user.is_process_user());
         for record in &self.records {
@@ -1774,12 +1904,16 @@ impl EmbeddedFiles {
                 None
             };
             // The cross-user group and mode change go through a descriptor
-            // for the file: the one the contents were written through, or,
-            // for a file without `data`, one opened for the change. Either
-            // way the change reaches the inode beneath the anchor even if
-            // the directory entry was replaced since.
+            // for the file. For a file with `data` it is the one the contents
+            // were written through, so the change reaches the written inode
+            // even if the file's name was replaced since. For a file without
+            // `data` it is one opened for the change beneath the anchor.
+            // Either way a replaced embedded-files directory cannot redirect
+            // the change.
             #[cfg(unix)]
             if let Some(user) = cross_user {
+                #[cfg(test)]
+                test_support::run_before_cross_user_change_for_test(&record.filename);
                 let file = match written_file {
                     Some(file) => file,
                     None => self
@@ -2049,9 +2183,11 @@ mod posix_descriptor_tests {
     /// The no-follow target strips trailing separators and trailing `.`
     /// components, so a directory named with a trailing `/` or `/.` opens as
     /// its final component, which `O_NOFOLLOW` protects. The interior of the
-    /// path is kept. A path of only markers becomes `/` when it is absolute
-    /// and `.` when it is relative, and a name that only contains dots, such
-    /// as `foo..`, `..foo`, or `a..b`, is a name.
+    /// path is kept byte for byte. A path of only markers becomes `/` when it
+    /// is absolute and `.` when it is relative, and a name that only contains
+    /// dots, such as `foo..`, `..foo`, or `a..b`, is a name. The result is
+    /// compared as bytes: `PathBuf` equality compares components, which
+    /// ignore a trailing `/` and a trailing `.` component.
     #[test]
     fn path_without_trailing_directory_markers_strips_trailing_markers() {
         for (input, expected) in [
@@ -2070,6 +2206,7 @@ mod posix_descriptor_tests {
             ("/a/..foo/", "/a/..foo"),
             ("/a/b/a..b/.", "/a/b/a..b"),
             ("a/./b/", "a/./b"),
+            ("a//b/.", "a//b"),
             ("/", "/"),
             ("/.", "/"),
             ("//", "/"),
@@ -2079,8 +2216,10 @@ mod posix_descriptor_tests {
             ("./.", "."),
         ] {
             assert_eq!(
-                path_without_trailing_directory_markers(Path::new(input)).unwrap(),
-                PathBuf::from(expected),
+                path_without_trailing_directory_markers(Path::new(input))
+                    .unwrap()
+                    .as_os_str(),
+                std::ffi::OsStr::new(expected),
                 "{input:?}"
             );
         }
@@ -2640,7 +2779,7 @@ mod posix_descriptor_tests {
     }
 
     #[test]
-    fn open_path_no_follow_rejects_a_replacement_symbolic_link() {
+    fn open_path_for_permission_change_rejects_a_replacement_symbolic_link() {
         use std::os::unix::fs::symlink;
 
         let tmp = tempfile::TempDir::new().unwrap();
@@ -2650,7 +2789,7 @@ mod posix_descriptor_tests {
         fs::write(&original_path, "original").unwrap();
         fs::write(&target_path, "target").unwrap();
 
-        let error = open_path_no_follow_with(&original_path, || {
+        let error = open_path_for_permission_change_with(&original_path, || {
             fs::rename(&original_path, &held_path).unwrap();
             symlink(&target_path, &original_path).unwrap();
         })
@@ -2729,7 +2868,7 @@ mod posix_descriptor_tests {
     }
 
     #[test]
-    fn open_path_no_follow_rejects_a_replacement_fifo() {
+    fn open_path_for_permission_change_rejects_a_replacement_fifo() {
         use nix::sys::stat::Mode;
         use nix::unistd::mkfifo;
 
@@ -2738,7 +2877,7 @@ mod posix_descriptor_tests {
         let held_path = tmp.path().join("held.txt");
         fs::write(&original_path, "original").unwrap();
 
-        let error = open_path_no_follow_with(&original_path, || {
+        let error = open_path_for_permission_change_with(&original_path, || {
             fs::rename(&original_path, &held_path).unwrap();
             mkfifo(&original_path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
         })
@@ -2752,7 +2891,7 @@ mod posix_descriptor_tests {
     }
 
     #[test]
-    fn open_path_no_follow_rejects_a_fifo_and_a_device() {
+    fn open_path_for_permission_change_rejects_a_fifo_and_a_device() {
         use nix::sys::stat::Mode;
         use nix::unistd::mkfifo;
 
@@ -2761,7 +2900,7 @@ mod posix_descriptor_tests {
         mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
 
         for path in [fifo.as_path(), Path::new("/dev/null")] {
-            let error = open_path_no_follow(path).unwrap_err();
+            let error = open_path_for_permission_change(path).unwrap_err();
 
             assert!(
                 matches!(error, PermissionPathError::NotRegularFileOrDirectory),
@@ -2780,7 +2919,7 @@ mod posix_descriptor_tests {
         let held_path = tmp.path().join("held.txt");
         fs::write(&original_path, "original").unwrap();
         fs::set_permissions(&original_path, fs::Permissions::from_mode(0o600)).unwrap();
-        let opened = open_path_no_follow(&original_path).unwrap();
+        let opened = open_path_for_permission_change(&original_path).unwrap();
         fs::rename(&original_path, &held_path).unwrap();
         let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
             .unwrap()
@@ -2811,7 +2950,7 @@ mod posix_descriptor_tests {
         let path = tmp.path().join("embedded.txt");
         fs::write(&path, "data").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        let opened = open_path_no_follow(&path).unwrap();
+        let opened = open_path_for_permission_change(&path).unwrap();
         let missing_proc_fd_directory = tmp.path().join("no-proc").join("self").join("fd");
         let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
             .unwrap()
@@ -2889,7 +3028,7 @@ mod posix_descriptor_tests {
         let path = tmp.path().join("embedded.txt");
         fs::write(&path, "data").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        let opened = open_path_no_follow(&path).unwrap();
+        let opened = open_path_for_permission_change(&path).unwrap();
         let locked = tmp.path().join("locked");
         fs::create_dir(&locked).unwrap();
         let stand_in = tmp.path().join("fd");
@@ -2977,12 +3116,12 @@ mod posix_descriptor_tests {
     /// which the permission helper opens: `.`, `./`, and `./.` all open the
     /// directory the process is in.
     #[test]
-    fn open_path_no_follow_opens_the_current_directory_for_a_dot_path() {
+    fn open_path_for_permission_change_opens_the_current_directory_for_a_dot_path() {
         use std::os::unix::fs::MetadataExt;
 
         let current = fs::metadata(".").unwrap();
         for spelled in [".", "./", "./."] {
-            let opened = open_path_no_follow(Path::new(spelled)).unwrap();
+            let opened = open_path_for_permission_change(Path::new(spelled)).unwrap();
 
             let metadata = opened.metadata().unwrap();
             assert!(metadata.is_dir(), "{spelled:?}");
@@ -3016,7 +3155,9 @@ mod posix_descriptor_tests {
     /// opened beneath the anchor without following a symbolic link, and only
     /// a regular file is accepted. A symbolic link (`ELOOP`), a FIFO, and a
     /// directory planted at the file name, as by a replacement after the
-    /// existence check, are refused.
+    /// existence check, are refused. Each refusal keeps the original error's
+    /// kind and has it as its source, and its message names the file and the
+    /// step.
     #[test]
     fn open_file_without_data_for_permission_change_accepts_only_a_regular_file() {
         use nix::sys::stat::Mode;
@@ -3031,6 +3172,12 @@ mod posix_descriptor_tests {
         ef.allocate_file_paths(&[named_file("empty", "empty.txt", None)], &mut symtab)
             .unwrap();
         let record = &ef.records[0];
+        let refusal = |reason: &dyn std::fmt::Display| {
+            format!(
+                "could not open '{}' for the cross-user group and mode change: {reason}",
+                path.display()
+            )
+        };
 
         fs::write(&path, "keep").unwrap();
         ef.open_file_without_data_for_permission_change(record)
@@ -3041,7 +3188,13 @@ mod posix_descriptor_tests {
         let error = ef
             .open_file_without_data_for_permission_change(record)
             .unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(nix::libc::ELOOP));
+        let eloop = std::io::Error::from_raw_os_error(nix::libc::ELOOP);
+        assert_eq!(error.to_string(), refusal(&eloop));
+        assert_eq!(error.kind(), eloop.kind());
+        let original = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .expect("the source is the original error");
+        assert_eq!(original.raw_os_error(), Some(nix::libc::ELOOP));
         fs::remove_file(&path).unwrap();
 
         nix::unistd::mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
@@ -3051,7 +3204,7 @@ mod posix_descriptor_tests {
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(
             error.to_string(),
-            "embedded-file path is not a regular file"
+            refusal(&"embedded-file path is not a regular file")
         );
         fs::remove_file(&path).unwrap();
 
@@ -3062,9 +3215,190 @@ mod posix_descriptor_tests {
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(
             error.to_string(),
-            "embedded-file path is not a regular file"
+            refusal(&"embedded-file path is not a regular file")
         );
         assert_eq!(fs::read_to_string(&target).unwrap(), "target");
+    }
+
+    /// Every record is made after allocation gives the materializer its
+    /// anchor, so a file operation without one is a defect. It fails with an
+    /// error that names the directory instead of opening the file by its
+    /// path. The test makes such a record directly, without allocation.
+    #[test]
+    fn a_file_operation_without_an_anchor_fails_instead_of_resolving_the_path() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let files = tmp.path().join("files");
+        fs::create_dir(&files).unwrap();
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session");
+        ef.records.push(FileRecord {
+            symbol: "Task.File.script".to_string(),
+            filename: files.join("script.sh"),
+            basename: std::ffi::OsString::from("script.sh"),
+            file: named_file("script", "script.sh", Some("safe")),
+        });
+
+        let error = ef
+            .write_file_contents(&SymbolTable::new(), None)
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to write embedded file 'script': the embedded-files directory {} has no open anchor",
+                files.display()
+            )
+        );
+        match &error {
+            SessionError::EmbeddedFile { source, .. } => {
+                assert_eq!(source.kind(), std::io::ErrorKind::Other);
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert!(file_names(&files).is_empty());
+    }
+
+    /// The cross-user group and mode change of a file with `data` goes
+    /// through the descriptor its contents were written through. Between
+    /// the write and the change, the test moves the written file aside in
+    /// the files directory, puts a 0o600 file at its name, and replaces the
+    /// files directory with a symbolic link to another directory that holds
+    /// a 0o600 file of the same name, as the session user could. The written
+    /// file gets the session group and mode 0o660, and neither other file
+    /// changes.
+    #[test]
+    fn cross_user_change_of_a_file_with_data_uses_the_descriptor_it_was_written_through() {
+        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let files = tmp.path().join("files");
+        let held = tmp.path().join("files.held");
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let plant = |path: &Path| {
+            fs::write(path, "planted").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        plant(&elsewhere.join("script.sh"));
+        let planted_gid = fs::metadata(elsewhere.join("script.sh")).unwrap().gid();
+        let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+            .unwrap()
+            .expect("the process group must have a name");
+        let user: Arc<dyn SessionUser> = Arc::new(
+            crate::session_user::FakeSessionUser::with_group(&group.name),
+        );
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session")
+            .with_user(Some(user));
+        let mut symtab = SymbolTable::new();
+        ef.allocate_file_paths(
+            &[named_file("script", "script.sh", Some("written"))],
+            &mut symtab,
+        )
+        .unwrap();
+        let replace = {
+            let (files, held, elsewhere) = (files.clone(), held.clone(), elsewhere.clone());
+            move |path: &Path| {
+                assert_eq!(path, files.join("script.sh"));
+                fs::rename(path, files.join("script.sh.written")).unwrap();
+                plant(path);
+                fs::rename(&files, &held).unwrap();
+                symlink(&elsewhere, &files).unwrap();
+            }
+        };
+
+        test_support::with_before_cross_user_change_for_test(replace, || {
+            ef.write_file_contents(&symtab, None)
+        })
+        .unwrap();
+
+        let state = |path: &Path| {
+            let metadata = fs::metadata(path).unwrap();
+            (
+                fs::read_to_string(path).unwrap(),
+                metadata.permissions().mode() & 0o777,
+                metadata.gid(),
+            )
+        };
+        assert_eq!(
+            state(&held.join("script.sh.written")),
+            ("written".to_string(), 0o660, group.gid.as_raw())
+        );
+        assert_eq!(
+            state(&held.join("script.sh")),
+            ("planted".to_string(), 0o600, planted_gid)
+        );
+        assert_eq!(
+            state(&elsewhere.join("script.sh")),
+            ("planted".to_string(), 0o600, planted_gid)
+        );
+    }
+
+    /// When the file of a record without `data` cannot be opened again for
+    /// its cross-user group and mode change, the failure is
+    /// `SessionError::EmbeddedFile` for the file, and its source names the
+    /// file and the step, keeps the original error's kind, and has the
+    /// original error as its own source. The test replaces the file with a
+    /// symbolic link between its existence check and that open, as the
+    /// session user could, and the link's target keeps its contents and
+    /// mode.
+    #[test]
+    fn cross_user_change_reports_a_file_without_data_it_cannot_open_again_as_an_embedded_file_error(
+    ) {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let target = tmp.path().join("target.txt");
+        fs::write(&target, "target").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let files = tmp.path().join("files");
+        let path = files.join("empty.txt");
+        let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+            .unwrap()
+            .expect("the process group must have a name");
+        let user: Arc<dyn SessionUser> = Arc::new(
+            crate::session_user::FakeSessionUser::with_group(&group.name),
+        );
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session")
+            .with_user(Some(user));
+        let mut symtab = SymbolTable::new();
+        ef.allocate_file_paths(&[named_file("empty", "empty.txt", None)], &mut symtab)
+            .unwrap();
+        let replace = {
+            let target = target.clone();
+            move |path: &Path| {
+                fs::remove_file(path).unwrap();
+                symlink(&target, path).unwrap();
+            }
+        };
+
+        let error = test_support::with_before_cross_user_change_for_test(replace, || {
+            ef.write_file_contents(&symtab, None)
+        })
+        .unwrap_err();
+
+        let eloop = std::io::Error::from_raw_os_error(nix::libc::ELOOP);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to write embedded file 'empty': could not open '{}' for the cross-user group and mode change: {eloop}",
+                path.display()
+            )
+        );
+        match &error {
+            SessionError::EmbeddedFile { name, source } => {
+                assert_eq!(name, "empty");
+                assert_eq!(source.kind(), eloop.kind());
+                let original = std::error::Error::source(source)
+                    .and_then(|source| source.downcast_ref::<std::io::Error>())
+                    .expect("the source chain reaches the original error");
+                assert_eq!(original.raw_os_error(), Some(nix::libc::ELOOP));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert_eq!(fs::read_to_string(&target).unwrap(), "target");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]
@@ -3126,7 +3460,7 @@ mod posix_descriptor_tests {
     /// Every POSIX file type check routes through `PosixFileType::from_stat`,
     /// so the descriptor check (`ensure_regular_file`), the `fstatat` check
     /// (`ensure_regular_file_stat`), and the permission helper
-    /// (`open_path_no_follow`) classify each file type alike. The permission
+    /// (`open_path_for_permission_change`) classify each file type alike. The permission
     /// helper also accepts a directory.
     #[test]
     fn file_type_checks_classify_each_file_type_alike() {
@@ -3169,7 +3503,9 @@ mod posix_descriptor_tests {
                     &tmp.path().join("regular"),
                 ))),
                 fstatat_check(Path::new("regular")),
-                permission_check_outcome(open_path_no_follow(&tmp.path().join("regular"))),
+                permission_check_outcome(open_path_for_permission_change(
+                    &tmp.path().join("regular"),
+                )),
                 [Accepted, Accepted, Accepted],
             ),
             (
@@ -3178,7 +3514,9 @@ mod posix_descriptor_tests {
                     &tmp.path().join("directory"),
                 ))),
                 fstatat_check(Path::new("directory")),
-                permission_check_outcome(open_path_no_follow(&tmp.path().join("directory"))),
+                permission_check_outcome(open_path_for_permission_change(
+                    &tmp.path().join("directory"),
+                )),
                 [NotARegularFile, NotARegularFile, Accepted],
             ),
             (
@@ -3187,14 +3525,16 @@ mod posix_descriptor_tests {
                     &tmp.path().join("fifo"),
                 ))),
                 fstatat_check(Path::new("fifo")),
-                permission_check_outcome(open_path_no_follow(&tmp.path().join("fifo"))),
+                permission_check_outcome(open_path_for_permission_change(&tmp.path().join("fifo"))),
                 [NotARegularFile, NotARegularFile, NotARegularFileOrDirectory],
             ),
             (
                 "socket",
                 regular_file_check_outcome(ensure_regular_file(&socket_descriptor)),
                 fstatat_check(Path::new("socket")),
-                permission_check_outcome(open_path_no_follow(&tmp.path().join("socket"))),
+                permission_check_outcome(open_path_for_permission_change(
+                    &tmp.path().join("socket"),
+                )),
                 [NotARegularFile, NotARegularFile, NotARegularFileOrDirectory],
             ),
             (
@@ -3203,7 +3543,7 @@ mod posix_descriptor_tests {
                     "/dev/null",
                 )))),
                 fstatat_check(Path::new("/dev/null")),
-                permission_check_outcome(open_path_no_follow(Path::new("/dev/null"))),
+                permission_check_outcome(open_path_for_permission_change(Path::new("/dev/null"))),
                 [NotARegularFile, NotARegularFile, NotARegularFileOrDirectory],
             ),
         ];
@@ -3224,7 +3564,7 @@ mod posix_descriptor_tests {
         // link only on Linux.
         assert_eq!(fstatat_check(Path::new("link")), SymbolicLink);
         assert_eq!(
-            permission_check_outcome(open_path_no_follow(&tmp.path().join("link"))),
+            permission_check_outcome(open_path_for_permission_change(&tmp.path().join("link"))),
             SymbolicLink
         );
         #[cfg(target_os = "linux")]
