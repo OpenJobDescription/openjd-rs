@@ -1106,7 +1106,10 @@ as an unnamed file's reservation from allocation, keeps its contents and
 mode. Any existing path that is not a regular file, including a directory or
 special file, is rejected. An unnamed file whose generated name already exists
 fails allocation with `SessionError::EmbeddedFile`, and the existing file is
-unchanged. With a user that is not the process user, every file, named or
+unchanged. If setting an unnamed reservation to mode 0o600 fails, its source
+text is `could not set owner-only mode 0o600 on unnamed embedded-file
+reservation '<path>': <error>`, and the original error kind and source remain
+available. With a user that is not the process user, every file, named or
 unnamed and with or without `data`, then gets the user's group and mode 0o660,
 or 0o770 when it is runnable, and a file without `data` keeps its contents.
 On POSIX other than Linux, that change opens a file without `data` read-only,
@@ -1118,10 +1121,12 @@ embedded file's name. A content-write failure has source text `could not write
 contents to '<path>': <error>`. A later owner-only mode failure has source text
 `could not set owner-only mode 0o600 on '<path>' after writing its contents:
 <error>` (or mode `0o700` for a runnable file), so callers can tell that the
-data was written. Each keeps the original error's kind and source. A failure
-to open a file without `data` again for its cross-user change, or a path there
-that is not a regular file, is `SessionError::EmbeddedFile` too, whose source's message reads `could not open
-'<path>' for the cross-user group and mode change: <error>`. A failed group
+data was written. Each keeps the original error's kind and source. During a
+cross-user change, an absent `data` field requires a reopen that returns
+`SessionError::EmbeddedFile` for either an open failure or a non-regular path.
+Its source normally reads `could not open '<path>' for the cross-user group and mode
+change: <error>`. When the anchor was removed, the source inserts the anchored
+directory and refusal-to-reopen policy before `<error>`. A failed group
 lookup, group change, or mode change of a cross-user file is
 `SessionError::PathPermissions` with the file's path. A file without `data`
 whose owner is another user, such as one the session user put at its name,
@@ -1143,9 +1148,10 @@ The main caller-visible differences are:
   is replaced; Python follows the replacement. If the anchored directory is
   removed, Rust fails closed even when the pathname is recreated, while Python
   writes into a recreated directory.
-- Rust rejects a relative target, a target containing a NUL byte, a final `..`,
-  and a target that is a symbolic link to a directory. Python resolves or
-  follows those paths.
+- Rust rejects a relative target, a final `..`, and a target that is a
+  symbolic link to a directory. Python resolves or follows those paths. Both
+  implementations reject a target containing a NUL byte, at different
+  operations and with different messages (see the linked table).
 - A symbolic link at a named file during allocation fails at allocation in
   Python and at the descriptor-bound write in Rust. Rust also rejects FIFO,
   socket, and device paths instead of blocking on or writing through them.
@@ -1328,7 +1334,9 @@ pub enum SessionError {
     /// `data`; and, in a POSIX cross-user materialization, a failure to
     /// open a file without `data` again for its group and mode change,
     /// whose source reads `could not open '<path>' for the cross-user
-    /// group and mode change: <error>`. A removed-anchor source names the
+    /// group and mode change: <error>`. An unnamed-reservation mode source
+    /// reads `could not set owner-only mode 0o600 on unnamed embedded-file
+    /// reservation '<path>': <error>`. A removed-anchor source names the
     /// intended file and anchored directory and explains that the pathname
     /// was not reopened. Content-write and owner-only mode sources name the
     /// operation and path; the mode source also says the contents were

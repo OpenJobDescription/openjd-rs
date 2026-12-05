@@ -1769,12 +1769,31 @@ impl EmbeddedFiles {
         })
     }
 
-    /// When an operation beneath the anchor fails with `NotFound`, identify a
-    /// directory that was removed after the anchor opened. The operation is
-    /// not retried through `target_directory`: that pathname can already name
-    /// an attacker-controlled replacement, so following it would defeat the
-    /// anchor. The contextual error keeps `source` as its source and preserves
-    /// its kind.
+    /// When a `NotFound` failure came from a directory removed after its
+    /// anchor opened, return the policy explanation shared by every anchored
+    /// operation. The anchor inspection failure is included instead of being
+    /// discarded.
+    #[cfg(unix)]
+    fn removed_anchor_reason(&self, source: &std::io::Error) -> Option<String> {
+        if source.kind() != std::io::ErrorKind::NotFound {
+            return None;
+        }
+        let anchor = self.files_directory_anchor.get()?;
+        match nix::sys::stat::fstat(anchor.as_ref()) {
+            Ok(stat) if stat.st_nlink == 0 => Some(format!(
+                "the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced",
+                self.target_directory.display()
+            )),
+            Ok(_) => None,
+            Err(inspect_error) => Some(format!(
+                "the anchored embedded-files directory '{}' could not be inspected after the failure (error: {inspect_error})",
+                self.target_directory.display()
+            )),
+        }
+    }
+
+    /// Add the operation and path to a removed-anchor reason, while keeping
+    /// `source` as the contextual error's source and preserving its kind.
     #[cfg(unix)]
     fn contextualize_removed_anchor_error(
         &self,
@@ -1782,26 +1801,13 @@ impl EmbeddedFiles {
         path: &Path,
         source: std::io::Error,
     ) -> std::io::Error {
-        if source.kind() != std::io::ErrorKind::NotFound {
-            return source;
-        }
-        let Some(anchor) = self.files_directory_anchor.get() else {
+        let Some(reason) = self.removed_anchor_reason(&source) else {
             return source;
         };
-        let context = match nix::sys::stat::fstat(anchor.as_ref()) {
-            Ok(stat) if stat.st_nlink == 0 => format!(
-                "could not {operation} '{}': the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced",
-                path.display(),
-                self.target_directory.display()
-            ),
-            Ok(_) => return source,
-            Err(inspect_error) => format!(
-                "could not {operation} '{}' beneath the anchored embedded-files directory '{}'; the anchor could not be inspected after the failure (error: {inspect_error})",
-                path.display(),
-                self.target_directory.display()
-            ),
-        };
-        crate::error::io_error_with_context(context, source)
+        crate::error::io_error_with_context(
+            format!("could not {operation} '{}': {reason}", path.display()),
+            source,
+        )
     }
 
     /// Open the file `basename` of the files directory for writing: on POSIX
@@ -1861,10 +1867,11 @@ impl EmbeddedFiles {
     /// symbolic link (`ELOOP`) and any other file that is not a regular
     /// file. [`open_path_for_permission_change`] is the path-based sibling.
     ///
-    /// A failure keeps the original error's kind and has it as its source,
-    /// and its message names the file and this step:
-    /// `could not open '<path>' for the cross-user group and mode change:
-    /// <error>`.
+    /// A failure keeps the original error's kind and has it as its source.
+    /// Its message normally reads `could not open '<path>' for the cross-user
+    /// group and mode change: <error>`. When a removed anchor caused
+    /// `NotFound`, the same prefix is followed by the anchored directory and
+    /// refusal-to-reopen policy before `<error>`.
     #[cfg(unix)]
     fn open_file_without_data_for_permission_change(
         &self,
@@ -1878,14 +1885,16 @@ impl EmbeddedFiles {
             ensure_regular_file(&file)?;
             Ok(file)
         };
-        open().map_err(|e| {
-            crate::error::io_error_with_context(
-                format!(
-                    "could not open '{}' for the cross-user group and mode change",
-                    record.filename.display()
-                ),
-                e,
-            )
+        open().map_err(|source| {
+            let mut context = format!(
+                "could not open '{}' for the cross-user group and mode change",
+                record.filename.display()
+            );
+            if let Some(reason) = self.removed_anchor_reason(&source) {
+                context.push_str(": ");
+                context.push_str(&reason);
+            }
+            crate::error::io_error_with_context(context, source)
         })
     }
 
@@ -1950,9 +1959,12 @@ impl EmbeddedFiles {
     /// system error, which is the next error in the source chain. The
     /// directories that allocation created stay when the open fails.
     ///
-    /// A failed reservation, or a failure to give it its mode 0o600 (POSIX),
-    /// is [`SessionError::EmbeddedFile`], and a path the symbol table
-    /// rejects is [`SessionError::Runtime`].
+    /// A failed reservation is [`SessionError::EmbeddedFile`]. A failure to
+    /// give an unnamed reservation mode 0o600 is the same variant, whose
+    /// source reads `could not set owner-only mode 0o600 on unnamed
+    /// embedded-file reservation '<path>': <error>` and retains the original
+    /// error's kind and source. A path the symbol table rejects is
+    /// [`SessionError::Runtime`].
     pub fn allocate_file_paths(
         &mut self,
         files: &[EmbeddedFile],
@@ -2108,7 +2120,15 @@ impl EmbeddedFiles {
                         .open_in_files_directory(&name, &path, EmbeddedFileOpenMode::CreateNew)
                         .map_err(reservation_error)?;
                     #[cfg(unix)]
-                    set_owner_only_mode(&reservation, 0o600).map_err(reservation_error)?;
+                    set_owner_only_mode(&reservation, 0o600).map_err(|source| {
+                        reservation_error(crate::error::io_error_with_context(
+                            format!(
+                                "could not set owner-only mode 0o600 on unnamed embedded-file reservation '{}'",
+                                path.display()
+                            ),
+                            source,
+                        ))
+                    })?;
                     drop(reservation);
                     (path, name)
                 }
@@ -3930,6 +3950,76 @@ mod posix_descriptor_tests {
         );
     }
 
+    /// Removing the files directory after the no-data existence check but
+    /// before its cross-user reopen gets the same removed-anchor policy
+    /// context as every other anchored operation. Recreating the pathname is
+    /// not followed.
+    #[test]
+    fn cross_user_reopen_after_anchor_removal_reports_the_anchor_and_policy() {
+        for recreate_path in [false, true] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let files = tmp.path().join("files");
+            let path = files.join("empty.txt");
+            let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+                .unwrap()
+                .expect("the process group must have a name");
+            let user: Arc<dyn SessionUser> = Arc::new(
+                crate::session_user::FakeSessionUser::with_group(&group.name),
+            );
+            let mut ef =
+                EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session")
+                    .with_user(Some(user));
+            let mut symtab = SymbolTable::new();
+            ef.allocate_file_paths(
+                &[embedded_file_with_filename("empty", "empty.txt", None)],
+                &mut symtab,
+            )
+            .unwrap();
+            let remove_directory = {
+                let files = files.clone();
+                let path = path.clone();
+                move |actual_path: &Path| {
+                    assert_eq!(actual_path, path);
+                    fs::remove_file(actual_path).unwrap();
+                    fs::remove_dir(&files).unwrap();
+                    if recreate_path {
+                        fs::create_dir(&files).unwrap();
+                    }
+                }
+            };
+
+            let error =
+                test_support::with_before_cross_user_change_for_test(remove_directory, || {
+                    ef.write_file_contents(&symtab, None)
+                })
+                .unwrap_err();
+
+            let enoent = std::io::Error::from_raw_os_error(nix::libc::ENOENT);
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "Failed to write embedded file 'empty': could not open '{}' for the cross-user group and mode change: the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced: {enoent}",
+                    path.display(),
+                    files.display()
+                ),
+                "recreate_path={recreate_path}"
+            );
+            match &error {
+                SessionError::EmbeddedFile { source, .. } => {
+                    assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+                    let original = std::error::Error::source(source)
+                        .and_then(|source| source.downcast_ref::<std::io::Error>())
+                        .expect("the source chain reaches the original ENOENT");
+                    assert_eq!(original.raw_os_error(), Some(nix::libc::ENOENT));
+                }
+                other => panic!("unexpected error: {other:?}"),
+            }
+            if recreate_path {
+                assert_eq!(fs::read_dir(&files).unwrap().count(), 0);
+            }
+        }
+    }
+
     #[test]
     fn test_chown_for_user_nonexistent_group_returns_error() {
         let user = crate::session_user::FakeSessionUser::with_group("nonexistent_group_xyz_12345");
@@ -4151,27 +4241,6 @@ mod posix_descriptor_tests {
         );
     }
 
-    /// Assert that `error` is `SessionError::EmbeddedFile` for `name` whose
-    /// source is the OS error `errno`, and that its message gives both.
-    fn assert_embedded_file_os_error(error: &SessionError, name: &str, errno: i32) {
-        let os_error = std::io::Error::from_raw_os_error(errno);
-        assert_eq!(
-            error.to_string(),
-            format!("Failed to write embedded file '{name}': {os_error}")
-        );
-        match error {
-            SessionError::EmbeddedFile {
-                name: error_name,
-                source,
-            } => {
-                assert_eq!(error_name, name);
-                assert_eq!(source.kind(), os_error.kind());
-                assert_eq!(source.raw_os_error(), Some(errno));
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
-    }
-
     /// Assert that an embedded-file error names its phase and path while its
     /// source chain retains the original operating-system error.
     fn assert_contextual_embedded_file_os_error(
@@ -4242,54 +4311,50 @@ mod posix_descriptor_tests {
     /// destination path, and the fact that contents were already written,
     /// while retaining the operating-system error as its source. The change
     /// fails only for a file the process can write but does not own, so
-    /// `test_support` makes it fail with `EPERM`.
+    /// `test_support` makes it fail with `EPERM`. Both the non-runnable 0o600
+    /// mode and runnable 0o700 mode are reported exactly.
     #[test]
-    fn write_file_contents_names_the_owner_only_mode_phase_and_path_after_writing() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let files = tmp.path().join("files");
-        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session");
-        let mut symtab = SymbolTable::new();
-        ef.allocate_file_paths(
-            &[embedded_file_with_filename(
+    fn write_file_contents_names_each_owner_only_mode_and_path_after_writing() {
+        for (runnable, mode) in [(false, 0o600), (true, 0o700)] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let files = tmp.path().join("files");
+            let path = files.join("script.sh");
+            let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files, "test-session");
+            let mut symtab = SymbolTable::new();
+            let mut file = embedded_file_with_filename("script", "script.sh", Some("written"));
+            file.runnable = Some(runnable);
+            ef.allocate_file_paths(&[file], &mut symtab).unwrap();
+
+            let error =
+                test_support::with_owner_only_mode_change_error_for_test(nix::libc::EPERM, || {
+                    ef.write_file_contents(&symtab, None)
+                })
+                .unwrap_err();
+
+            assert_contextual_embedded_file_os_error(
+                &error,
                 "script",
-                "script.sh",
-                Some("written"),
-            )],
-            &mut symtab,
-        )
-        .unwrap();
-
-        let error =
-            test_support::with_owner_only_mode_change_error_for_test(nix::libc::EPERM, || {
-                ef.write_file_contents(&symtab, None)
-            })
-            .unwrap_err();
-
-        let path = files.join("script.sh");
-        assert_contextual_embedded_file_os_error(
-            &error,
-            "script",
-            &format!(
-                "could not set owner-only mode 0o600 on '{}' after writing its contents",
-                path.display()
-            ),
-            nix::libc::EPERM,
-        );
-        assert_eq!(fs::read_to_string(path).unwrap(), "written");
+                &format!(
+                    "could not set owner-only mode {mode:#o} on '{}' after writing its contents",
+                    path.display()
+                ),
+                nix::libc::EPERM,
+            );
+            assert_eq!(fs::read_to_string(path).unwrap(), "written");
+        }
     }
 
     /// A failure to give an unnamed file's reservation its mode 0o600 fails
-    /// allocation with `SessionError::EmbeddedFile` for the file, whose
-    /// source is the operating system error, and registers no symbol for
-    /// it. `test_support` makes the mode change fail with `EPERM`.
+    /// allocation with `SessionError::EmbeddedFile` for the file. Its source
+    /// names the reservation phase, mode, and generated path while retaining
+    /// the operating-system error as its source, and no symbol is registered.
+    /// `test_support` makes the mode change fail with `EPERM`.
     #[test]
-    fn allocate_file_paths_reports_a_failed_reservation_mode_change_as_an_embedded_file_error() {
+    fn allocate_file_paths_names_reservation_mode_and_path_on_failure() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let mut ef = EmbeddedFiles::new(
-            EmbeddedFilesScope::Step,
-            tmp.path().join("files"),
-            "test-session",
-        );
+        let files = tmp.path().join("files");
+        let path = files.join("reserved-path");
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files, "test-session");
         let mut symtab = SymbolTable::new();
         let unnamed = EmbeddedFile {
             filename: None,
@@ -4298,11 +4363,19 @@ mod posix_descriptor_tests {
 
         let error =
             test_support::with_owner_only_mode_change_error_for_test(nix::libc::EPERM, || {
-                ef.allocate_file_paths(&[unnamed], &mut symtab)
+                ef.allocate_file_paths_with(&[unnamed], &mut symtab, || "reserved-path".to_string())
             })
             .unwrap_err();
 
-        assert_embedded_file_os_error(&error, "reserved", nix::libc::EPERM);
+        assert_contextual_embedded_file_os_error(
+            &error,
+            "reserved",
+            &format!(
+                "could not set owner-only mode 0o600 on unnamed embedded-file reservation '{}'",
+                path.display()
+            ),
+            nix::libc::EPERM,
+        );
         assert!(symtab.get_value("Task.File.reserved").is_none());
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

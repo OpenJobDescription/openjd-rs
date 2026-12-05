@@ -134,7 +134,10 @@ For each embedded file:
      [Filename path-traversal defense-in-depth](#filename-path-traversal-defense-in-depth)),
      and it is joined with `files_directory`. The file is opened in phase 2.
    - Otherwise: choose `files_directory / {random_hex}` and reserve it with an
-     exclusive create. On POSIX the empty file is mode 0o600.
+     exclusive create. On POSIX the empty file is mode 0o600. If that mode
+     change fails, `SessionError::EmbeddedFile` has source text `could not set
+     owner-only mode 0o600 on unnamed embedded-file reservation '<path>':
+     <error>`, and the original operating-system error remains its source.
 2. Register the path in the symbol table as `ExprValue::Path`:
    - `Env.File.<name>` for environment scope
    - `Task.File.<name>` for step scope
@@ -430,9 +433,10 @@ For each allocated file without `data`, named or unnamed:
    `open_metadata_descriptor_at`, check that it is a regular file, and set
    group ownership and widen permissions through it (POSIX). The contents
    are kept. A failure of that open, or a path there that is not a regular
-   file, is `SessionError::EmbeddedFile`, whose source names the file and
-   the step: `could not open '<path>' for the cross-user group and mode
-   change: <error>`.
+   file, is `SessionError::EmbeddedFile`, whose source normally reads `could
+   not open '<path>' for the cross-user group and mode change: <error>`. When
+   the anchor was removed, the source inserts the anchored directory and
+   refusal-to-reopen policy before `<error>`.
 
 ## Cross-User File Permissions
 

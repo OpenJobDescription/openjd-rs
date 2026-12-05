@@ -5678,6 +5678,68 @@ mod embedded_files_anchor_tests {
         assert!(session.files_directory_anchor.is_none());
     }
 
+    /// A session-created materializer keeps the anchor from
+    /// `Session::with_config`. Removing that directory, with or without a
+    /// replacement at its pathname, fails the task with the removed-anchor
+    /// diagnostic instead of making a runner open the pathname again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_task_fails_closed_after_its_files_directory_is_removed() {
+        use openjd_expr::format_string::FormatString;
+        use openjd_model::job::{Action, EmbeddedFile, StepActions};
+        use openjd_model::types::FileType;
+
+        for recreate_path in [false, true] {
+            let root = tempfile::TempDir::new().unwrap();
+            let mut session = session_in(&root);
+            let files = session.files_directory().to_path_buf();
+            let path = files.join("script.sh");
+            std::fs::remove_dir(&files).unwrap();
+            if recreate_path {
+                std::fs::create_dir(&files).unwrap();
+            }
+            let script = StepScript {
+                let_bindings: None,
+                actions: StepActions {
+                    on_run: Action {
+                        command: FormatString::new("true").unwrap(),
+                        args: None,
+                        timeout: None,
+                        cancelation: None,
+                    },
+                },
+                embedded_files: Some(vec![EmbeddedFile {
+                    name: "Script".to_string(),
+                    file_type: FileType::Text,
+                    filename: Some("script.sh".to_string()),
+                    data: Some(FormatString::new("safe").unwrap()),
+                    runnable: None,
+                    end_of_line: None,
+                }]),
+            };
+
+            let error = session
+                .run_task("Step", &script, None, None, None)
+                .await
+                .unwrap_err();
+
+            let enoent = std::io::Error::from_raw_os_error(nix::libc::ENOENT);
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "Failed to write embedded file 'Script': could not open embedded file '{}': the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced: {enoent}",
+                    path.display(),
+                    files.display()
+                ),
+                "recreate_path={recreate_path}"
+            );
+            if recreate_path {
+                assert_eq!(std::fs::read_dir(&files).unwrap().count(), 0);
+            }
+            session.cleanup();
+        }
+    }
+
     /// `Session::with_config` reports a failed anchor open as
     /// `SessionError::TempDir` for the embedded-files directory, with the
     /// kind of the original error and a reason that says the open failed.
