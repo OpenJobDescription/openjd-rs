@@ -1649,6 +1649,110 @@ async fn test_cross_user_embedded_file_runnable_permissions() {
     assert_eq!(mode & 0o007, 0, "Others have no permissions");
 }
 
+/// A process user that is not root cannot change the group of a path the
+/// session user owns, and the refusal names the owner rather than asking for
+/// group membership, which the process user has. The session user puts a
+/// file of its own at the name of an embedded file without `data`, so the
+/// next task's group change of it fails with
+/// `SessionError::PathPermissions`, and the file keeps its contents and
+/// mode. `chown_for_user` of a directory the session user made fails the
+/// same way. As root both changes succeed, so the test skips itself as root.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn test_cross_user_group_change_of_a_path_the_session_user_owns_names_its_owner() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::{Action, EmbeddedFile, StepActions, StepScript};
+    use openjd_model::types::FileType;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    if nix::unistd::geteuid().is_root() {
+        eprintln!("skipping: root may change the group of any path");
+        return;
+    }
+    let user = require_target_user();
+    let owner = nix::unistd::User::from_name(&user.user)
+        .unwrap()
+        .expect("the session user exists")
+        .uid;
+    let euid = nix::unistd::geteuid();
+    let mut session = make_session(user.clone());
+    let planted = session.files_directory().join("planted.txt");
+    let directory = session.working_directory().join("session-user-directory");
+    let script = |command: &str, args: &[&str], embedded_files| StepScript {
+        let_bindings: None,
+        actions: StepActions {
+            on_run: Action {
+                command: FormatString::new(command).unwrap(),
+                args: Some(args.iter().map(|a| FormatString::new(a).unwrap()).collect()),
+                timeout: None,
+                cancelation: None,
+            },
+        },
+        embedded_files,
+    };
+    let plant = format!(
+        "printf planted > '{file}' && chmod 644 '{file}' && mkdir '{directory}'",
+        file = planted.display(),
+        directory = directory.display()
+    );
+
+    let planting = session
+        .run_task(
+            "plant",
+            &script("sh", &["-c", &plant], None),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(planting.state, ActionState::Success, "{}", planting.stdout);
+    let without_data = EmbeddedFile {
+        name: "Planted".to_string(),
+        file_type: FileType::Text,
+        filename: Some("planted.txt".to_string()),
+        data: None,
+        runnable: None,
+        end_of_line: None,
+    };
+    let error = session
+        .run_task(
+            "use",
+            &script("true", &[], Some(vec![without_data])),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    let directory_error =
+        openjd_sessions::embedded_files::chown_for_user(&directory, &*user, true).unwrap_err();
+
+    let refusal = |path: &std::path::Path| {
+        format!(
+            "Failed to set permissions on '{}': Could not change ownership (error: {}): the path is owned by uid {owner}, not by the process user (uid {euid}), so only its owner or a privileged process can change its group.",
+            path.display(),
+            nix::errno::Errno::EPERM
+        )
+    };
+    assert!(
+        matches!(error, SessionError::PathPermissions { .. }),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), refusal(&planted));
+    assert!(
+        matches!(directory_error, SessionError::PathPermissions { .. }),
+        "{directory_error:?}"
+    );
+    assert_eq!(directory_error.to_string(), refusal(&directory));
+    let metadata = std::fs::metadata(&planted).unwrap();
+    assert_eq!(metadata.uid(), owner.as_raw());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o644);
+    assert_eq!(std::fs::read_to_string(&planted).unwrap(), "planted");
+    session.cleanup();
+}
+
 // === Cross-user helper stdout framing regression tests ===
 //
 // Exercise the bounded, non-blocking stdout reader in `helper/src/runner.rs`.

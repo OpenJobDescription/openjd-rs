@@ -370,8 +370,9 @@ pub(crate) fn open_files_directory_anchor(directory: &Path) -> Result<Arc<File>,
 /// `O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC` with `O_CREAT | O_EXCL`
 /// or `O_CREAT | O_TRUNC`, and the creation mode is 0o666 before the umask.
 /// A symbolic link in the final component of `path` fails the open, a FIFO
-/// without a reader fails it with `ENXIO` instead of blocking, and an opened
-/// file that is not a regular file is rejected with `InvalidInput`.
+/// without a reader fails it at once instead of blocking (`ENXIO`, or
+/// `EACCES` when the process may not write the FIFO), and an opened file
+/// that is not a regular file is rejected with `InvalidInput`.
 ///
 /// The materializer passes the files directory anchor and a single file
 /// name, so the open resolves beneath the directory inode the anchor holds,
@@ -428,6 +429,9 @@ fn ensure_file_exists_at(
 
 /// [`ensure_file_exists_at`] with a hook run after the existence check and
 /// before the exclusive create, so tests can exercise a concurrent creation.
+/// It is one of three closure parameters through which a unit test changes
+/// what the code under test sees; `test_support` lists all three and holds
+/// the other replacements.
 #[cfg(unix)]
 fn ensure_file_exists_at_with(
     directory: &File,
@@ -503,18 +507,41 @@ fn materialize_embedded_file(
 ) -> Result<File, std::io::Error> {
     let mut file = file;
     match end_of_line {
-        Some(eol) => file.write_all(&convert_line_endings(data, eol))?,
-        None => file.write_all(data.as_bytes())?,
+        Some(eol) => write_embedded_file_contents(&mut file, &convert_line_endings(data, eol))?,
+        None => write_embedded_file_contents(&mut file, data.as_bytes())?,
     }
 
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = if runnable { 0o700 } else { 0o600 };
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
-    }
+    set_owner_only_mode(&file, if runnable { 0o700 } else { 0o600 })?;
 
     Ok(file)
+}
+
+/// Write `contents` to the embedded file open as `file`, with `write_all`.
+/// In unit tests, `test_support::with_content_write_error_for_test` can make
+/// it fail, which no regular file can be made to do on demand.
+fn write_embedded_file_contents(file: &mut File, contents: &[u8]) -> Result<(), std::io::Error> {
+    #[cfg(all(test, unix))]
+    if let Some(error) = test_support::content_write_error_for_test() {
+        return Err(error);
+    }
+    file.write_all(contents)
+}
+
+/// Set the owner-only mode `mode` on the embedded file open as `file`: 0o600
+/// or 0o700 for a file with `data`, and 0o600 for an unnamed file's
+/// reservation. In unit tests,
+/// `test_support::with_owner_only_mode_change_error_for_test` can make it
+/// fail, which needs a file the process can write but does not own.
+#[cfg(unix)]
+fn set_owner_only_mode(file: &File, mode: u32) -> Result<(), std::io::Error> {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(test)]
+    if let Some(error) = test_support::owner_only_mode_change_error_for_test() {
+        return Err(error);
+    }
+    file.set_permissions(fs::Permissions::from_mode(mode))
 }
 
 /// Ensure a file with no data exists at `path`, by name: an existing path is
@@ -547,9 +574,10 @@ pub fn write_embedded_file(path: &Path, data: &str) -> Result<(), std::io::Error
 ///
 /// - A symbolic link there is rejected without changing its target (`ELOOP`
 ///   on Linux and macOS).
-/// - A FIFO there fails without blocking: with no reader the open fails with
-///   `ENXIO`, and with a reader the open succeeds and the path is rejected
-///   with `InvalidInput` before anything is written.
+/// - A FIFO there fails without blocking: with no reader the open fails at
+///   once, with `ENXIO` when the process may open the FIFO for writing and
+///   with `EACCES` when it may not, and with a reader the open succeeds and
+///   the path is rejected with `InvalidInput` before anything is written.
 /// - Any other existing path that is not a regular file, such as a
 ///   directory, a socket, or a device, is rejected with an error, and
 ///   nothing is written to it.
@@ -691,7 +719,9 @@ fn inspect_opened_permission_path(file: &File) -> Result<nix::libc::stat, std::i
 }
 
 /// [`open_path_for_permission_change`] with a hook run right before the open,
-/// so tests can replace the path first.
+/// so tests can replace the path first. It is one of three closure
+/// parameters through which a unit test changes what the code under test
+/// sees; `test_support` lists all three and holds the other replacements.
 #[cfg(unix)]
 fn open_path_for_permission_change_with(
     path: &Path,
@@ -729,14 +759,25 @@ fn proc_fd_directory() -> PathBuf {
     PathBuf::from(PROC_SELF_FD_DIRECTORY)
 }
 
-/// Unit-test support: the one mechanism through which a unit test replaces
-/// a system behavior it cannot otherwise control, on its own thread. It
-/// covers the directory behind the Linux mode change, to drive the change as
-/// it behaves when the proc filesystem is not mounted, a failure of the
-/// `fstat` that inspects a descriptor the permission helper opened, and two
-/// points at which a test changes the disk as another process could: before
-/// the cross-user group and mode change of an embedded file in phase 2, and
-/// before `Session::with_config` opens the files directory anchor.
+/// Unit-test support: how a unit test replaces, on its own thread, a system
+/// behavior it cannot otherwise control. It covers the directory behind the
+/// Linux mode change, to drive the change as it behaves when the proc
+/// filesystem is not mounted; failures that no real file gives on demand:
+/// the `fstat` that inspects a descriptor the permission helper opened, the
+/// content write of an embedded file, and the owner-only mode change of an
+/// embedded file; the owner that a failed group change reads from its
+/// descriptor; and two points at which a test changes the disk as another
+/// process could: before the cross-user group and mode change of an embedded
+/// file in phase 2, and before `Session::with_config` opens the files
+/// directory anchor.
+///
+/// Three crate-private functions take a closure parameter instead, because
+/// each is the body of a function whose only other caller passes a no-op:
+/// `ensure_file_exists_at_with` (`before_create`, between the existence
+/// check and the exclusive create), `open_path_for_permission_change_with`
+/// (`before_open`, before the permission open), and
+/// `EmbeddedFiles::allocate_file_paths_with` (`next_unnamed_name`, the names
+/// of unnamed files).
 ///
 /// `cfg(test)` is an attribute of its own, not part of `cfg(all(test,
 /// unix))`, so that tools which skip test-only code, such as cargo-mutants,
@@ -765,6 +806,19 @@ pub(crate) mod test_support {
         /// its opened descriptor returns instead of `fstat`'s result, set by
         /// [`with_permission_inspect_error_for_test`].
         permission_inspect_errno: Option<i32>,
+        /// The OS error number that the content write of an embedded file
+        /// returns instead of writing, set by
+        /// [`with_content_write_error_for_test`].
+        content_write_errno: Option<i32>,
+        /// The OS error number that the owner-only mode change of an
+        /// embedded file returns instead of changing the mode, set by
+        /// [`with_owner_only_mode_change_error_for_test`].
+        owner_only_mode_change_errno: Option<i32>,
+        /// What the owner lookup after a refused group change reports
+        /// instead of `fstat`'s result: the owner's uid, or the OS error
+        /// number of a failed lookup. Set by [`with_file_owner_for_test`]
+        /// and [`with_file_owner_error_for_test`].
+        file_owner: Option<Result<u32, i32>>,
         /// Run by `EmbeddedFiles::write_file_contents` before the cross-user
         /// group and mode change of each file, set by
         /// [`with_before_cross_user_change_for_test`].
@@ -837,6 +891,99 @@ pub(crate) mod test_support {
         f: impl FnOnce() -> T,
     ) -> T {
         with_test_hooks(|hooks| hooks.permission_inspect_errno = Some(errno), f)
+    }
+
+    /// The error the content write of an embedded file returns on this
+    /// thread, if [`with_content_write_error_for_test`] set one.
+    pub(super) fn content_write_error_for_test() -> Option<std::io::Error> {
+        TEST_HOOKS.with(|hooks| {
+            hooks
+                .borrow()
+                .content_write_errno
+                .map(std::io::Error::from_raw_os_error)
+        })
+    }
+
+    /// Run `f` with each content write of an embedded file failing with the
+    /// OS error `errno` on this thread, before anything is written.
+    pub(crate) fn with_content_write_error_for_test<T>(errno: i32, f: impl FnOnce() -> T) -> T {
+        with_test_hooks(|hooks| hooks.content_write_errno = Some(errno), f)
+    }
+
+    /// The error the owner-only mode change of an embedded file returns on
+    /// this thread, if [`with_owner_only_mode_change_error_for_test`] set
+    /// one.
+    pub(super) fn owner_only_mode_change_error_for_test() -> Option<std::io::Error> {
+        TEST_HOOKS.with(|hooks| {
+            hooks
+                .borrow()
+                .owner_only_mode_change_errno
+                .map(std::io::Error::from_raw_os_error)
+        })
+    }
+
+    /// Run `f` with each owner-only mode change of an embedded file, 0o600
+    /// or 0o700, failing with the OS error `errno` on this thread, before
+    /// the mode changes.
+    pub(crate) fn with_owner_only_mode_change_error_for_test<T>(
+        errno: i32,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        with_test_hooks(|hooks| hooks.owner_only_mode_change_errno = Some(errno), f)
+    }
+
+    /// What the owner lookup after a refused group change reports on this
+    /// thread, if [`with_file_owner_for_test`] or
+    /// [`with_file_owner_error_for_test`] set it.
+    pub(super) fn file_owner_for_test() -> Option<Result<nix::unistd::Uid, std::io::Error>> {
+        TEST_HOOKS.with(|hooks| {
+            hooks.borrow().file_owner.map(|owner| {
+                owner
+                    .map(nix::unistd::Uid::from_raw)
+                    .map_err(std::io::Error::from_raw_os_error)
+            })
+        })
+    }
+
+    /// Run `f` with the owner lookup after a refused group change reporting
+    /// `owner` as the path's owner on this thread. No process that is not
+    /// privileged can make a file another user owns, so a test that needs
+    /// the reason for such a file sets its owner here; the group change
+    /// itself must still fail, such as to a group the process is not in.
+    pub(crate) fn with_file_owner_for_test<T>(owner: nix::unistd::Uid, f: impl FnOnce() -> T) -> T {
+        with_test_hooks(|hooks| hooks.file_owner = Some(Ok(owner.as_raw())), f)
+    }
+
+    /// Run `f` with the owner lookup after a refused group change failing
+    /// with the OS error `errno` on this thread.
+    pub(crate) fn with_file_owner_error_for_test<T>(errno: i32, f: impl FnOnce() -> T) -> T {
+        with_test_hooks(|hooks| hooks.file_owner = Some(Err(errno)), f)
+    }
+
+    /// Whether this process can set group 0 (`root` group), which the tests
+    /// of a refused group change use as a group the process is not in. When
+    /// it can, they cannot make the group change fail and skip themselves.
+    /// `tests/integration/test_embedded_files.rs` has its own copy
+    /// (`process_may_set_group_zero`), because an integration test cannot
+    /// reach this module.
+    pub(crate) fn process_may_set_group_zero() -> bool {
+        nix::unistd::geteuid().is_root()
+            || nix::unistd::getegid().as_raw() == 0
+            || supplementary_groups().contains(&0)
+    }
+
+    /// The supplementary groups of this process, from `getgroups(2)`.
+    /// `nix::unistd::getgroups` is not available on Apple targets.
+    fn supplementary_groups() -> Vec<nix::libc::gid_t> {
+        // SAFETY: a zero-length call writes nothing and returns the group
+        // count, and the second call writes at most `count` entries into a
+        // buffer of that length.
+        let count = unsafe { nix::libc::getgroups(0, std::ptr::null_mut()) };
+        let capacity = usize::try_from(count).expect("getgroups(0, NULL) failed");
+        let mut groups: Vec<nix::libc::gid_t> = vec![0; capacity];
+        let filled = unsafe { nix::libc::getgroups(count, groups.as_mut_ptr()) };
+        groups.truncate(usize::try_from(filled).expect("getgroups failed"));
+        groups
     }
 
     /// Run the action that `select` picks from this thread's hooks, if one
@@ -926,13 +1073,16 @@ pub(crate) mod test_support {
 ///
 /// The single implementation of the cross-user permission rule. Every POSIX
 /// path that grants the session group access to a session file or directory
-/// reaches it: embedded-file materialization passes the descriptor it wrote
-/// through, and path-based callers go through
-/// [`chown_group_then_widen_by_path`]. The only change to ownership is the
-/// group; the owner is left unchanged (see [`set_session_group`]). `path`
-/// names the file in error messages only. It fails closed: the mode is
-/// widened only after the group change succeeds, so group access is never
-/// granted to a group other than the session user's.
+/// reaches it: embedded-file materialization passes, for a file with `data`,
+/// the descriptor it wrote the contents through, and for a file without
+/// `data`, the descriptor it opens for the change beneath the files
+/// directory anchor ([`EmbeddedFiles::open_file_without_data_for_permission_change`]);
+/// path-based callers go through [`chown_group_then_widen_by_path`]. The
+/// only change to ownership is the group; the owner is left unchanged (see
+/// [`set_session_group`]). `path` names the file in error messages only. It
+/// fails closed: the mode is widened only after the group change succeeds,
+/// so group access is never granted to a group other than the session
+/// user's.
 ///
 /// Linux changes the mode through the descriptor's alias under
 /// `/proc/self/fd` ([`proc_fd_directory`]), because its metadata-only
@@ -995,7 +1145,10 @@ fn descriptor_alias_mode_change_reason(alias: &Path, error: &std::io::Error) -> 
 
 /// Set the group of the file open as `file` to the session user's group,
 /// leaving its owner unchanged. Linux uses `fchownat` with `AT_EMPTY_PATH`,
-/// and other POSIX platforms use `fchown`.
+/// and other POSIX platforms use `fchown`. A refused change is
+/// [`SessionError::PathPermissions`] with the reason
+/// [`ownership_change_failure_reason`] gives, which reads the file's owner
+/// from `file` ([`owner_of_opened_file`]) when the error is `EPERM`.
 #[cfg(unix)]
 fn set_session_group(file: &File, path: &Path, user: &dyn SessionUser) -> Result<(), SessionError> {
     let group = nix::unistd::Group::from_name(user.group())
@@ -1007,15 +1160,14 @@ fn set_session_group(file: &File, path: &Path, user: &dyn SessionUser) -> Result
             path: path.display().to_string(),
             reason: format!("Group '{}' not found", user.group()),
         })?;
-    let ownership_error = |e: nix::errno::Errno| {
-        SessionError::PathPermissions {
+    let ownership_error = |e: nix::errno::Errno| SessionError::PathPermissions {
         path: path.display().to_string(),
-        reason: format!(
-            "Could not change ownership (error: {e}). Please ensure that uid {} is a member of group {}.",
+        reason: ownership_change_failure_reason(
+            e,
+            || owner_of_opened_file(file),
             nix::unistd::geteuid(),
-            user.group()
+            user.group(),
         ),
-    }
     };
     #[cfg(target_os = "linux")]
     nix::unistd::fchownat(
@@ -1029,6 +1181,63 @@ fn set_session_group(file: &File, path: &Path, user: &dyn SessionUser) -> Result
     #[cfg(not(target_os = "linux"))]
     nix::unistd::fchown(file, None, Some(group.gid)).map_err(ownership_error)?;
     Ok(())
+}
+
+/// The reason text for a group change to `group` that failed with `error`,
+/// for [`set_session_group`].
+///
+/// A process that is not privileged may change the group of a file only
+/// when it owns the file, and only to a group it is a member of, and either
+/// failure is `EPERM`. So for `EPERM` the reason depends on the file's
+/// owner, which `file_owner` reads; it is not called for any other error:
+///
+/// - an owner other than `process_euid`: the reason names the owner and the
+///   process user, and says that only the owner or a privileged process can
+///   change the group, such as for a file or directory the session user
+///   made in a cross-user session;
+/// - `process_euid` itself: the reason asks the operator to check that
+///   `process_euid` is a member of `group`;
+/// - a failed lookup: the reason is the membership hint, followed by the
+///   lookup's error.
+///
+/// Every other error gets the membership hint. Each reason gives `error`.
+#[cfg(unix)]
+fn ownership_change_failure_reason(
+    error: nix::errno::Errno,
+    file_owner: impl FnOnce() -> Result<nix::unistd::Uid, std::io::Error>,
+    process_euid: nix::unistd::Uid,
+    group: &str,
+) -> String {
+    let membership_hint = format!(
+        "Could not change ownership (error: {error}). Please ensure that uid {process_euid} is a member of group {group}."
+    );
+    if error != nix::errno::Errno::EPERM {
+        return membership_hint;
+    }
+    match file_owner() {
+        Ok(owner) if owner != process_euid => format!(
+            "Could not change ownership (error: {error}): the path is owned by uid {owner}, not by the process user (uid {process_euid}), so only its owner or a privileged process can change its group."
+        ),
+        Ok(_) => membership_hint,
+        Err(lookup_error) => format!(
+            "{membership_hint} The path's owner could not be read (error: {lookup_error})."
+        ),
+    }
+}
+
+/// The owner of the file open as `file`, from `fstat` of the descriptor, so
+/// no path is resolved again. In unit tests,
+/// `test_support::with_file_owner_for_test` and
+/// `test_support::with_file_owner_error_for_test` can replace the result.
+#[cfg(unix)]
+fn owner_of_opened_file(file: &File) -> Result<nix::unistd::Uid, std::io::Error> {
+    #[cfg(test)]
+    if let Some(owner) = test_support::file_owner_for_test() {
+        return owner;
+    }
+    nix::sys::stat::fstat(file)
+        .map(|stat| nix::unistd::Uid::from_raw(stat.st_uid))
+        .map_err(std::io::Error::from)
 }
 
 /// Set `path`'s group to the session user's group, then widen its mode to
@@ -1093,7 +1302,9 @@ fn cross_user_file_mode(runnable: bool) -> u32 {
 ///   `link/` or `link/.` whose trailing marker is removed before the check;
 /// - the path is neither a regular file nor a directory, such as a FIFO,
 ///   socket, or device;
-/// - the group cannot be found or set;
+/// - the group cannot be found or set; when the change is refused (`EPERM`)
+///   for a path that another user owns, the reason names the path's owner
+///   and the process user instead of asking for group membership;
 /// - on Linux, the proc filesystem is not mounted, because the mode change
 ///   goes through `/proc/self/fd/<fd>`;
 /// - on other POSIX platforms, the process cannot read the path, because the
@@ -1285,9 +1496,9 @@ fn ensure_within(base: &Path, candidate: &Path) -> Result<(), String> {
     // `files/../../x` would normalize to `files/x` and spuriously compare as
     // contained. Rooted paths clamp at the root instead. Allocation never
     // reaches this branch: `validated_target_directory` rejects a target
-    // directory that is not absolute at the first file, before this check,
-    // and `candidate` is that directory joined with a file name. The check
-    // is kept as a fail-closed backstop rather than a silently-relied-upon
+    // directory that is not absolute before any file name is checked, and
+    // `candidate` is that directory joined with a file name. The check is
+    // kept as a fail-closed backstop rather than a silently-relied-upon
     // precondition.
     if !base.has_root() || !candidate.has_root() {
         return Err("path containment can only be checked for rooted paths".into());
@@ -1303,14 +1514,19 @@ fn ensure_within(base: &Path, candidate: &Path) -> Result<(), String> {
 
 /// Check the target directory of an [`EmbeddedFiles`] before its first file
 /// touches the disk, and return the path to create and open it by.
-/// [`EmbeddedFiles::allocate_file_paths`] runs it at the first file, before
-/// it creates the directory, opens the files directory anchor, or reserves
-/// an unnamed file, so a rejected directory leaves the disk unchanged.
+/// [`EmbeddedFiles::allocate_file_paths`] runs it before it checks any file
+/// name, creates the directory, opens the files directory anchor, or
+/// reserves an unnamed file, so a rejected directory leaves the disk
+/// unchanged.
 ///
-/// Each failure is `InvalidInput`:
+/// Each failure is `InvalidInput` with no raw OS error, and its message
+/// names the directory:
 ///
 /// - on POSIX, a directory that contains a NUL byte, through
-///   [`ensure_path_has_no_nul_byte`];
+///   [`ensure_path_has_no_nul_byte`], whose error is wrapped with the
+///   context `the embedded-files directory '<path>'`, so the message reads
+///   `the embedded-files directory '<path>': file name contained an
+///   unexpected NUL byte` and the source is that error;
 /// - on every platform, a directory that is not absolute
 ///   ([`Path::is_absolute`]), because the lexical containment check
 ///   ([`ensure_within`]) is only sound for a rooted path;
@@ -1326,7 +1542,12 @@ fn ensure_within(base: &Path, candidate: &Path) -> Result<(), String> {
 /// platforms the returned path is `directory` unchanged.
 fn validated_target_directory(directory: &Path) -> Result<PathBuf, std::io::Error> {
     #[cfg(unix)]
-    ensure_path_has_no_nul_byte(directory)?;
+    ensure_path_has_no_nul_byte(directory).map_err(|e| {
+        crate::error::io_error_with_context(
+            format!("the embedded-files directory '{}'", directory.display()),
+            e,
+        )
+    })?;
     if !directory.is_absolute() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1387,7 +1608,8 @@ impl EmbeddedFiles {
     /// platform, [`Self::allocate_file_paths`] rejects a relative one at the
     /// first file, before it touches the disk. Callers going through
     /// [`Session::with_config`](crate::Session::with_config) get this for free
-    /// — it absolutizes the configured session root.
+    /// — it absolutizes the session root, whether the caller configured one
+    /// or it comes from the system temporary directory.
     ///
     /// On POSIX, [`Self::allocate_file_paths`] opens the files directory
     /// anchor when it allocates the first file, creating the directory if
@@ -1455,11 +1677,12 @@ impl EmbeddedFiles {
     /// Return the files directory anchor that this materializer holds.
     ///
     /// [`Self::prepare_target_directory`] gives the materializer its anchor
-    /// at the first file, unless a session supplied one, and every record
-    /// is made after that, so every caller, the unnamed reservation in
-    /// allocation and each operation of phase 2, finds one. Without one the
-    /// result is an error of kind `Other`, so a future caller that runs
-    /// earlier fails instead of resolving a file name by path.
+    /// before allocation makes its first record, unless a session supplied
+    /// one, and every record is made after that, so every caller, the
+    /// unnamed reservation in allocation and each operation of phase 2,
+    /// finds one. Without one the result is an error of kind `Other`, so a
+    /// future caller that runs earlier fails instead of resolving a file
+    /// name by path.
     #[cfg(unix)]
     fn held_files_directory_anchor(&self) -> Result<&Arc<File>, std::io::Error> {
         self.files_directory_anchor.get().ok_or_else(|| {
@@ -1572,38 +1795,42 @@ impl EmbeddedFiles {
     /// reserved with an exclusive create that never replaces an existing
     /// path.
     ///
-    /// At the first file, before anything touches the disk, the target
-    /// directory is checked, and a failure is [`SessionError::EmbeddedFile`]
-    /// for the first file whose source has kind `InvalidInput`:
+    /// Before anything touches the disk, allocation checks the target
+    /// directory, then the `filename` of every named file, so a rejected
+    /// directory or filename creates nothing: no directory, no reservation,
+    /// and no symbol. A rejected directory is [`SessionError::EmbeddedFile`]
+    /// for the first file whose source has kind `InvalidInput` and no raw OS
+    /// error:
     ///
     /// - on every platform, a directory that is not absolute
     ///   ([`Path::is_absolute`]) is rejected, with the message
     ///   `the embedded-files directory '<path>' must be an absolute path`;
     /// - on POSIX, a directory that contains a NUL byte is rejected with the
-    ///   message `file name contained an unexpected NUL byte`, and no raw OS
-    ///   error;
+    ///   message `the embedded-files directory '<path>': file name contained
+    ///   an unexpected NUL byte`;
     /// - on POSIX, a directory whose final component, once trailing `/` and
     ///   `/.` markers are removed, is `..` is rejected with the message
     ///   `path '<path>' has '..' as its final component`.
     ///
-    /// On POSIX, the first file then opens the files directory anchor,
-    /// creating the target directory if needed, unless a session supplied an
-    /// anchor. The directory is created and opened by its path without
-    /// trailing `/` and `/.` markers, so a missing `<dir>/missing/.` is
-    /// created as `<dir>/missing`; the error messages and the registered
-    /// file paths keep the caller's spelling. An empty `files` touches
-    /// nothing on disk. The target
-    /// directory's final component must not be a symbolic link, and the
-    /// process needs read permission on the directory unless it can bypass
-    /// permission checks. A failure to create or open the directory is
-    /// [`SessionError::EmbeddedFile`] for the first file, with a message that
-    /// names the directory. Its source has the kind of the operating system
-    /// error, which is the next error in the source chain. The directories
-    /// that allocation created stay when the open fails.
+    /// An unsafe filename is [`SessionError::EmbeddedFilePath`] for its file.
     ///
-    /// An unsafe filename is [`SessionError::EmbeddedFilePath`], a failed
-    /// reservation is [`SessionError::EmbeddedFile`], and a path the symbol
-    /// table rejects is [`SessionError::Runtime`].
+    /// On POSIX, allocation then opens the files directory anchor, creating
+    /// the target directory if needed, unless a session supplied an anchor.
+    /// The directory is created and opened by its path without trailing `/`
+    /// and `/.` markers, so a missing `<dir>/missing/.` is created as
+    /// `<dir>/missing`; the error messages and the registered file paths
+    /// keep the caller's spelling. An empty `files` touches nothing on disk.
+    /// The target directory's final component must not be a symbolic link,
+    /// and the process needs read permission on the directory unless it can
+    /// bypass permission checks. A failure to create or open the directory
+    /// is [`SessionError::EmbeddedFile`] for the first file, with a message
+    /// that names the directory. Its source has the kind of the operating
+    /// system error, which is the next error in the source chain. The
+    /// directories that allocation created stay when the open fails.
+    ///
+    /// A failed reservation, or a failure to give it its mode 0o600 (POSIX),
+    /// is [`SessionError::EmbeddedFile`], and a path the symbol table
+    /// rejects is [`SessionError::Runtime`].
     pub fn allocate_file_paths(
         &mut self,
         files: &[EmbeddedFile],
@@ -1612,19 +1839,19 @@ impl EmbeddedFiles {
         self.allocate_file_paths_with(files, symtab, random_hex_filename)
     }
 
-    /// Check the target directory with [`validated_target_directory`], then,
-    /// on POSIX, give this materializer its files directory anchor unless it
-    /// holds one already. [`Self::allocate_file_paths`] runs it at the first
-    /// file, so the check comes before any directory is created, any anchor
-    /// is opened, and any unnamed file is reserved.
+    /// On POSIX, give this materializer its files directory anchor unless it
+    /// holds one already. `directory` is the target directory as
+    /// [`validated_target_directory`] returns it.
+    /// [`Self::allocate_file_paths`] runs it after it checks the target
+    /// directory and every file name, and before it reserves any unnamed
+    /// file. On other platforms it does nothing.
     ///
     /// The directory is created with `create_dir_all`, and then opened as the
-    /// anchor with [`open_files_directory_anchor`], both by the path that
-    /// [`validated_target_directory`] returns, which has no trailing `/` or
-    /// `/.` marker. A failure is an `std::io::Error` of the original kind
-    /// whose message names the directory as the caller spelled it and the
-    /// step that failed, the create or the open, and whose source is the
-    /// original error (see
+    /// anchor with [`open_files_directory_anchor`], both by `directory`,
+    /// which has no trailing `/` or `/.` marker. A failure is an
+    /// `std::io::Error` of the original kind whose message names the
+    /// directory as the caller spelled it and the step that failed, the
+    /// create or the open, and whose source is the original error (see
     /// [`io_error_with_context`](crate::error::io_error_with_context)).
     ///
     /// When the open fails, the directories that `create_dir_all` created
@@ -1638,12 +1865,14 @@ impl EmbeddedFiles {
     /// already existed or that another process created while it ran
     /// (`direct_caller_allocation_reports_a_failed_anchor_open_and_leaves_the_directories_it_created`
     /// checks this).
-    fn prepare_target_directory(&self) -> Result<(), std::io::Error> {
-        let directory = validated_target_directory(&self.target_directory)?;
+    fn prepare_target_directory(
+        &self,
+        #[cfg_attr(not(unix), allow(unused))] directory: &Path,
+    ) -> Result<(), std::io::Error> {
         #[cfg(unix)]
         if self.files_directory_anchor.get().is_none() {
             let spelled = &self.target_directory;
-            fs::create_dir_all(&directory).map_err(|e| {
+            fs::create_dir_all(directory).map_err(|e| {
                 crate::error::io_error_with_context(
                     format!(
                         "could not create the embedded-files directory {}",
@@ -1652,7 +1881,7 @@ impl EmbeddedFiles {
                     e,
                 )
             })?;
-            let anchor = open_files_directory_anchor(&directory).map_err(|e| {
+            let anchor = open_files_directory_anchor(directory).map_err(|e| {
                 crate::error::io_error_with_context(
                     format!(
                         "could not open the embedded-files directory {}",
@@ -1663,13 +1892,47 @@ impl EmbeddedFiles {
             })?;
             self.files_directory_anchor.get_or_init(|| anchor);
         }
-        #[cfg(not(unix))]
-        drop(directory);
         Ok(())
     }
 
+    /// The path of a named `file` beneath the target directory and its file
+    /// name, or `None` for an unnamed file. A `filename` that is not a safe
+    /// single path component ([`validate_resolved_filename`]), or whose path
+    /// does not resolve inside the target directory ([`ensure_within`]), is
+    /// [`SessionError::EmbeddedFilePath`].
+    fn validated_named_file_path(
+        &self,
+        file: &EmbeddedFile,
+    ) -> Result<Option<(PathBuf, std::ffi::OsString)>, SessionError> {
+        let Some(ref fname) = file.filename else {
+            return Ok(None);
+        };
+        // `filename` is a plain string per the 2023-09 schema (not
+        // @fmtstring) — use it literally, no expression resolution.
+        //
+        // Defense-in-depth: the spec requires `filename` to be a plain
+        // basename and the model layer rejects path separators in the raw
+        // template. Re-check the value here before it is joined to the
+        // target directory, in case model validation was bypassed.
+        let unsafe_filename = |reason| SessionError::EmbeddedFilePath {
+            name: file.name.clone(),
+            filename: fname.clone(),
+            reason,
+        };
+        validate_resolved_filename(fname).map_err(unsafe_filename)?;
+        let joined = self.target_directory.join(fname);
+        // Final guarantee: the path we are about to create must resolve to a
+        // location inside the session files directory. This backs up the
+        // per-component filename validation above.
+        ensure_within(&self.target_directory, &joined).map_err(unsafe_filename)?;
+        Ok(Some((joined, std::ffi::OsString::from(fname))))
+    }
+
     /// [`Self::allocate_file_paths`] with the names of unnamed files supplied
-    /// by `next_unnamed_name`, so tests can force a name collision.
+    /// by `next_unnamed_name`, so tests can force a name collision. It is one
+    /// of three closure parameters through which a unit test changes what
+    /// the code under test sees; `test_support` lists all three and holds the
+    /// other replacements.
     fn allocate_file_paths_with(
         &mut self,
         files: &[EmbeddedFile],
@@ -1687,70 +1950,46 @@ impl EmbeddedFiles {
             "Writing embedded files for {} to disk.",
             scope_name
         );
-        for (index, file) in files.iter().enumerate() {
-            // At the first file, check the target directory and open the
-            // anchor, so the writes in phase 2 resolve beneath the directory
-            // that exists now, even if code that runs between the phases
-            // replaces the directory's pathname. Later files reuse the same
-            // anchor.
-            if index == 0 {
-                self.prepare_target_directory()
-                    .map_err(|source| SessionError::EmbeddedFile {
+        let Some(first_file) = files.first() else {
+            return Ok(());
+        };
+        let first_file_error = |source| SessionError::EmbeddedFile {
+            name: first_file.name.clone(),
+            source,
+        };
+        // Check the target directory and every file name before anything
+        // touches the disk, so that a rejected directory or name creates
+        // nothing.
+        let directory =
+            validated_target_directory(&self.target_directory).map_err(first_file_error)?;
+        let named_file_paths = files
+            .iter()
+            .map(|file| self.validated_named_file_path(file))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Open the anchor before the first reservation, so the writes in
+        // phase 2 resolve beneath the directory that exists now, even if code
+        // that runs between the phases replaces the directory's pathname.
+        self.prepare_target_directory(&directory)
+            .map_err(first_file_error)?;
+        for (file, named_file_path) in files.iter().zip(named_file_paths) {
+            let symbol = symtab_key(self.scope, &file.name);
+            let (filename, basename) = match named_file_path {
+                Some(named_file_path) => named_file_path,
+                None => {
+                    let name = std::ffi::OsString::from(next_unnamed_name());
+                    let path = self.target_directory.join(&name);
+                    let reservation_error = |source| SessionError::EmbeddedFile {
                         name: file.name.clone(),
                         source,
-                    })?;
-            }
-            let symbol = symtab_key(self.scope, &file.name);
-            let (filename, basename) = if let Some(ref fname) = file.filename {
-                // `filename` is a plain string per the 2023-09 schema (not
-                // @fmtstring) — use it literally, no expression resolution.
-                //
-                // Defense-in-depth: the spec requires `filename` to be a
-                // plain basename and the model layer rejects path separators
-                // in the raw template. Re-check the value here before it is
-                // joined to the target directory, in case model validation
-                // was bypassed.
-                validate_resolved_filename(fname).map_err(|reason| {
-                    SessionError::EmbeddedFilePath {
-                        name: file.name.clone(),
-                        filename: fname.clone(),
-                        reason,
-                    }
-                })?;
-                let joined = self.target_directory.join(fname);
-                // Final guarantee: the path we are about to create must resolve
-                // to a location inside the session files directory. This backs
-                // up the per-component filename validation above.
-                ensure_within(&self.target_directory, &joined).map_err(|reason| {
-                    SessionError::EmbeddedFilePath {
-                        name: file.name.clone(),
-                        filename: fname.clone(),
-                        reason,
-                    }
-                })?;
-                (joined, std::ffi::OsString::from(fname))
-            } else {
-                let name = std::ffi::OsString::from(next_unnamed_name());
-                let path = self.target_directory.join(&name);
-                let reservation = self
-                    .open_in_files_directory(&name, &path, EmbeddedFileOpenMode::CreateNew)
-                    .map_err(|e| SessionError::EmbeddedFile {
-                        name: file.name.clone(),
-                        source: e,
-                    })?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    reservation
-                        .set_permissions(fs::Permissions::from_mode(0o600))
-                        .map_err(|e| SessionError::EmbeddedFile {
-                            name: file.name.clone(),
-                            source: e,
-                        })?;
+                    };
+                    let reservation = self
+                        .open_in_files_directory(&name, &path, EmbeddedFileOpenMode::CreateNew)
+                        .map_err(reservation_error)?;
+                    #[cfg(unix)]
+                    set_owner_only_mode(&reservation, 0o600).map_err(reservation_error)?;
+                    drop(reservation);
+                    (path, name)
                 }
-                #[cfg(not(unix))]
-                drop(reservation);
-                (path, name)
             };
             symtab
                 .set(
@@ -1821,6 +2060,9 @@ impl EmbeddedFiles {
     /// redirect it. A symbolic link at the file name is rejected, a FIFO
     /// fails without blocking, and any other existing path that is not a
     /// regular file is rejected, each as [`SessionError::EmbeddedFile`]. A
+    /// failure to write a file's contents, or to set its owner-only mode, is
+    /// [`SessionError::EmbeddedFile`] too, whose source is the operating
+    /// system error. A
     /// cross-user change to a file without `data` opens it again for the
     /// change, and a failure of that open, or a path there that is not a
     /// regular file, is [`SessionError::EmbeddedFile`] too, whose source's
@@ -1829,7 +2071,11 @@ impl EmbeddedFiles {
     /// read permission on the file unless the process can bypass permission
     /// checks. A failed group lookup, group change, or mode change of a
     /// cross-user file is [`SessionError::PathPermissions`] for the file's
-    /// path.
+    /// path. A file without `data` that another user owns, such as one the
+    /// session user put at its name, cannot get the group from a process
+    /// that is not privileged, and the reason then names the file's owner.
+    /// A file with `data` that another user owns fails before that, at the
+    /// open or at the owner-only mode change.
     /// On Linux the cross-user mode change goes through `/proc/self/fd`, so
     /// it fails that way when the proc filesystem is not mounted. A `data`
     /// value that cannot be resolved, or that resolves past
@@ -1984,6 +2230,21 @@ mod tests {
         // path would spuriously compare as contained. Relative inputs must be
         // rejected outright.
         assert!(ensure_within(Path::new("files"), Path::new("files/../../files/x")).is_err());
+    }
+
+    #[test]
+    fn ensure_within_rejects_a_relative_path_beside_a_rooted_one() {
+        // Either path being relative is enough for the rooted-paths error: a
+        // relative candidate beneath a rooted base, and a rooted candidate
+        // beneath a relative base, are both refused with it rather than
+        // compared.
+        for (base, candidate) in [("/session/files", "files/x"), ("files", "/session/files/x")] {
+            assert_eq!(
+                ensure_within(Path::new(base), Path::new(candidate)),
+                Err("path containment can only be checked for rooted paths".to_string()),
+                "{base:?} {candidate:?}"
+            );
+        }
     }
 
     #[test]
@@ -2171,7 +2432,8 @@ mod posix_descriptor_tests {
         assert!(!close_on_exec(&file));
     }
 
-    fn file_names(directory: &Path) -> Vec<std::ffi::OsString> {
+    /// The names in `directory`, sorted.
+    fn sorted_file_names(directory: &Path) -> Vec<std::ffi::OsString> {
         let mut names: Vec<_> = fs::read_dir(directory)
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
@@ -2540,8 +2802,8 @@ mod posix_descriptor_tests {
         ef.allocate_file_paths_with(&[unnamed], &mut symtab, || "reserved".to_string())
             .unwrap();
 
-        assert_eq!(file_names(&held), ["reserved"]);
-        assert!(file_names(&victim).is_empty());
+        assert_eq!(sorted_file_names(&held), ["reserved"]);
+        assert!(sorted_file_names(&victim).is_empty());
     }
 
     /// With the anchor opened before the directory is replaced, a named file
@@ -2568,9 +2830,9 @@ mod posix_descriptor_tests {
 
         ef.write_file_contents(&symtab, None).unwrap();
 
-        assert_eq!(file_names(&held), ["empty.txt"]);
+        assert_eq!(sorted_file_names(&held), ["empty.txt"]);
         assert_eq!(fs::read(held.join("empty.txt")).unwrap(), b"");
-        assert!(file_names(&victim).is_empty());
+        assert!(sorted_file_names(&victim).is_empty());
     }
 
     #[test]
@@ -3254,7 +3516,7 @@ mod posix_descriptor_tests {
             }
             other => panic!("unexpected error: {other:?}"),
         }
-        assert!(file_names(&files).is_empty());
+        assert!(sorted_file_names(&files).is_empty());
     }
 
     /// The cross-user group and mode change of a file with `data` goes
@@ -3418,7 +3680,310 @@ mod posix_descriptor_tests {
         assert!(matches!(error, SessionError::PathPermissions { .. }));
     }
 
-    /// What a file type check decided, for comparing the entry points.
+    /// For `EPERM`, the reason for a refused group change depends on the
+    /// path's owner: a path another user owns names that owner and the
+    /// process user, the process user's own path asks for group membership,
+    /// and a failed owner lookup gives the membership hint followed by the
+    /// lookup's error. Any other error gets the membership hint, and the
+    /// owner is not read.
+    #[test]
+    fn ownership_change_failure_reason_names_the_owner_only_when_another_user_owns_the_path() {
+        use nix::errno::Errno;
+        use nix::unistd::Uid;
+
+        let process_euid = Uid::from_raw(1001);
+        let membership_hint = |error: Errno| {
+            format!(
+                "Could not change ownership (error: {error}). Please ensure that uid 1001 is a member of group sharedgroup."
+            )
+        };
+
+        assert_eq!(
+            ownership_change_failure_reason(
+                Errno::EPERM,
+                || Ok(Uid::from_raw(1000)),
+                process_euid,
+                "sharedgroup"
+            ),
+            format!(
+                "Could not change ownership (error: {}): the path is owned by uid 1000, not by the process user (uid 1001), so only its owner or a privileged process can change its group.",
+                Errno::EPERM
+            )
+        );
+        assert_eq!(
+            ownership_change_failure_reason(
+                Errno::EPERM,
+                || Ok(process_euid),
+                process_euid,
+                "sharedgroup"
+            ),
+            membership_hint(Errno::EPERM)
+        );
+        assert_eq!(
+            ownership_change_failure_reason(
+                Errno::EPERM,
+                || Err(std::io::Error::from_raw_os_error(nix::libc::EIO)),
+                process_euid,
+                "sharedgroup"
+            ),
+            format!(
+                "{} The path's owner could not be read (error: {}).",
+                membership_hint(Errno::EPERM),
+                std::io::Error::from_raw_os_error(nix::libc::EIO)
+            )
+        );
+        for error in [Errno::EROFS, Errno::EIO, Errno::EINVAL] {
+            assert_eq!(
+                ownership_change_failure_reason(
+                    error,
+                    || panic!("the owner is read only for EPERM"),
+                    process_euid,
+                    "sharedgroup"
+                ),
+                membership_hint(error),
+                "{error}"
+            );
+        }
+    }
+
+    /// The uid that the owner tests give as another user's: one more than
+    /// the process's effective uid.
+    fn uid_of_another_user() -> nix::unistd::Uid {
+        nix::unistd::Uid::from_raw(nix::unistd::geteuid().as_raw().wrapping_add(1))
+    }
+
+    /// Group 0, the `root` group, which the tests of a refused group change
+    /// use as a group the process is not in.
+    fn group_zero() -> nix::unistd::Group {
+        nix::unistd::Group::from_gid(nix::unistd::Gid::from_raw(0))
+            .unwrap()
+            .expect("group 0 must have a name")
+    }
+
+    /// A group change that `chown_for_user` cannot make on a path that
+    /// another user owns is `SessionError::PathPermissions` whose reason
+    /// names the owner and the process user, and the mode is not widened.
+    /// When the owner cannot be read, the reason is the membership hint
+    /// with the lookup's error. A process that is not privileged cannot
+    /// make a file that another user owns, so the change is refused for
+    /// real, with group 0, and `test_support` sets the owner that the
+    /// reason reads. The test skips itself when the process may set group
+    /// 0.
+    #[test]
+    fn chown_for_user_names_the_owner_of_a_path_another_user_owns() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        if test_support::process_may_set_group_zero() {
+            eprintln!(
+                "skipping: this process may set group 0, so the group change cannot be made to fail"
+            );
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("embedded.txt");
+        fs::write(&path, "data").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let gid_before = fs::metadata(&path).unwrap().gid();
+        let group = group_zero();
+        let user = crate::session_user::FakeSessionUser::with_group(&group.name);
+        let euid = nix::unistd::geteuid();
+        let owner = uid_of_another_user();
+        let eperm = nix::errno::Errno::EPERM;
+
+        let error =
+            test_support::with_file_owner_for_test(owner, || chown_for_user(&path, &user, false))
+                .unwrap_err();
+        assert!(matches!(error, SessionError::PathPermissions { .. }));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to set permissions on '{}': Could not change ownership (error: {eperm}): the path is owned by uid {owner}, not by the process user (uid {euid}), so only its owner or a privileged process can change its group.",
+                path.display()
+            )
+        );
+
+        let error = test_support::with_file_owner_error_for_test(nix::libc::EIO, || {
+            chown_for_user(&path, &user, false)
+        })
+        .unwrap_err();
+        assert!(matches!(error, SessionError::PathPermissions { .. }));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to set permissions on '{}': Could not change ownership (error: {eperm}). Please ensure that uid {euid} is a member of group {}. The path's owner could not be read (error: {}).",
+                path.display(),
+                group.name,
+                std::io::Error::from_raw_os_error(nix::libc::EIO)
+            )
+        );
+
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_eq!(metadata.gid(), gid_before);
+    }
+
+    /// A cross-user materialization of a file without `data` whose file
+    /// another user owns, such as one the session user put at its name,
+    /// fails the group change with `SessionError::PathPermissions` for the
+    /// file, whose reason names the owner, and the file keeps its contents
+    /// and mode. As in
+    /// `chown_for_user_names_the_owner_of_a_path_another_user_owns`, group
+    /// 0 refuses the change and `test_support` sets the owner. The test
+    /// skips itself when the process may set group 0.
+    #[test]
+    fn write_file_contents_names_the_owner_of_a_file_without_data_another_user_owns() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if test_support::process_may_set_group_zero() {
+            eprintln!(
+                "skipping: this process may set group 0, so the group change cannot be made to fail"
+            );
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let files = tmp.path().join("files");
+        let path = files.join("empty.txt");
+        let user: Arc<dyn SessionUser> = Arc::new(
+            crate::session_user::FakeSessionUser::with_group(&group_zero().name),
+        );
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session")
+            .with_user(Some(user));
+        let mut symtab = SymbolTable::new();
+        ef.allocate_file_paths(&[named_file("empty", "empty.txt", None)], &mut symtab)
+            .unwrap();
+        fs::write(&path, "planted").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let euid = nix::unistd::geteuid();
+        let owner = uid_of_another_user();
+
+        let error =
+            test_support::with_file_owner_for_test(owner, || ef.write_file_contents(&symtab, None))
+                .unwrap_err();
+
+        match &error {
+            SessionError::PathPermissions {
+                path: error_path, ..
+            } => assert_eq!(error_path, &path.display().to_string()),
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to set permissions on '{}': Could not change ownership (error: {}): the path is owned by uid {owner}, not by the process user (uid {euid}), so only its owner or a privileged process can change its group.",
+                path.display(),
+                nix::errno::Errno::EPERM
+            )
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "planted");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+    }
+
+    /// Assert that `error` is `SessionError::EmbeddedFile` for `name` whose
+    /// source is the OS error `errno`, and that its message gives both.
+    fn assert_embedded_file_os_error(error: &SessionError, name: &str, errno: i32) {
+        let os_error = std::io::Error::from_raw_os_error(errno);
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to write embedded file '{name}': {os_error}")
+        );
+        match error {
+            SessionError::EmbeddedFile {
+                name: error_name,
+                source,
+            } => {
+                assert_eq!(error_name, name);
+                assert_eq!(source.kind(), os_error.kind());
+                assert_eq!(source.raw_os_error(), Some(errno));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    /// A failed write of a file's contents is `SessionError::EmbeddedFile`
+    /// for the file, whose source is the operating system error. No regular
+    /// file fails a write on demand, so `test_support` makes the write fail
+    /// with `EIO`; the file is left as the open made it, empty.
+    #[test]
+    fn write_file_contents_reports_a_failed_content_write_as_an_embedded_file_error() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let files = tmp.path().join("files");
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session");
+        let mut symtab = SymbolTable::new();
+        ef.allocate_file_paths(
+            &[named_file("script", "script.sh", Some("written"))],
+            &mut symtab,
+        )
+        .unwrap();
+
+        let error = test_support::with_content_write_error_for_test(nix::libc::EIO, || {
+            ef.write_file_contents(&symtab, None)
+        })
+        .unwrap_err();
+
+        assert_embedded_file_os_error(&error, "script", nix::libc::EIO);
+        assert_eq!(fs::read_to_string(files.join("script.sh")).unwrap(), "");
+    }
+
+    /// A failed owner-only mode change of a file with `data` is
+    /// `SessionError::EmbeddedFile` for the file, whose source is the
+    /// operating system error. The change fails only for a file the process
+    /// can write but does not own, so `test_support` makes it fail with
+    /// `EPERM`; the contents were written before it.
+    #[test]
+    fn write_file_contents_reports_a_failed_owner_only_mode_change_as_an_embedded_file_error() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let files = tmp.path().join("files");
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session");
+        let mut symtab = SymbolTable::new();
+        ef.allocate_file_paths(
+            &[named_file("script", "script.sh", Some("written"))],
+            &mut symtab,
+        )
+        .unwrap();
+
+        let error =
+            test_support::with_owner_only_mode_change_error_for_test(nix::libc::EPERM, || {
+                ef.write_file_contents(&symtab, None)
+            })
+            .unwrap_err();
+
+        assert_embedded_file_os_error(&error, "script", nix::libc::EPERM);
+        assert_eq!(
+            fs::read_to_string(files.join("script.sh")).unwrap(),
+            "written"
+        );
+    }
+
+    /// A failure to give an unnamed file's reservation its mode 0o600 fails
+    /// allocation with `SessionError::EmbeddedFile` for the file, whose
+    /// source is the operating system error, and registers no symbol for
+    /// it. `test_support` makes the mode change fail with `EPERM`.
+    #[test]
+    fn allocate_file_paths_reports_a_failed_reservation_mode_change_as_an_embedded_file_error() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut ef = EmbeddedFiles::new(
+            EmbeddedFilesScope::Step,
+            tmp.path().join("files"),
+            "test-session",
+        );
+        let mut symtab = SymbolTable::new();
+        let unnamed = EmbeddedFile {
+            filename: None,
+            ..named_file("reserved", "unused.txt", Some("data"))
+        };
+
+        let error =
+            test_support::with_owner_only_mode_change_error_for_test(nix::libc::EPERM, || {
+                ef.allocate_file_paths(&[unnamed], &mut symtab)
+            })
+            .unwrap_err();
+
+        assert_embedded_file_os_error(&error, "reserved", nix::libc::EPERM);
+        assert!(symtab.get_value("Task.File.reserved").is_none());
+    }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum CheckOutcome {
         Accepted,

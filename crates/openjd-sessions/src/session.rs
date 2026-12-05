@@ -143,14 +143,17 @@ pub struct SessionConfig {
     pub callback: Option<SessionCallbackType>,
     pub os_env_vars: Option<HashMap<String, String>>,
     /// Root directory under which the session's working and embedded-files
-    /// directories are created. If `None`, a temporary directory is used.
-    /// The working directory is created directly under this root (see
+    /// directories are created. If `None`, the OpenJD directory in the system
+    /// temporary directory is used
+    /// ([`openjd_temp_dir`](crate::tempdir::openjd_temp_dir)). The working
+    /// directory is created directly under this root (see
     /// [`Session::working_directory`]).
     ///
-    /// A relative path is resolved to an absolute path (against the process
-    /// current working directory) when the session is created, so all derived
-    /// paths are always rooted — a requirement of the embedded-file
-    /// containment check.
+    /// A relative root, whether configured here or derived from a relative
+    /// `TMPDIR`, is resolved to an absolute path (against the process current
+    /// working directory) when the session is created, so all derived paths
+    /// are always rooted — a requirement of the embedded-file containment
+    /// check.
     pub session_root_directory: Option<PathBuf>,
     pub user: Option<Arc<dyn SessionUser>>,
     /// Revision + extensions profile that drives expression-function
@@ -883,25 +886,27 @@ impl Session {
             config.path_mapping_rules.take().unwrap_or_default(),
             config.limits.path_mapping_trie_bytes(),
         )?);
+        // Absolutize the root, whether the caller supplied it or it comes from
+        // `openjd_temp_dir`, which follows the system temporary directory and
+        // is relative when `TMPDIR` is, so every path derived from it
+        // (working directory, embedded-files directory) is rooted. Without
+        // this, a relative root would fail every embedded file:
+        // `validated_target_directory` in embedded_files.rs rejects a
+        // relative embedded-files directory at the first file with "the
+        // embedded-files directory '<path>' must be an absolute path",
+        // because the embedded-file containment check (`ensure_within`) is
+        // only sound for rooted paths. This is a purely lexical operation
+        // (`std::path::absolute` joins onto the current directory and does
+        // not touch the filesystem or resolve symlinks).
         let root_dir = match &config.session_root_directory {
-            // Absolutize a caller-supplied root so every path derived from it
-            // (working directory, embedded-files directory) is rooted.
-            // Without this, a relative `session_root_directory` would fail
-            // every embedded file: `validated_target_directory` in
-            // embedded_files.rs rejects a relative embedded-files directory
-            // at the first file with "the embedded-files directory '<path>'
-            // must be an absolute path", because the embedded-file
-            // containment check (`ensure_within`) is only sound for rooted
-            // paths. This is a
-            // purely lexical operation (`std::path::absolute` joins onto the
-            // current directory and does not touch the filesystem or resolve
-            // symlinks). `openjd_temp_dir` already returns an absolute path.
-            Some(d) => std::path::absolute(d).map_err(|source| SessionError::WorkingDirectory {
-                path: d.clone(),
-                source,
-            })?,
+            Some(d) => d.clone(),
             None => crate::tempdir::openjd_temp_dir(None)?,
         };
+        let root_dir =
+            std::path::absolute(&root_dir).map_err(|source| SessionError::WorkingDirectory {
+                path: root_dir.clone(),
+                source,
+            })?;
 
         #[cfg(unix)]
         {

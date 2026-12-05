@@ -352,10 +352,12 @@ pub fn framer(data: &[u8]) {
 /// The POSIX root beneath which the embedded-files target allocates file
 /// names, derived from `temp_dir` (the system temporary directory at run
 /// time). The path is canonicalized because `TMPDIR` can name a symbolic
-/// link to a directory, which the anchor open refuses; when canonicalization
-/// fails, such as for a directory that does not exist, the raw path is
-/// returned unchanged, and the target's oracle then prints the session's
-/// error. The result is symbolic-link-free on success.
+/// link to a directory, which the anchor open refuses, so the result is
+/// symbolic-link-free on success. When canonicalization fails, such as for a
+/// directory that does not exist, the raw path is returned unchanged
+/// (`harness_root_from_temp_dir_returns_a_missing_temp_dir_unchanged`), and
+/// allocation creates a missing absolute directory at the first file, as it
+/// does any missing target directory.
 pub fn harness_root_from_temp_dir(temp_dir: &std::path::Path) -> PathBuf {
     std::fs::canonicalize(temp_dir).unwrap_or_else(|_| temp_dir.to_path_buf())
 }

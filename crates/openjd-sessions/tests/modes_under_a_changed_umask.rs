@@ -28,7 +28,9 @@ impl Drop for RestoreUmask {
     }
 }
 
-fn file(name: &str, data: Option<&str>, runnable: bool) -> EmbeddedFile {
+/// A named embedded file `name` with `filename` `<name>.txt`, the given
+/// `data`, and the given `runnable`.
+fn named_embedded_file(name: &str, data: Option<&str>, runnable: bool) -> EmbeddedFile {
     EmbeddedFile {
         name: name.to_string(),
         file_type: FileType::Text,
@@ -39,7 +41,8 @@ fn file(name: &str, data: Option<&str>, runnable: bool) -> EmbeddedFile {
     }
 }
 
-fn mode(path: &Path) -> u32 {
+/// The permission bits of `path`.
+fn mode_of(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
@@ -55,15 +58,15 @@ fn materialized_modes() -> [u32; 3] {
     let mut st = SymbolTable::new();
     ef.allocate_file_paths(
         &[
-            file("empty", None, false),
-            file("data", Some("data"), false),
-            file("script", Some("#!/bin/sh"), true),
+            named_embedded_file("empty", None, false),
+            named_embedded_file("data", Some("data"), false),
+            named_embedded_file("script", Some("#!/bin/sh"), true),
         ],
         &mut st,
     )
     .unwrap();
     ef.write_file_contents(&st, None).unwrap();
-    ["empty", "data", "script"].map(|name| mode(&tmp.path().join(format!("{name}.txt"))))
+    ["empty", "data", "script"].map(|name| mode_of(&tmp.path().join(format!("{name}.txt"))))
 }
 
 /// A named file without `data` gets the creation mode 0o666 less the umask,
@@ -99,7 +102,7 @@ fn materialized_files_and_a_cross_user_temp_dir_under_changed_umasks() {
     umask(Mode::from_bits_truncate(0o022));
     if cfg!(target_os = "linux") {
         let directory = result.unwrap();
-        assert_eq!(mode(directory.path()), 0o770);
+        assert_eq!(mode_of(directory.path()), 0o770);
     } else if nix::unistd::geteuid().is_root() {
         eprintln!("skipping the read-only open check: root bypasses permission checks");
     } else {
@@ -138,13 +141,13 @@ fn materialized_files_and_a_cross_user_temp_dir_under_changed_umasks() {
     let mut st = SymbolTable::new();
     umask(Mode::from_bits_truncate(0o477));
     let result = ef
-        .allocate_file_paths(&[file("empty", None, false)], &mut st)
+        .allocate_file_paths(&[named_embedded_file("empty", None, false)], &mut st)
         .and_then(|()| ef.write_file_contents(&st, None));
     umask(Mode::from_bits_truncate(0o022));
     let path = files.path().join("empty.txt");
     if cfg!(target_os = "linux") {
         result.unwrap();
-        assert_eq!(mode(&path), 0o660);
+        assert_eq!(mode_of(&path), 0o660);
     } else if nix::unistd::geteuid().is_root() {
         eprintln!("skipping the read-only open check: root bypasses permission checks");
     } else {
@@ -161,6 +164,6 @@ fn materialized_files_and_a_cross_user_temp_dir_under_changed_umasks() {
             matches!(error, openjd_sessions::SessionError::EmbeddedFile { .. }),
             "{error}"
         );
-        assert_eq!(mode(&path), 0o200);
+        assert_eq!(mode_of(&path), 0o200);
     }
 }

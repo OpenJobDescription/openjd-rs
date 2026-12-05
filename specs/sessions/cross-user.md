@@ -126,7 +126,14 @@ obtain a descriptor first:
   can refuse the read-only open itself, and then the reason is the open's
   error.
 - Sets group ownership through the descriptor. Linux uses `fchownat` with
-  `AT_EMPTY_PATH`; other POSIX platforms use `fchown`.
+  `AT_EMPTY_PATH`; other POSIX platforms use `fchown`. A process that is not
+  privileged can change the group of a path only when it is the path's owner,
+  and only to a group it is in, and the system refuses either with `EPERM`. On
+  `EPERM` the reason depends on the owner, which `fstat` of the same
+  descriptor gives: when the owner is another user, the reason gives the uids
+  of the owner and of the process user, and otherwise the reason says to check
+  that the process user is a member of the group (see
+  [error-handling.md](error-handling.md#pathpermissions)).
 - Widens permissions through the same descriptor. Linux changes the
   `/proc/self/fd/<fd>` descriptor alias, which requires the proc filesystem to
   be mounted. Without it the mode change fails, and the reason gives the
@@ -165,7 +172,17 @@ then phase 2 opens a descriptor for it beneath the anchor, checks that it is a
 regular file, and gives it the same group and mode through that descriptor.
 A failure of that open or of that check is `SessionError::EmbeddedFile`, and a
 failed group lookup, group change, or mode change is
-`SessionError::PathPermissions`.
+`SessionError::PathPermissions`. The session user can write the files
+directory, so it can put a file of its own at the name of a file without
+`data`, such as before a later task. A process user that is not root cannot
+change the group of that file. The change fails with
+`SessionError::PathPermissions`, and the reason gives the uid of the file's
+owner:
+`Could not change ownership (error: EPERM: Operation not permitted): the path
+is owned by uid <owner>, not by the process user (uid <euid>), so only its
+owner or a privileged process can change its group.` A file of its own at the
+name of a file with `data` fails before the group change, at the open or at
+the owner-only mode change, with `SessionError::EmbeddedFile`.
 Off Linux that descriptor is opened read-only, which needs read permission on
 the file. In a same-user session, phase 2 doesn't change the group: a file
 with `data` gets the owner-only mode 0o600, or 0o700 when it is runnable, and

@@ -138,6 +138,104 @@ async fn test_relative_session_root_is_absolutized() {
     );
 }
 
+/// With no session root, `Session::with_config` uses the OpenJD directory in
+/// the system temporary directory and makes it absolute, as it does a
+/// configured root. So under a relative `TMPDIR`, the session's directories
+/// are absolute and its embedded files, named and unnamed, are written. The
+/// environment is process-wide, so the test re-executes itself as a child
+/// with `TMPDIR` relative to a new current directory.
+#[cfg(unix)]
+#[tokio::test]
+async fn with_config_makes_the_default_session_root_absolute_under_a_relative_tmpdir() {
+    use openjd_model::job::EmbeddedFile;
+    use openjd_model::types::FileType;
+
+    const CHILD_MARKER: &str = "OPENJD_TEST_CHILD_RUNS_A_SESSION_UNDER_A_RELATIVE_TMPDIR";
+    const TEST_NAME: &str =
+        "test_session::with_config_makes_the_default_session_root_absolute_under_a_relative_tmpdir";
+    const RELATIVE_TMPDIR: &str = "relative-tmp";
+
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let tmp = TempDir::new().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .current_dir(tmp.path())
+            .env(CHILD_MARKER, "1")
+            .env("TMPDIR", RELATIVE_TMPDIR)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "the re-executed child failed: {}\nstdout:\n{stdout}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("test result: ok. 1 passed;"),
+            "the child ran no test:\n{stdout}"
+        );
+        // The child created the OpenJD directory beneath its current
+        // directory, and its session's cleanup removed the working directory.
+        let openjd_directory = tmp.path().join(RELATIVE_TMPDIR).join("OpenJD");
+        assert_eq!(std::fs::read_dir(&openjd_directory).unwrap().count(), 0);
+        return;
+    }
+
+    // Child: `TMPDIR` is relative, so the system temporary directory is too.
+    assert_eq!(
+        std::env::temp_dir(),
+        std::path::PathBuf::from(RELATIVE_TMPDIR)
+    );
+    let mut session = Session::with_config(SessionConfig {
+        limits: Default::default(),
+        session_id: "test-relative-tmpdir".into(),
+        job_parameter_values: Default::default(),
+        session_root_directory: None,
+        path_mapping_rules: None,
+        retain_working_dir: false,
+        callback: None,
+        os_env_vars: None,
+        user: None,
+        profile: None,
+        cancel_token: None,
+        debug_collect_stdout: true,
+        echo_openjd_directives: true,
+        sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+    })
+    .unwrap();
+    let expected_root = std::env::current_dir()
+        .unwrap()
+        .join(RELATIVE_TMPDIR)
+        .join("OpenJD");
+    assert_eq!(
+        session.working_directory().parent(),
+        Some(expected_root.as_path())
+    );
+    assert!(session.files_directory().starts_with(&expected_root));
+    for filename in [None, Some("named.txt".to_string())] {
+        let script = StepScript {
+            embedded_files: Some(vec![EmbeddedFile {
+                name: "File".to_string(),
+                file_type: FileType::Text,
+                filename: filename.clone(),
+                data: Some(fs("data")),
+                runnable: None,
+                end_of_line: None,
+            }]),
+            ..step("test", vec!["-f", "{{Task.File.File}}"])
+        };
+
+        let result = session
+            .run_task("S", &script, None, None, None)
+            .await
+            .unwrap();
+
+        assert_eq!(result.state, ActionState::Success, "{filename:?}");
+    }
+    session.cleanup();
+}
+
 /// Mirrors Python TestSession::test_root_dir_permissions — POSIX: owner rwx, group r/x, other r/x.
 #[cfg(unix)]
 #[tokio::test]
@@ -339,9 +437,23 @@ async fn test_sticky_bit_policy_strict_rejects_unsafe_dir() {
         sticky_bit_policy: openjd_sessions::StickyBitPolicy::Strict,
     };
     let result = Session::with_config(config);
-    assert!(result.is_err());
-    let err = result.err().unwrap().to_string();
-    assert!(err.contains("world-writable"), "error was: {err}");
+    let error = match result {
+        Ok(_) => panic!("Strict must reject a root beneath {}", unsafe_dir.display()),
+        Err(error) => error,
+    };
+    match &error {
+        openjd_sessions::SessionError::PathPermissions { path, .. } => {
+            assert_eq!(path, &unsafe_dir.display().to_string());
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Failed to set permissions on '{dir}': Directory is world-writable without the sticky bit set. This allows other users to modify or delete session files. Set the sticky bit (chmod +t {dir}) or use StickyBitPolicy::Warn to override.",
+            dir = unsafe_dir.display()
+        )
+    );
 }
 
 /// Strict mode allows a session root when sticky bit is set.

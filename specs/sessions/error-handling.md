@@ -166,11 +166,25 @@ the session.
 Reports a failed cross-user group or mode change: the `chown`/`chmod` step itself, the
 group lookup, or, for `chown_for_user` and the other path-based callers, the check and
 open of the path before it (on Windows, the DACL change). The open of an embedded file
-without `data` for its change reports `EmbeddedFile` instead. The `path` field
-is the filesystem path. `reason` contains the operating system error when a system call
-failed, and otherwise a validation or file-type message, such as
+without `data` for its change reports `EmbeddedFile` instead. On POSIX,
+`Session::with_config` under `StickyBitPolicy::Strict` also reports it for a session root
+beneath a directory that is world-writable without the sticky bit. `path` is then that
+directory, and the reason begins `Directory is world-writable without the sticky bit set.`
+The `path` field is the filesystem path. `reason` contains the operating system error when
+a system call failed, and otherwise a validation or file-type message, such as
 `Invalid path (error: path '<path>' has '..' as its final component)`,
 `Group '<group>' not found`, or `The path is neither a regular file nor a directory`.
+
+A group change that the system refuses with `EPERM` has one of two reasons, chosen by the
+owner of the path, which is read from the descriptor the change used. When the path's owner
+is another user, such as for a file the session user put at the name of an embedded file
+without `data`, or a directory it made, the reason gives both uids:
+`Could not change ownership (error: EPERM: Operation not permitted): the path is owned by
+uid <owner>, not by the process user (uid <euid>), so only its owner or a privileged process
+can change its group.` Otherwise, and for every other error, the reason is the
+group-membership hint: `Could not change ownership (error: <error>). Please ensure that uid
+<euid> is a member of group <group>.` When the owner cannot be read, that text is followed by
+`The path's owner could not be read (error: <error>).`
 
 ### HelperCommunication
 

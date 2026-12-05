@@ -447,6 +447,8 @@ pub struct SessionConfig {
     /// Parent directory under which the session working directory
     /// will be created, with an 8-character random name. Defaults to the
     /// platform-specific OpenJD temp directory (see `openjd_temp_dir`).
+    /// A relative root, configured or from a relative `TMPDIR`, is made
+    /// absolute against the current directory when the session is created.
     pub session_root_directory: Option<PathBuf>,
 
     /// Cross-user execution: when set, actions run as this user via
@@ -730,6 +732,17 @@ impl EnvironmentScriptRunner {
 }
 ```
 
+Each action writes the environment's embedded files into `files_directory`,
+which it allocates with `EmbeddedFiles::allocate_file_paths` (see
+[Embedded Files](#embedded-files)). So `files_directory` must be absolute: on
+every platform, a relative one fails the action at the first embedded file
+with `SessionError::EmbeddedFile`. On POSIX, a missing `files_directory` is
+created at the first embedded file, and a symbolic link at its final
+component, or a directory the process cannot read (unless it can bypass
+permission checks), fails the action with `SessionError::EmbeddedFile` too.
+The runners a `Session` builds write beneath the session's own files
+directory.
+
 ### `StepScriptRunner`
 
 ```rust
@@ -768,6 +781,12 @@ impl StepScriptRunner {
     pub fn state(&self) -> ScriptRunnerState;
 }
 ```
+
+`StepScriptRunner::new` takes `files_directory` with the same requirements as
+`EnvironmentScriptRunner::new`: each run allocates the step's embedded files
+in it, so a relative one, and on POSIX a symbolic link at its final component
+or a directory the process cannot read, fails the run at the first embedded
+file with `SessionError::EmbeddedFile`, and a missing one is created there.
 
 ### `ScriptRunnerState`
 
@@ -917,7 +936,8 @@ pub mod embedded_files {
     /// `end_of_line` options. On POSIX only the final path component is
     /// protected, and these fail without writing:
     /// - a symbolic link there (`ELOOP` on Linux and macOS);
-    /// - a FIFO with no reader (`ENXIO`, without blocking);
+    /// - a FIFO with no reader, without blocking (`ENXIO`, or `EACCES`
+    ///   when the process may not write the FIFO);
     /// - a FIFO with a reader (`InvalidInput`);
     /// - any other existing path that is not a regular file, such as a
     ///   directory, a socket, or a device;
@@ -957,7 +977,10 @@ pub mod embedded_files {
     /// - for a symbolic link in the final component;
     /// - for a path that is neither a regular file nor a directory (a
     ///   FIFO, socket, or device);
-    /// - when the group cannot be found or set;
+    /// - when the group cannot be found or set; when the change is
+    ///   refused (`EPERM`) for a path whose owner is another user, the
+    ///   reason gives the uids of the owner and of the process user
+    ///   instead of the group-membership hint;
     /// - on Linux, when the proc filesystem is not mounted, because the
     ///   mode change goes through `/proc/self/fd`;
     /// - on other POSIX platforms, when the process cannot read the path,
@@ -1009,15 +1032,18 @@ pub mod embedded_files {
 }
 ```
 
-`EmbeddedFiles::new` takes an absolute directory. At the first file, before
-anything touches the disk, `allocate_file_paths()` rejects a directory that is
-not absolute, on every platform, and on POSIX one that contains a NUL byte or
+`EmbeddedFiles::new` takes an absolute directory. Before anything touches the
+disk, `allocate_file_paths()` checks the directory, then the `filename` of
+each file that has one, so a rejected directory or filename leaves the disk
+and the symbol table unchanged. It rejects a directory that is not
+absolute, on every platform, and on POSIX one that contains a NUL byte or
 whose final component, once trailing `/` and `/.` markers are removed, is
 `..`. Each is `SessionError::EmbeddedFile` for the first file, whose source is
 `InvalidInput` with no raw OS error and the message
 `the embedded-files directory '<path>' must be an absolute path`,
-`file name contained an unexpected NUL byte`, or
-`path '<path>' has '..' as its final component`.
+`the embedded-files directory '<path>': file name contained an unexpected NUL
+byte`, or `path '<path>' has '..' as its final component`. An unsafe
+`filename` is `SessionError::EmbeddedFilePath` for its file.
 
 On POSIX, `write_file_contents()` resolves each destination beneath the files
 directory anchor, an open descriptor for the embedded-files directory, using
@@ -1041,8 +1067,10 @@ allocates, before any write. The directories that allocation created stay when
 the open fails. Renaming or replacing the directory pathname
 after the anchor is open cannot redirect writes, ownership changes, or mode
 changes. A symbolic link in the final path component is rejected. A FIFO there
-fails without blocking: with no reader the open fails with `ENXIO`, and with a
-reader the path is rejected as not a regular file before anything is written.
+fails without blocking: with no reader the open fails at once, with `ENXIO`
+when the process may open the FIFO for writing and with `EACCES` when it may
+not, such as a FIFO the session user made with mode 0o644, and with a reader
+the path is rejected as not a regular file before anything is written.
 Writes follow a hard link planted at the final component, which they cannot
 detect (see
 [embedded-files.md](embedded-files.md#posix-operations-that-reject-symbolic-links-and-directory-replacement)).
@@ -1065,7 +1093,14 @@ cross-user change, or a path there that is not a regular file, is
 `SessionError::EmbeddedFile` too, whose source's message reads `could not open
 '<path>' for the cross-user group and mode change: <error>`. A failed group
 lookup, group change, or mode change of a cross-user file is
-`SessionError::PathPermissions` with the file's path. On Linux, cross-user
+`SessionError::PathPermissions` with the file's path. A file without `data`
+whose owner is another user, such as one the session user put at its name,
+cannot get the group from a process that is not privileged, and the reason
+then reads `Could not change ownership (error: EPERM: Operation not permitted):
+the path is owned by uid <owner>, not by the process user (uid <euid>), so
+only its owner or a privileged process can change its group.` A file with
+`data` whose owner is another user fails before that, at the open or at the
+owner-only mode change, with `SessionError::EmbeddedFile`. On Linux, cross-user
 mode changes go through `/proc/self/fd/<fd>` and require the proc filesystem
 to be mounted. On Windows, a file without `data` is handled by path: an
 existing path is left alone, and a missing path is created.
@@ -1280,7 +1315,13 @@ pub enum SessionError {
     /// Referenced an environment identifier not in the session.
     UnknownEnvironment { identifier: String },
 
-    /// chown/chmod/DACL failure (cross-user file setup).
+    /// A permission problem with `path`: a failed cross-user group or mode
+    /// change (the group lookup, the group or mode change itself, and for
+    /// `chown_for_user` and the other path-based callers the check and open
+    /// of the path before it; on Windows, the DACL change), or, on POSIX,
+    /// a session root beneath a directory that is world-writable without
+    /// the sticky bit under `StickyBitPolicy::Strict`, where `path` is that
+    /// directory.
     PathPermissions { path: String, reason: String },
 
     /// Cross-user helper IPC failed.

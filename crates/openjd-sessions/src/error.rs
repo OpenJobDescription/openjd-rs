@@ -131,7 +131,17 @@ pub enum SessionError {
     #[error("Unknown environment identifier: {identifier}")]
     UnknownEnvironment { identifier: String },
 
-    /// Failed to set file ownership or permissions (chown/chmod).
+    /// A permission problem with the file or directory at `path`. It reports
+    /// a failed cross-user group or mode change: the group lookup, the group
+    /// or mode change itself, and for [`chown_for_user`] and the other
+    /// path-based callers, the check and open of the path before it (on
+    /// Windows, the DACL change). On POSIX it also reports, from
+    /// [`Session::with_config`](crate::Session::with_config) under
+    /// [`StickyBitPolicy::Strict`](crate::StickyBitPolicy::Strict), a session
+    /// root beneath a directory that is world-writable without the sticky
+    /// bit; `path` is then that directory.
+    ///
+    /// [`chown_for_user`]: crate::embedded_files::chown_for_user
     #[error("Failed to set permissions on '{path}': {reason}")]
     PathPermissions { path: String, reason: String },
 

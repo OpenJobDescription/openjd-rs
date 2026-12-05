@@ -734,21 +734,6 @@ mod tests {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
-    /// The supplementary groups of this process, from `getgroups(2)`.
-    /// `nix::unistd::getgroups` is not available on Apple targets.
-    #[cfg(unix)]
-    fn supplementary_groups() -> Vec<nix::libc::gid_t> {
-        // SAFETY: a zero-length call writes nothing and returns the group
-        // count, and the second call writes at most `count` entries into a
-        // buffer of that length.
-        let count = unsafe { nix::libc::getgroups(0, std::ptr::null_mut()) };
-        let capacity = usize::try_from(count).expect("getgroups(0, NULL) failed");
-        let mut groups: Vec<nix::libc::gid_t> = vec![0; capacity];
-        let filled = unsafe { nix::libc::getgroups(count, groups.as_mut_ptr()) };
-        groups.truncate(usize::try_from(filled).expect("getgroups failed"));
-        groups
-    }
-
     /// The single directory that `TempDir::new` created in `parent` with
     /// `prefix`.
     #[cfg(unix)]
@@ -811,10 +796,7 @@ mod tests {
     #[test]
     fn tempdir_new_cross_user_fails_when_the_group_cannot_be_set() {
         let euid = nix::unistd::geteuid();
-        if euid.is_root()
-            || nix::unistd::getegid().as_raw() == 0
-            || supplementary_groups().contains(&0)
-        {
+        if crate::embedded_files::test_support::process_may_set_group_zero() {
             eprintln!(
                 "skipping: this process may set group 0, so the group change cannot be made to fail"
             );

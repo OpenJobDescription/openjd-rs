@@ -71,20 +71,24 @@ use `Env.File.*`, step-scoped files use `Task.File.*`.
 
 ## Phase 1: allocate_file_paths
 
-At the first file, before anything touches the disk, phase 1 checks the
-target directory (`validated_target_directory`). On every platform it must be
-absolute (`Path::is_absolute`), because the lexical containment check below
-is only sound for a rooted path. On POSIX it must not contain a NUL byte, and
-its final component, once trailing `/` and `/.` markers are removed, must not
-be `..` (see
+Before anything touches the disk, phase 1 checks the target directory
+(`validated_target_directory`), then the `filename` of each file that has one (see
+[Filename path-traversal defense-in-depth](#filename-path-traversal-defense-in-depth)).
+On every platform the directory must be absolute (`Path::is_absolute`),
+because the lexical containment check below is only sound for a rooted path.
+On POSIX it must not contain a NUL byte, and its final component, once
+trailing `/` and `/.` markers are removed, must not be `..` (see
 [POSIX operations that reject symbolic links and directory replacement](#posix-operations-that-reject-symbolic-links-and-directory-replacement)).
 A directory that fails the check is `SessionError::EmbeddedFile` for the first
 file, whose source is `InvalidInput` with no raw OS error:
 `the embedded-files directory '<path>' must be an absolute path`,
-`file name contained an unexpected NUL byte`, or
-`path '<path>' has '..' as its final component`. The check comes before the
-directory is created, the anchor is opened, or an unnamed file is reserved. A
-rejected directory leaves the disk unchanged.
+`the embedded-files directory '<path>': file name contained an unexpected NUL
+byte`, or `path '<path>' has '..' as its final component`. An unsafe
+`filename` in any file is `SessionError::EmbeddedFilePath` for that file. Both
+checks come before the directory is created, the anchor is opened, an unnamed
+file is reserved, or a symbol is registered, so a rejected directory or
+filename leaves the disk and the symbol table unchanged
+(`allocate_file_paths_rejects_an_unsafe_filename_before_it_touches_the_disk`).
 
 On POSIX, phase 1 then opens the files directory anchor, the descriptor for the
 embedded-files directory that every later file operation resolves beneath
@@ -125,9 +129,10 @@ For each embedded file:
 
 1. Determine the file path:
    - If `filename` is specified: it is a plain string per the 2023-09 schema
-     (not `@fmtstring`) — use it literally, validate it as a
-     safe single path component (see [Filename path-traversal defense-in-depth](#filename-path-traversal-defense-in-depth)),
-     then join with `files_directory`. The file is opened in phase 2.
+     (not `@fmtstring`) — use it literally. It was validated as a safe single
+     path component before the directory was created (see
+     [Filename path-traversal defense-in-depth](#filename-path-traversal-defense-in-depth)),
+     and it is joined with `files_directory`. The file is opened in phase 2.
    - Otherwise: choose `files_directory / {random_hex}` and reserve it with an
      exclusive create. On POSIX the empty file is mode 0o600.
 2. Register the path in the symbol table as `ExprValue::Path`:
@@ -157,8 +162,8 @@ enforces this at template validation time by rejecting forward-slash (`/`)
 and backslash (`\`) in the filename.
 
 As a defense-in-depth check, the sessions layer re-validates the
-filename in phase 1 before joining it to the target directory. The value
-must be a single safe path component:
+filename in phase 1 before joining it to the target directory, for every file
+before it creates anything. The value must be a single safe path component:
 
 | Rejected filename | Reason |
 |-------------------|--------|
@@ -244,10 +249,15 @@ change outside the session directory. Linux reports `ELOOP`, and Apple's
 open(2) documents `ELOOP` for macOS. Other systems can report another error
 number: FreeBSD's [open(2)](https://man.freebsd.org/cgi/man.cgi?query=open&sektion=2)
 documents `EMLINK`. `O_NONBLOCK` keeps a FIFO from blocking the open. With no
-reader, a write open fails with `ENXIO`. With a reader, a write open succeeds,
-and the path is then rejected as not a regular file before anything is
-written. The open for ownership and mode changes is not a write open: it opens
-a FIFO whether or not the FIFO has a reader, and then rejects it by file type.
+reader, a write open fails at once: with `ENXIO` when the process may open the
+FIFO for writing, and with `EACCES` when it may not, such as a FIFO the
+session user made with mode 0o644 under its `umask`, because the permission
+check comes before the check for a reader
+(`test_write_does_not_block_on_a_fifo_it_may_not_write`). With a reader, a
+write open succeeds, and the path is then rejected as not a regular file
+before anything is written. The open for ownership and mode changes is not a
+write open: it opens a FIFO whether or not the FIFO has a reader, and then
+rejects it by file type.
 
 The final component is not the only attacker-controlled name. A cross-user
 session's working directory is group-writable, so the session user can rename
@@ -442,6 +452,19 @@ Each step fails closed: an open or group-ownership error aborts the sequence,
 so permissions are never widened unless the path is a regular file or
 directory whose group was set successfully.
 
+A process that is not privileged can change the group of a file only when it
+is the file's owner. In a cross-user session the session user can put a file of
+its own at the name of a file without `data`, such as before a later task, and
+the group change of that file then fails with `SessionError::PathPermissions`.
+On `EPERM` the reason is chosen by the owner, which `fstat` of the same
+descriptor gives. The reason then gives the uid of the file's owner instead of
+the group-membership hint:
+`Could not change ownership (error: EPERM: Operation not permitted): the path
+is owned by uid <owner>, not by the process user (uid <euid>), so only its
+owner or a privileged process can change its group.` A file of its own at the
+name of a file with `data` fails before the group change, at the open or at
+the owner-only mode change, with `SessionError::EmbeddedFile`.
+
 The cross-user subprocess can read embedded files written by the session
 process. A symbolic link cannot redirect ownership or mode changes made by
 the process user.
@@ -461,7 +484,7 @@ otherwise.
 | A session's embedded-files directory is renamed and replaced by a symbolic link to another directory, or by another directory, after `Session::with_config` returns | Writes the file into the replacement | Writes the file into the original directory, beneath the files directory anchor, which `Session::with_config` opens when it creates the directory, before any action (POSIX) |
 | A directly built `EmbeddedFiles`'s directory is replaced the same way between allocation and the write | Writes the file into the replacement | Writes the file into the original directory, beneath the anchor that allocation opened at the first file (POSIX) |
 | A directly built `EmbeddedFiles`'s directory is replaced by another directory before allocation | Writes the file into the replacement | Writes the file into the replacement, the directory that exists when allocation opens the anchor. A symbolic link put there instead fails allocation, as the row for a target that is a symbolic link to a directory describes (POSIX) |
-| The path of a named file with `data` is a FIFO with no reader | The write blocks | Fails at once with `ENXIO` (POSIX) |
+| The path of a named file with `data` is a FIFO with no reader, which the process may write | The write blocks | Fails at once with `ENXIO` (POSIX) |
 | The path of a named file with `data` is a FIFO with a reader | Writes the data into the FIFO | Fails with `embedded-file path is not a regular file`, and the reader receives nothing (POSIX) |
 | A named file's path is already a symbolic link to a file outside the directory when allocation runs | Allocation fails: `RuntimeError: Could not write embedded file: Embedded file filename 'script.sh' resolves to a path outside of the session directory` | Allocation succeeds and registers the path. The write fails with `ELOOP` on Linux, and the link's target is unchanged (POSIX) |
 | A directly built `EmbeddedFiles` targets a missing directory | Doesn't create it: an unnamed file fails at allocation and a named file at the write, both with `ENOENT` | Creates the directory: POSIX opens the files directory anchor at the first file, which creates it; other platforms create it when the first file's path is opened, an unnamed reservation at allocation or a named file at the write |
@@ -470,10 +493,12 @@ otherwise.
 | A directly built `EmbeddedFiles` targets a directory with mode 0o300, which the process cannot read | Writes the files | Allocation fails at the first file: `could not open the embedded-files directory <path>: Permission denied (os error 13)`, unless the process can bypass permission checks (POSIX) |
 | A directly built `EmbeddedFiles` targets a relative directory, `files`, from a current directory that holds `files` | Resolves it against the current directory and writes `files/script.sh` | Allocation fails at the first file, named or unnamed, on every platform: `the embedded-files directory 'files' must be an absolute path`, and nothing is created |
 | A directly built `EmbeddedFiles` targets a directory whose final component is `..`, such as `<dir>/files/..` | Writes a named file into `<dir>`, the directory `..` names, when `<dir>/files` exists, and when it is missing, fails at the write with `ENOENT` before it creates anything. Writes an unnamed file into `<dir>` in both cases: `mkstemp` collapses the `..` with `os.path.abspath` before it opens the file | Allocation fails at the first file: `path '<dir>/files/..' has '..' as its final component`, and nothing is created, not even a missing `<dir>/files` (POSIX) |
-| A directly built `EmbeddedFiles` targets a directory whose path contains a NUL byte | Allocation fails: `RuntimeError: Could not write embedded file: lstat: embedded null character in path` for a named file, and the same with `open:` in place of `lstat:` for an unnamed one | Allocation fails at the first file, named or unnamed, with `file name contained an unexpected NUL byte`, and nothing is created (POSIX) |
+| A directly built `EmbeddedFiles` targets a directory whose path contains a NUL byte | Allocation fails: `RuntimeError: Could not write embedded file: lstat: embedded null character in path` for a named file, and the same with `open:` in place of `lstat:` for an unnamed one | Allocation fails at the first file, named or unnamed, with `the embedded-files directory '<path>': file name contained an unexpected NUL byte`, and nothing is created (POSIX) |
+| A directly built `EmbeddedFiles` gets an unnamed file followed by a file whose `filename` is unsafe, such as `../escape.sh` | Reserves the unnamed file, then fails with `RuntimeError: Could not write embedded file: Embedded file filename '../escape.sh' must be a basename with no directory path components ...`, and the reservation stays in the directory. With a missing directory, fails at the unnamed file with `ENOENT` | Fails with `SessionError::EmbeddedFilePath` for the unsafe file before it creates a directory, reserves a file, or registers a symbol. With the unsafe file first, neither implementation creates a file or a directory |
 | An unnamed file's generated name already exists | `mkstemp` retries with another name | Allocation fails with `SessionError::EmbeddedFile` whose source is `AlreadyExists`, and the existing file is unchanged |
 | A cross-user `TempDir`, embedded-file write, or `chown_for_user` on Linux without the proc filesystem mounted | Sets the group and the mode | Fails with `SessionError::PathPermissions`, whose reason says that the proc filesystem must be mounted, and leaves the path's mode as it was. A cross-user `Session::with_config` fails the same way at its working directory |
-| On POSIX other than Linux, a cross-user group and mode change on a path the process cannot read, such as a `TempDir` created under a `umask` that clears owner read | Sets the group and the mode | Fails, because the path is opened read-only, unless the process can bypass permission checks: with `SessionError::PathPermissions` for a `TempDir` or `chown_for_user`, and with `SessionError::EmbeddedFile` for an embedded file without `data`. This row was established on Linux, by running the open that other POSIX platforms use (`O_RDONLY \| O_NOFOLLOW \| O_NONBLOCK`, without `O_PATH`) on a mode-0o300 directory, which failed with `EACCES`, and Python's `chown` and `chmod` on the same directory, which succeeded |
+| On POSIX other than Linux, a cross-user group and mode change on a path the process cannot read, such as a `TempDir` created under a `umask` that clears owner read | Sets the group and the mode | Fails with `SessionError::PathPermissions`, because the path is opened read-only, unless the process can bypass permission checks. This row was established on Linux, by running the open that other POSIX platforms use (`O_RDONLY \| O_NOFOLLOW \| O_NONBLOCK`, without `O_PATH`) on a mode-0o300 directory, which failed with `EACCES`, and Python's `chown` and `chmod` on the same directory, which succeeded |
+| An embedded file without `data` | Has no counterpart: the model requires `data` (`DecodeValidationError` with `steps[0] -> script -> embeddedFiles[0] -> data:` and `Field required`) | `openjd_model::job::EmbeddedFile` has an optional `data`, which only a direct caller of the Rust API can leave out, because template validation rejects a file without it (`embedded file 'F' is missing 'data' field.`). Such a file is created empty when missing and otherwise keeps its contents. In a cross-user materialization it gets the session group and mode; off Linux that change opens the file read-only, so a file the process cannot read fails with `SessionError::EmbeddedFile`, unless the process can bypass permission checks |
 
 The public writers, `write_embedded_file` and
 `write_embedded_file_with_options`, correspond to Python's
@@ -495,13 +520,16 @@ of openjd-sessions 0.14.0 and the Rust writer on the same input:
 
 | Path | Python 0.14.0 | Rust (POSIX) |
 |------|---------------|--------------|
-| A FIFO with no reader | The write blocks | Fails at once with `ENXIO` (`No such device or address (os error 6)` on Linux), because the open uses `O_NONBLOCK` |
+| A FIFO with no reader, which the process may write | The write blocks | Fails at once with `ENXIO` (`No such device or address (os error 6)` on Linux), because the open uses `O_NONBLOCK` |
 | A FIFO with a reader | Writes the data into the FIFO and sets its mode to 0o600 | `InvalidInput`, `embedded-file path is not a regular file`; the reader receives nothing and the FIFO keeps its mode |
 | A device, such as `/dev/null` | Writes the data into the device, then its `chmod` fails with `EPERM` (as root the `chmod` succeeds and changes the device's mode) | `InvalidInput`, `embedded-file path is not a regular file`, before anything is written |
 | Missing parent directories | `FileNotFoundError` (`ENOENT`); nothing is created | Creates the missing parent directories, then writes the file |
 
 The FIFO and device differences follow from the write open's `O_NONBLOCK` and
-its regular-file check, the same open the materialization path uses.
+its regular-file check, the same open the materialization path uses. A FIFO
+with no reader that the process may not write, such as one made with mode
+0o444, fails the open at once with `EACCES` in both implementations, so it is
+not a difference.
 
 Python has no public `chown_for_user`. Its analog is the by-path change Python
 applies to session files and directories, `chown_group` followed by

@@ -106,6 +106,7 @@ to provide visual structure in log output.
 | `subprocess.rs` | `PROCESS_CONTROL` | PID start, SIGTERM, SIGKILL, exit code, spawn failures |
 | `tempdir.rs` | `FILE_PATH \| PROCESS_CONTROL \| EXCEPTION_INFO` | Warning per failed Windows cleanup pass: files left and the processes holding them |
 | `session.rs` | `FILE_PATH \| EXCEPTION_INFO` | Error when a working directory could not be deleted after the retries |
+| `session.rs` | `FILE_PATH \| EXCEPTION_INFO` | Error, with no retry, for each directory `Session::with_config` created and could not remove after it failed to open the files directory anchor (POSIX) |
 | `session.rs` | `EXCEPTION_INFO` | "Action failed to run" errors |
 | `session.rs` | `EXCEPTION_INFO` | Warning when `exit_environment` can't build the symbol table from its `resolved_symtab` argument and uses the one the environment was entered with |
 | `subprocess.rs` | `COMMAND_OUTPUT` | Stdout/stderr lines from the subprocess |

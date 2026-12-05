@@ -307,7 +307,9 @@ per action and does not have this effect.
 1. Builds the session's `PathMapper` from `config.path_mapping_rules`, failing with
    `SessionError::InvalidPathMappingRule` before any directory is created when
    a rule is invalid (a relative source path, or a path longer than 32 KiB) or the rules' trie would pass its size limit
-2. Creates the session root directory via `custom_gettempdir()` if not provided
+2. Creates the session root directory via `custom_gettempdir()` if not provided, and makes
+   the root absolute against the current directory, whether it was provided or comes from
+   a relative `TMPDIR`, so every directory derived from it is rooted
 3. Creates the working directory via `TempDir::new_session_working_dir()` with the
    session user for cross-user permissions. Its name is 8 random characters from
    `[a-z0-9_]` and carries no part of the session ID (see

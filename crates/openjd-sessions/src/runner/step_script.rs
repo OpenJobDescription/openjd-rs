@@ -33,10 +33,18 @@ pub struct StepScriptRunner {
 }
 
 impl StepScriptRunner {
-    #[allow(
-        missing_docs,
-        reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
-    )]
+    /// Create a runner for a step's script that runs its action in
+    /// `working_directory`, as `user` when it is not the process user, and
+    /// writes the step's embedded files into `files_directory`.
+    ///
+    /// Each run allocates the embedded files with
+    /// [`EmbeddedFiles::allocate_file_paths`], so `files_directory` must be
+    /// absolute: on every platform, a relative one fails the run at the
+    /// first embedded file with [`SessionError::EmbeddedFile`]. On POSIX, a
+    /// missing `files_directory` is created at the first embedded file, and
+    /// a symbolic link at its final component, or a directory the process
+    /// cannot read (unless it can bypass permission checks), fails the run
+    /// with [`SessionError::EmbeddedFile`] too.
     pub fn new(
         session_id: &str,
         working_directory: PathBuf,
