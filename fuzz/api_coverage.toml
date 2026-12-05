@@ -132,6 +132,7 @@
 # the opt-in goes away once the extension is fully supported.
 "openjd_model::job::Document::<Display>::fmt" = "names a document in messages; job creation names only the Job Template, which needs no Display, and the attached documents it is for are not accepted yet"
 "openjd_model::SubmissionWarning::<Display>::fmt" = "job creation warns only about an ENV_PARAMS entry, which needs a document that lists ENV_PARAMS, which the fuzz targets cannot decode (accept_unreleased_env_params is unset)"
+"openjd_model::template::Environment::activation" = "read only for a document that lists ENV_PARAMS, which the fuzz targets cannot decode (accept_unreleased_env_params is unset)"
 "openjd_model::template::EnvironmentActivation::as_str" = "accessor for callers; nothing in the library calls it, and only a document that lists ENV_PARAMS gives an activation a meaning"
 "openjd_model::template::EnvironmentParameterDefinition::type_name" = "accessor for callers; nothing in the library calls it yet"
 "openjd_model::template::ExprField::<Deserialize>::deserialize" = "templates decode an ExprField through deserialize_enable_if, never this impl; it serves callers that deserialize one directly"
