@@ -125,15 +125,17 @@ pub struct EnvironmentRef {
 ```
 
 Environment names are unique only within a document (Template Schemas §3.2.1 item 4), so an
-`EnvironmentRef` keys an Environment by `(document, environment)`. Job creation writes only
-`JobTemplate` today; `EnvironmentTemplate` names an Environment Template attached to a
+`EnvironmentRef` keys an Environment by `(document, environment)`. Job creation attaches no
+Environment Templates, so it writes only `JobTemplate`; `EnvironmentTemplate` names an Environment Template attached to a
 submission, `index` its 0-based attachment index. `Display` names the document as error paths
 do: `JobTemplate`, the label, or `EnvironmentTemplate[i]`.
 
 `Step::entered_job_environments` lists the Job Environments the Step's Sessions enter, in
 `Job::job_environments` order: those that apply to the Step by their `activation` and the Step's
-entries (§4 item 4, §3.2 item 3.2). `None` means every Job Environment; a Job from `create_job`
-never holds `Some` of the full list, so the field can be compared directly
+entries (§4 item 4, §3.2 item 3.2). `None` means every Job Environment. Job creation writes
+`None` for a Step that enters every Job Environment (`created_job` in
+`job/create_job/statuses.rs`), so a Job from `create_job` never holds `Some` of the full list,
+and the field can be compared directly
 (`Step::enters_same_job_environments`). `Step::enters_job_environment(document, name)` answers
 for one Environment. The Step's own `step_environments` are entered after these and are not
 listed. `activation` is not copied to `job::Environment`.

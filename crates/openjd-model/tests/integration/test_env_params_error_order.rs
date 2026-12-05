@@ -42,10 +42,12 @@ fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<CreatedJob, ModelErro
     // ENV_PARAMS: the one-pass order applies to every Job Template, so with
     // ENV_PARAMS removed in code the template's errors are the same.
     // A disabled entry for an ALWAYS Environment is a step 4 error only with
-    // ENV_PARAMS: without it the entry has no effect (§4 item 4), so a
-    // template with one has no twin.
+    // ENV_PARAMS: without it the entry has no effect (§4 item 4). So for a
+    // template with one, the twin reports every other error, in the same
+    // order, and no step 4 error; the Step the entry is in may then report
+    // later checks that its step 4 error stopped.
     if let Err(e) = &result {
-        if lists_env_params(&sub.jt) && !e.to_string().contains("would decline Environment") {
+        if lists_env_params(&sub.jt) {
             let mut plain = sub.jt.clone();
             plain
                 .extensions
@@ -56,15 +58,53 @@ fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<CreatedJob, ModelErro
                 jt: plain,
                 params: sub.params,
             }
-            .create();
-            assert_eq!(
-                twin.err().map(|e| e.to_string()),
-                Some(e.to_string()),
-                "the same Job Template without ENV_PARAMS"
-            );
+            .create()
+            .err()
+            .map(|e| e.to_string());
+            let declines = |b: &String| b.contains("would decline Environment");
+            if e.to_string().contains("would decline Environment") {
+                let twin = blocks(twin.as_deref().unwrap_or(""));
+                assert!(
+                    !twin.iter().any(declines),
+                    "the same Job Template without ENV_PARAMS reports a step 4 error: {twin:?}"
+                );
+                let others: Vec<String> = blocks(&e.to_string())
+                    .into_iter()
+                    .filter(|b| !declines(b))
+                    .collect();
+                let kept: Vec<&String> = twin.iter().filter(|b| others.contains(b)).collect();
+                assert_eq!(
+                    kept,
+                    others.iter().collect::<Vec<_>>(),
+                    "the same Job Template without ENV_PARAMS reports the other errors, in order"
+                );
+            } else {
+                assert_eq!(
+                    twin,
+                    Some(e.to_string()),
+                    "the same Job Template without ENV_PARAMS"
+                );
+            }
         }
     }
     result
+}
+
+/// The errors of the message `msg`, after its header line: each starts on
+/// a line that does not begin with whitespace, as in
+/// [`crate::env_params_common::assert_errors`].
+fn blocks(msg: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    for line in msg.split('\n').skip(1) {
+        match blocks.last_mut() {
+            Some(b) if line.starts_with(char::is_whitespace) => {
+                b.push('\n');
+                b.push_str(line);
+            }
+            _ => blocks.push(line.to_string()),
+        }
+    }
+    blocks
 }
 
 fn lists_env_params(jt: &JobTemplate) -> bool {

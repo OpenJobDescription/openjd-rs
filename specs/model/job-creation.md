@@ -379,8 +379,9 @@ finished, which drops its template scope before the next Step's is built.
    `activation`; a shared name repeats, and Step Environments are not listed. It is concrete
    before any TEMPLATE-scope expression, including a Step's `let`, but not in the scope of the
    Job name. A Job Environment's carried-forward checks (item 5) are given it only when the
-   Environment's fields read it, so their cost does not grow with the number of Job
-   Environments times the length of the list.
+   Environment's fields read it, so the checks of Environments that do not read it cost the
+   same however many Job Environments there are. Each Environment that reads it is checked
+   with, and keeps in its `resolved_symtab`, the whole list.
 4. Carry forward session/task-scope fields as FormatString (plus action
    `timeout`/`notifyPeriodInSeconds`, which validate in template scope but
    resolve on the worker). A SimpleAction step (§8) is desugared here via
@@ -636,11 +637,11 @@ one Step for the same Environment (§3.2 constraint 3), so neither entry is sile
 
 #### Step 3: resolving entries
 
-Every entry's name, enabled or disabled, is resolved against `jobEnvironments` (§3.2.1). A
+Every entry's name, enabled or disabled, is resolved against `jobEnvironments` (§3.2 item 3). A
 disabled entry is resolved to learn the `activation` that decides what it means (§3.2 item 3.2).
 
 - **A match:** the entry refers to the first `jobEnvironments` entry of that name, whatever
-  `required` says (§3.2.1 item 1).
+  `required` says (§3.2 item 3).
 - **No match:** for an enabled entry with `required` true or absent, an error at `steps[i] ->
   dependencies[j] -> environment`: "names Environment 'X', which is not a jobEnvironments entry
   of the Job Template, and no Environment Template is attached. The entry is required; set

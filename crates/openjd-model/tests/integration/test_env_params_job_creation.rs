@@ -8,7 +8,7 @@
 
 use openjd_model::{create_job, JobParameterValues};
 
-use crate::env_params_common::{create_ok, job_ok, job_params, jt, template_ctx, STEP};
+use crate::env_params_common::{create_ok, job_ok, job_params, jt, table, template_ctx, STEP};
 
 #[test]
 fn create_job_rejects_a_context_without_env_params() {
@@ -91,5 +91,91 @@ steps:
          jobEnvironments entry of the Job Template, and no Environment Template is attached. The \
          entry is required; set 'required: false' if the Step can run without the Environment \
          (Template Schemas §3.2.1 item 2)."
+    );
+}
+
+// ── Cost ─────────────────────────────────────────────────────────────
+
+/// Run `f` on its own thread and fail if it does not finish within `limit`,
+/// as `test_chunk_scaling::within_deadline` does for huge ranges.
+fn within_deadline<F: FnOnce() + Send + 'static>(limit: std::time::Duration, f: F) {
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        f();
+        let _ = done.send(());
+    });
+    match finished.recv_timeout(limit) {
+        Ok(()) => worker.join().unwrap(),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            std::panic::resume_unwind(worker.join().unwrap_err())
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("did not finish within {limit:?}: is job creation quadratic in the Job Environments?")
+        }
+    }
+}
+
+/// A Job Template with `head`, `count` Job Environments `E0`, `E1`, ...
+/// each written as `env` with `NAME` for its name, and `steps` Steps.
+fn many_job_environments(head: &str, env: &str, count: usize, steps: usize) -> String {
+    let mut src = format!("{head}jobEnvironments:\n");
+    for i in 0..count {
+        src.push_str(&env.replace("NAME", &format!("E{i}")));
+    }
+    src.push_str("steps:\n");
+    for k in 0..steps {
+        src.push_str(&format!(
+            "- name: S{k}\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        ));
+    }
+    src
+}
+
+/// Create the Job from `src` within `limit`; decoding is not timed.
+fn creates_within(src: &str, limit: std::time::Duration) {
+    let jt = job_ok(src);
+    let params = job_params(&jt, &[]);
+    within_deadline(limit, move || {
+        create_job(&jt, &params, &template_ctx(&jt)).unwrap();
+    });
+}
+
+/// `Job.EnvNames` holds every Job Environment's name, so job creation binds
+/// it only for a Job Template that lists `ENV_PARAMS`, and gives a Job
+/// Environment's carried-forward checks the list only when the Environment
+/// reads it. Otherwise each of `count` Environments' checks would copy a
+/// list of `count` names: in a debug build, 12,000 Job Environments take
+/// about 0.3 s, and about 12 s with the copy.
+#[test]
+fn job_creation_is_linear_in_job_environments_that_do_not_read_job_env_names() {
+    let env = "- {name: NAME, variables: {V: v}}\n";
+    let rows = [
+        (
+            "EXPR only",
+            "specificationVersion: jobtemplate-2023-09\nextensions: [EXPR]\nname: J\n",
+        ),
+        ("ENV_PARAMS", crate::env_params_common::HEAD),
+    ];
+    table(&rows, |head| {
+        creates_within(
+            &many_job_environments(head, env, 12_000, 1),
+            std::time::Duration::from_secs(4),
+        )
+    });
+}
+
+/// The `WRAP_ACTIONS` single-layer rule looks up each wrapping Environment
+/// in a set of the Step's entered names, so it is linear in the Job
+/// Environments per Step: in a debug build, 3,000 wrapping Job Environments
+/// and 50 Steps take about 0.7 s, and about 19 s with a scan of every Job
+/// Environment per wrapping one.
+#[test]
+fn the_single_layer_check_is_linear_in_job_environments_per_step() {
+    let env =
+        "- {name: NAME, activation: ON_REQUEST, script: {actions: {onWrapEnvEnter: {command: x}, \
+               onWrapTaskRun: {command: x}, onWrapEnvExit: {command: x}}}}\n";
+    creates_within(
+        &many_job_environments(crate::env_params_common::WRAP_HEAD, env, 3_000, 50),
+        std::time::Duration::from_secs(5),
     );
 }

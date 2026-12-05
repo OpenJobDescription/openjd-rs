@@ -148,9 +148,11 @@ pub struct Step {
     ///
     /// `None` means every Job Environment, which is every Step of a Job
     /// whose Job Template uses no `activation: ON_REQUEST` and no disabled
-    /// `environment:` entry; then the field is not serialized. A Job from
-    /// [`create_job`](crate::create_job()) never holds `Some` of the full
-    /// list, so [`Step::enters_same_job_environments`] can compare the field directly.
+    /// `environment:` entry; then the field is not serialized. Job creation
+    /// writes `None` for a Step that enters every Job Environment, so a Job
+    /// from [`create_job`](crate::create_job()) never holds `Some` of the
+    /// full list, and [`Step::enters_same_job_environments`] can compare the
+    /// field directly.
     /// The Step's own `step_environments` are also in its Environment set,
     /// entered after these, and are not listed here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,7 +192,7 @@ impl Step {
 /// documents: an attached Environment may share its `name` with a Job
 /// Environment (§3.2.1 item 4) or with another attachment's. A consumer
 /// therefore keys an Environment on `(document, name)`. Job creation
-/// writes only `JobTemplate` today.
+/// attaches no Environment Templates, so it writes only `JobTemplate`.
 ///
 /// `Display` names the document the way the submission-time error paths
 /// do: `JobTemplate`, the attachment's label when it has one (typically the

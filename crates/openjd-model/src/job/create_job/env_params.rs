@@ -31,14 +31,14 @@ use super::Submission;
 pub(crate) struct DeclaringEnvironment<'a> {
     /// The Environment.
     pub(crate) env: &'a template::Environment,
-    /// Whether the Job Template lists `ENV_PARAMS`. Without it the
-    /// Environment behaves as `activation: ALWAYS`, and a disabled entry for
-    /// it has no effect (§4 item 4, §7.4.1 step 4); only a template built or
-    /// edited in code has such an entry.
     /// The Environment's `name`.
     pub(crate) name: &'a str,
     /// How messages name the Environment: `'Name'`.
     pub(crate) label: String,
+    /// Whether the Job Template lists `ENV_PARAMS`. Without it the
+    /// Environment behaves as `activation: ALWAYS`, and a disabled entry for
+    /// it has no effect (§4 item 4, §7.4.1 step 4); only a template built or
+    /// edited in code has such an entry.
     lists_env_params: bool,
 }
 
@@ -97,7 +97,7 @@ fn resolve_enable_if(
 }
 
 /// The Job Environments, in the Job's Environment order (§1.1 item 7),
-/// with the names an `environment:` entry can refer to (§3.2.1). An index
+/// with the names an `environment:` entry can refer to (§3.2 item 3). An index
 /// into them is an index into [`Submission::candidates`].
 pub(crate) struct Environments<'a> {
     /// One per `jobEnvironments` entry, in written order.
@@ -118,8 +118,8 @@ impl<'a> Environments<'a> {
     }
 
     /// The Environment an entry naming `name` refers to: the first
-    /// `jobEnvironments` entry of that name, or none (§3.2.1 items 1 and
-    /// 2).
+    /// `jobEnvironments` entry of that name (§3.2 item 3), or none
+    /// (§3.2.1 item 2).
     fn resolve(&self, name: &str) -> Option<usize> {
         self.names.get(name).copied()
     }
@@ -270,15 +270,14 @@ pub(crate) fn step2_entry_enable_ifs(
 }
 
 /// §7.4.1 step 3: each entry's name resolved against the Job Environments
-/// (§3.2.1 items 1 and 2).
+/// (§3.2 item 3, §3.2.1 item 2).
 ///
 /// For an enabled entry, a required one that resolves to nothing is an
-/// error, and an optional one has no effect, with a warning (item 2). An
-/// enabled entry's `parameters` are checked at step 5 whatever `required`
-/// says, so one for an Environment that declares none is an error (§3.2
-/// constraint 5). A disabled entry supplies nothing, so it is resolved only
-/// to learn what it may mean (step 4): one that resolves to nothing has no
-/// effect, whatever `required` says.
+/// error, and an optional one has no effect, with a warning (§3.2.1 item 2).
+/// Job creation does not check an entry's `parameters` (§3.2 constraints 5
+/// and 6, §7.4.1 step 5). A disabled entry supplies nothing, so it is
+/// resolved only to learn what it may mean (step 4): one that resolves to
+/// nothing has no effect, whatever `required` says.
 pub(crate) fn step3_resolve_entries(
     envs: &Environments<'_>,
     state: &mut StepState<'_>,

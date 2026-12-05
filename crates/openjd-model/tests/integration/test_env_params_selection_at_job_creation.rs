@@ -533,6 +533,107 @@ fn job_env_names_is_frozen_for_environment_scripts() {
     assert_eq!(env_symtab(&job, 1), [r#"Job.EnvNames=["A","Own"]"#]);
 }
 
+/// Each field of a Job Environment that job creation carries forward is
+/// checked with `Job.EnvNames` bound to its value when only that field
+/// reads it: job creation binds the list for an Environment's checks only
+/// when one of its fields reads it (§7.3.1), so a field the read is not
+/// seen in would be checked with the list unknown and pass, or, for a `let`
+/// binding, fail as undefined.
+#[test]
+fn job_env_names_is_bound_for_the_field_that_reads_it() {
+    let out_of_bounds = |path: &str, at: &str, expr: &str| {
+        format!(
+            "jobEnvironments[0] -> {path}:\n\tFailed to parse interpolation expression at {at}. \
+             Index 5 out of bounds for list of length 2\n  {expr}\n  ~~~~~~~~~~~~^~~"
+        )
+    };
+    let rows: [(&str, (&str, Option<String>)); 7] = [
+        (
+            "variables",
+            (
+                "  variables: {V: \"{{ Job.EnvNames[5] }}\"}\n",
+                Some(out_of_bounds("variables -> V", "[0, 21]", "Job.EnvNames[5]")),
+            ),
+        ),
+        (
+            "an action's command",
+            (
+                "  script: {actions: {onEnter: {command: \"{{ Job.EnvNames[5] }}\"}}}\n",
+                Some(out_of_bounds(
+                    "script -> actions -> onEnter -> command",
+                    "[0, 21]",
+                    "Job.EnvNames[5]",
+                )),
+            ),
+        ),
+        (
+            "an action's args",
+            (
+                "  script: {actions: {onEnter: {command: x, args: [\"{{ Job.EnvNames[5] }}\"]}}}\n",
+                Some(out_of_bounds(
+                    "script -> actions -> onEnter -> args[0]",
+                    "[0, 21]",
+                    "Job.EnvNames[5]",
+                )),
+            ),
+        ),
+        (
+            "an action's timeout",
+            (
+                "  script: {actions: {onEnter: {command: x, timeout: \"{{ len(Job.EnvNames) - 5 }}\"}}}\n",
+                Some(
+                    "jobEnvironments[0] -> script -> actions -> onEnter -> timeout:\n\ttimeout must be > 0."
+                        .to_string(),
+                ),
+            ),
+        ),
+        (
+            "an embedded file's data",
+            (
+                "  script:\n    actions: {onEnter: {command: x}}\n    embeddedFiles: [{name: F, type: TEXT, \
+                 data: \"{{ Job.EnvNames[5] }}\"}]\n",
+                Some(out_of_bounds(
+                    "script -> embeddedFiles[0] -> data",
+                    "[0, 21]",
+                    "Job.EnvNames[5]",
+                )),
+            ),
+        ),
+        (
+            "a let binding",
+            (
+                "  script:\n    actions: {onEnter: {command: x}}\n    let: [\"n = Job.EnvNames[5]\"]\n",
+                Some(
+                    "jobEnvironments[0] -> script -> let[0]:\n\tInvalid expression in let binding 'n': \
+                     Index 5 out of bounds for list of length 2\n  n = Job.EnvNames[5]\n      \
+                     ~~~~~~~~~~~~^~~"
+                        .to_string(),
+                ),
+            ),
+        ),
+        (
+            "a let binding that holds",
+            (
+                "  script:\n    actions: {onEnter: {command: x, args: [\"{{ n }}\"]}}\n    let: [\"n = \
+                 len(Job.EnvNames)\"]\n",
+                None,
+            ),
+        ),
+    ];
+    let head = HEAD.replace("EXPR]", "EXPR, FEATURE_BUNDLE_1]");
+    table(&rows, |(body, expected)| {
+        let src = format!(
+            "{head}jobEnvironments:\n- name: A\n{body}- {{name: B, variables: {{V: v}}}}\n{STEP}"
+        );
+        match expected {
+            Some(expected) => create_err(&src, &[], &[expected]),
+            None => {
+                create_ok(&src, &[]);
+            }
+        }
+    });
+}
+
 // ── RFC 0008: the single-layer rule over the resolved set ────────────
 
 #[test]

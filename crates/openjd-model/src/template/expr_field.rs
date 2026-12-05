@@ -150,7 +150,7 @@ pub(crate) fn deserialize_enable_if<'de, D: Deserializer<'de>>(
 /// What an expression field is evaluated with: the profile it parses
 /// under, the function library, and the caller's evaluation budgets. The
 /// scope (the symbol table) is passed per call. Paths are always POSIX:
-/// both expression fields today (the two `enableIf`s) are evaluated in
+/// both expression fields (the two `enableIf`s) are evaluated in
 /// template scope, not a host context (Template Schemas §7.6, the paragraph
 /// after its rules).
 pub(crate) struct ExprFieldEval {
