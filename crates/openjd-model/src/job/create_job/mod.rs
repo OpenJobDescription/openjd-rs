@@ -36,10 +36,6 @@ pub use parameters::{
     build_symbol_table, merge_job_parameter_definitions, preprocess_job_parameters,
     MergedParameterDefinition, PathParameterOptions,
 };
-pub use statuses::{
-    CreatedJob, EnvironmentScope, EnvironmentStatus, OptionalEntryNotFound, StepEnvironmentStatus,
-    StepEnvironmentStatuses, SubmissionWarning,
-};
 
 /// Caller evaluation budgets applied to every expression evaluation job
 /// creation performs (format-string resolution, `let` bindings, task
@@ -85,8 +81,6 @@ impl EvalBudgets {
 /// `job_parameter_values` via [`preprocess_job_parameters`] before calling
 /// this function.
 ///
-/// This is [`create_job_with_environment_statuses`], returning only the
-/// Job; `specs/model/job-creation.md`, "create_job", gives every rule.
 /// `ctx` carries the specification revision, enabled extensions, and caller
 /// limits that apply to this job instance. Its revision must match the
 /// template's, and it must enable every extension the template declares
@@ -96,41 +90,29 @@ impl EvalBudgets {
 /// [`with_caller_limits`](crate::types::ValidationContext::with_caller_limits)
 /// layered on for caller policy (e.g. "enforce stricter caller limits
 /// on this queue").
+///
+/// Job creation takes the steps of Template Schemas §7.4.1 over the Job
+/// Template, and records on each Step what it decided about the Step's
+/// Environments ([`job::Step::entered_job_environments`] and, with
+/// `ENV_PARAMS`, [`job::Step::environment_statuses`]). Every check failure
+/// is reported in one `ModelError::ModelValidation` for `JobTemplate`, in
+/// the order of §7.4.1's steps; a failure that makes a Step
+/// uninstantiable (resolving its host requirements or parameter space)
+/// aborts job creation and is reported alone, and the caller limits are
+/// checked only when there is no other error. In particular, with
+/// `ENV_PARAMS` an enabled `environment:` entry that names no
+/// `jobEnvironments` entry is an error unless it has `required: false`,
+/// when it has no effect and the Step's statuses record it.
+/// The steps, the error order and the aborts are in
+/// `specs/model/job-creation.md`, "create_job" and "Error order".
 pub fn create_job(
     job_template: &JobTemplate,
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
 ) -> Result<job::Job, ModelError> {
-    create_job_with_environment_statuses(job_template, job_parameter_values, ctx)
-        .map(|created| created.job)
-}
-
-/// Create an instantiated Job as [`create_job`] does, and return it with
-/// what job creation decided about each Step's Environments
-/// ([`CreatedJob`]): for each Step, every Environment it considered and
-/// whether its Sessions enter it or which decision left it out, and the
-/// warnings, such as an enabled `required: false` `environment:` entry
-/// (`ENV_PARAMS`) that names no Environment.
-///
-/// Job creation takes the steps of Template Schemas §7.4.1 over the Job
-/// Template. Every check failure is reported in one
-/// `ModelError::ModelValidation` for `JobTemplate`, in the order of §7.4.1's
-/// steps; a failure that makes a Step uninstantiable (resolving its host
-/// requirements or parameter space) aborts job creation and is reported
-/// alone, and the caller limits are checked only when there is no other
-/// error. In particular, with `ENV_PARAMS` an enabled `environment:` entry
-/// that names no `jobEnvironments` entry is an error unless it has
-/// `required: false`. The steps, the error order and the aborts are in
-/// `specs/model/job-creation.md`, "create_job" and "Error order".
-pub fn create_job_with_environment_statuses(
-    job_template: &JobTemplate,
-    job_parameter_values: &JobParameterValues,
-    ctx: &ValidationContext,
-) -> Result<CreatedJob, ModelError> {
     let mut staged = StagedErrors::default();
     let sub = Submission::new(job_template, job_parameter_values, ctx, &mut staged)?;
     let envs = env_params::job_environments(&sub);
-    let mut warnings = Vec::new();
     let mut steps = Vec::with_capacity(job_template.steps.len());
     let mut states = Vec::with_capacity(job_template.steps.len());
     for (index, st) in job_template.steps.iter().enumerate() {
@@ -139,7 +121,7 @@ pub fn create_job_with_environment_statuses(
         else {
             continue;
         };
-        take_job_creation_steps(&sub, &envs, &mut state, &mut staged, &mut warnings);
+        take_job_creation_steps(&sub, &envs, &mut state, &mut staged);
         instantiate::finish_step(&mut step, &mut state);
         steps.push(step);
         states.push(state);
@@ -155,7 +137,7 @@ pub fn create_job_with_environment_statuses(
         ));
     }
     let job = sub.job(steps);
-    statuses::created_job(&sub, job, states, staged, warnings)
+    statuses::created_job(&sub, job, states, staged)
 }
 
 /// §7.4.1 steps 2–4 for one Step. A Step with an error from them has no
@@ -165,10 +147,9 @@ fn take_job_creation_steps<'a>(
     envs: &env_params::Environments<'a>,
     state: &mut env_params::StepState<'a>,
     staged: &mut StagedErrors,
-    warnings: &mut Vec<SubmissionWarning>,
 ) {
     env_params::step2_entry_enable_ifs(sub, state, staged);
-    env_params::step3_resolve_entries(envs, state, staged, warnings);
+    env_params::step3_resolve_entries(envs, state, staged);
     env_params::step4_environment_set(envs, state, staged);
     state.stopped = staged.stopped(state.index);
 }

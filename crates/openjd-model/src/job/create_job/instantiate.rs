@@ -222,6 +222,7 @@ pub(super) fn instantiate_step<'a>(
         resolved_symtab: None,
         // Set once the Environments are decided.
         entered_job_environments: None,
+        environment_statuses: None,
     };
     let state = super::env_params::StepState::new(sub, step_index, st, step_symtab);
     Ok(Some((step, state)))

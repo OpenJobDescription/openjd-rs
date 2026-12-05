@@ -13,8 +13,8 @@ use openjd_model::job::{Document, EnvironmentRef, Job};
 use openjd_model::template::parse::{document_string_to_object, DocumentType};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
-    create_job_with_environment_statuses, decode_environment_template, decode_job_template,
-    CallerLimits, CreatedJob, ModelError, ValidationContext,
+    create_job, decode_environment_template, decode_job_template, CallerLimits, ModelError,
+    ValidationContext,
 };
 
 // ---------------------------------------------------------------------
@@ -408,24 +408,94 @@ impl Submission {
         Submission { jt, params }
     }
 
-    /// Create the Job under `ctx`.
-    pub fn create_with(&self, ctx: &ValidationContext) -> Result<CreatedJob, ModelError> {
-        create_job_with_environment_statuses(&self.jt, &self.params, ctx)
+    /// Create the Job under `ctx`, and check [`assert_statuses_agree`] on
+    /// it.
+    pub fn create_with(&self, ctx: &ValidationContext) -> Result<Job, ModelError> {
+        let job = create_job(&self.jt, &self.params, ctx)?;
+        assert_statuses_agree(&self.jt, &job);
+        Ok(job)
     }
 
     /// Create the Job under the Job Template's own context.
-    pub fn create(&self) -> Result<CreatedJob, ModelError> {
+    pub fn create(&self) -> Result<Job, ModelError> {
         self.create_with(&template_ctx(&self.jt))
     }
 }
 
+/// That each Step of `job`, created from `jt`, records its Environments
+/// consistently: `environment_statuses` is `Some` exactly when `jt` lists
+/// `ENV_PARAMS`; its `Entered` Job-scope entries, in order, are
+/// `entered_job_environments` (`None` standing for every Job Environment);
+/// its Step-scope entries are the Step's `step_environments`, all
+/// `Entered`; and every document is the Job Template. Without statuses,
+/// every Job Environment is entered.
+pub fn assert_statuses_agree(jt: &JobTemplate, job: &Job) {
+    use openjd_model::job::{EnvironmentScope, EnvironmentStatus};
+    let lists_env_params = jt
+        .extensions
+        .iter()
+        .flatten()
+        .any(|x| x.as_str() == "ENV_PARAMS");
+    let every_job_environment: Vec<EnvironmentRef> = job
+        .job_environments
+        .iter()
+        .flatten()
+        .map(|e| EnvironmentRef {
+            document: Document::JobTemplate,
+            environment: e.name.clone(),
+        })
+        .collect();
+    for step in &job.steps {
+        let Some(statuses) = &step.environment_statuses else {
+            assert!(!lists_env_params, "Step {} has no statuses", step.name);
+            assert_eq!(step.entered_job_environments, None, "Step {}", step.name);
+            continue;
+        };
+        assert!(lists_env_params, "Step {} has statuses", step.name);
+        let entered_by_status: Vec<EnvironmentRef> = statuses
+            .environments
+            .iter()
+            .filter(|s| s.scope == EnvironmentScope::Job && s.status == EnvironmentStatus::Entered)
+            .map(|s| EnvironmentRef {
+                document: s.document.clone(),
+                environment: s.environment.clone(),
+            })
+            .collect();
+        let entered = step
+            .entered_job_environments
+            .as_ref()
+            .unwrap_or(&every_job_environment);
+        assert_eq!(*entered, entered_by_status, "Step {}", step.name);
+        let step_envs: Vec<(&str, EnvironmentStatus)> = statuses
+            .environments
+            .iter()
+            .filter(|s| s.scope == EnvironmentScope::Step)
+            .map(|s| (s.environment.as_str(), s.status))
+            .collect();
+        let expected: Vec<(&str, EnvironmentStatus)> = step
+            .step_environments
+            .iter()
+            .flatten()
+            .map(|e| (e.name.as_str(), EnvironmentStatus::Entered))
+            .collect();
+        assert_eq!(step_envs, expected, "Step {}", step.name);
+        assert!(
+            statuses
+                .environments
+                .iter()
+                .all(|s| s.document == Document::JobTemplate),
+            "{statuses:?}"
+        );
+    }
+}
+
 /// Create the Job from `jt_src` with Job Parameter values `params`.
-pub fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<CreatedJob, ModelError> {
+pub fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<Job, ModelError> {
     submission(jt_src, params).create()
 }
 
 /// [`create`], which must succeed.
-pub fn create_ok(jt_src: &str, params: &[(&str, &str)]) -> CreatedJob {
+pub fn create_ok(jt_src: &str, params: &[(&str, &str)]) -> Job {
     create(jt_src, params).unwrap_or_else(|e| panic!("job creation failed:\n{e}"))
 }
 
@@ -433,11 +503,6 @@ pub fn create_ok(jt_src: &str, params: &[(&str, &str)]) -> CreatedJob {
 pub fn create_err(jt_src: &str, params: &[(&str, &str)], expected: &[&str]) {
     let err = create(jt_src, params).expect_err("expected job creation to fail");
     assert_errors(&err.to_string(), "JobTemplate", expected);
-}
-
-/// The text of each of job creation's warnings.
-pub fn warnings(created: &CreatedJob) -> Vec<String> {
-    created.warnings.iter().map(ToString::to_string).collect()
 }
 
 /// What one job creation of a [`ValidationThenCreation`] gives.
@@ -501,7 +566,7 @@ impl<'a> ValidationThenCreation<'a> {
             }
             let created = create_ok(&self.jt, params);
             if let Created::NothingEntered = outcome {
-                assert_eq!(created.job.steps[0].entered_job_environments, Some(vec![]))
+                assert_eq!(created.steps[0].entered_job_environments, Some(vec![]))
             }
         }
     }
@@ -589,8 +654,8 @@ pub enum Expect {
 
 impl Expect {
     /// Assert this of `created`.
-    fn check(&self, created: &CreatedJob) {
-        let steps = &created.job.steps;
+    fn check(&self, created: &Job) {
+        let steps = &created.steps;
         match self {
             Expect::Enters(s, name, true) => {
                 assert!(steps[*s].enters_job_environment(&Document::JobTemplate, name))

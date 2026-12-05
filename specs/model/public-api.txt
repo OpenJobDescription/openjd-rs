@@ -37,46 +37,6 @@ pub fn openjd_model::job::create_job::parameters::PathParameterOptions<'a>::new(
 pub fn openjd_model::create_job::parameters::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::parameters::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::template::EnvironmentTemplate]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::parameters::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::template::EnvironmentTemplate], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
-pub enum openjd_model::create_job::EnvironmentScope
-pub openjd_model::create_job::EnvironmentScope::Job
-pub openjd_model::create_job::EnvironmentScope::Step
-impl core::clone::Clone for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::clone(&self) -> openjd_model::EnvironmentScope
-impl core::cmp::Eq for openjd_model::EnvironmentScope
-impl core::cmp::PartialEq for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::eq(&self, &openjd_model::EnvironmentScope) -> bool
-impl core::fmt::Debug for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for openjd_model::EnvironmentScope
-impl core::marker::StructuralPartialEq for openjd_model::EnvironmentScope
-pub enum openjd_model::create_job::EnvironmentStatus
-pub openjd_model::create_job::EnvironmentStatus::Declined
-pub openjd_model::create_job::EnvironmentStatus::Entered
-impl core::clone::Clone for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::clone(&self) -> openjd_model::EnvironmentStatus
-impl core::cmp::Eq for openjd_model::EnvironmentStatus
-impl core::cmp::PartialEq for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::eq(&self, &openjd_model::EnvironmentStatus) -> bool
-impl core::fmt::Debug for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for openjd_model::EnvironmentStatus
-impl core::marker::StructuralPartialEq for openjd_model::EnvironmentStatus
-pub struct openjd_model::create_job::CreatedJob
-pub openjd_model::create_job::CreatedJob::environment_documents: alloc::vec::Vec<openjd_model::job::Document>
-pub openjd_model::create_job::CreatedJob::environment_statuses: alloc::vec::Vec<openjd_model::StepEnvironmentStatuses>
-pub openjd_model::create_job::CreatedJob::job: openjd_model::job::Job
-pub openjd_model::create_job::CreatedJob::warnings: alloc::vec::Vec<openjd_model::SubmissionWarning>
-impl core::clone::Clone for openjd_model::CreatedJob
-pub fn openjd_model::CreatedJob::clone(&self) -> openjd_model::CreatedJob
-impl core::cmp::PartialEq for openjd_model::CreatedJob
-pub fn openjd_model::CreatedJob::eq(&self, &openjd_model::CreatedJob) -> bool
-impl core::fmt::Debug for openjd_model::CreatedJob
-pub fn openjd_model::CreatedJob::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for openjd_model::CreatedJob
 pub struct openjd_model::create_job::MergedParameterDefinition
 pub openjd_model::create_job::MergedParameterDefinition::data_flow: core::option::Option<openjd_model::types::DataFlow>
 pub openjd_model::create_job::MergedParameterDefinition::default: core::option::Option<alloc::string::String>
@@ -91,19 +51,6 @@ impl core::clone::Clone for openjd_model::job::create_job::parameters::MergedPar
 pub fn openjd_model::job::create_job::parameters::MergedParameterDefinition::clone(&self) -> openjd_model::job::create_job::parameters::MergedParameterDefinition
 impl core::fmt::Debug for openjd_model::job::create_job::parameters::MergedParameterDefinition
 pub fn openjd_model::job::create_job::parameters::MergedParameterDefinition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct openjd_model::create_job::OptionalEntryNotFound
-pub openjd_model::create_job::OptionalEntryNotFound::dependency_index: usize
-pub openjd_model::create_job::OptionalEntryNotFound::environment: alloc::string::String
-impl core::clone::Clone for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::clone(&self) -> openjd_model::OptionalEntryNotFound
-impl core::cmp::Eq for openjd_model::OptionalEntryNotFound
-impl core::cmp::PartialEq for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::eq(&self, &openjd_model::OptionalEntryNotFound) -> bool
-impl core::fmt::Debug for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::StructuralPartialEq for openjd_model::OptionalEntryNotFound
 pub struct openjd_model::create_job::PathParameterOptions<'a>
 pub openjd_model::create_job::PathParameterOptions::allow_template_dir_walk_up: bool
 pub openjd_model::create_job::PathParameterOptions::allow_uri_path_values: bool
@@ -112,52 +59,10 @@ pub openjd_model::create_job::PathParameterOptions::job_template_dir: &'a str
 pub openjd_model::create_job::PathParameterOptions::path_format: openjd_expr::path_mapping::PathFormat
 impl<'a> openjd_model::job::create_job::parameters::PathParameterOptions<'a>
 pub fn openjd_model::job::create_job::parameters::PathParameterOptions<'a>::new(&'a str, &'a str) -> Self
-pub struct openjd_model::create_job::StepEnvironmentStatus
-pub openjd_model::create_job::StepEnvironmentStatus::document: openjd_model::job::Document
-pub openjd_model::create_job::StepEnvironmentStatus::name: alloc::string::String
-pub openjd_model::create_job::StepEnvironmentStatus::scope: openjd_model::EnvironmentScope
-pub openjd_model::create_job::StepEnvironmentStatus::status: openjd_model::EnvironmentStatus
-impl core::clone::Clone for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::clone(&self) -> openjd_model::StepEnvironmentStatus
-impl core::cmp::Eq for openjd_model::StepEnvironmentStatus
-impl core::cmp::PartialEq for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::eq(&self, &openjd_model::StepEnvironmentStatus) -> bool
-impl core::fmt::Debug for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::StructuralPartialEq for openjd_model::StepEnvironmentStatus
-pub struct openjd_model::create_job::StepEnvironmentStatuses
-pub openjd_model::create_job::StepEnvironmentStatuses::environments: alloc::vec::Vec<openjd_model::StepEnvironmentStatus>
-pub openjd_model::create_job::StepEnvironmentStatuses::not_found: alloc::vec::Vec<openjd_model::OptionalEntryNotFound>
-impl core::clone::Clone for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::clone(&self) -> openjd_model::StepEnvironmentStatuses
-impl core::cmp::Eq for openjd_model::StepEnvironmentStatuses
-impl core::cmp::PartialEq for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::eq(&self, &openjd_model::StepEnvironmentStatuses) -> bool
-impl core::default::Default for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::default() -> openjd_model::StepEnvironmentStatuses
-impl core::fmt::Debug for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for openjd_model::StepEnvironmentStatuses
-pub struct openjd_model::create_job::SubmissionWarning
-pub openjd_model::create_job::SubmissionWarning::message: alloc::string::String
-pub openjd_model::create_job::SubmissionWarning::path: alloc::vec::Vec<openjd_model::error::PathElement>
-impl core::clone::Clone for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::clone(&self) -> openjd_model::SubmissionWarning
-impl core::cmp::Eq for openjd_model::SubmissionWarning
-impl core::cmp::PartialEq for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::eq(&self, &openjd_model::SubmissionWarning) -> bool
-impl core::fmt::Debug for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for openjd_model::SubmissionWarning
 pub fn openjd_model::create_job::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::create_job::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> openjd_model::job::Environment
 pub fn openjd_model::create_job::create_job(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>
-pub fn openjd_model::create_job::create_job_with_environment_statuses(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::CreatedJob, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::evaluate_let_bindings(&[alloc::string::String], &openjd_expr::symbol_table::SymbolTable, core::option::Option<&openjd_expr::function_library::FunctionLibrary>, openjd_expr::path_mapping::PathFormat, core::option::Option<usize>, core::option::Option<usize>) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::template::EnvironmentTemplate]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::template::EnvironmentTemplate], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
@@ -266,46 +171,6 @@ pub fn openjd_model::job::create_job::parameters::PathParameterOptions<'a>::new(
 pub fn openjd_model::job::create_job::parameters::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::parameters::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::template::EnvironmentTemplate]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::parameters::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::template::EnvironmentTemplate], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
-pub enum openjd_model::job::create_job::EnvironmentScope
-pub openjd_model::job::create_job::EnvironmentScope::Job
-pub openjd_model::job::create_job::EnvironmentScope::Step
-impl core::clone::Clone for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::clone(&self) -> openjd_model::EnvironmentScope
-impl core::cmp::Eq for openjd_model::EnvironmentScope
-impl core::cmp::PartialEq for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::eq(&self, &openjd_model::EnvironmentScope) -> bool
-impl core::fmt::Debug for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for openjd_model::EnvironmentScope
-impl core::marker::StructuralPartialEq for openjd_model::EnvironmentScope
-pub enum openjd_model::job::create_job::EnvironmentStatus
-pub openjd_model::job::create_job::EnvironmentStatus::Declined
-pub openjd_model::job::create_job::EnvironmentStatus::Entered
-impl core::clone::Clone for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::clone(&self) -> openjd_model::EnvironmentStatus
-impl core::cmp::Eq for openjd_model::EnvironmentStatus
-impl core::cmp::PartialEq for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::eq(&self, &openjd_model::EnvironmentStatus) -> bool
-impl core::fmt::Debug for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for openjd_model::EnvironmentStatus
-impl core::marker::StructuralPartialEq for openjd_model::EnvironmentStatus
-pub struct openjd_model::job::create_job::CreatedJob
-pub openjd_model::job::create_job::CreatedJob::environment_documents: alloc::vec::Vec<openjd_model::job::Document>
-pub openjd_model::job::create_job::CreatedJob::environment_statuses: alloc::vec::Vec<openjd_model::StepEnvironmentStatuses>
-pub openjd_model::job::create_job::CreatedJob::job: openjd_model::job::Job
-pub openjd_model::job::create_job::CreatedJob::warnings: alloc::vec::Vec<openjd_model::SubmissionWarning>
-impl core::clone::Clone for openjd_model::CreatedJob
-pub fn openjd_model::CreatedJob::clone(&self) -> openjd_model::CreatedJob
-impl core::cmp::PartialEq for openjd_model::CreatedJob
-pub fn openjd_model::CreatedJob::eq(&self, &openjd_model::CreatedJob) -> bool
-impl core::fmt::Debug for openjd_model::CreatedJob
-pub fn openjd_model::CreatedJob::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for openjd_model::CreatedJob
 pub struct openjd_model::job::create_job::MergedParameterDefinition
 pub openjd_model::job::create_job::MergedParameterDefinition::data_flow: core::option::Option<openjd_model::types::DataFlow>
 pub openjd_model::job::create_job::MergedParameterDefinition::default: core::option::Option<alloc::string::String>
@@ -320,19 +185,6 @@ impl core::clone::Clone for openjd_model::job::create_job::parameters::MergedPar
 pub fn openjd_model::job::create_job::parameters::MergedParameterDefinition::clone(&self) -> openjd_model::job::create_job::parameters::MergedParameterDefinition
 impl core::fmt::Debug for openjd_model::job::create_job::parameters::MergedParameterDefinition
 pub fn openjd_model::job::create_job::parameters::MergedParameterDefinition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct openjd_model::job::create_job::OptionalEntryNotFound
-pub openjd_model::job::create_job::OptionalEntryNotFound::dependency_index: usize
-pub openjd_model::job::create_job::OptionalEntryNotFound::environment: alloc::string::String
-impl core::clone::Clone for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::clone(&self) -> openjd_model::OptionalEntryNotFound
-impl core::cmp::Eq for openjd_model::OptionalEntryNotFound
-impl core::cmp::PartialEq for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::eq(&self, &openjd_model::OptionalEntryNotFound) -> bool
-impl core::fmt::Debug for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::StructuralPartialEq for openjd_model::OptionalEntryNotFound
 pub struct openjd_model::job::create_job::PathParameterOptions<'a>
 pub openjd_model::job::create_job::PathParameterOptions::allow_template_dir_walk_up: bool
 pub openjd_model::job::create_job::PathParameterOptions::allow_uri_path_values: bool
@@ -341,52 +193,10 @@ pub openjd_model::job::create_job::PathParameterOptions::job_template_dir: &'a s
 pub openjd_model::job::create_job::PathParameterOptions::path_format: openjd_expr::path_mapping::PathFormat
 impl<'a> openjd_model::job::create_job::parameters::PathParameterOptions<'a>
 pub fn openjd_model::job::create_job::parameters::PathParameterOptions<'a>::new(&'a str, &'a str) -> Self
-pub struct openjd_model::job::create_job::StepEnvironmentStatus
-pub openjd_model::job::create_job::StepEnvironmentStatus::document: openjd_model::job::Document
-pub openjd_model::job::create_job::StepEnvironmentStatus::name: alloc::string::String
-pub openjd_model::job::create_job::StepEnvironmentStatus::scope: openjd_model::EnvironmentScope
-pub openjd_model::job::create_job::StepEnvironmentStatus::status: openjd_model::EnvironmentStatus
-impl core::clone::Clone for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::clone(&self) -> openjd_model::StepEnvironmentStatus
-impl core::cmp::Eq for openjd_model::StepEnvironmentStatus
-impl core::cmp::PartialEq for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::eq(&self, &openjd_model::StepEnvironmentStatus) -> bool
-impl core::fmt::Debug for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::StructuralPartialEq for openjd_model::StepEnvironmentStatus
-pub struct openjd_model::job::create_job::StepEnvironmentStatuses
-pub openjd_model::job::create_job::StepEnvironmentStatuses::environments: alloc::vec::Vec<openjd_model::StepEnvironmentStatus>
-pub openjd_model::job::create_job::StepEnvironmentStatuses::not_found: alloc::vec::Vec<openjd_model::OptionalEntryNotFound>
-impl core::clone::Clone for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::clone(&self) -> openjd_model::StepEnvironmentStatuses
-impl core::cmp::Eq for openjd_model::StepEnvironmentStatuses
-impl core::cmp::PartialEq for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::eq(&self, &openjd_model::StepEnvironmentStatuses) -> bool
-impl core::default::Default for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::default() -> openjd_model::StepEnvironmentStatuses
-impl core::fmt::Debug for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for openjd_model::StepEnvironmentStatuses
-pub struct openjd_model::job::create_job::SubmissionWarning
-pub openjd_model::job::create_job::SubmissionWarning::message: alloc::string::String
-pub openjd_model::job::create_job::SubmissionWarning::path: alloc::vec::Vec<openjd_model::error::PathElement>
-impl core::clone::Clone for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::clone(&self) -> openjd_model::SubmissionWarning
-impl core::cmp::Eq for openjd_model::SubmissionWarning
-impl core::cmp::PartialEq for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::eq(&self, &openjd_model::SubmissionWarning) -> bool
-impl core::fmt::Debug for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for openjd_model::SubmissionWarning
 pub fn openjd_model::job::create_job::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::job::create_job::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> openjd_model::job::Environment
 pub fn openjd_model::job::create_job::create_job(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>
-pub fn openjd_model::job::create_job::create_job_with_environment_statuses(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::CreatedJob, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::evaluate_let_bindings(&[alloc::string::String], &openjd_expr::symbol_table::SymbolTable, core::option::Option<&openjd_expr::function_library::FunctionLibrary>, openjd_expr::path_mapping::PathFormat, core::option::Option<usize>, core::option::Option<usize>) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::template::EnvironmentTemplate]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::template::EnvironmentTemplate], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
@@ -484,6 +294,42 @@ impl serde_core::ser::Serialize for openjd_model::job::Document
 pub fn openjd_model::job::Document::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::Document
 pub fn openjd_model::job::Document::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+#[non_exhaustive] pub enum openjd_model::job::EnvironmentScope
+pub openjd_model::job::EnvironmentScope::Job
+pub openjd_model::job::EnvironmentScope::Step
+impl core::clone::Clone for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::clone(&self) -> openjd_model::job::EnvironmentScope
+impl core::cmp::Eq for openjd_model::job::EnvironmentScope
+impl core::cmp::PartialEq for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::eq(&self, &openjd_model::job::EnvironmentScope) -> bool
+impl core::fmt::Debug for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_model::job::EnvironmentScope
+impl core::marker::StructuralPartialEq for openjd_model::job::EnvironmentScope
+impl serde_core::ser::Serialize for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+#[non_exhaustive] pub enum openjd_model::job::EnvironmentStatus
+pub openjd_model::job::EnvironmentStatus::Declined
+pub openjd_model::job::EnvironmentStatus::Entered
+impl core::clone::Clone for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::clone(&self) -> openjd_model::job::EnvironmentStatus
+impl core::cmp::Eq for openjd_model::job::EnvironmentStatus
+impl core::cmp::PartialEq for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::eq(&self, &openjd_model::job::EnvironmentStatus) -> bool
+impl core::fmt::Debug for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_model::job::EnvironmentStatus
+impl core::marker::StructuralPartialEq for openjd_model::job::EnvironmentStatus
+impl serde_core::ser::Serialize for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub enum openjd_model::job::TaskParamRange<T: serde_core::ser::Serialize>
 pub openjd_model::job::TaskParamRange::List(alloc::vec::Vec<T>)
 pub openjd_model::job::TaskParamRange::RangeExpr(openjd_expr::range_expr::RangeExpr)
@@ -733,6 +579,23 @@ pub fn openjd_model::job::JobParameter::hash<__H: core::hash::Hasher>(&self, &mu
 impl core::marker::StructuralPartialEq for openjd_model::job::JobParameter
 impl serde_core::ser::Serialize for openjd_model::job::JobParameter
 pub fn openjd_model::job::JobParameter::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub struct openjd_model::job::OptionalEntryNotFound
+pub openjd_model::job::OptionalEntryNotFound::dependency_index: usize
+pub openjd_model::job::OptionalEntryNotFound::environment: alloc::string::String
+impl core::clone::Clone for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::clone(&self) -> openjd_model::job::OptionalEntryNotFound
+impl core::cmp::Eq for openjd_model::job::OptionalEntryNotFound
+impl core::cmp::PartialEq for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::eq(&self, &openjd_model::job::OptionalEntryNotFound) -> bool
+impl core::fmt::Debug for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::OptionalEntryNotFound
+impl serde_core::ser::Serialize for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::job::ResolvedChunks
 pub openjd_model::job::ResolvedChunks::default_task_count: u64
 pub openjd_model::job::ResolvedChunks::range_constraint: openjd_model::template::RangeConstraint
@@ -755,6 +618,7 @@ pub struct openjd_model::job::Step
 pub openjd_model::job::Step::dependencies: core::option::Option<alloc::vec::Vec<openjd_model::job::StepDependency>>
 pub openjd_model::job::Step::description: core::option::Option<alloc::string::String>
 pub openjd_model::job::Step::entered_job_environments: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentRef>>
+pub openjd_model::job::Step::environment_statuses: core::option::Option<openjd_model::job::StepEnvironmentStatuses>
 pub openjd_model::job::Step::host_requirements: core::option::Option<openjd_model::job::HostRequirements>
 pub openjd_model::job::Step::name: alloc::string::String
 pub openjd_model::job::Step::parameter_space: core::option::Option<openjd_model::job::StepParameterSpace>
@@ -809,6 +673,44 @@ impl serde_core::ser::Serialize for openjd_model::job::StepDependency
 pub fn openjd_model::job::StepDependency::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::StepDependency
 pub fn openjd_model::job::StepDependency::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::job::StepEnvironmentStatus
+pub openjd_model::job::StepEnvironmentStatus::document: openjd_model::job::Document
+pub openjd_model::job::StepEnvironmentStatus::environment: alloc::string::String
+pub openjd_model::job::StepEnvironmentStatus::scope: openjd_model::job::EnvironmentScope
+pub openjd_model::job::StepEnvironmentStatus::status: openjd_model::job::EnvironmentStatus
+impl core::clone::Clone for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::clone(&self) -> openjd_model::job::StepEnvironmentStatus
+impl core::cmp::Eq for openjd_model::job::StepEnvironmentStatus
+impl core::cmp::PartialEq for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::eq(&self, &openjd_model::job::StepEnvironmentStatus) -> bool
+impl core::fmt::Debug for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::StepEnvironmentStatus
+impl serde_core::ser::Serialize for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::job::StepEnvironmentStatuses
+pub openjd_model::job::StepEnvironmentStatuses::environments: alloc::vec::Vec<openjd_model::job::StepEnvironmentStatus>
+pub openjd_model::job::StepEnvironmentStatuses::optional_entries_not_found: alloc::vec::Vec<openjd_model::job::OptionalEntryNotFound>
+impl core::clone::Clone for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::clone(&self) -> openjd_model::job::StepEnvironmentStatuses
+impl core::cmp::Eq for openjd_model::job::StepEnvironmentStatuses
+impl core::cmp::PartialEq for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::eq(&self, &openjd_model::job::StepEnvironmentStatuses) -> bool
+impl core::default::Default for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::default() -> openjd_model::job::StepEnvironmentStatuses
+impl core::fmt::Debug for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::StepEnvironmentStatuses
+impl serde_core::ser::Serialize for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::job::StepParameterSpace
 pub openjd_model::job::StepParameterSpace::combination: core::option::Option<alloc::string::String>
 pub openjd_model::job::StepParameterSpace::task_parameter_definitions: indexmap::map::IndexMap<alloc::string::String, openjd_model::job::TaskParameter>
@@ -2165,34 +2067,6 @@ impl serde_core::ser::Serialize for openjd_model::types::EndOfLine
 pub fn openjd_model::types::EndOfLine::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::types::EndOfLine
 pub fn openjd_model::types::EndOfLine::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-pub enum openjd_model::EnvironmentScope
-pub openjd_model::EnvironmentScope::Job
-pub openjd_model::EnvironmentScope::Step
-impl core::clone::Clone for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::clone(&self) -> openjd_model::EnvironmentScope
-impl core::cmp::Eq for openjd_model::EnvironmentScope
-impl core::cmp::PartialEq for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::eq(&self, &openjd_model::EnvironmentScope) -> bool
-impl core::fmt::Debug for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::EnvironmentScope
-pub fn openjd_model::EnvironmentScope::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for openjd_model::EnvironmentScope
-impl core::marker::StructuralPartialEq for openjd_model::EnvironmentScope
-pub enum openjd_model::EnvironmentStatus
-pub openjd_model::EnvironmentStatus::Declined
-pub openjd_model::EnvironmentStatus::Entered
-impl core::clone::Clone for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::clone(&self) -> openjd_model::EnvironmentStatus
-impl core::cmp::Eq for openjd_model::EnvironmentStatus
-impl core::cmp::PartialEq for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::eq(&self, &openjd_model::EnvironmentStatus) -> bool
-impl core::fmt::Debug for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::EnvironmentStatus
-pub fn openjd_model::EnvironmentStatus::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for openjd_model::EnvironmentStatus
-impl core::marker::StructuralPartialEq for openjd_model::EnvironmentStatus
 #[non_exhaustive] pub enum openjd_model::FileType
 pub openjd_model::FileType::Text
 impl core::clone::Clone for openjd_model::types::FileType
@@ -2407,18 +2281,6 @@ impl core::default::Default for openjd_model::types::CallerLimits
 pub fn openjd_model::types::CallerLimits::default() -> openjd_model::types::CallerLimits
 impl core::fmt::Debug for openjd_model::types::CallerLimits
 pub fn openjd_model::types::CallerLimits::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct openjd_model::CreatedJob
-pub openjd_model::CreatedJob::environment_documents: alloc::vec::Vec<openjd_model::job::Document>
-pub openjd_model::CreatedJob::environment_statuses: alloc::vec::Vec<openjd_model::StepEnvironmentStatuses>
-pub openjd_model::CreatedJob::job: openjd_model::job::Job
-pub openjd_model::CreatedJob::warnings: alloc::vec::Vec<openjd_model::SubmissionWarning>
-impl core::clone::Clone for openjd_model::CreatedJob
-pub fn openjd_model::CreatedJob::clone(&self) -> openjd_model::CreatedJob
-impl core::cmp::PartialEq for openjd_model::CreatedJob
-pub fn openjd_model::CreatedJob::eq(&self, &openjd_model::CreatedJob) -> bool
-impl core::fmt::Debug for openjd_model::CreatedJob
-pub fn openjd_model::CreatedJob::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for openjd_model::CreatedJob
 pub struct openjd_model::DiagnosticSpan
 pub openjd_model::DiagnosticSpan::caret: usize
 pub openjd_model::DiagnosticSpan::end: usize
@@ -2473,19 +2335,6 @@ impl core::default::Default for openjd_model::types::ModelProfile
 pub fn openjd_model::types::ModelProfile::default() -> Self
 impl core::fmt::Debug for openjd_model::types::ModelProfile
 pub fn openjd_model::types::ModelProfile::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct openjd_model::OptionalEntryNotFound
-pub openjd_model::OptionalEntryNotFound::dependency_index: usize
-pub openjd_model::OptionalEntryNotFound::environment: alloc::string::String
-impl core::clone::Clone for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::clone(&self) -> openjd_model::OptionalEntryNotFound
-impl core::cmp::Eq for openjd_model::OptionalEntryNotFound
-impl core::cmp::PartialEq for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::eq(&self, &openjd_model::OptionalEntryNotFound) -> bool
-impl core::fmt::Debug for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::OptionalEntryNotFound
-pub fn openjd_model::OptionalEntryNotFound::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::StructuralPartialEq for openjd_model::OptionalEntryNotFound
 pub struct openjd_model::PathParameterOptions<'a>
 pub openjd_model::PathParameterOptions::allow_template_dir_walk_up: bool
 pub openjd_model::PathParameterOptions::allow_uri_path_values: bool
@@ -2507,34 +2356,6 @@ pub fn openjd_model::job::step_dependency_graph::StepDependencyGraph::topo_sorte
 pub fn openjd_model::job::step_dependency_graph::StepDependencyGraph::topo_sorted_names(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, openjd_model::error::ModelError>
 impl core::fmt::Debug for openjd_model::job::step_dependency_graph::StepDependencyGraph
 pub fn openjd_model::job::step_dependency_graph::StepDependencyGraph::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct openjd_model::StepEnvironmentStatus
-pub openjd_model::StepEnvironmentStatus::document: openjd_model::job::Document
-pub openjd_model::StepEnvironmentStatus::name: alloc::string::String
-pub openjd_model::StepEnvironmentStatus::scope: openjd_model::EnvironmentScope
-pub openjd_model::StepEnvironmentStatus::status: openjd_model::EnvironmentStatus
-impl core::clone::Clone for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::clone(&self) -> openjd_model::StepEnvironmentStatus
-impl core::cmp::Eq for openjd_model::StepEnvironmentStatus
-impl core::cmp::PartialEq for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::eq(&self, &openjd_model::StepEnvironmentStatus) -> bool
-impl core::fmt::Debug for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for openjd_model::StepEnvironmentStatus
-pub fn openjd_model::StepEnvironmentStatus::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::StructuralPartialEq for openjd_model::StepEnvironmentStatus
-pub struct openjd_model::StepEnvironmentStatuses
-pub openjd_model::StepEnvironmentStatuses::environments: alloc::vec::Vec<openjd_model::StepEnvironmentStatus>
-pub openjd_model::StepEnvironmentStatuses::not_found: alloc::vec::Vec<openjd_model::OptionalEntryNotFound>
-impl core::clone::Clone for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::clone(&self) -> openjd_model::StepEnvironmentStatuses
-impl core::cmp::Eq for openjd_model::StepEnvironmentStatuses
-impl core::cmp::PartialEq for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::eq(&self, &openjd_model::StepEnvironmentStatuses) -> bool
-impl core::default::Default for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::default() -> openjd_model::StepEnvironmentStatuses
-impl core::fmt::Debug for openjd_model::StepEnvironmentStatuses
-pub fn openjd_model::StepEnvironmentStatuses::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for openjd_model::StepEnvironmentStatuses
 pub struct openjd_model::StepParameterSpaceIterator
 impl openjd_model::job::step_param_space::StepParameterSpaceIterator
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::chunks_adaptive(&self) -> bool
@@ -2554,19 +2375,6 @@ impl core::iter::traits::iterator::Iterator for openjd_model::job::step_param_sp
 pub type openjd_model::job::step_param_space::StepParameterSpaceIterator::Item = indexmap::map::IndexMap<alloc::string::String, openjd_model::types::TaskParameterValue>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::next(&mut self) -> core::option::Option<openjd_model::types::TaskParameterSet>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::size_hint(&self) -> (usize, core::option::Option<usize>)
-pub struct openjd_model::SubmissionWarning
-pub openjd_model::SubmissionWarning::message: alloc::string::String
-pub openjd_model::SubmissionWarning::path: alloc::vec::Vec<openjd_model::error::PathElement>
-impl core::clone::Clone for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::clone(&self) -> openjd_model::SubmissionWarning
-impl core::cmp::Eq for openjd_model::SubmissionWarning
-impl core::cmp::PartialEq for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::eq(&self, &openjd_model::SubmissionWarning) -> bool
-impl core::fmt::Debug for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for openjd_model::SubmissionWarning
-pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for openjd_model::SubmissionWarning
 pub struct openjd_model::TaskParameterValue
 pub openjd_model::TaskParameterValue::param_type: openjd_model::types::TaskParameterType
 pub openjd_model::TaskParameterValue::value: openjd_expr::value::ExprValue
@@ -2614,7 +2422,6 @@ pub fn openjd_model::build_symbol_table(&openjd_model::types::JobParameterValues
 pub fn openjd_model::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> openjd_model::job::Environment
 pub fn openjd_model::create_job(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>
-pub fn openjd_model::create_job_with_environment_statuses(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::CreatedJob, openjd_model::error::ModelError>
 pub fn openjd_model::decode_environment_template(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<openjd_model::template::EnvironmentTemplate, openjd_model::error::ModelError>
 pub fn openjd_model::decode_job_template(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<openjd_model::template::JobTemplate, openjd_model::error::ModelError>
 pub fn openjd_model::decode_template(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<openjd_model::template::parse::DecodedTemplate, openjd_model::error::ModelError>

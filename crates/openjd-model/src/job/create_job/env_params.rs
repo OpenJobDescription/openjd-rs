@@ -23,8 +23,8 @@ use crate::template::{self, DisabledEntryEffect, KnownApplicability, KnownEntry}
 use crate::types::ValidationContext;
 
 use super::staged::{Stage, StagedErrors};
-use super::statuses::{EnvironmentStatus, OptionalEntryNotFound, SubmissionWarning};
 use super::Submission;
+use crate::job::{EnvironmentStatus, OptionalEntryNotFound};
 
 /// One Job Environment, set up for deciding which Steps' Sessions enter
 /// it.
@@ -273,7 +273,8 @@ pub(crate) fn step2_entry_enable_ifs(
 /// (§3.2 item 3, §3.2.1 item 2).
 ///
 /// For an enabled entry, a required one that resolves to nothing is an
-/// error, and an optional one has no effect, with a warning (§3.2.1 item 2).
+/// error, and an optional one has no effect (§3.2.1 item 2): the Step's
+/// statuses record it ([`job::StepEnvironmentStatuses::optional_entries_not_found`]).
 /// Job creation does not check an entry's `parameters` (§3.2 constraints 5
 /// and 6, §7.4.1 step 5). A disabled entry supplies nothing, so it is
 /// resolved only to learn what it may mean (step 4): one that resolves to
@@ -282,32 +283,25 @@ pub(crate) fn step3_resolve_entries(
     envs: &Environments<'_>,
     state: &mut StepState<'_>,
     staged: &mut StagedErrors,
-    warnings: &mut Vec<SubmissionWarning>,
 ) {
     for e in &mut state.entries {
         e.target = envs.resolve(e.name);
         if e.enabled != Some(true) || e.target.is_some() {
             continue;
         }
-        let env_path = path_field(&e.path, "environment");
-        let what = format!(
-            "names Environment '{}', which is not a jobEnvironments entry of the Job Template, \
-             and no Environment Template is attached.",
-            e.name
-        );
         if e.dep.is_required() {
             staged.at(Stage::Step3, state.index, e.index).add(
-                &env_path,
+                &path_field(&e.path, "environment"),
                 format!(
-                    "{what} The entry is required; set 'required: false' if the Step can run \
-                     without the Environment (Template Schemas §3.2.1 item 2)."
+                    "names Environment '{}', which is not a jobEnvironments entry of the Job \
+                     Template, and no Environment Template is attached. The entry is required; \
+                     set 'required: false' if the Step can run without the Environment \
+                     (Template Schemas §3.2.1 item 2).",
+                    e.name
                 ),
             );
         } else {
-            warnings.push(SubmissionWarning {
-                path: env_path,
-                message: format!("{what} The entry has 'required: false', so it has no effect."),
-            });
+            // It has no effect (§3.2.1 item 2); the Step's statuses record it.
             state.not_found.push(OptionalEntryNotFound {
                 dependency_index: e.index,
                 environment: e.name.to_string(),

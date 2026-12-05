@@ -20,9 +20,8 @@ worker-host-agnostic way. An `openjd-model` caller's typical flow is:
 4. Call [`preprocess_job_parameters`] to coerce inputs against the
    merged parameter definitions.
 5. Call [`create_job`] with the preprocessed values and the
-   [`ValidationContext`]. The result is an owned [`job::Job`] ready for the
-   session runtime. [`create_job_with_environment_statuses`] returns the
-   same Job in a [`CreatedJob`], with each Step's Environment statuses
+   [`ValidationContext`]. The result is an owned [`job::Job`] ready for
+   the session runtime, with each Step's Environment statuses on it
    (ENV_PARAMS).
 
 Beyond that core flow, the crate exposes low-level building blocks —
@@ -41,8 +40,7 @@ openjd_model              — crate root re-exports, the main public surface
 ├── error                 — ModelError + structured validation errors
 ├── format_string         — re-exported from openjd_expr
 ├── job                   — instantiated (resolved) job types
-│   ├── create_job        — pipeline functions + MergedParameterDefinition,
-│   │                       create_job_with_environment_statuses + its types
+│   ├── create_job        — pipeline functions + MergedParameterDefinition
 │   ├── step_param_space  — StepParameterSpaceIterator
 │   └── step_dependency_graph — StepDependencyGraph + friends
 ├── symbol_table          — re-exported from openjd_expr
@@ -231,14 +229,6 @@ pub fn convert_environment_with_symtab(
     env: &template::Environment,
     symtab: Option<&SymbolTable>,
 ) -> job::Environment;
-
-// create_job, returning each Step's Environment statuses beside the Job
-// (Template Schemas §7.4.1).
-pub fn create_job_with_environment_statuses(
-    job_template: &JobTemplate,
-    job_parameter_values: &JobParameterValues,
-    ctx: &ValidationContext,
-) -> Result<CreatedJob, ModelError>;
 ```
 
 [`create_job`] is the high-level entry point: it resolves the job name
@@ -250,7 +240,7 @@ checks on the carried-forward session/task-scope fields
 [job-creation.md](job-creation.md); every such failure across the
 template is reported together in one `ModelError::ModelValidation`),
 runs the final task-count
-limit from [`CallerLimits`], and returns the complete [`job::Job`]. The
+limit from [`CallerLimits`], and returns the complete [`job::Job`]. It reports no warnings. The
 `ctx` it takes is a full [`ValidationContext`] — i.e. revision +
 extensions + caller limits — and callers commonly get one from
 [`JobTemplate::default_validation_context`]. The context's revision
@@ -262,17 +252,18 @@ via `supported_extensions` instead. Every expression
 evaluation it performs runs under the caller's evaluation budgets
 (`CallerLimits::max_eval_memory_bytes` / `max_eval_operations`).
 
-[`create_job_with_environment_statuses`] runs the same pipeline and returns
-a [`CreatedJob`] (below): the Job and what job creation decided about each
-Step's Environments. It takes the Template Schemas §7.4.1 steps for every Job
-Template, whether or not it lists `ENV_PARAMS`. Every check failure is
-reported in one `ModelError::ModelValidation` for `JobTemplate`, in §7.4.1
-order; a caller limit, checked only when there is no other error, and a
-failure to resolve a Step's own host requirements or parameter space keep
-their own error forms. [`create_job`] is this function returning only the
-Job, so in both an enabled `environment:` entry that names no Job
-Environment is an error unless it has `required: false`. The steps, their
-checks and the error order are in
+It takes the Template Schemas §7.4.1 steps for every Job Template, whether
+or not it lists `ENV_PARAMS`, and records on each Step what they decided
+about its Environments: `job::Step::entered_job_environments`, and, with
+`ENV_PARAMS`, `job::Step::environment_statuses` (see
+[job-types.md](job-types.md#environment-statuses-env_params)). Every check
+failure is reported in one `ModelError::ModelValidation` for `JobTemplate`,
+in §7.4.1 order; a caller limit, checked only when there is no other error,
+and a failure to resolve a Step's own host requirements or parameter space
+keep their own error forms. An enabled `environment:` entry that names no
+Job Environment is an error unless it has `required: false`, when it has
+no effect and the Step's statuses record it. The steps,
+their checks and the error order are in
 [job-creation.md](job-creation.md#environments-and-their-values-env_params).
 
 [`preprocess_job_parameters`] implements the parameter coercion and
@@ -302,76 +293,6 @@ for PATH-typed parameters). The CLI uses this for `--environment`
 templates so the environment's own `parameterDefinitions` resolve
 inside its actions and RFC 0008 wrap hooks. Also available via the
 `create_job::` module path.
-
-### Submission results (ENV_PARAMS)
-
-```rust
-#[derive(Debug, Clone, PartialEq)]
-pub struct CreatedJob {
-    /// The Job: `job_environments` are the Job Template's, in the Job's
-    /// Environment order (Template Schemas §1.1 item 7).
-    pub job: job::Job,
-    /// The document of each `job.job_environments` entry, index for index.
-    pub environment_documents: Vec<job::Document>,
-    /// In the order found: each enabled `required: false` entry that names
-    /// no Environment (§3.2.1 item 2).
-    pub warnings: Vec<SubmissionWarning>,
-    /// Per Step of `job`, index for index.
-    pub environment_statuses: Vec<StepEnvironmentStatuses>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubmissionWarning {
-    pub path: Vec<PathElement>, // as the errors' paths are written
-    pub message: String,
-}
-impl std::fmt::Display for SubmissionWarning; // "path: message"
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StepEnvironmentStatuses {
-    /// The Environments the Step considered, in the Job's Environment order.
-    pub environments: Vec<StepEnvironmentStatus>,
-    /// The Step's enabled `required: false` entries that named no
-    /// Environment, in `dependencies` order; each is also a warning.
-    pub not_found: Vec<OptionalEntryNotFound>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct StepEnvironmentStatus {
-    pub name: String,
-    pub document: job::Document,
-    pub scope: EnvironmentScope,
-    pub status: EnvironmentStatus,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EnvironmentScope { Job, Step }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EnvironmentStatus { Entered, Declined }
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct OptionalEntryNotFound {
-    pub dependency_index: usize, // 0-based, in the Step's `dependencies`
-    pub environment: String,     // the name the entry gives
-}
-```
-
-A Step *considers* every `ALWAYS` and `BY_DEFAULT` Job Environment, every
-`ON_REQUEST` one an enabled entry of the Step requests, and each of its Step
-Environments. `StepEnvironmentStatuses::environments` lists them with `scope`
-`Job`, then `Step`, each with one status:
-
-| `EnvironmentStatus` | Meaning |
-|---|---|
-| `Entered` | The Step's Sessions enter it. |
-| `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
-
-The `Entered` items of scope `Job` are the Job Environments
-`job::Step::entered_job_environments` lists; every Step Environment is
-`Entered`. Every Environment of a Job Template that does
-not list `ENV_PARAMS` is `Entered`: each behaves as `ALWAYS`, and a disabled entry
-in a template built in code has no effect (§4 item 4). See [job-creation.md](job-creation.md#the-result).
 
 ## Template Types (Unresolved)
 
@@ -746,6 +667,10 @@ pub struct job::Step {
     /// `Job::job_environments` order; `None` means every one. Serde:
     /// default, skipped when `None`.
     pub entered_job_environments: Option<Vec<EnvironmentRef>>,
+    /// What job creation decided about each Environment the Step
+    /// considered; `Some` exactly when the Job Template lists `ENV_PARAMS`.
+    /// Serde: `environmentStatuses`, default, skipped when `None`.
+    pub environment_statuses: Option<StepEnvironmentStatuses>,
 }
 
 impl job::Step {
@@ -771,10 +696,65 @@ pub struct job::EnvironmentRef {
     pub environment: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct job::StepEnvironmentStatuses {
+    /// The Environments the Step considered, in the Job's Environment order.
+    pub environments: Vec<StepEnvironmentStatus>,
+    /// The Step's enabled `required: false` entries that named no
+    /// Environment, in `dependencies` order; each has no effect.
+    /// Serde: default, skipped when empty.
+    pub optional_entries_not_found: Vec<OptionalEntryNotFound>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct job::StepEnvironmentStatus {
+    pub document: Document,
+    pub environment: String,
+    pub scope: EnvironmentScope,
+    pub status: EnvironmentStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
+pub enum job::EnvironmentScope { Job, Step }          // "JOB", "STEP"
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
+pub enum job::EnvironmentStatus { Entered, Declined } // "ENTERED", "DECLINED"
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct job::OptionalEntryNotFound {
+    pub dependency_index: usize, // 0-based, in the Step's `dependencies`
+    pub environment: String,     // the name the entry gives
+}
+
 ```
 
+A Step *considers* every `ALWAYS` and `BY_DEFAULT` Job Environment, every
+`ON_REQUEST` one an enabled entry of the Step requests, and each of its Step
+Environments. `StepEnvironmentStatuses::environments` lists them with `scope`
+`Job`, then `Step`, each with one status:
+
+| `EnvironmentStatus` | Meaning |
+|---|---|
+| `Entered` | The Step's Sessions enter it. |
+| `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
+
+The `Entered` items of scope `Job` are the Job Environments
+`job::Step::entered_job_environments` lists; every Step Environment is
+`Entered`. A Job Template that does not list `ENV_PARAMS` gets `None`: every
+Job Environment behaves as `ALWAYS`, and a disabled entry in a template built
+in code has no effect (§4 item 4).
+
 The ENV_PARAMS fields of `job::Step` and `job::Document` are described in
-[job-types.md](job-types.md#entered-job-environments-env_params).
+[job-types.md](job-types.md#entered-job-environments-env_params) and
+[job-types.md](job-types.md#environment-statuses-env_params), and how job
+creation decides them in [job-creation.md](job-creation.md#the-result).
 
 ```rust
 pub struct job::StepScript {
@@ -1396,14 +1376,6 @@ pub fn convert_environment_with_symtab(
     env: &template::Environment,
     symtab: Option<&SymbolTable>,
 ) -> job::Environment;
-
-// create_job, returning each Step's Environment statuses beside the Job
-// (Template Schemas §7.4.1).
-pub fn create_job_with_environment_statuses(
-    job_template: &JobTemplate,
-    job_parameter_values: &JobParameterValues,
-    ctx: &ValidationContext,
-) -> Result<CreatedJob, ModelError>;
 ```
 
 ## Parameter Space Iteration

@@ -2,124 +2,94 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! `CreatedJob::environment_statuses`: for each Step, every Environment it
+//! `job::Step::environment_statuses`: for each Step, every Environment it
 //! considered, in the Job's Environment order (`jobEnvironments`, then the
 //! Step's `stepEnvironments`), with whether its Sessions enter it or which
 //! Template Schemas §7.4.1 decision left it out, and the Step's
-//! `required: false` entries that named no Environment.
+//! `required: false` entries that named no Environment. Job creation fills
+//! it exactly when the Job Template lists `ENV_PARAMS`.
 //!
 //! - `Declined`: a `BY_DEFAULT` Environment a disabled `environment:` entry
 //!   of the Step declines (§3.2 item 3.2, step 4).
 //!
 //! An `ON_REQUEST` Environment the Step does not request is not listed.
 
-use openjd_model::job::Document;
-use openjd_model::{
-    create_job, CreatedJob, EnvironmentScope, EnvironmentStatus, StepEnvironmentStatuses,
+use openjd_model::job::{
+    EnvironmentScope, EnvironmentStatus, Job, Step, StepEnvironmentStatus, StepEnvironmentStatuses,
 };
 
 use crate::env_params_common::{
-    assert_errors, job_ok, job_params, submission, table, template_ctx, two_wrap_layers, warnings,
-    HEAD, PLAIN_HEAD, RUN, STEP, WRAP, WRAP_HEAD,
+    assert_errors, assert_statuses_agree, job_params, submission, table, two_wrap_layers, HEAD,
+    PLAIN_HEAD, RUN, STEP, WRAP, WRAP_HEAD,
 };
 
-/// Create the Job from `jt_src` and check [`check_invariants`].
-fn create(jt_src: &str) -> CreatedJob {
-    let created = submission(jt_src, &[])
+/// Create the Job from `jt_src`; the common helper checks
+/// [`assert_statuses_agree`].
+fn create(jt_src: &str) -> Job {
+    submission(jt_src, &[])
         .create()
-        .unwrap_or_else(|e| panic!("job creation failed:\n{e}"));
-    check_invariants(&created);
-    created
+        .unwrap_or_else(|e| panic!("job creation failed:\n{e}"))
 }
 
 fn scope_name(scope: EnvironmentScope) -> &'static str {
     match scope {
         EnvironmentScope::Job => "job",
         EnvironmentScope::Step => "step",
+        other => panic!("unexpected scope {other:?}"),
     }
 }
 
-/// Step `step`'s statuses, one `scope name@document: status` string each.
-fn statuses(created: &CreatedJob, step: usize) -> Vec<String> {
-    lines(&created.environment_statuses[step])
+/// Step `step`'s statuses, which job creation must have filled.
+fn step_statuses(created: &Job, step: usize) -> &StepEnvironmentStatuses {
+    created.steps[step]
+        .environment_statuses
+        .as_ref()
+        .unwrap_or_else(|| panic!("Step {step} has no environment_statuses"))
 }
 
-/// [`statuses`] of one Step's `s`.
-fn lines(s: &StepEnvironmentStatuses) -> Vec<String> {
-    s.environments
+/// Step `step`'s statuses, one `scope name@document: status` string each.
+fn statuses(created: &Job, step: usize) -> Vec<String> {
+    lines(&step_statuses(created, step).environments)
+}
+
+/// [`statuses`] of one Step's `environments`.
+fn lines(environments: &[StepEnvironmentStatus]) -> Vec<String> {
+    environments
         .iter()
         .map(|s| {
             let status = match s.status {
                 EnvironmentStatus::Entered => "entered",
                 EnvironmentStatus::Declined => "declined",
+                other => panic!("unexpected status {other:?}"),
             };
             format!(
                 "{} {}@{}: {status}",
                 scope_name(s.scope),
-                s.name,
+                s.environment,
                 s.document
             )
         })
         .collect()
 }
 
-fn not_found(created: &CreatedJob, step: usize) -> Vec<(usize, &str)> {
-    created.environment_statuses[step]
-        .not_found
+fn not_found(created: &Job, step: usize) -> Vec<(usize, &str)> {
+    step_statuses(created, step)
+        .optional_entries_not_found
         .iter()
         .map(|n| (n.dependency_index, n.environment.as_str()))
         .collect()
 }
 
-/// What every result must satisfy: one entry per Step; the `Entered`
-/// Job-level ones are exactly the ones each Step's Sessions enter, and its
-/// `Entered` Step-level ones its `step_environments`; every document is
-/// the Job Template.
-fn check_invariants(created: &CreatedJob) {
-    let job = &created.job;
-    assert_eq!(created.environment_statuses.len(), job.steps.len());
-    for (step, s) in job.steps.iter().zip(&created.environment_statuses) {
-        let entered: Vec<&str> = job
-            .job_environments
-            .iter()
-            .flatten()
-            .zip(&created.environment_documents)
-            .filter(|(e, d)| step.enters_job_environment(d, &e.name))
-            .map(|(e, _)| e.name.as_str())
-            .collect();
-        let entered_by_status: Vec<&str> = s
-            .environments
-            .iter()
-            .filter(|s| s.scope == EnvironmentScope::Job)
-            .filter(|s| s.status == EnvironmentStatus::Entered)
-            .map(|s| s.name.as_str())
-            .collect();
-        assert_eq!(entered, entered_by_status, "Step {}", step.name);
-        let step_envs: Vec<&str> = step
-            .step_environments
-            .iter()
-            .flatten()
-            .map(|e| e.name.as_str())
-            .collect();
-        let step_entered: Vec<&str> = s
-            .environments
-            .iter()
-            .filter(|s| s.scope == EnvironmentScope::Step)
-            .filter(|s| s.status == EnvironmentStatus::Entered)
-            .map(|s| s.name.as_str())
-            .collect();
-        assert_eq!(step_envs, step_entered, "Step {}", step.name);
-        assert!(
-            s.environments
-                .iter()
-                .all(|st| st.document == Document::JobTemplate),
-            "{s:?}"
-        );
+/// Every Step of a Job from a Job Template without `ENV_PARAMS`: no
+/// statuses, every Job Environment entered, and no `environmentStatuses`
+/// key in its JSON.
+fn assert_no_statuses(job: &Job) {
+    for step in &job.steps {
+        assert_eq!(step.environment_statuses, None, "Step {}", step.name);
+        assert_eq!(step.entered_job_environments, None, "Step {}", step.name);
     }
-    assert!(created
-        .environment_documents
-        .iter()
-        .all(|d| *d == Document::JobTemplate));
+    let json = serde_json::to_string(job).unwrap();
+    assert!(!json.contains("environmentStatuses"), "{json}");
 }
 
 /// A Job Template and the [`statuses`] of each Step from the first.
@@ -149,27 +119,12 @@ fn plain() -> String {
 }
 
 #[test]
-fn without_env_params_every_environment_is_entered() {
+fn without_env_params_no_step_has_statuses() {
     // A Job Template without ENV_PARAMS has no activation, enableIf or
-    // exclusiveGroup, so every Environment of each Step is entered.
+    // exclusiveGroup, so every Environment of each Step is entered, and
+    // job creation records no statuses.
     let created = create(&plain());
-    assert_eq!(
-        statuses(&created, 0),
-        [
-            "job A@JobTemplate: entered",
-            "job B@JobTemplate: entered",
-            "step L@JobTemplate: entered",
-        ]
-    );
-    assert_eq!(
-        statuses(&created, 1),
-        ["job A@JobTemplate: entered", "job B@JobTemplate: entered"]
-    );
-    assert!(not_found(&created, 0).is_empty());
-    // `create_job` is this route returning only the Job: the same Job.
-    let jt = job_ok(&plain());
-    let job = create_job(&jt, &job_params(&jt, &[]), &template_ctx(&jt)).unwrap();
-    assert_eq!(job, created.job);
+    assert_no_statuses(&created);
 }
 
 // ── Job Environments and Step Environments ─────────────────────────
@@ -245,9 +200,10 @@ fn job_and_step_environments_get_each_status() {
 
 #[test]
 fn an_optional_entry_that_names_nothing_is_not_found() {
-    // An enabled optional entry naming no Job Environment is not found, with
-    // a warning; a disabled one that names nothing has no effect at all
-    // (§3.2.1), so it is not listed.
+    // An enabled optional entry naming no Job Environment has no effect
+    // (§3.2.1 item 2) and is recorded as not found, with its position in
+    // `dependencies`; a disabled one that names nothing has no effect at
+    // all, so it is not listed. Job creation reports no warning.
     let jt = format!(
         "{HEAD}jobEnvironments:\n- {{name: A, activation: ON_REQUEST, variables: {{V: a}}}}\n\
          steps:\n- name: S\n  dependencies:\n  - {{environment: A}}\n  \
@@ -257,14 +213,6 @@ fn an_optional_entry_that_names_nothing_is_not_found() {
     );
     let created = create(&jt);
     assert_eq!(not_found(&created, 0), [(1, "Gpu")]);
-    assert_eq!(
-        warnings(&created),
-        [
-            "steps[0] -> dependencies[1] -> environment: names Environment 'Gpu', which is not a \
-          jobEnvironments entry of the Job Template, and no Environment Template is attached. The \
-          entry has 'required: false', so it has no effect."
-        ]
-    );
     assert_eq!(statuses(&created, 0), ["job A@JobTemplate: entered"]);
 }
 
@@ -298,7 +246,7 @@ fn a_duplicated_job_environment_name_gets_no_decision_of_its_own() {
         statuses(&created, 0),
         ["job A@JobTemplate: entered", "job A@JobTemplate: entered"]
     );
-    assert_eq!(created.job.steps[0].entered_job_environments, None);
+    assert_eq!(created.steps[0].entered_job_environments, None);
     let wrapping = format!("{WRAP_HEAD}jobEnvironments:\n- {{name: JG, {WRAP}}}\n{STEP}");
     let err = duplicated(&wrapping).unwrap_err();
     assert_errors(
@@ -329,14 +277,94 @@ fn without_env_params_a_disabled_entry_has_no_effect() {
         .unwrap()
         .retain(|x| x.as_str() != "ENV_PARAMS");
     let created = s.create().unwrap();
-    check_invariants(&created);
+    assert_no_statuses(&created);
+}
+
+// ── Persisted on the Job ───────────────────────────────────────────
+
+/// The statuses are part of each Step's JSON, as `environmentStatuses`,
+/// and survive a round trip through it.
+#[test]
+fn statuses_survive_a_json_round_trip() {
+    let created = create(&job());
+    let job_json: serde_json::Value = serde_json::to_value(&created).unwrap();
+    let steps = job_json["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), created.steps.len());
+    for (step, step_json) in created.steps.iter().zip(steps) {
+        assert!(
+            step_json.get("environmentStatuses").is_some(),
+            "{step_json}"
+        );
+        let round_tripped: Step = serde_json::from_value(step_json.clone()).unwrap();
+        assert_eq!(&round_tripped, step);
+    }
     assert_eq!(
-        statuses(&created, 0),
-        [
-            "job B@JobTemplate: entered",
-            "job A@JobTemplate: entered",
-            "job R@JobTemplate: entered",
-        ]
+        steps[0]["environmentStatuses"],
+        serde_json::json!({"environments": [
+            {"document": {"kind": "JobTemplate"}, "environment": "Def", "scope": "JOB", "status": "DECLINED"},
+            {"document": {"kind": "JobTemplate"}, "environment": "Req", "scope": "JOB", "status": "ENTERED"},
+            {"document": {"kind": "JobTemplate"}, "environment": "All", "scope": "JOB", "status": "ENTERED"},
+            {"document": {"kind": "JobTemplate"}, "environment": "L", "scope": "STEP", "status": "ENTERED"},
+        ]})
     );
-    assert_eq!(created.job.steps[0].entered_job_environments, None);
+}
+
+/// A Step of a Job Template with `ENV_PARAMS` that considers no
+/// Environment has empty statuses, not `None`, and keeps them through JSON.
+#[test]
+fn a_step_that_considers_nothing_has_empty_statuses() {
+    let created = create(&format!("{HEAD}{STEP}"));
+    assert_eq!(
+        created.steps[0].environment_statuses,
+        Some(StepEnvironmentStatuses::default())
+    );
+    let json = serde_json::to_value(&created.steps[0]).unwrap();
+    assert_eq!(
+        json["environmentStatuses"],
+        serde_json::json!({"environments": []})
+    );
+    let round_tripped: Step = serde_json::from_value(json).unwrap();
+    assert_eq!(round_tripped, created.steps[0]);
+}
+
+/// A Step's `entered_job_environments` is its `Entered` Job-scope statuses,
+/// in order, built in the same place (`None` when that is every Job
+/// Environment). Every Job the common helpers create is checked the same
+/// way; this names the rule and pins one Step of each kind.
+#[test]
+fn entered_job_environments_are_the_entered_statuses() {
+    let created = create(&job());
+    let jt = submission(&job(), &[]).jt;
+    assert_statuses_agree(&jt, &created);
+    let names = |step: &Step| -> Option<Vec<String>> {
+        step.entered_job_environments
+            .as_ref()
+            .map(|refs| refs.iter().map(|r| r.environment.clone()).collect())
+    };
+    // S declines Def and requests Req; T does not request Req.
+    assert_eq!(
+        names(&created.steps[0]),
+        Some(vec!["Req".to_string(), "All".to_string()])
+    );
+    assert_eq!(
+        names(&created.steps[1]),
+        Some(vec!["Def".to_string(), "All".to_string()])
+    );
+    // A Step that enters every Job Environment has `None`.
+    let every = create(&format!(
+        "{HEAD}jobEnvironments:\n- {{name: A, variables: {{V: a}}}}\n{STEP}"
+    ));
+    assert_eq!(names(&every.steps[0]), None);
+    assert_eq!(statuses(&every, 0), ["job A@JobTemplate: entered"]);
+}
+
+/// The statuses follow the Job Template's extensions, not the context's:
+/// a Job Template without `ENV_PARAMS` created under a context that
+/// enables it gets none.
+#[test]
+fn a_context_enabling_env_params_adds_no_statuses() {
+    let jt = submission(&plain(), &[]).jt;
+    let ctx = openjd_model::ValidationContext::from_profile(openjd_model::ModelProfile::latest());
+    let job = openjd_model::create_job(&jt, &job_params(&jt, &[]), &ctx).unwrap();
+    assert_no_statuses(&job);
 }

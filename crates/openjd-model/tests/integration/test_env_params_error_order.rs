@@ -7,7 +7,7 @@
 //!
 //! Template Schemas §7.4.1 says which errors an implementation reports, and
 //! in what order, is not specified. These tests pin this implementation's
-//! order, which `create_job_with_environment_statuses` documents
+//! order, which `create_job` documents
 //! (`src/job/create_job/mod.rs`), so a change to it is deliberate.
 //!
 //! Job creation takes §7.4.1's steps 2–4 for each Step, then the
@@ -26,8 +26,9 @@
 //! template has entries or Environment parameters, that twin is one
 //! template validation would reject, a template built or edited in code.)
 
+use openjd_model::job::Job;
 use openjd_model::template::JobTemplate;
-use openjd_model::{CallerLimits, CreatedJob, ModelError};
+use openjd_model::{CallerLimits, ModelError};
 
 use crate::env_params_common::{
     assert_message, job_ok, job_params, missing_entry, submission, table, template_ctx, Submission,
@@ -35,7 +36,7 @@ use crate::env_params_common::{
 };
 
 /// Create the Job from `jt_src` with Job Parameter values `params`.
-fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<CreatedJob, ModelError> {
+fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<Job, ModelError> {
     let sub = submission(jt_src, params);
     let result = sub.create();
     // Every error order test is also a test of a Job Template without
@@ -322,8 +323,9 @@ fn an_uninstantiable_step_reports_the_job_templates_own_errors() {
 // ── Caller limits are checked only when there is no other error ──────
 
 /// One limits case: a Job Template, created under the caller limits
-/// `limits` by `create_job`, or by `create_job_with_environment_statuses`
-/// when `statuses`, and the whole message.
+/// `limits` by `create_job`, through [`Submission::create_with`] (which
+/// also checks each Step's statuses) when `statuses`, and the whole
+/// message.
 struct Limited {
     jt: String,
     statuses: bool,
@@ -333,7 +335,7 @@ struct Limited {
 
 /// §7.4.1: the caller limits abort job creation, but only when no other
 /// error was found; with an error they are not reported, and the errors
-/// are, by either function.
+/// are, by either route.
 #[test]
 fn the_caller_limits_are_checked_only_when_there_is_no_other_error() {
     let tasks = |n| CallerLimits {

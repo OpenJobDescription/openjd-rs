@@ -264,8 +264,14 @@ pub fn pipeline(
     }
 
     // A Job Template the targets decode does not list ENV_PARAMS, so it has
-    // no `environment:` entries, and every Step enters every Job Environment.
+    // no `environment:` entries, every Step enters every Job Environment,
+    // and job creation records no statuses.
     for step in &job.steps {
+        oracle!(
+            step.environment_statuses.is_none(),
+            "step {:?} without ENV_PARAMS has environment statuses",
+            step.name
+        );
         oracle!(
             step.entered_job_environments.is_none(),
             "step {:?} without ENV_PARAMS leaves out a Job Environment",

@@ -170,17 +170,11 @@ pub fn create_job(
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
 ) -> Result<job::Job, ModelError>
-
-pub fn create_job_with_environment_statuses(
-    job_template: &JobTemplate,
-    job_parameter_values: &JobParameterValues,
-    ctx: &ValidationContext,
-) -> Result<CreatedJob, ModelError>
 ```
 
-Full template instantiation pipeline. `create_job` is `create_job_with_environment_statuses`
-returning only the Job; both run every stage below, including [the §7.4.1
-steps](#environments-and-their-values-env_params). Environment templates should already be
+Full template instantiation pipeline. It runs every stage below, including [the §7.4.1
+steps](#environments-and-their-values-env_params), and returns the Job
+([The result](#the-result)). Environment templates should already be
 merged into `job_parameter_values` via `preprocess_job_parameters` before calling this
 function. `ctx` carries the model profile and the `CallerLimits` that apply to this job
 instance (it has no path policy: every TEMPLATE-scope field evaluates with POSIX semantics,
@@ -646,9 +640,10 @@ disabled entry is resolved to learn the `activation` that decides what it means 
   dependencies[j] -> environment`: "names Environment 'X', which is not a jobEnvironments entry
   of the Job Template, and no Environment Template is attached. The entry is required; set
   'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 item
-  2)." With `required: false`, the entry is ignored (§3.2.1 item 2), and openjd-rs adds a
-  warning at the same path. A disabled entry that names nothing has no effect and no warning,
-  whatever `required` says.
+  2)." With `required: false`, the entry has no effect (§3.2.1 item 2); job creation reports no
+  warning, and records it in the Step's `environment_statuses` as an
+  `OptionalEntryNotFound { dependency_index: j, environment: "X" }`. A disabled entry that names
+  nothing has no effect and is not recorded, whatever `required` says.
 
 #### Step 4: the Step's Environment set
 
@@ -686,18 +681,15 @@ entered (§7.6 rule 5; see [validation.md](validation.md)); this check also cove
 
 #### The result
 
-`create_job_with_environment_statuses` returns `CreatedJob { job, environment_documents,
-warnings, environment_statuses }`, and `create_job` returns its `job`:
+`create_job` returns the Job, and reports no warnings. The Job's `extensions` are the Job
+Template's. Each Step records what steps 3 and 4 decided (see
+[job-types.md](job-types.md#environment-statuses-env_params)):
 
-- `job` is the Job. Each Step's `entered_job_environments` lists the Job Environments it enters
-  after step 4, or is `None` when it enters every one (see [job-types.md](job-types.md#step)). The Job's
-  `extensions` are the Job Template's.
-- `environment_documents` gives the document of each of `job.job_environments`, index for index:
-  `JobTemplate` for each.
-- `warnings` are the `SubmissionWarning { path, message }`s of step 3, in the order found, with
-  the same paths as the errors. They are returned only with a successful result.
-- `environment_statuses` gives, per Step, every Environment it considered, in the Job's
-  Environment order (`jobEnvironments`, then its `stepEnvironments`), with its status:
+- `entered_job_environments` lists the Job Environments it enters, or is `None` when it enters
+  every one (see [job-types.md](job-types.md#step)).
+- `environment_statuses`, when the Job Template lists `ENV_PARAMS` (else `None`), lists every
+  Environment the Step considered, in the Job's Environment order (`jobEnvironments`, then its
+  `stepEnvironments`), each with its document (`JobTemplate`), scope and status:
 
   | Environment | Status |
   | --- | --- |
@@ -705,13 +697,12 @@ warnings, environment_statuses }`, and `create_job` returns its `job`:
   | `BY_DEFAULT`, declined by a disabled entry (step 4) | `Declined` |
   | `ON_REQUEST`, not requested | not listed |
 
-  Every Step Environment is `Entered`.
+  Every Step Environment is `Entered`. It also lists in `optional_entries_not_found` each
+  enabled `required: false` entry that named no Environment (step 3), which has no effect.
 
-  It also lists in `not_found` each enabled `required: false` entry that named no Environment
-  (step 3), the case that records a warning. The entered list on
-  `job::Step::entered_job_environments` and the entered Environments step 7 reads come from the
-  same statuses, so they cannot disagree. A Step that is stopped fails job creation, so no
-  status of it is returned.
+Both fields are built in one place from the same statuses, which the entered Environments step 7
+reads also come from, so they cannot disagree. A Step that is stopped fails job creation, so no
+status of it is returned.
 
 #### Error order
 
@@ -743,7 +734,7 @@ and keep their own forms:
   was found, so any other error is reported in its place; a limit's error is for `Template`.
 
 Every other error is in one `ModelValidation` error for `JobTemplate`, with paths relative to the
-Job Template. The warnings have the same paths.
+Job Template.
 
 ##### Without ENV_PARAMS
 

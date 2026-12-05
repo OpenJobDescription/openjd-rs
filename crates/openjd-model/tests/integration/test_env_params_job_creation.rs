@@ -49,8 +49,7 @@ steps:
   script: {actions: {onRun: {command: x}}}
 "#),
         &[],
-    )
-    .job;
+    );
     let deps: Vec<_> = job.steps[1]
         .dependencies
         .iter()

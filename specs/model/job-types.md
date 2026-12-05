@@ -87,6 +87,7 @@ pub struct Step {
     pub dependencies: Option<Vec<StepDependency>>,
     pub resolved_symtab: Option<SerializedSymbolTable>,
     pub entered_job_environments: Option<Vec<EnvironmentRef>>,            // ENV_PARAMS
+    pub environment_statuses: Option<StepEnvironmentStatuses>,            // ENV_PARAMS
 }
 ```
 
@@ -144,10 +145,59 @@ The field is `#[serde(default, skip_serializing_if = "Option::is_none")]`, so a 
 enter every Job Environment serializes without the key. It takes part in the derived
 `PartialEq` and `Hash` of `Step`.
 
-The Job records which Environments a Step enters, not why the others are left out. Job creation
-returns that beside the Job, in `CreatedJob::environment_statuses` (see
-[public-api.md](public-api.md#submission-results-env_params)), since it describes one submission's
-decisions and no Session needs it.
+### Environment statuses (ENV_PARAMS)
+
+```rust
+pub struct StepEnvironmentStatuses {      // serde: {"environments": [...],
+    pub environments: Vec<StepEnvironmentStatus>,           //   "optionalEntriesNotFound": [...]}
+    pub optional_entries_not_found: Vec<OptionalEntryNotFound>, // skipped when empty
+}
+
+pub struct StepEnvironmentStatus {        // serde: {"document": {"kind": "JobTemplate"},
+    pub document: Document,               //   "environment": "A", "scope": "JOB", "status": "ENTERED"}
+    pub environment: String,
+    pub scope: EnvironmentScope,
+    pub status: EnvironmentStatus,
+}
+
+#[non_exhaustive] pub enum EnvironmentScope { Job, Step }          // serde: "JOB", "STEP"
+#[non_exhaustive] pub enum EnvironmentStatus { Entered, Declined } // serde: "ENTERED", "DECLINED"
+
+pub struct OptionalEntryNotFound {        // serde: {"dependencyIndex": 1, "environment": "Gpu"}
+    pub dependency_index: usize,
+    pub environment: String,
+}
+```
+
+`Step::environment_statuses` records what job creation decided about the Step's Environments
+(Template Schemas §7.4.1 steps 3 and 4), so a consumer of the Job, such as a scheduler that
+reports each Step's Environments, has it after the call that created the Job. `environments`
+lists every Environment the Step considered, in the Job's Environment order (`jobEnvironments`,
+then the Step's `stepEnvironments`), with `scope` saying which, and `status` whether its
+Sessions enter it (`Entered`) or a disabled `environment:` entry declines it (`Declined`, a
+`BY_DEFAULT` Environment). An `ON_REQUEST` Environment the Step does not request is not
+listed, and every Step Environment is `Entered`. `optional_entries_not_found` lists the Step's
+enabled `required: false` entries that named no Environment, by position in `dependencies`.
+[job-creation.md](job-creation.md#the-result) gives how each status is decided.
+
+Job creation writes `Some` exactly when the Job Template lists `ENV_PARAMS`, even for a Step
+that considered no Environment (an empty `environments`). `None` means a Job Template without
+`ENV_PARAMS`: every Job Environment behaves as `ALWAYS` (§4 item 4), so the Step's Sessions
+enter every Job Environment and every Step Environment. The field is
+`#[serde(default, skip_serializing_if = "Option::is_none")]`, so such a Job serializes as it
+did before the field existed, and a Step's JSON round-trips `Some` of an empty list. It takes
+part in the derived `PartialEq` and `Hash` of `Step`. The serialized names of the variants and
+fields are a stored contract: a scheduler may persist them. `StepEnvironmentStatus` names the
+Environment `environment`, as `EnvironmentRef` does, so the two lists of one Step key it the same
+way. Both enums are `#[non_exhaustive]`, since attached Environment Templates will add a scope
+and statuses; a reader built before a variant was added rejects JSON that holds it.
+Job creation reports no warnings: `optional_entries_not_found` is where a consumer learns of an
+optional entry that had no effect (§3.2.1 item 2).
+
+Job creation builds `entered_job_environments` from the same statuses (`created_job` in
+`job/create_job/statuses.rs`): with `ENV_PARAMS`, it is the `Entered` entries of scope `Job`,
+in order, or `None` when that is every Job Environment, so the two cannot disagree. The
+Session runtime reads only `entered_job_environments`.
 
 ### StepScript, StepActions, Action
 

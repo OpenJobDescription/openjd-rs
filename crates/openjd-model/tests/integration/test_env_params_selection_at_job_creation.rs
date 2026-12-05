@@ -130,7 +130,7 @@ fn wrap(name: &str) -> String {
 
 #[test]
 fn a_step_enters_its_always_and_by_default_environments_and_the_on_request_ones_it_requests() {
-    let job = create_ok(&scopes(), &[]).job;
+    let job = create_ok(&scopes(), &[]);
     // `None`: every Job Environment.
     assert_eq!(job.steps[0].entered_job_environments, None);
     assert_eq!(entered_own(&job, 0), ["All", "Only", "Last"]);
@@ -159,7 +159,7 @@ fn a_step_enters_its_always_and_by_default_environments_and_the_on_request_ones_
 
 #[test]
 fn the_steps_environments_serialize_only_when_they_are_not_every_one() {
-    let job = create_ok(&scopes(), &[]).job;
+    let job = create_ok(&scopes(), &[]);
     let json = serde_json::to_value(&job).unwrap();
     assert!(json["steps"][0].get("enteredJobEnvironments").is_none());
     assert_eq!(
@@ -230,7 +230,7 @@ fn what_a_step_enters_from_its_entry() {
             ),
         ],
         |case| {
-            let job = create_ok(&case.src, case.params).job;
+            let job = create_ok(&case.src, case.params);
             assert_eq!(
                 job.steps[0].entered_job_environments,
                 case.entered_job_environments
@@ -249,7 +249,7 @@ fn a_disabled_entry_naming_no_environment_has_no_effect() {
     let src = enable_if_src()
         .replace("- name: Conda\n  activation: SCOPE\n", "- name: Other\n")
         .replace("environment: Conda", "environment: Missing");
-    let job = create_ok(&src, &[("Mode", "off")]).job;
+    let job = create_ok(&src, &[("Mode", "off")]);
     assert_eq!(job.steps[0].entered_job_environments, None);
     create_err(
         &src,
@@ -462,7 +462,7 @@ fn enable_if_is_evaluated_within_the_caller_budgets() {
 fn job_env_names_lists_the_job_environments() {
     // An unrequested ON_REQUEST Environment is listed; Step Environments
     // are not.
-    let job = create_ok(&env_names(), &[]).job;
+    let job = create_ok(&env_names(), &[]);
     assert_eq!(env_names_of(&job, 0, "names"), "J1,J2");
 }
 
@@ -490,13 +490,12 @@ fn job_env_names_is_concrete_before_step_let_and_enable_if() {
         ]
         .concat()
     };
-    let job = create_ok(&src(""), &[]).job;
+    let job = create_ok(&src(""), &[]);
     assert_eq!(job.steps[0].entered_job_environments, None);
     let job = create_ok(
         &src("- {name: Docker, activation: ON_REQUEST, variables: {V: v}}\n"),
         &[],
-    )
-    .job;
+    );
     assert_eq!(
         job.steps[0].entered_job_environments,
         Some(vec![EnvironmentRef {
@@ -528,7 +527,7 @@ fn job_env_names_is_frozen_for_environment_scripts() {
         STEP,
     ]
     .concat();
-    let job = create_ok(&jt, &[]).job;
+    let job = create_ok(&jt, &[]);
     assert_eq!(env_symtab(&job, 0), [r#"Job.EnvNames=["A","Own"]"#]);
     assert_eq!(env_symtab(&job, 1), [r#"Job.EnvNames=["A","Own"]"#]);
 }

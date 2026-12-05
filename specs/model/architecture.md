@@ -50,12 +50,13 @@ src/
 │       └── helpers.rs        # Shared regex patterns, constants, utilities
 └── job/                      # Instantiated job types (phase 2)
     ├── mod.rs                # Job, Step, StepScript, Environment, etc.
+    ├── environment_status.rs # Step::environment_statuses and its types (ENV_PARAMS)
     ├── create_job/           # Job creation pipeline
-    │   ├── mod.rs            # create_job(), create_job_with_environment_statuses() entry points
+    │   ├── mod.rs            # create_job() entry point
     │   ├── parameters.rs     # Parameter merging, preprocessing, symbol table
     │   ├── instantiate.rs    # Template → job type conversion
     │   ├── env_params.rs     # ENV_PARAMS: the §7.4.1 step functions
-    │   ├── statuses.rs       # CreatedJob, each Step's Environment statuses, the single-layer rule
+    │   ├── statuses.rs       # Each Step's Environment statuses, the single-layer rule
     │   ├── host_requirements.rs # Host requirement resolution
     │   ├── staged.rs         # Job-creation errors filed by §7.4.1 step, Step and position
     │   └── ranges.rs         # Range expression evaluation
@@ -70,8 +71,6 @@ The crate re-exports a curated public API from `lib.rs`:
 **Functions:**
 - `decode_job_template`, `decode_environment_template`, `decode_template` — Template parsing
 - `create_job` — Full job instantiation pipeline
-- `create_job_with_environment_statuses` — `create_job`, returning each Step's Environment
-  statuses beside the Job (ENV_PARAMS)
 - `preprocess_job_parameters` — Parameter validation and coercion
 - `merge_job_parameter_definitions` — Cross-template parameter merging
 - `build_symbol_table` — Symbol table construction from parameter values
@@ -85,9 +84,6 @@ The crate re-exports a curated public API from `lib.rs`:
 - `TaskParameterDefinition` — Task parameter definition (from template module)
 - `MergedParameterDefinition` — Merged parameter from multiple templates
 - `PathParameterOptions` — Options for PATH parameter resolution
-- `CreatedJob`, `StepEnvironmentStatuses`, `StepEnvironmentStatus`, `EnvironmentScope`,
-  `EnvironmentStatus`, `OptionalEntryNotFound`, `SubmissionWarning` — the result of
-  `create_job_with_environment_statuses`
 - `FormatString`, `SymbolTable` — Re-exported from `openjd-expr`
 - `format_string`, `symbol_table` — Modules re-exported wholesale from `openjd-expr`
 - From `types` module: `DataFlow`, `EndOfLine`, `Extensions`, `FileType`,

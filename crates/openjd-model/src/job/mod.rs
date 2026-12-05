@@ -23,6 +23,7 @@
 //! `Eq`.
 
 pub mod create_job;
+mod environment_status;
 pub mod step_dependency_graph;
 pub mod step_param_space;
 
@@ -38,6 +39,11 @@ use openjd_expr::RangeExpr;
 use serde::{Deserialize, Serialize};
 
 use crate::types::{EndOfLine, FileType};
+
+pub use environment_status::{
+    EnvironmentScope, EnvironmentStatus, OptionalEntryNotFound, StepEnvironmentStatus,
+    StepEnvironmentStatuses,
+};
 
 use crate::template::RangeConstraint;
 use crate::types::JobParameterType;
@@ -157,6 +163,26 @@ pub struct Step {
     /// entered after these, and are not listed here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entered_job_environments: Option<Vec<EnvironmentRef>>,
+    /// What job creation decided about this Step's Environments
+    /// (`ENV_PARAMS`, Template Schemas §7.4.1 steps 3 and 4): every
+    /// Environment it considered, in the Job's Environment order, with
+    /// whether its Sessions enter it or which decision left it out, and its
+    /// `required: false` `environment:` entries that named no Environment.
+    ///
+    /// `Some` exactly when the Job Template lists `ENV_PARAMS`, even when
+    /// the Step considered no Environment (`environments` is then empty).
+    /// `None` means the Job was created from a Job Template without
+    /// `ENV_PARAMS`, where every Job Environment behaves as `ALWAYS` (§4
+    /// item 4): the Step's Sessions enter every Job Environment and every
+    /// Step Environment, and no entry can name a missing one. `None` is not
+    /// serialized, so such a Job serializes without the key.
+    ///
+    /// Job creation builds [`entered_job_environments`](Self::entered_job_environments)
+    /// from the same decisions: with `Some`, it lists the `Entered`
+    /// Environments of scope [`EnvironmentScope::Job`], in order, or is
+    /// `None` when that is every Job Environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_statuses: Option<StepEnvironmentStatuses>,
 }
 
 impl Step {
