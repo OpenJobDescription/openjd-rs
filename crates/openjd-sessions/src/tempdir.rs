@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn tempdir_new_cross_user_fails_when_the_group_cannot_be_set() {
         let euid = nix::unistd::geteuid();
-        if crate::embedded_files::test_support::process_may_set_group_zero() {
+        if crate::embedded_files::process_may_set_group_zero() {
             eprintln!(
                 "skipping: this process may set group 0, so the group change cannot be made to fail"
             );

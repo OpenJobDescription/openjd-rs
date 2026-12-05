@@ -138,9 +138,9 @@ async fn test_relative_session_root_is_absolutized() {
     );
 }
 
-/// With no session root, `Session::with_config` uses the OpenJD directory in
-/// the system temporary directory and makes it absolute, as it does a
-/// configured root. So under a relative `TMPDIR`, the session's directories
+/// With no session root on POSIX, `Session::with_config` uses the OpenJD
+/// directory beneath the system temporary directory and makes it absolute, as
+/// it does a configured root. So under a relative `TMPDIR`, the session's directories
 /// are absolute and its embedded files, named and unnamed, are written. The
 /// environment is process-wide, so the test re-executes itself as a child
 /// with `TMPDIR` relative to a new current directory.
@@ -182,7 +182,8 @@ async fn with_config_makes_the_default_session_root_absolute_under_a_relative_tm
         return;
     }
 
-    // Child: `TMPDIR` is relative, so the system temporary directory is too.
+    // Child: on POSIX, `TMPDIR` is relative, so the system temporary
+    // directory is too.
     assert_eq!(
         std::env::temp_dir(),
         std::path::PathBuf::from(RELATIVE_TMPDIR)

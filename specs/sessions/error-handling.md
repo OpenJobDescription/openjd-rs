@@ -109,9 +109,15 @@ reports:
   source then keeps the original error kind, its message gives the directory and the
   step that failed, and its own source is the original error, so the original
   `raw_os_error()` can still be read through the source chain;
-- a failure to reserve an unnamed file, or to create, write, or set the owner-only mode
-  of an embedded file, including a path there that is not a regular file and, on POSIX,
-  the existence check of a file without `data`;
+- a failure to reserve an unnamed file, or to create, open, write, or set the
+  owner-only mode of an embedded file, including a path there that is not a
+  regular file and, on POSIX, the existence check of a file without `data`.
+  When a removed anchor causes `ENOENT`, the source includes the intended file
+  and anchored directory and says the pathname was not reopened. A
+  content-write source reads `could not write contents to '<path>': <error>`.
+  A later mode failure reads `could not set owner-only mode 0o600 on '<path>'
+  after writing its contents: <error>` (or `0o700` for a runnable file). Each
+  contextual source keeps the original error kind and source;
 - on POSIX, in a cross-user materialization, a failure to open a file without `data`
   again for its group and mode change, or a path there that is not a regular file; the
   source's message then reads `could not open '<path>' for the cross-user group and mode

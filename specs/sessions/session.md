@@ -307,9 +307,10 @@ per action and does not have this effect.
 1. Builds the session's `PathMapper` from `config.path_mapping_rules`, failing with
    `SessionError::InvalidPathMappingRule` before any directory is created when
    a rule is invalid (a relative source path, or a path longer than 32 KiB) or the rules' trie would pass its size limit
-2. Creates the session root directory via `custom_gettempdir()` if not provided, and makes
-   the root absolute against the current directory, whether it was provided or comes from
-   a relative `TMPDIR`, so every directory derived from it is rooted
+2. If no session root is provided, obtains one from `openjd_temp_dir(None)`: on POSIX,
+   `<std::env::temp_dir()>/OpenJD`; on Windows, `%PROGRAMDATA%\Amazon\OpenJD`, with
+   the documented `C:\ProgramData` fallback. It makes either a configured or default root
+   absolute against the current directory, so every directory derived from it is rooted.
 3. Creates the working directory via `TempDir::new_session_working_dir()` with the
    session user for cross-user permissions. Its name is 8 random characters from
    `[a-z0-9_]` and carries no part of the session ID (see
@@ -317,6 +318,11 @@ per action and does not have this effect.
 4. Creates the files subdirectory within the working directory, then, on POSIX, opens it
    as the files directory anchor that every embedded-file operation resolves beneath (see
    [embedded-files.md](embedded-files.md#posix-operations-that-reject-symbolic-links-and-directory-replacement)).
+   A replacement at the pathname cannot redirect those operations. If the
+   anchored directory is removed, later embedded-file operations fail closed
+   even after the pathname is recreated, rather than redirecting to the
+   replacement. The error includes the intended file and removed directory
+   while retaining `ENOENT` as its source.
    A failed open is `SessionError::TempDir` for that directory, whose source reads
    `could not open the embedded-files directory: <error>`. Because the caller
    doesn't get a session that could clean them up later, the call then removes the

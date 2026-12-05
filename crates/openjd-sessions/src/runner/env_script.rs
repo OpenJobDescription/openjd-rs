@@ -42,9 +42,20 @@ pub struct EnvironmentScriptRunner {
 }
 
 impl EnvironmentScriptRunner {
-    /// Create a runner for an environment's script that runs its actions in
-    /// `working_directory`, as `user` when it is not the process user, and
-    /// writes the environment's embedded files into `files_directory`.
+    /// Create a runner for an environment's script in `working_directory`
+    /// that writes its embedded files into `files_directory`. The public
+    /// runner can execute its actions only as the process user.
+    ///
+    /// On POSIX, `user` configures the group and mode of embedded files when
+    /// it is not the process user. On Windows this low-level runner does not
+    /// apply a DACL from `user`; access comes from the caller-supplied files
+    /// directory and its inheritance. The public constructor cannot attach
+    /// the crate-private cross-user helper, so an action that reaches
+    /// subprocess dispatch fails with [`SessionError::Runtime`] and says that
+    /// cross-user execution requires the helper. Use
+    /// [`Session::with_config`](crate::Session::with_config) to execute actions
+    /// as another user. A `user` that represents the process user runs without
+    /// a helper.
     ///
     /// Each action allocates the embedded files with
     /// [`EmbeddedFiles::allocate_file_paths`], so `files_directory` must be

@@ -182,7 +182,9 @@ owner:
 is owned by uid <owner>, not by the process user (uid <euid>), so only its
 owner or a privileged process can change its group.` A file of its own at the
 name of a file with `data` fails before the group change, at the open or at
-the owner-only mode change, with `SessionError::EmbeddedFile`.
+the owner-only mode change, with `SessionError::EmbeddedFile`. An owner-only
+mode failure's source names the file path and mode and says that the contents
+were already written, so it cannot be mistaken for a content-write failure.
 Off Linux that descriptor is opened read-only, which needs read permission on
 the file. In a same-user session, phase 2 doesn't change the group: a file
 with `data` gets the owner-only mode 0o600, or 0o700 when it is runnable, and

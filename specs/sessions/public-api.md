@@ -446,9 +446,12 @@ pub struct SessionConfig {
 
     /// Parent directory under which the session working directory
     /// will be created, with an 8-character random name. Defaults to the
-    /// platform-specific OpenJD temp directory (see `openjd_temp_dir`).
-    /// A relative root, configured or from a relative `TMPDIR`, is made
-    /// absolute against the current directory when the session is created.
+    /// platform-specific OpenJD directory: `<std::env::temp_dir()>/OpenJD`
+    /// on POSIX, and `%PROGRAMDATA%\Amazon\OpenJD` on Windows, with a
+    /// `C:\ProgramData\Amazon\OpenJD` fallback (see `openjd_temp_dir`).
+    /// A relative root, configured or derived from a relative `TMPDIR` on
+    /// POSIX or `PROGRAMDATA` on Windows, is made absolute against the
+    /// current directory when the session is created.
     pub session_root_directory: Option<PathBuf>,
 
     /// Cross-user execution: when set, actions run as this user via
@@ -681,6 +684,17 @@ Two runners exist, one per action kind. Both are primarily internal
 to drive a single action without a full session can do so — for
 example, `openjd-cli`'s unit tests and tools that debug a single
 action against a mock session.
+
+The public constructors always dispatch actions as the process user. On POSIX,
+their `user` argument configures embedded-file group and mode permissions. On
+Windows, the low-level runners do not apply a DACL from `user`; access follows
+the caller-supplied files directory's ACL and inheritance. When `user`
+represents another user, embedded-file setup can run, but execution fails with
+`SessionError::Runtime` when it reaches subprocess dispatch: `Cross-user subprocess execution requires
+the helper binary. Use run_via_helper instead of run_subprocess for cross-user
+actions.` Only `Session::with_config` can attach the crate-private helper, so
+callers that need cross-user action execution must use `Session`. A `user`
+that represents the process user runs normally without a helper.
 
 ### `EnvironmentScriptRunner`
 
@@ -996,6 +1010,13 @@ pub mod embedded_files {
     /// `{scope.prefix()}.{name}`.
     pub fn symtab_key(scope: EmbeddedFilesScope, name: &str) -> String;
 
+    /// Test-only query used by permission tests that need group 0 to be a
+    /// group the process cannot set. Available on POSIX only with the
+    /// `test-utils` feature and hidden from generated documentation.
+    #[cfg(all(unix, feature = "test-utils"))]
+    #[doc(hidden)]
+    pub fn process_may_set_group_zero_for_test() -> bool;
+
     /// Two-phase embedded file materializer.
     ///
     /// Phase 1: `allocate_file_paths()` — allocates paths and sets
@@ -1066,7 +1087,12 @@ next error in the source chain. A direct caller sees such a target when it
 allocates, before any write. The directories that allocation created stay when
 the open fails. Renaming or replacing the directory pathname
 after the anchor is open cannot redirect writes, ownership changes, or mode
-changes. A symbolic link in the final path component is rejected. A FIFO there
+changes. If the anchored directory is removed, later file operations fail
+closed. A directory recreated at the same pathname is not adopted because the
+runtime does not reopen a pathname the session user may have replaced. The
+`SessionError::EmbeddedFile` then names the intended file and anchored
+directory, explains that the directory was removed and the pathname was not
+reopened, and keeps the original `ENOENT` in its source chain. A symbolic link in the final path component is rejected. A FIFO there
 fails without blocking: with no reader the open fails at once, with `ENXIO`
 when the process may open the FIFO for writing and with `EACCES` when it may
 not, such as a FIFO the session user made with mode 0o644, and with a reader
@@ -1088,9 +1114,13 @@ which needs read permission on the file, unless the process can bypass
 permission checks. Other platforms open each embedded file by its full
 path, so the directory-replacement protection is POSIX-only. A path that is
 rejected, or that fails to open, is `SessionError::EmbeddedFile` with the
-embedded file's name. A failure to open a file without `data` again for its
-cross-user change, or a path there that is not a regular file, is
-`SessionError::EmbeddedFile` too, whose source's message reads `could not open
+embedded file's name. A content-write failure has source text `could not write
+contents to '<path>': <error>`. A later owner-only mode failure has source text
+`could not set owner-only mode 0o600 on '<path>' after writing its contents:
+<error>` (or mode `0o700` for a runnable file), so callers can tell that the
+data was written. Each keeps the original error's kind and source. A failure
+to open a file without `data` again for its cross-user change, or a path there
+that is not a regular file, is `SessionError::EmbeddedFile` too, whose source's message reads `could not open
 '<path>' for the cross-user group and mode change: <error>`. A failed group
 lookup, group change, or mode change of a cross-user file is
 `SessionError::PathPermissions` with the file's path. A file without `data`
@@ -1105,14 +1135,31 @@ mode changes go through `/proc/self/fd/<fd>` and require the proc filesystem
 to be mounted. On Windows, a file without `data` is handled by path: an
 existing path is left alone, and a missing path is created.
 
-These behaviors differ from the Python reference, which follows a replaced
-directory, blocks on or writes into a FIFO, doesn't create the directory at
-allocation, doesn't need read permission on it, resolves a relative target
-directory against the current directory, applies a target directory whose
-final component is `..` (for a named file, only when the directory before `..`
-exists), retries a name collision, and changes group and mode
-by path, without the proc filesystem. See
+The full caller-visible comparison is in
 [embedded-files.md § Differences from the Python reference](embedded-files.md#differences-from-the-python-reference).
+The main caller-visible differences are:
+
+- Rust keeps operations beneath the opened directory anchor after the pathname
+  is replaced; Python follows the replacement. If the anchored directory is
+  removed, Rust fails closed even when the pathname is recreated, while Python
+  writes into a recreated directory.
+- Rust rejects a relative target, a target containing a NUL byte, a final `..`,
+  and a target that is a symbolic link to a directory. Python resolves or
+  follows those paths.
+- A symbolic link at a named file during allocation fails at allocation in
+  Python and at the descriptor-bound write in Rust. Rust also rejects FIFO,
+  socket, and device paths instead of blocking on or writing through them.
+- Rust checks the complete filename list before creating the directory or
+  reserving an unnamed file. Python can leave an earlier unnamed reservation
+  when a later unsafe filename fails. Rust creates a missing target directory;
+  Python never creates it (a named file fails at the write and an unnamed file
+  fails during allocation).
+- Rust rejects a generated-name collision instead of retrying, and its
+  descriptor-bound group and mode changes can require `/proc/self/fd` on Linux
+  or read permission on other POSIX platforms.
+
+See the linked table for exact errors, operation ordering, unchanged paths, and
+the remaining direct-caller cases.
 
 ## Let Bindings
 
@@ -1275,15 +1322,20 @@ pub enum SessionError {
     /// NUL byte or a final `..`); on POSIX, an `EmbeddedFiles` without a
     /// session anchor that cannot create or open its directory at the
     /// first file, with the directory named in the source; a failure to
-    /// reserve an unnamed file, or to create, write, or set the
+    /// reserve an unnamed file, or to create, open, write, or set the
     /// owner-only mode of an embedded file, including a path that is not
     /// a regular file and the POSIX existence check of a file without
     /// `data`; and, in a POSIX cross-user materialization, a failure to
     /// open a file without `data` again for its group and mode change,
     /// whose source reads `could not open '<path>' for the cross-user
-    /// group and mode change: <error>`. For the first two, `name` is the
-    /// first file's name. The group lookup and the group and mode change
-    /// of a cross-user file are `PathPermissions`.
+    /// group and mode change: <error>`. A removed-anchor source names the
+    /// intended file and anchored directory and explains that the pathname
+    /// was not reopened. Content-write and owner-only mode sources name the
+    /// operation and path; the mode source also says the contents were
+    /// already written. Contextual sources retain the original error kind
+    /// and source. For the first two, `name` is the first file's name. The
+    /// group lookup and the group and mode change of a cross-user file are
+    /// `PathPermissions`.
     EmbeddedFile { name: String, source: std::io::Error },
 
     /// Embedded file's `filename` field resolved to an unsafe value

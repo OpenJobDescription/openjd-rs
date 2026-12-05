@@ -257,8 +257,8 @@ fn ensure_path_has_a_file_name(path: &Path) -> Result<(), std::io::Error> {
 /// byte; only the trailing markers are removed. When nothing but markers is
 /// left, an absolute path becomes `/` and a relative one, such as `.` or
 /// `./`, becomes `.`: neither names a symbolic link, so there is nothing for
-/// `O_NOFOLLOW` to protect. A name that only contains dots, such as `foo.`,
-/// `..foo`, or `a..b`, is kept.
+/// `O_NOFOLLOW` to protect. A name that contains dots but is not exactly
+/// `..`, such as `foo.`, `..foo`, `a..b`, or `...`, is kept.
 ///
 /// Two paths are rejected with `InvalidInput`:
 ///
@@ -499,20 +499,68 @@ fn create_unless_exists(
     }
 }
 
+/// The phase that failed after an embedded-file destination was opened.
+#[derive(Debug)]
+enum MaterializeEmbeddedFileError {
+    ContentWrite(std::io::Error),
+    #[cfg(unix)]
+    OwnerOnlyMode {
+        mode: u32,
+        source: std::io::Error,
+    },
+}
+
+impl MaterializeEmbeddedFileError {
+    /// Recover the operating-system error for the public writer, whose API
+    /// reports `std::io::Error` directly and does not add materializer
+    /// context.
+    fn into_source(self) -> std::io::Error {
+        match self {
+            Self::ContentWrite(source) => source,
+            #[cfg(unix)]
+            Self::OwnerOnlyMode { source, .. } => source,
+        }
+    }
+
+    /// Add the materialization phase and destination path while preserving
+    /// the original error's kind and source chain.
+    fn with_path(self, path: &Path) -> std::io::Error {
+        match self {
+            Self::ContentWrite(source) => crate::error::io_error_with_context(
+                format!("could not write contents to '{}'", path.display()),
+                source,
+            ),
+            #[cfg(unix)]
+            Self::OwnerOnlyMode { mode, source } => crate::error::io_error_with_context(
+                format!(
+                    "could not set owner-only mode {mode:#o} on '{}' after writing its contents",
+                    path.display()
+                ),
+                source,
+            ),
+        }
+    }
+}
+
 fn materialize_embedded_file(
     file: File,
     data: &str,
     #[cfg_attr(not(unix), allow(unused))] runnable: bool,
     end_of_line: Option<EndOfLine>,
-) -> Result<File, std::io::Error> {
+) -> Result<File, MaterializeEmbeddedFileError> {
     let mut file = file;
     match end_of_line {
-        Some(eol) => write_embedded_file_contents(&mut file, &convert_line_endings(data, eol))?,
-        None => write_embedded_file_contents(&mut file, data.as_bytes())?,
+        Some(eol) => write_embedded_file_contents(&mut file, &convert_line_endings(data, eol)),
+        None => write_embedded_file_contents(&mut file, data.as_bytes()),
     }
+    .map_err(MaterializeEmbeddedFileError::ContentWrite)?;
 
     #[cfg(unix)]
-    set_owner_only_mode(&file, if runnable { 0o700 } else { 0o600 })?;
+    {
+        let mode = if runnable { 0o700 } else { 0o600 };
+        set_owner_only_mode(&file, mode)
+            .map_err(|source| MaterializeEmbeddedFileError::OwnerOnlyMode { mode, source })?;
+    }
 
     Ok(file)
 }
@@ -599,7 +647,9 @@ pub fn write_embedded_file_with_options(
     end_of_line: Option<EndOfLine>,
 ) -> Result<(), std::io::Error> {
     let file = open_embedded_file_by_path(path, EmbeddedFileOpenMode::CreateOrTruncate)?;
-    materialize_embedded_file(file, data, runnable, end_of_line).map(drop)
+    materialize_embedded_file(file, data, runnable, end_of_line)
+        .map_err(MaterializeEmbeddedFileError::into_source)
+        .map(drop)
 }
 
 /// Reject an open descriptor that is not a regular file: the check
@@ -759,6 +809,52 @@ fn proc_fd_directory() -> PathBuf {
     PathBuf::from(PROC_SELF_FD_DIRECTORY)
 }
 
+/// Whether the supplied effective user and groups permit changing an owned
+/// path to group 0.
+#[cfg(all(unix, any(test, feature = "test-utils")))]
+fn ids_may_set_group_zero(
+    effective_user: nix::unistd::Uid,
+    effective_group: nix::unistd::Gid,
+    supplementary: &[nix::libc::gid_t],
+) -> bool {
+    effective_user.is_root() || effective_group.as_raw() == 0 || supplementary.contains(&0)
+}
+
+/// Whether this process can set group 0 (`root` group). Tests that need a
+/// refused group change use group 0 as a group the process cannot set and
+/// skip when this returns `true`.
+#[cfg(all(unix, any(test, feature = "test-utils")))]
+pub(crate) fn process_may_set_group_zero() -> bool {
+    ids_may_set_group_zero(
+        nix::unistd::geteuid(),
+        nix::unistd::getegid(),
+        &supplementary_groups(),
+    )
+}
+
+/// The supplementary groups of this process, from `getgroups(2)`.
+/// `nix::unistd::getgroups` is not available on Apple targets.
+#[cfg(all(unix, any(test, feature = "test-utils")))]
+fn supplementary_groups() -> Vec<nix::libc::gid_t> {
+    // SAFETY: a zero-length call writes nothing and returns the group count,
+    // and the second call writes at most `count` entries into a buffer of
+    // that length.
+    let count = unsafe { nix::libc::getgroups(0, std::ptr::null_mut()) };
+    let capacity = usize::try_from(count).expect("getgroups(0, NULL) failed");
+    let mut groups: Vec<nix::libc::gid_t> = vec![0; capacity];
+    let filled = unsafe { nix::libc::getgroups(count, groups.as_mut_ptr()) };
+    groups.truncate(usize::try_from(filled).expect("getgroups failed"));
+    groups
+}
+
+/// Test-only query used by integration tests that need a group change the
+/// process cannot make. This is available only with the `test-utils` feature.
+#[cfg(all(unix, feature = "test-utils"))]
+#[doc(hidden)]
+pub fn process_may_set_group_zero_for_test() -> bool {
+    process_may_set_group_zero()
+}
+
 /// Unit-test support: how a unit test replaces, on its own thread, a system
 /// behavior it cannot otherwise control. It covers the directory behind the
 /// Linux mode change, to drive the change as it behaves when the proc
@@ -771,13 +867,12 @@ fn proc_fd_directory() -> PathBuf {
 /// file in phase 2, and before `Session::with_config` opens the files
 /// directory anchor.
 ///
-/// Three crate-private functions take a closure parameter instead, because
-/// each is the body of a function whose only other caller passes a no-op:
-/// `ensure_file_exists_at_with` (`before_create`, between the existence
-/// check and the exclusive create), `open_path_for_permission_change_with`
-/// (`before_open`, before the permission open), and
-/// `EmbeddedFiles::allocate_file_paths_with` (`next_unnamed_name`, the names
-/// of unnamed files).
+/// Three crate-private functions take a closure parameter so a unit test can
+/// replace one input at a precise point. Their production wrappers supply the
+/// normal behavior: `ensure_file_exists_at_with` gets a no-op `before_create`,
+/// `open_path_for_permission_change_with` gets a no-op `before_open`, and
+/// `EmbeddedFiles::allocate_file_paths_with` gets `random_hex_filename` as
+/// `next_unnamed_name`.
 ///
 /// `cfg(test)` is an attribute of its own, not part of `cfg(all(test,
 /// unix))`, so that tools which skip test-only code, such as cargo-mutants,
@@ -958,32 +1053,6 @@ pub(crate) mod test_support {
     /// with the OS error `errno` on this thread.
     pub(crate) fn with_file_owner_error_for_test<T>(errno: i32, f: impl FnOnce() -> T) -> T {
         with_test_hooks(|hooks| hooks.file_owner = Some(Err(errno)), f)
-    }
-
-    /// Whether this process can set group 0 (`root` group), which the tests
-    /// of a refused group change use as a group the process is not in. When
-    /// it can, they cannot make the group change fail and skip themselves.
-    /// `tests/integration/test_embedded_files.rs` has its own copy
-    /// (`process_may_set_group_zero`), because an integration test cannot
-    /// reach this module.
-    pub(crate) fn process_may_set_group_zero() -> bool {
-        nix::unistd::geteuid().is_root()
-            || nix::unistd::getegid().as_raw() == 0
-            || supplementary_groups().contains(&0)
-    }
-
-    /// The supplementary groups of this process, from `getgroups(2)`.
-    /// `nix::unistd::getgroups` is not available on Apple targets.
-    fn supplementary_groups() -> Vec<nix::libc::gid_t> {
-        // SAFETY: a zero-length call writes nothing and returns the group
-        // count, and the second call writes at most `count` entries into a
-        // buffer of that length.
-        let count = unsafe { nix::libc::getgroups(0, std::ptr::null_mut()) };
-        let capacity = usize::try_from(count).expect("getgroups(0, NULL) failed");
-        let mut groups: Vec<nix::libc::gid_t> = vec![0; capacity];
-        let filled = unsafe { nix::libc::getgroups(count, groups.as_mut_ptr()) };
-        groups.truncate(usize::try_from(filled).expect("getgroups failed"));
-        groups
     }
 
     /// Run the action that `select` picks from this thread's hooks, if one
@@ -1595,7 +1664,8 @@ pub struct EmbeddedFiles {
     /// The files directory anchor, an open descriptor for
     /// `target_directory` (see [`open_files_directory_anchor`]). On POSIX,
     /// every file operation resolves beneath it, so replacing the directory's
-    /// pathname cannot redirect writes elsewhere.
+    /// pathname cannot redirect writes elsewhere. If the directory is removed,
+    /// operations fail rather than reopening that pathname.
     #[cfg(unix)]
     files_directory_anchor: std::sync::OnceLock<Arc<File>>,
 }
@@ -1607,15 +1677,21 @@ impl EmbeddedFiles {
     /// `session_files_directory` must be an absolute path: on every
     /// platform, [`Self::allocate_file_paths`] rejects a relative one at the
     /// first file, before it touches the disk. Callers going through
-    /// [`Session::with_config`](crate::Session::with_config) get this for free
-    /// — it absolutizes the session root, whether the caller configured one
-    /// or it comes from the system temporary directory.
+    /// [`Session::with_config`](crate::Session::with_config) get this for free:
+    /// it absolutizes either a configured session root or the platform default,
+    /// `<std::env::temp_dir()>/OpenJD` on POSIX and
+    /// `%PROGRAMDATA%\Amazon\OpenJD` on Windows (with the documented
+    /// `C:\ProgramData` fallback).
     ///
     /// On POSIX, [`Self::allocate_file_paths`] opens the files directory
     /// anchor when it allocates the first file, creating the directory if
     /// needed, and every later file operation resolves beneath that
     /// descriptor. Replacing the directory pathname after that open therefore
-    /// cannot redirect materialization. A materializer that a session builds
+    /// cannot redirect materialization. Removing the anchored directory makes
+    /// later operations fail closed, and recreating the pathname does not make
+    /// the materializer reopen or adopt the replacement; the error names the
+    /// file path and removed directory and retains the original `ENOENT`. A
+    /// materializer that a session builds
     /// uses the session's anchor instead, which
     /// [`Session::with_config`](crate::Session::with_config) opens before the
     /// session runs any action.
@@ -1676,7 +1752,7 @@ impl EmbeddedFiles {
 
     /// Return the files directory anchor that this materializer holds.
     ///
-    /// [`Self::prepare_target_directory`] gives the materializer its anchor
+    /// [`Self::prepare_files_directory_anchor`] gives the materializer its anchor
     /// before allocation makes its first record, unless a session supplied
     /// one, and every record is made after that, so every caller, the
     /// unnamed reservation in allocation and each operation of phase 2,
@@ -1693,13 +1769,48 @@ impl EmbeddedFiles {
         })
     }
 
+    /// When an operation beneath the anchor fails with `NotFound`, identify a
+    /// directory that was removed after the anchor opened. The operation is
+    /// not retried through `target_directory`: that pathname can already name
+    /// an attacker-controlled replacement, so following it would defeat the
+    /// anchor. The contextual error keeps `source` as its source and preserves
+    /// its kind.
+    #[cfg(unix)]
+    fn contextualize_removed_anchor_error(
+        &self,
+        operation: &str,
+        path: &Path,
+        source: std::io::Error,
+    ) -> std::io::Error {
+        if source.kind() != std::io::ErrorKind::NotFound {
+            return source;
+        }
+        let Some(anchor) = self.files_directory_anchor.get() else {
+            return source;
+        };
+        let context = match nix::sys::stat::fstat(anchor.as_ref()) {
+            Ok(stat) if stat.st_nlink == 0 => format!(
+                "could not {operation} '{}': the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced",
+                path.display(),
+                self.target_directory.display()
+            ),
+            Ok(_) => return source,
+            Err(inspect_error) => format!(
+                "could not {operation} '{}' beneath the anchored embedded-files directory '{}'; the anchor could not be inspected after the failure (error: {inspect_error})",
+                path.display(),
+                self.target_directory.display()
+            ),
+        };
+        crate::error::io_error_with_context(context, source)
+    }
+
     /// Open the file `basename` of the files directory for writing: on POSIX
     /// beneath the files directory anchor with [`open_embedded_file_at`], and
     /// on other platforms by its full path, `path`.
     fn open_in_files_directory(
         &self,
         #[cfg_attr(not(unix), allow(unused))] basename: &std::ffi::OsStr,
-        #[cfg_attr(unix, allow(unused))] path: &Path,
+        path: &Path,
         mode: EmbeddedFileOpenMode,
     ) -> Result<File, std::io::Error> {
         #[cfg(unix)]
@@ -1709,6 +1820,9 @@ impl EmbeddedFiles {
                 Path::new(basename),
                 mode,
             )
+            .map_err(|source| {
+                self.contextualize_removed_anchor_error("open embedded file", path, source)
+            })
         }
         #[cfg(not(unix))]
         {
@@ -1725,7 +1839,15 @@ impl EmbeddedFiles {
     fn ensure_file_without_data_exists(&self, record: &FileRecord) -> Result<(), std::io::Error> {
         #[cfg(unix)]
         {
-            ensure_file_exists_at(self.held_files_directory_anchor()?, &record.basename)
+            ensure_file_exists_at(self.held_files_directory_anchor()?, &record.basename).map_err(
+                |source| {
+                    self.contextualize_removed_anchor_error(
+                        "create or inspect embedded file",
+                        &record.filename,
+                        source,
+                    )
+                },
+            )
         }
         #[cfg(not(unix))]
         {
@@ -1865,7 +1987,7 @@ impl EmbeddedFiles {
     /// already existed or that another process created while it ran
     /// (`direct_caller_allocation_reports_a_failed_anchor_open_and_leaves_the_directories_it_created`
     /// checks this).
-    fn prepare_target_directory(
+    fn prepare_files_directory_anchor(
         &self,
         #[cfg_attr(not(unix), allow(unused))] directory: &Path,
     ) -> Result<(), std::io::Error> {
@@ -1969,7 +2091,7 @@ impl EmbeddedFiles {
         // Open the anchor before the first reservation, so the writes in
         // phase 2 resolve beneath the directory that exists now, even if code
         // that runs between the phases replaces the directory's pathname.
-        self.prepare_target_directory(&directory)
+        self.prepare_files_directory_anchor(&directory)
             .map_err(first_file_error)?;
         for (file, named_file_path) in files.iter().zip(named_file_paths) {
             let symbol = symtab_key(self.scope, &file.name);
@@ -2057,12 +2179,18 @@ impl EmbeddedFiles {
     ///
     /// On POSIX every operation resolves the file name beneath the files
     /// directory anchor, so a directory replaced after phase 1 cannot
-    /// redirect it. A symbolic link at the file name is rejected, a FIFO
-    /// fails without blocking, and any other existing path that is not a
-    /// regular file is rejected, each as [`SessionError::EmbeddedFile`]. A
-    /// failure to write a file's contents, or to set its owner-only mode, is
-    /// [`SessionError::EmbeddedFile`] too, whose source is the operating
-    /// system error. A
+    /// redirect it. If the anchored directory is removed, later operations
+    /// fail closed even when its pathname is recreated; their error names the
+    /// intended file and anchored directory, explains why the pathname is not
+    /// reopened, and retains the original `ENOENT`. A symbolic link at the
+    /// file name is rejected, a FIFO fails without blocking, and any other
+    /// existing path that is not a regular file is rejected, each as
+    /// [`SessionError::EmbeddedFile`]. A failure to write contents has source
+    /// text `could not write contents to '<path>': <error>`. A later failure
+    /// to set the owner-only mode has source text `could not set owner-only
+    /// mode 0o600 on '<path>' after writing its contents: <error>` (or mode
+    /// `0o700` for a runnable file). Both contextual errors preserve the
+    /// original error's kind and source. A
     /// cross-user change to a file without `data` opens it again for the
     /// change, and a failure of that open, or a path there that is not a
     /// regular file, is [`SessionError::EmbeddedFile`] too, whose source's
@@ -2141,8 +2269,9 @@ impl EmbeddedFiles {
                         &record.filename,
                         EmbeddedFileOpenMode::CreateOrTruncate,
                     )
-                    .and_then(|file| materialize_embedded_file(file, &resolved, runnable, eol))
                     .map_err(embedded_file_error)?;
+                let file = materialize_embedded_file(file, &resolved, runnable, eol)
+                    .map_err(|error| embedded_file_error(error.with_path(&record.filename)))?;
                 Some(file)
             } else {
                 self.ensure_file_without_data_exists(record)
@@ -2395,7 +2524,7 @@ mod posix_descriptor_tests {
     use super::*;
     use std::fs::OpenOptions;
 
-    fn named_file(name: &str, filename: &str, data: Option<&str>) -> EmbeddedFile {
+    fn embedded_file_with_filename(name: &str, filename: &str, data: Option<&str>) -> EmbeddedFile {
         use openjd_expr::format_string::FormatString;
         use openjd_model::types::FileType;
 
@@ -2407,6 +2536,39 @@ mod posix_descriptor_tests {
             runnable: None,
             end_of_line: None,
         }
+    }
+
+    #[test]
+    fn group_zero_capability_rule_checks_each_source() {
+        let user = nix::unistd::Uid::from_raw(1000);
+        let group = nix::unistd::Gid::from_raw(1000);
+        assert!(!ids_may_set_group_zero(user, group, &[1001, 1002]));
+        assert!(ids_may_set_group_zero(
+            nix::unistd::Uid::from_raw(0),
+            group,
+            &[]
+        ));
+        assert!(ids_may_set_group_zero(
+            user,
+            nix::unistd::Gid::from_raw(0),
+            &[]
+        ));
+        assert!(ids_may_set_group_zero(user, group, &[1001, 0, 1002]));
+    }
+
+    /// The process-level query agrees with an actual group change on an owned
+    /// file. `EPERM` means the process cannot set group 0; any other error is
+    /// unexpected for this probe.
+    #[test]
+    fn process_group_zero_capability_matches_the_kernel() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let can_set =
+            match nix::unistd::fchown(file.as_file(), None, Some(nix::unistd::Gid::from_raw(0))) {
+                Ok(()) => true,
+                Err(nix::errno::Errno::EPERM) => false,
+                Err(error) => panic!("unexpected group-zero probe error: {error}"),
+            };
+        assert_eq!(process_may_set_group_zero(), can_set);
     }
 
     /// Whether `file`'s descriptor is closed on `exec`, read with
@@ -2446,10 +2608,10 @@ mod posix_descriptor_tests {
     /// components, so a directory named with a trailing `/` or `/.` opens as
     /// its final component, which `O_NOFOLLOW` protects. The interior of the
     /// path is kept byte for byte. A path of only markers becomes `/` when it
-    /// is absolute and `.` when it is relative, and a name that only contains
-    /// dots, such as `foo..`, `..foo`, or `a..b`, is a name. The result is
-    /// compared as bytes: `PathBuf` equality compares components, which
-    /// ignore a trailing `/` and a trailing `.` component.
+    /// is absolute and `.` when it is relative. A name that contains dots but
+    /// is not exactly `..`, such as `foo..`, `..foo`, `a..b`, or `...`, is a
+    /// name. The result is compared as bytes: `PathBuf` equality compares
+    /// components, which ignore a trailing `/` and a trailing `.` component.
     #[test]
     fn path_without_trailing_directory_markers_strips_trailing_markers() {
         for (input, expected) in [
@@ -2464,6 +2626,7 @@ mod posix_descriptor_tests {
             ("foo..", "foo.."),
             ("..foo", "..foo"),
             ("a..b", "a..b"),
+            ("...", "..."),
             ("/a/foo..", "/a/foo.."),
             ("/a/..foo/", "/a/..foo"),
             ("/a/b/a..b/.", "/a/b/a..b"),
@@ -2736,7 +2899,7 @@ mod posix_descriptor_tests {
     }
 
     #[test]
-    fn anchored_embedded_files_write_through_a_replaced_directory() {
+    fn anchored_embedded_files_keep_writing_to_the_original_directory_after_path_replacement() {
         use std::os::unix::fs::symlink;
 
         let tmp = tempfile::TempDir::new().unwrap();
@@ -2751,7 +2914,11 @@ mod posix_descriptor_tests {
             .with_files_directory_anchor(Some(anchor));
         let mut symtab = SymbolTable::new();
         ef.allocate_file_paths(
-            &[named_file("script", "script.sh", Some("safe"))],
+            &[embedded_file_with_filename(
+                "script",
+                "script.sh",
+                Some("safe"),
+            )],
             &mut symtab,
         )
         .unwrap();
@@ -2768,6 +2935,93 @@ mod posix_descriptor_tests {
             fs::read_to_string(victim.join("script.sh")).unwrap(),
             "victim"
         );
+    }
+
+    /// A `NotFound` error beneath a still-linked anchor keeps its original
+    /// message and source shape instead of receiving the removed-directory
+    /// explanation.
+    #[test]
+    fn live_files_directory_anchor_does_not_relabel_not_found() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let embedded = tmp.path().join("embedded_files");
+        fs::create_dir(&embedded).unwrap();
+        let anchor = open_files_directory_anchor(&embedded).unwrap();
+        let files = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session")
+            .with_files_directory_anchor(Some(anchor));
+        let source = std::io::Error::from_raw_os_error(nix::libc::ENOENT);
+
+        let error = files.contextualize_removed_anchor_error(
+            "open embedded file",
+            &embedded.join("script.sh"),
+            source,
+        );
+
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ENOENT));
+        assert_eq!(
+            error.to_string(),
+            std::io::Error::from_raw_os_error(nix::libc::ENOENT).to_string()
+        );
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    /// Removing the anchored directory makes later file creation impossible.
+    /// Recreating the pathname does not make the materializer follow the new
+    /// directory: both cases fail closed, name the intended file and removed
+    /// directory, explain why the pathname is not reopened, and retain the
+    /// original `ENOENT` in the source chain.
+    #[test]
+    fn removed_files_directory_anchor_fails_closed_even_after_the_path_is_recreated() {
+        for recreate_path in [false, true] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let embedded = tmp.path().join("embedded_files");
+            fs::create_dir(&embedded).unwrap();
+            let anchor = open_files_directory_anchor(&embedded).unwrap();
+            let mut files =
+                EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session")
+                    .with_files_directory_anchor(Some(anchor));
+            let mut symtab = SymbolTable::new();
+            files
+                .allocate_file_paths(
+                    &[embedded_file_with_filename(
+                        "script",
+                        "script.sh",
+                        Some("safe"),
+                    )],
+                    &mut symtab,
+                )
+                .unwrap();
+            fs::remove_dir(&embedded).unwrap();
+            if recreate_path {
+                fs::create_dir(&embedded).unwrap();
+            }
+
+            let error = files.write_file_contents(&symtab, None).unwrap_err();
+
+            let path = embedded.join("script.sh");
+            let enoent = std::io::Error::from_raw_os_error(nix::libc::ENOENT);
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "Failed to write embedded file 'script': could not open embedded file '{}': the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced: {enoent}",
+                    path.display(),
+                    embedded.display()
+                ),
+                "recreate_path={recreate_path}"
+            );
+            match &error {
+                SessionError::EmbeddedFile { source, .. } => {
+                    assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+                    let original = std::error::Error::source(source)
+                        .and_then(|source| source.downcast_ref::<std::io::Error>())
+                        .expect("the source chain reaches the original ENOENT");
+                    assert_eq!(original.raw_os_error(), Some(nix::libc::ENOENT));
+                }
+                other => panic!("unexpected error: {other:?}"),
+            }
+            if recreate_path {
+                assert_eq!(fs::read_dir(&embedded).unwrap().count(), 0);
+            }
+        }
     }
 
     /// With the anchor opened before the directory is replaced, an unnamed
@@ -2825,8 +3079,11 @@ mod posix_descriptor_tests {
         fs::rename(&embedded, &held).unwrap();
         symlink(&victim, &embedded).unwrap();
         let mut symtab = SymbolTable::new();
-        ef.allocate_file_paths(&[named_file("empty", "empty.txt", None)], &mut symtab)
-            .unwrap();
+        ef.allocate_file_paths(
+            &[embedded_file_with_filename("empty", "empty.txt", None)],
+            &mut symtab,
+        )
+        .unwrap();
 
         ef.write_file_contents(&symtab, None).unwrap();
 
@@ -3431,8 +3688,11 @@ mod posix_descriptor_tests {
         let path = files.join("empty.txt");
         let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session");
         let mut symtab = SymbolTable::new();
-        ef.allocate_file_paths(&[named_file("empty", "empty.txt", None)], &mut symtab)
-            .unwrap();
+        ef.allocate_file_paths(
+            &[embedded_file_with_filename("empty", "empty.txt", None)],
+            &mut symtab,
+        )
+        .unwrap();
         let record = &ef.records[0];
         let refusal = |reason: &dyn std::fmt::Display| {
             format!(
@@ -3496,7 +3756,7 @@ mod posix_descriptor_tests {
             symbol: "Task.File.script".to_string(),
             filename: files.join("script.sh"),
             basename: std::ffi::OsString::from("script.sh"),
-            file: named_file("script", "script.sh", Some("safe")),
+            file: embedded_file_with_filename("script", "script.sh", Some("safe")),
         });
 
         let error = ef
@@ -3552,7 +3812,11 @@ mod posix_descriptor_tests {
             .with_user(Some(user));
         let mut symtab = SymbolTable::new();
         ef.allocate_file_paths(
-            &[named_file("script", "script.sh", Some("written"))],
+            &[embedded_file_with_filename(
+                "script",
+                "script.sh",
+                Some("written"),
+            )],
             &mut symtab,
         )
         .unwrap();
@@ -3622,8 +3886,11 @@ mod posix_descriptor_tests {
         let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session")
             .with_user(Some(user));
         let mut symtab = SymbolTable::new();
-        ef.allocate_file_paths(&[named_file("empty", "empty.txt", None)], &mut symtab)
-            .unwrap();
+        ef.allocate_file_paths(
+            &[embedded_file_with_filename("empty", "empty.txt", None)],
+            &mut symtab,
+        )
+        .unwrap();
         let replace = {
             let target = target.clone();
             move |path: &Path| {
@@ -3773,7 +4040,7 @@ mod posix_descriptor_tests {
     fn chown_for_user_names_the_owner_of_a_path_another_user_owns() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-        if test_support::process_may_set_group_zero() {
+        if process_may_set_group_zero() {
             eprintln!(
                 "skipping: this process may set group 0, so the group change cannot be made to fail"
             );
@@ -3834,7 +4101,7 @@ mod posix_descriptor_tests {
     fn write_file_contents_names_the_owner_of_a_file_without_data_another_user_owns() {
         use std::os::unix::fs::PermissionsExt;
 
-        if test_support::process_may_set_group_zero() {
+        if process_may_set_group_zero() {
             eprintln!(
                 "skipping: this process may set group 0, so the group change cannot be made to fail"
             );
@@ -3849,8 +4116,11 @@ mod posix_descriptor_tests {
         let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session")
             .with_user(Some(user));
         let mut symtab = SymbolTable::new();
-        ef.allocate_file_paths(&[named_file("empty", "empty.txt", None)], &mut symtab)
-            .unwrap();
+        ef.allocate_file_paths(
+            &[embedded_file_with_filename("empty", "empty.txt", None)],
+            &mut symtab,
+        )
+        .unwrap();
         fs::write(&path, "planted").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         let euid = nix::unistd::geteuid();
@@ -3902,18 +4172,52 @@ mod posix_descriptor_tests {
         }
     }
 
+    /// Assert that an embedded-file error names its phase and path while its
+    /// source chain retains the original operating-system error.
+    fn assert_contextual_embedded_file_os_error(
+        error: &SessionError,
+        name: &str,
+        context: &str,
+        errno: i32,
+    ) {
+        let os_error = std::io::Error::from_raw_os_error(errno);
+        assert_eq!(
+            error.to_string(),
+            format!("Failed to write embedded file '{name}': {context}: {os_error}")
+        );
+        match error {
+            SessionError::EmbeddedFile {
+                name: error_name,
+                source,
+            } => {
+                assert_eq!(error_name, name);
+                assert_eq!(source.kind(), os_error.kind());
+                let original = std::error::Error::source(source)
+                    .and_then(|source| source.downcast_ref::<std::io::Error>())
+                    .expect("the source chain reaches the original OS error");
+                assert_eq!(original.raw_os_error(), Some(errno));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
     /// A failed write of a file's contents is `SessionError::EmbeddedFile`
-    /// for the file, whose source is the operating system error. No regular
+    /// for the file. Its source names the content-write phase and destination
+    /// path, and retains the operating-system error as its source. No regular
     /// file fails a write on demand, so `test_support` makes the write fail
     /// with `EIO`; the file is left as the open made it, empty.
     #[test]
-    fn write_file_contents_reports_a_failed_content_write_as_an_embedded_file_error() {
+    fn write_file_contents_names_the_content_write_phase_and_path_on_failure() {
         let tmp = tempfile::TempDir::new().unwrap();
         let files = tmp.path().join("files");
         let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session");
         let mut symtab = SymbolTable::new();
         ef.allocate_file_paths(
-            &[named_file("script", "script.sh", Some("written"))],
+            &[embedded_file_with_filename(
+                "script",
+                "script.sh",
+                Some("written"),
+            )],
             &mut symtab,
         )
         .unwrap();
@@ -3923,23 +4227,34 @@ mod posix_descriptor_tests {
         })
         .unwrap_err();
 
-        assert_embedded_file_os_error(&error, "script", nix::libc::EIO);
-        assert_eq!(fs::read_to_string(files.join("script.sh")).unwrap(), "");
+        let path = files.join("script.sh");
+        assert_contextual_embedded_file_os_error(
+            &error,
+            "script",
+            &format!("could not write contents to '{}'", path.display()),
+            nix::libc::EIO,
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "");
     }
 
     /// A failed owner-only mode change of a file with `data` is
-    /// `SessionError::EmbeddedFile` for the file, whose source is the
-    /// operating system error. The change fails only for a file the process
-    /// can write but does not own, so `test_support` makes it fail with
-    /// `EPERM`; the contents were written before it.
+    /// `SessionError::EmbeddedFile` for the file. Its source names the mode,
+    /// destination path, and the fact that contents were already written,
+    /// while retaining the operating-system error as its source. The change
+    /// fails only for a file the process can write but does not own, so
+    /// `test_support` makes it fail with `EPERM`.
     #[test]
-    fn write_file_contents_reports_a_failed_owner_only_mode_change_as_an_embedded_file_error() {
+    fn write_file_contents_names_the_owner_only_mode_phase_and_path_after_writing() {
         let tmp = tempfile::TempDir::new().unwrap();
         let files = tmp.path().join("files");
         let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, files.clone(), "test-session");
         let mut symtab = SymbolTable::new();
         ef.allocate_file_paths(
-            &[named_file("script", "script.sh", Some("written"))],
+            &[embedded_file_with_filename(
+                "script",
+                "script.sh",
+                Some("written"),
+            )],
             &mut symtab,
         )
         .unwrap();
@@ -3950,11 +4265,17 @@ mod posix_descriptor_tests {
             })
             .unwrap_err();
 
-        assert_embedded_file_os_error(&error, "script", nix::libc::EPERM);
-        assert_eq!(
-            fs::read_to_string(files.join("script.sh")).unwrap(),
-            "written"
+        let path = files.join("script.sh");
+        assert_contextual_embedded_file_os_error(
+            &error,
+            "script",
+            &format!(
+                "could not set owner-only mode 0o600 on '{}' after writing its contents",
+                path.display()
+            ),
+            nix::libc::EPERM,
         );
+        assert_eq!(fs::read_to_string(path).unwrap(), "written");
     }
 
     /// A failure to give an unnamed file's reservation its mode 0o600 fails
@@ -3972,7 +4293,7 @@ mod posix_descriptor_tests {
         let mut symtab = SymbolTable::new();
         let unnamed = EmbeddedFile {
             filename: None,
-            ..named_file("reserved", "unused.txt", Some("data"))
+            ..embedded_file_with_filename("reserved", "unused.txt", Some("data"))
         };
 
         let error =
@@ -4204,7 +4525,11 @@ mod posix_descriptor_tests {
             .with_user(Some(user));
         let mut symtab = SymbolTable::new();
         ef.allocate_file_paths(
-            &[named_file("script", "script.sh", Some("safe"))],
+            &[embedded_file_with_filename(
+                "script",
+                "script.sh",
+                Some("safe"),
+            )],
             &mut symtab,
         )
         .unwrap();

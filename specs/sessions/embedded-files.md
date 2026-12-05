@@ -274,6 +274,16 @@ replace the directory between its creation and the anchor open. `O_NOFOLLOW`
 rejects a symbolic link there, and writes stay inside whichever directory was
 anchored.
 
+If the anchored directory itself is removed, its descriptor remains valid for
+inspection but the operating system does not allow new directory entries under
+it. Later embedded-file operations fail closed even after a directory is
+recreated at the same pathname, because the runtime does not reopen a path that
+might refer to a replacement selected by the session user. A resulting `SessionError::EmbeddedFile` includes the intended
+file path and anchored directory, says that the directory was removed and the
+pathname was not reopened, and retains the original `ENOENT` in its source
+chain. This behavior applies to a session anchor and to an anchor opened by a
+directly built `EmbeddedFiles`.
+
 An `EmbeddedFiles` built directly with `EmbeddedFiles::new` has no session
 anchor. Its `allocate_file_paths` opens one at the first file, so a
 replacement made after that open, such as between the two phases, cannot
@@ -357,11 +367,11 @@ takes a directory: it passes `O_DIRECTORY`, so it refuses a regular file with
 `ENOTDIR`. Both remove trailing `/` separators and trailing `.` components
 first (`path_without_trailing_directory_markers`), and the `O_NOFOLLOW` open
 then protects the path's real final component rather than following a symbolic
-link that the trailing marker would otherwise expose. Stripping keeps a name
-that only contains dots, such as `foo..` or `..foo`, and turns a path made only
-of markers into `/` when it is absolute and `.` when it is relative; neither of
-those can be a symbolic link. Both opens reject with `InvalidInput`, before any
-system call, a path
+link that the trailing marker would otherwise expose. A name that contains
+dots but is not exactly `..`, such as `foo..`, `..foo`, `a..b`, or `...`, is
+kept. A path made only of markers becomes `/` when it is absolute and `.` when
+it is relative. Neither can be a symbolic link. Both opens reject with
+`InvalidInput`, before any system call, a path
 that contains a NUL byte (`ensure_path_has_no_nul_byte`, whose message is the
 standard library's own, `file name contained an unexpected NUL byte`), the
 empty path, and a path whose final component, once the markers are removed,
@@ -379,10 +389,14 @@ refuses that open is rejected with the open's error instead. Every one of these
 checks reads the file type from a `stat` result through one classifier,
 `PosixFileType::from_stat`: the descriptor check `ensure_regular_file` applies
 the `fstatat` check `ensure_regular_file_stat` to `fstat` of the descriptor,
-and the permission helper classifies `fstat` of the descriptor it opened. The
-unit test `file_type_checks_classify_each_file_type_alike` runs the three
-checks on a regular file, a directory, a FIFO, a socket, `/dev/null`, and a
-symbolic link.
+and the permission helper classifies `fstat` of the descriptor it opened. On
+Linux, the unit test `file_type_checks_classify_each_file_type_alike` runs all
+three checks on a regular file, a directory, a FIFO, a socket, `/dev/null`, and
+a symbolic link. On other POSIX platforms, it checks only that the permission
+open refuses the socket, because opening a socket path can fail before
+classification, and it omits the descriptor check for a symbolic link because
+the link-descriptor open uses Linux `O_PATH`. The other applicable checks still
+run and must agree.
 
 ## Phase 2: write_file_contents
 
@@ -399,6 +413,14 @@ For each allocated file with `data`:
 4. Set owner permissions to 0o600, or 0o700 when `runnable` is true (POSIX)
 5. If cross-user, set group ownership and widen permissions through the same
    descriptor (POSIX)
+
+A content-write failure is `SessionError::EmbeddedFile`. Its source reads
+`could not write contents to '<path>': <error>`. A later owner-only mode
+failure is the same variant, but its source reads `could not set owner-only
+mode 0o600 on '<path>' after writing its contents: <error>` (or `0o700` for a
+runnable file). The latter wording makes clear that the data has already been
+written. Both contextual errors preserve the original operating-system error
+kind and source.
 
 For each allocated file without `data`, named or unnamed:
 
@@ -482,6 +504,7 @@ otherwise.
 | Input | Python 0.14.0 | Rust |
 |-------|---------------|------|
 | A session's embedded-files directory is renamed and replaced by a symbolic link to another directory, or by another directory, after `Session::with_config` returns | Writes the file into the replacement | Writes the file into the original directory, beneath the files directory anchor, which `Session::with_config` opens when it creates the directory, before any action (POSIX) |
+| A session's anchored embedded-files directory is removed after `Session::with_config` returns, either leaving the pathname absent or recreating a directory there | With the pathname absent, fails with `ENOENT` naming the attempted file path. With a recreated directory, writes the file into that directory | Fails closed in both cases with `SessionError::EmbeddedFile`: the error includes the intended file and anchored directory, says the anchor's directory was removed and the pathname was not reopened, and retains `ENOENT` as its source (POSIX) |
 | A directly built `EmbeddedFiles`'s directory is replaced the same way between allocation and the write | Writes the file into the replacement | Writes the file into the original directory, beneath the anchor that allocation opened at the first file (POSIX) |
 | A directly built `EmbeddedFiles`'s directory is replaced by another directory before allocation | Writes the file into the replacement | Writes the file into the replacement, the directory that exists when allocation opens the anchor. A symbolic link put there instead fails allocation, as the row for a target that is a symbolic link to a directory describes (POSIX) |
 | The path of a named file with `data` is a FIFO with no reader, which the process may write | The write blocks | Fails at once with `ENXIO` (POSIX) |
@@ -543,6 +566,7 @@ input, on Linux, except where a cell says otherwise:
 | `""` | Changes the current directory (`Path("")` is `.`) | `Invalid path (error: the path is empty)` |
 | `.` or `./` | Changes the current directory | Changes the current directory |
 | `<file>/`, a regular file named with a trailing `/` | Changes the file | Changes the file |
+| A regular file or directory owned by the session user, when an unprivileged process user tries to change its group | `PermissionError: [Errno 1] Operation not permitted: '<path>'`; the path is unchanged | `SessionError::PathPermissions`; the reason includes the path owner's uid and the process user's uid and says only the owner or a privileged process can change the group; the path is unchanged |
 | A path that contains a NUL byte | `ValueError: chown: embedded null character in path` | `Invalid path (error: file name contained an unexpected NUL byte)`, before any system call |
 | A symbolic link to a regular file | Changes the group and mode of the file the link points to, from 0o600 to 0o660 with the session group | Refused with `ELOOP`, and the file keeps its group and its mode 0o600 |
 | A symbolic link to a directory, also as `link/` or `link/.` | Changes the directory the link points to | Refused with `ELOOP`, and the directory keeps its group and mode |

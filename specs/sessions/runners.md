@@ -7,6 +7,16 @@ orchestrate the execution of environment and step actions respectively. They han
 format string resolution, embedded file materialization, let binding evaluation, and
 delegate to `run_subprocess()` for actual process execution.
 
+The public `EnvironmentScriptRunner::new` and `StepScriptRunner::new`
+constructors do not expose the crate-private cross-user helper. They dispatch
+actions as the process user. On POSIX, their `user` argument configures the
+group and mode of embedded files. On Windows, these low-level runners do not
+apply a DACL from `user`; access follows the caller-supplied files directory's
+ACL and inheritance. With a non-process user, execution that reaches subprocess
+dispatch fails with `SessionError::Runtime` saying the helper
+is required. `Session::with_config` is the public entry point for cross-user
+action execution because it creates and attaches that helper.
+
 ## CancelMethod
 
 ```rust

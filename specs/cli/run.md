@@ -320,7 +320,7 @@ The `SessionConfig` struct is populated with:
 | `retain_working_dir` | From `--preserve` |
 | `callback` | `None` (CLI doesn't use action callbacks) |
 | `os_env_vars` | `None` (inherit current environment) |
-| `session_root_directory` | `None` (use system temp) |
+| `session_root_directory` | `None` (POSIX: `<temp_dir>/OpenJD`; Windows: `%PROGRAMDATA%\Amazon\OpenJD`) |
 | `user` | `None` (run as current user) |
 | `profile` | `ModelProfile` built from the job template's declared extensions |
 | `limits` | `SessionLimits` with `max_resolved_arg_len = common::DEFAULT_MAX_ARG_LEN` (the CLI's uniform 32K-character default — see [check.md § Caller-Limits Policy](check.md#caller-limits-policy)); everything else `None` |

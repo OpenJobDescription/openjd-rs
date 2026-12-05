@@ -1052,31 +1052,22 @@ fn test_chown_rejects_a_directory_without_read_permission_off_linux() {
     assert_eq!(mode, 0o300);
 }
 
-/// The supplementary groups of this process, from `getgroups(2)`.
+/// The test-utils query used by integration-test skip decisions agrees with
+/// an actual attempt to set group 0 on a file owned by this process.
 #[cfg(unix)]
-fn supplementary_groups() -> Vec<nix::libc::gid_t> {
-    // SAFETY: a zero-length call writes nothing and returns the group count,
-    // and the second call writes at most `capacity` entries into a buffer of
-    // that length.
-    let count = unsafe { nix::libc::getgroups(0, std::ptr::null_mut()) };
-    let capacity = usize::try_from(count).expect("getgroups(0, NULL) failed");
-    let mut groups: Vec<nix::libc::gid_t> = vec![0; capacity];
-    let filled = unsafe { nix::libc::getgroups(count, groups.as_mut_ptr()) };
-    groups.truncate(usize::try_from(filled).expect("getgroups failed"));
-    groups
-}
-
-/// Whether this process can set group 0 (`root` group), which the
-/// failed-group-change tests use as a group the process is not in. When it
-/// can, those tests cannot force the group change to fail and skip
-/// themselves. The unit tests use the same check,
-/// `embedded_files::test_support::process_may_set_group_zero`, which an
-/// integration test cannot reach.
-#[cfg(unix)]
-fn process_may_set_group_zero() -> bool {
-    nix::unistd::geteuid().is_root()
-        || nix::unistd::getegid().as_raw() == 0
-        || supplementary_groups().contains(&0)
+#[test]
+fn process_group_zero_test_utility_matches_the_kernel() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let can_set =
+        match nix::unistd::fchown(file.as_file(), None, Some(nix::unistd::Gid::from_raw(0))) {
+            Ok(()) => true,
+            Err(nix::errno::Errno::EPERM) => false,
+            Err(error) => panic!("unexpected group-zero probe error: {error}"),
+        };
+    assert_eq!(
+        openjd_sessions::embedded_files::process_may_set_group_zero_for_test(),
+        can_set
+    );
 }
 
 /// A group change that the kernel refuses fails the call before the mode is
@@ -1091,7 +1082,7 @@ fn test_chown_does_not_widen_the_mode_after_a_failed_group_change() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let euid = nix::unistd::geteuid();
-    if process_may_set_group_zero() {
+    if openjd_sessions::embedded_files::process_may_set_group_zero_for_test() {
         eprintln!(
             "skipping: this process may set group 0, so the group change cannot be made to fail"
         );
@@ -2148,7 +2139,11 @@ fn direct_caller_write_uses_a_directory_swapped_in_before_allocation() {
     let mut st = SymbolTable::new();
 
     ef.allocate_file_paths(
-        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &[embedded_file_with_filename(
+            "script",
+            "script.sh",
+            Some("safe"),
+        )],
         &mut st,
     )
     .unwrap();
@@ -2474,7 +2469,11 @@ fn allocate_file_paths_rejects_a_symbolic_link_target_with_a_trailing_slash() {
 
         let error = ef
             .allocate_file_paths(
-                &[named_embedded_file("script", "script.sh", Some("safe"))],
+                &[embedded_file_with_filename(
+                    "script",
+                    "script.sh",
+                    Some("safe"),
+                )],
                 &mut st,
             )
             .unwrap_err();
@@ -2518,7 +2517,11 @@ fn allocate_file_paths_accepts_a_real_target_directory_with_a_trailing_slash() {
     let mut st = SymbolTable::new();
 
     ef.allocate_file_paths(
-        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &[embedded_file_with_filename(
+            "script",
+            "script.sh",
+            Some("safe"),
+        )],
         &mut st,
     )
     .unwrap();
@@ -2804,7 +2807,11 @@ fn allocate_file_paths_rejects_a_target_directory_with_a_final_parent_component(
 
         let error = ef
             .allocate_file_paths(
-                &[named_embedded_file("script", "script.sh", Some("safe"))],
+                &[embedded_file_with_filename(
+                    "script",
+                    "script.sh",
+                    Some("safe"),
+                )],
                 &mut st,
             )
             .unwrap_err();
@@ -2874,7 +2881,7 @@ fn unnamed_file_reservation_is_mode_0o600() {
 /// A named embedded file with the given `data`, or without `data` when it is
 /// `None`.
 #[cfg(unix)]
-fn named_embedded_file(
+fn embedded_file_with_filename(
     name: &str,
     filename: &str,
     data: Option<&str>,
@@ -2919,8 +2926,11 @@ fn write_file_contents_rejects_a_directory_or_a_socket_at_a_file_name() {
                 "test-session",
             );
             let mut st = SymbolTable::new();
-            ef.allocate_file_paths(&[named_embedded_file("planted", "planted", data)], &mut st)
-                .unwrap();
+            ef.allocate_file_paths(
+                &[embedded_file_with_filename("planted", "planted", data)],
+                &mut st,
+            )
+            .unwrap();
             let path = tmp.path().join("planted");
             let _listener = match planted {
                 "directory" => {
@@ -2964,8 +2974,11 @@ fn named_file_without_data_rejects_a_socket() {
         "test-session",
     );
     let mut st = SymbolTable::new();
-    ef.allocate_file_paths(&[named_embedded_file("empty", "empty.txt", None)], &mut st)
-        .unwrap();
+    ef.allocate_file_paths(
+        &[embedded_file_with_filename("empty", "empty.txt", None)],
+        &mut st,
+    )
+    .unwrap();
     let _listener = std::os::unix::net::UnixListener::bind(tmp.path().join("empty.txt")).unwrap();
 
     let error = ef.write_file_contents(&st, None).unwrap_err();
@@ -3001,7 +3014,11 @@ fn named_file_with_data_does_not_block_on_a_fifo_without_a_reader() {
             EmbeddedFiles::new(EmbeddedFilesScope::Step, directory.clone(), "test-session");
         let mut st = SymbolTable::new();
         ef.allocate_file_paths(
-            &[named_embedded_file("script", "script.sh", Some("data"))],
+            &[embedded_file_with_filename(
+                "script",
+                "script.sh",
+                Some("data"),
+            )],
             &mut st,
         )
         .unwrap();
@@ -3051,7 +3068,11 @@ fn named_file_with_a_symbolic_link_at_allocation_fails_at_the_write() {
     let mut st = SymbolTable::new();
 
     ef.allocate_file_paths(
-        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &[embedded_file_with_filename(
+            "script",
+            "script.sh",
+            Some("safe"),
+        )],
         &mut st,
     )
     .unwrap();
@@ -3096,7 +3117,11 @@ fn named_file_with_data_writes_through_a_hard_link_at_its_name() {
     let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session");
     let mut st = SymbolTable::new();
     ef.allocate_file_paths(
-        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &[embedded_file_with_filename(
+            "script",
+            "script.sh",
+            Some("safe"),
+        )],
         &mut st,
     )
     .unwrap();
@@ -3125,7 +3150,7 @@ fn write_file_contents_names_the_file_when_the_group_change_fails() {
     use std::sync::Arc;
 
     let euid = nix::unistd::geteuid();
-    if process_may_set_group_zero() {
+    if openjd_sessions::embedded_files::process_may_set_group_zero_for_test() {
         eprintln!(
             "skipping: this process may set group 0, so the group change cannot be made to fail"
         );
@@ -3144,7 +3169,11 @@ fn write_file_contents_names_the_file_when_the_group_change_fails() {
     .with_user(Some(user));
     let mut st = SymbolTable::new();
     ef.allocate_file_paths(
-        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &[embedded_file_with_filename(
+            "script",
+            "script.sh",
+            Some("safe"),
+        )],
         &mut st,
     )
     .unwrap();
@@ -3189,7 +3218,11 @@ fn allocate_file_paths_creates_a_missing_target_directory_at_the_first_file() {
     let mut st = SymbolTable::new();
 
     ef.allocate_file_paths(
-        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &[embedded_file_with_filename(
+            "script",
+            "script.sh",
+            Some("safe"),
+        )],
         &mut st,
     )
     .unwrap();
@@ -3293,7 +3326,7 @@ async fn public_step_script_runner_creates_a_missing_files_directory_spelled_wit
                 cancelation: None,
             },
         },
-        embedded_files: Some(vec![named_embedded_file(
+        embedded_files: Some(vec![embedded_file_with_filename(
             "script",
             "script.sh",
             Some("safe"),
@@ -3416,6 +3449,73 @@ async fn public_script_runners_refuse_a_relative_or_symbolic_link_files_director
     assert!(sorted_file_names(&victim).is_empty());
 }
 
+/// Public runner constructors have no public helper attachment. A non-process
+/// `user` can still configure embedded-file permissions, but dispatching an
+/// action through either runner fails with `SessionError::Runtime` instead of
+/// running it as that user. Cross-user callers must construct a `Session`.
+#[cfg(unix)]
+#[tokio::test]
+async fn public_script_runners_reject_a_non_process_user_without_a_helper() {
+    use openjd_model::job::{StepActions, StepScript};
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::runner::env_script::EnvironmentScriptRunner;
+    use openjd_sessions::runner::step_script::StepScriptRunner;
+    use openjd_sessions::session_user::PosixSessionUser;
+    use openjd_sessions::{SessionError, SessionUser};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    let tmp = TempDir::new().unwrap();
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let user: Arc<dyn SessionUser> = Arc::new(PosixSessionUser::new(
+        "openjd-test-user-not-the-process-user",
+        Some(&group.name),
+    ));
+    assert!(!user.is_process_user());
+    let expected = "Cross-user subprocess execution requires the helper binary. Use run_via_helper instead of run_subprocess for cross-user actions.";
+
+    let step = StepScript {
+        let_bindings: None,
+        actions: StepActions {
+            on_run: true_action(),
+        },
+        embedded_files: None,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let step_error = StepScriptRunner::new(
+        "test-session",
+        tmp.path().to_path_buf(),
+        tmp.path().join("files"),
+        Some(user.clone()),
+    )
+    .run(&step, &SymbolTable::new(), None, &HashMap::new(), tx)
+    .await
+    .unwrap_err();
+
+    let environment: openjd_model::job::Environment = serde_json::from_value(serde_json::json!({
+        "name": "Environment",
+        "script": {"actions": {"onEnter": {"command": "true"}}}
+    }))
+    .unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let environment_error = EnvironmentScriptRunner::new(
+        "test-session",
+        tmp.path().to_path_buf(),
+        tmp.path().join("files"),
+        Some(user),
+    )
+    .enter(&environment, &SymbolTable::new(), None, &HashMap::new(), tx)
+    .await
+    .unwrap_err();
+
+    for error in [step_error, environment_error] {
+        assert_eq!(error.to_string(), expected);
+        assert!(matches!(error, SessionError::Runtime(message) if message == expected));
+    }
+}
+
 /// Allocation registers each path in the symbol table, and a path the
 /// symbol table rejects is `SessionError::Runtime`. Here `Task.File` is
 /// already a value, so `Task.File.script` cannot be set beneath it.
@@ -3515,7 +3615,11 @@ fn allocate_file_paths_rejects_a_target_directory_without_read_permission() {
     let mut st = SymbolTable::new();
 
     let result = ef.allocate_file_paths(
-        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &[embedded_file_with_filename(
+            "script",
+            "script.sh",
+            Some("safe"),
+        )],
         &mut st,
     );
     // Restore read permission before asserting, so a failure still leaves a
@@ -3636,7 +3740,11 @@ fn environment_with_embedded_file(
         script: Some(openjd_model::job::EnvironmentScript {
             let_bindings,
             actions,
-            embedded_files: Some(vec![named_embedded_file("F", filename, Some("safe"))]),
+            embedded_files: Some(vec![embedded_file_with_filename(
+                "F",
+                filename,
+                Some("safe"),
+            )]),
         }),
         variables: None,
         resolved_symtab: None,
@@ -3667,7 +3775,11 @@ fn step_script_with_embedded_file(filename: &str) -> openjd_model::job::StepScri
         actions: openjd_model::job::StepActions {
             on_run: true_action(),
         },
-        embedded_files: Some(vec![named_embedded_file("Data", filename, Some("safe"))]),
+        embedded_files: Some(vec![embedded_file_with_filename(
+            "Data",
+            filename,
+            Some("safe"),
+        )]),
     }
 }
 

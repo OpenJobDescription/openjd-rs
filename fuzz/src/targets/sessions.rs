@@ -350,8 +350,8 @@ pub fn framer(data: &[u8]) {
 }
 
 /// The POSIX root beneath which the embedded-files target allocates file
-/// names, derived from `temp_dir` (the system temporary directory at run
-/// time). The path is canonicalized because `TMPDIR` can name a symbolic
+/// names, derived from `temp_dir` (the POSIX system temporary directory at
+/// run time). The path is canonicalized because `TMPDIR` can name a symbolic
 /// link to a directory, which the anchor open refuses, so the result is
 /// symbolic-link-free on success. When canonicalization fails, such as for a
 /// directory that does not exist, the raw path is returned unchanged
@@ -369,8 +369,8 @@ pub fn embedded_files(data: &[u8]) {
     // on every platform. On POSIX it also opens the files directory anchor
     // when it allocates the first file, so the root must be a directory that
     // exists or can be created, whose final component is not a symbolic link,
-    // and that the process can open. The system temporary directory exists,
-    // and this target allocates named files only, which creates nothing in
+    // and that the process can open. On POSIX the system temporary directory
+    // exists, and this target allocates named files only, which creates nothing in
     // it. On Windows, allocating a named file does not touch the disk.
     let root: PathBuf = if cfg!(windows) {
         PathBuf::from("C:\\openjd\\session\\files")

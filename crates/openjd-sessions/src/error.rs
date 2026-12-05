@@ -51,10 +51,17 @@ pub enum SessionError {
     /// - on POSIX, an [`EmbeddedFiles`] without a session anchor that cannot
     ///   create or open its target directory at the first file it
     ///   allocates; the source's message then names the directory;
-    /// - a failure to reserve an unnamed file, or to create, write, or set
-    ///   the owner-only mode of an embedded file, including a path there
+    /// - a failure to reserve an unnamed file, or to create, open, write, or
+    ///   set the owner-only mode of an embedded file, including a path there
     ///   that is not a regular file and, on POSIX, the existence check of a
-    ///   file without `data`;
+    ///   file without `data`. When a removed anchor causes `ENOENT`, the
+    ///   source names the intended file and anchored directory and explains
+    ///   that the pathname was not reopened. A content-write failure's
+    ///   source reads `could not write contents to '<path>': <error>`; a
+    ///   later owner-only mode failure reads `could not set owner-only mode
+    ///   0o600 on '<path>' after writing its contents: <error>` (or `0o700`
+    ///   for a runnable file). These contextual sources keep the original
+    ///   error's kind and source;
     /// - on POSIX, in a cross-user materialization, a failure to open a file
     ///   without `data` again for its group and mode change, or a path there
     ///   that is not a regular file; the source's message then reads
@@ -201,21 +208,18 @@ fn format_expected(states: &[SessionState]) -> String {
 
 /// The payload of an `std::io::Error` built by [`io_error_with_context`]: a
 /// context string and the error it describes.
-#[cfg(unix)]
 #[derive(Debug)]
 struct IoErrorWithContext {
     context: String,
     source: std::io::Error,
 }
 
-#[cfg(unix)]
 impl std::fmt::Display for IoErrorWithContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.context, self.source)
     }
 }
 
-#[cfg(unix)]
 impl std::error::Error for IoErrorWithContext {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.source)
@@ -228,7 +232,6 @@ impl std::error::Error for IoErrorWithContext {
 /// `std::io::Error::source` on the result returns `source` itself, so a
 /// caller that walks the error chain can still read `source`'s
 /// `raw_os_error()`.
-#[cfg(unix)]
 pub(crate) fn io_error_with_context(context: String, source: std::io::Error) -> std::io::Error {
     std::io::Error::new(source.kind(), IoErrorWithContext { context, source })
 }

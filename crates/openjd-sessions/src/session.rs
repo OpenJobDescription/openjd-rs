@@ -143,17 +143,19 @@ pub struct SessionConfig {
     pub callback: Option<SessionCallbackType>,
     pub os_env_vars: Option<HashMap<String, String>>,
     /// Root directory under which the session's working and embedded-files
-    /// directories are created. If `None`, the OpenJD directory in the system
-    /// temporary directory is used
-    /// ([`openjd_temp_dir`](crate::tempdir::openjd_temp_dir)). The working
-    /// directory is created directly under this root (see
+    /// directories are created. If `None`, the platform-specific OpenJD
+    /// directory is used ([`openjd_temp_dir`](crate::tempdir::openjd_temp_dir)):
+    /// `<std::env::temp_dir()>/OpenJD` on POSIX, and
+    /// `%PROGRAMDATA%\Amazon\OpenJD` on Windows (falling back to
+    /// `C:\ProgramData\Amazon\OpenJD` when `PROGRAMDATA` is unset). The
+    /// working directory is created directly under this root (see
     /// [`Session::working_directory`]).
     ///
     /// A relative root, whether configured here or derived from a relative
-    /// `TMPDIR`, is resolved to an absolute path (against the process current
-    /// working directory) when the session is created, so all derived paths
-    /// are always rooted — a requirement of the embedded-file containment
-    /// check.
+    /// `TMPDIR` on POSIX (or a relative `PROGRAMDATA` value on Windows), is
+    /// resolved to an absolute path against the process current working
+    /// directory when the session is created. All derived paths are therefore
+    /// rooted, as the embedded-file containment check requires.
     pub session_root_directory: Option<PathBuf>,
     pub user: Option<Arc<dyn SessionUser>>,
     /// Revision + extensions profile that drives expression-function
@@ -654,7 +656,7 @@ fn files_directory_anchor_error(
 /// remains, and needs descriptors that the failure may have used up.
 ///
 /// A directly built `EmbeddedFiles` whose own anchor open fails leaves the
-/// directories it created (see `EmbeddedFiles::prepare_target_directory` in
+/// directories it created (see `EmbeddedFiles::prepare_files_directory_anchor` in
 /// embedded_files.rs): its caller named the directory, while the two
 /// directories removed here have random names that the caller of
 /// `Session::with_config` never receives.
@@ -700,8 +702,10 @@ pub struct Session {
     /// The files directory anchor: a long-lived descriptor for
     /// `files_directory`, opened by [`Session::with_config`] before the
     /// session runs any action. POSIX embedded-file writes resolve beneath
-    /// it, so replacing the directory's pathname cannot redirect them. `None`
-    /// on other platforms and in sessions built by `Session::new_for_test`.
+    /// it, so replacing the directory's pathname cannot redirect them. If the
+    /// directory is removed, operations fail rather than reopening a pathname
+    /// that may have been replaced. `None` on other platforms and in sessions
+    /// built by `Session::new_for_test`.
     files_directory_anchor: Option<Arc<File>>,
     retain_working_dir: bool,
     cleanup_called: bool,
@@ -887,10 +891,12 @@ impl Session {
             config.limits.path_mapping_trie_bytes(),
         )?);
         // Absolutize the root, whether the caller supplied it or it comes from
-        // `openjd_temp_dir`, which follows the system temporary directory and
-        // is relative when `TMPDIR` is, so every path derived from it
-        // (working directory, embedded-files directory) is rooted. Without
-        // this, a relative root would fail every embedded file:
+        // `openjd_temp_dir`. On POSIX the default follows the system temporary
+        // directory and can be relative when `TMPDIR` is relative. On Windows
+        // it comes from `PROGRAMDATA` (or the `C:\ProgramData` fallback).
+        // Absolutizing either platform's result roots every path derived from
+        // it (the working and embedded-files directories). Without this, a
+        // relative root would fail every embedded file:
         // `validated_target_directory` in embedded_files.rs rejects a
         // relative embedded-files directory at the first file with "the
         // embedded-files directory '<path>' must be an absolute path",

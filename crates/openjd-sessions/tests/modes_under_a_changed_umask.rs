@@ -28,13 +28,18 @@ impl Drop for RestoreUmask {
     }
 }
 
-/// A named embedded file `name` with `filename` `<name>.txt`, the given
-/// `data`, and the given `runnable`.
-fn named_embedded_file(name: &str, data: Option<&str>, runnable: bool) -> EmbeddedFile {
+/// A named embedded file with the given `filename`, `data`, and `runnable`
+/// value.
+fn embedded_file_with_filename_and_runnable(
+    name: &str,
+    filename: &str,
+    data: Option<&str>,
+    runnable: bool,
+) -> EmbeddedFile {
     EmbeddedFile {
         name: name.to_string(),
         file_type: FileType::Text,
-        filename: Some(format!("{name}.txt")),
+        filename: Some(filename.to_string()),
         data: data.map(|d| FormatString::new(d).unwrap()),
         runnable: Some(runnable),
         end_of_line: None,
@@ -58,9 +63,14 @@ fn materialized_modes() -> [u32; 3] {
     let mut st = SymbolTable::new();
     ef.allocate_file_paths(
         &[
-            named_embedded_file("empty", None, false),
-            named_embedded_file("data", Some("data"), false),
-            named_embedded_file("script", Some("#!/bin/sh"), true),
+            embedded_file_with_filename_and_runnable("empty", "empty.txt", None, false),
+            embedded_file_with_filename_and_runnable("data", "data.txt", Some("data"), false),
+            embedded_file_with_filename_and_runnable(
+                "script",
+                "script.txt",
+                Some("#!/bin/sh"),
+                true,
+            ),
         ],
         &mut st,
     )
@@ -141,7 +151,15 @@ fn materialized_files_and_a_cross_user_temp_dir_under_changed_umasks() {
     let mut st = SymbolTable::new();
     umask(Mode::from_bits_truncate(0o477));
     let result = ef
-        .allocate_file_paths(&[named_embedded_file("empty", None, false)], &mut st)
+        .allocate_file_paths(
+            &[embedded_file_with_filename_and_runnable(
+                "empty",
+                "empty.txt",
+                None,
+                false,
+            )],
+            &mut st,
+        )
         .and_then(|()| ef.write_file_contents(&st, None));
     umask(Mode::from_bits_truncate(0o022));
     let path = files.path().join("empty.txt");
