@@ -352,18 +352,20 @@ pub fn framer(data: &[u8]) {
 /// The POSIX root beneath which the embedded-files target allocates file
 /// names, derived from `temp_dir` (the system temporary directory at run
 /// time). The path is canonicalized because `TMPDIR` can name a symbolic
-/// link to a directory, which the anchor open refuses; canonicalization
-/// failure falls back to the raw path, and the target's oracle then prints
-/// the session's error. The result is symbolic-link-free on success.
-pub fn harness_root_from(temp_dir: &std::path::Path) -> PathBuf {
+/// link to a directory, which the anchor open refuses; when canonicalization
+/// fails, such as for a directory that does not exist, the raw path is
+/// returned unchanged, and the target's oracle then prints the session's
+/// error. The result is symbolic-link-free on success.
+pub fn harness_root_from_temp_dir(temp_dir: &std::path::Path) -> PathBuf {
     std::fs::canonicalize(temp_dir).unwrap_or_else(|_| temp_dir.to_path_buf())
 }
 
 /// Embedded-file path allocation and line-ending conversion.
 pub fn embedded_files(data: &[u8]) {
     let mut u = Unstructured::new(data);
-    // On POSIX, `allocate_file_paths` opens the files directory anchor when
-    // it allocates the first file, so the root must be a directory that
+    // `allocate_file_paths` rejects a target directory that is not absolute,
+    // on every platform. On POSIX it also opens the files directory anchor
+    // when it allocates the first file, so the root must be a directory that
     // exists or can be created, whose final component is not a symbolic link,
     // and that the process can open. The system temporary directory exists,
     // and this target allocates named files only, which creates nothing in
@@ -371,7 +373,7 @@ pub fn embedded_files(data: &[u8]) {
     let root: PathBuf = if cfg!(windows) {
         PathBuf::from("C:\\openjd\\session\\files")
     } else {
-        harness_root_from(&std::env::temp_dir())
+        harness_root_from_temp_dir(&std::env::temp_dir())
     };
     let n = upto(&mut u, 3) + 1;
     let mut files = Vec::new();

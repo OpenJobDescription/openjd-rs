@@ -106,8 +106,15 @@ Every POSIX path that grants the session group access — the working
 directory, embedded files, the helpers directory, and the helper binary —
 uses `chown_group_then_widen_by_descriptor()` in `embedded_files.rs` for the descriptor-bound
 ownership and mode changes. Embedded-file materialization passes the descriptor
-it already opened for writing. Path-based callers use
-`chown_group_then_widen_by_path()` to obtain a descriptor first:
+it already opened for writing, or, for a file without `data`, a descriptor it
+opens for the change beneath the files directory anchor with
+`open_metadata_descriptor_at`, the open the path-based callers use with
+`AT_FDCWD`. Path-based callers use `chown_group_then_widen_by_path()` to
+obtain a descriptor first:
+- Rejects, before any system call, a path that contains a NUL byte, the empty
+  path, and a path whose final component, once trailing `/` and `/.` markers
+  are removed, is `..`, with the reason `Invalid path (error: ...)` (see
+  [embedded-files.md](embedded-files.md#posix-operations-that-reject-symbolic-links-and-directory-replacement)).
 - Opens the path with `O_NOFOLLOW`, rejecting a symbolic link in the final
   component. Linux `O_PATH` obtains a metadata descriptor without requiring
   read permission, including under restrictive `umask` settings. Other POSIX
@@ -149,12 +156,19 @@ provided and is not the process user, permissions become 0o770
 
 ### Embedded files
 
-Materialization writes each embedded file through a descriptor beneath the
-files directory anchor, then passes that descriptor to
+Materialization writes each embedded file with `data` through a descriptor
+beneath the files directory anchor, then passes that descriptor to
 `chown_group_then_widen_by_descriptor()`, which widens the file to 0o660, or 0o770 if
-`runnable`. The public `chown_for_user()` in `embedded_files.rs` applies the
-same modes to a path through `chown_group_then_widen_by_path()`. Both take the mode
-from `cross_user_file_mode()`.
+`runnable`. A file without `data`, named or unnamed, keeps its contents: an
+existing regular file is kept as it is and a missing one is created empty, and
+then phase 2 opens a descriptor for it beneath the anchor, checks that it is a
+regular file, and gives it the same group and mode through that descriptor.
+Off Linux that descriptor is opened read-only, which needs read permission on
+the file. A same-user session doesn't change any group or mode in phase 2: an
+existing file without `data` keeps its mode. The public
+`chown_for_user()` in `embedded_files.rs` applies the same modes to a path
+through `chown_group_then_widen_by_path()`. Both take the mode from
+`cross_user_file_mode()`.
 
 ### Cleanup
 

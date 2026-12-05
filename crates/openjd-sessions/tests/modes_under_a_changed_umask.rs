@@ -68,10 +68,11 @@ fn materialized_modes() -> [u32; 3] {
 
 /// A named file without `data` gets the creation mode 0o666 less the umask,
 /// and a file with `data` gets exactly 0o600, or 0o700 when it is runnable,
-/// whatever the umask. A cross-user `TempDir::new` under a umask that clears
-/// owner read succeeds on Linux and is refused on other POSIX platforms.
+/// whatever the umask. Under a umask that clears owner read, a cross-user
+/// `TempDir::new`, and a cross-user materialization of a named file without
+/// `data`, succeed on Linux and are refused on other POSIX platforms.
 #[test]
-fn materialized_file_modes_under_changed_umasks() {
+fn materialized_files_and_a_cross_user_temp_dir_under_changed_umasks() {
     let _restore = RestoreUmask(umask(Mode::empty()));
 
     assert_eq!(materialized_modes(), [0o666, 0o600, 0o700], "umask 0o000");
@@ -116,5 +117,49 @@ fn materialized_file_modes_under_changed_umasks() {
         for entry in fs::read_dir(parent.path()).unwrap() {
             fs::set_permissions(entry.unwrap().path(), fs::Permissions::from_mode(0o700)).unwrap();
         }
+    }
+
+    // Under the same umask, a cross-user materialization creates a named
+    // file without `data` with mode 0o200 (0o666 less 0o477), which the
+    // process cannot read. Linux opens it with `O_PATH` for the group and
+    // mode change, which needs no read permission. Other POSIX platforms
+    // open it read-only, so the change fails there with
+    // `SessionError::EmbeddedFile`, unless the process can bypass permission
+    // checks. The target directory is created first, under a umask that
+    // keeps it readable, because the files directory anchor needs to read
+    // it.
+    let files = tempfile::TempDir::new().unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        files.path().to_path_buf(),
+        "test-session",
+    )
+    .with_user(Some(std::sync::Arc::new(user)));
+    let mut st = SymbolTable::new();
+    umask(Mode::from_bits_truncate(0o477));
+    let result = ef
+        .allocate_file_paths(&[file("empty", None, false)], &mut st)
+        .and_then(|()| ef.write_file_contents(&st, None));
+    umask(Mode::from_bits_truncate(0o022));
+    let path = files.path().join("empty.txt");
+    if cfg!(target_os = "linux") {
+        result.unwrap();
+        assert_eq!(mode(&path), 0o660);
+    } else if nix::unistd::geteuid().is_root() {
+        eprintln!("skipping the read-only open check: root bypasses permission checks");
+    } else {
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to write embedded file 'empty': {}",
+                std::io::Error::from_raw_os_error(nix::libc::EACCES)
+            )
+        );
+        assert!(
+            matches!(error, openjd_sessions::SessionError::EmbeddedFile { .. }),
+            "{error}"
+        );
+        assert_eq!(mode(&path), 0o200);
     }
 }

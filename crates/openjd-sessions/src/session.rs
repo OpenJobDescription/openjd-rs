@@ -608,16 +608,69 @@ fn derive_library(
 /// directory anchor for `files_directory`, which `TempDir` created just
 /// before: [`SessionError::TempDir`] for that directory, whose source has
 /// the kind of `source`, says that the anchor open failed, and has `source`
-/// as its own source.
+/// as its own source. Each entry of `cleanup_failures` names a directory
+/// that [`remove_session_directories_after_a_failed_anchor_open`] could not
+/// remove, and is added to the source's message.
 #[cfg(unix)]
-fn files_directory_anchor_error(files_directory: &Path, source: std::io::Error) -> SessionError {
+fn files_directory_anchor_error(
+    files_directory: &Path,
+    source: std::io::Error,
+    cleanup_failures: &[String],
+) -> SessionError {
+    let mut context = String::from("could not open the embedded-files directory");
+    if !cleanup_failures.is_empty() {
+        context.push_str(&format!(
+            " (cleanup after the failure could not remove {})",
+            cleanup_failures.join("; ")
+        ));
+    }
     SessionError::TempDir {
         path: files_directory.to_path_buf(),
-        source: crate::error::io_error_with_context(
-            String::from("could not open the embedded-files directory"),
-            source,
-        ),
+        source: crate::error::io_error_with_context(context, source),
     }
+}
+
+/// Remove the two directories [`Session::with_config`] has just created,
+/// `files_dir` and then `working_dir`, after the files directory anchor
+/// open failed with `source`, and return the [`files_directory_anchor_error`]
+/// for `source`.
+///
+/// Each removal is `std::fs::remove_dir`, a plain `rmdir` that needs no
+/// descriptor, so it works even when the open failed for want of one
+/// (`EMFILE`). A plain `rmdir` is enough because each directory is empty:
+/// `Session::with_config` creates nothing in the files directory before the
+/// anchor open, and nothing in the working directory but the files
+/// directory, which goes first (the helpers directory is created after the
+/// anchor open). A removal that fails is logged with `log_cleanup_failure`
+/// and named in the returned error's message; the anchor error stays the
+/// source.
+///
+/// Both guards are disarmed with [`TempDir::mark_cleaned_up`] before their
+/// removal is tried, so neither `Drop` repeats the removal: its
+/// `remove_dir_all` drops any error, which would hide a directory that
+/// remains, and needs descriptors that the failure may have used up.
+///
+/// [`TempDir::mark_cleaned_up`]: crate::tempdir::TempDir::mark_cleaned_up
+#[cfg(unix)]
+fn remove_session_directories_after_a_failed_anchor_open(
+    session_id: &str,
+    mut working_dir: crate::tempdir::TempDir,
+    mut files_dir: crate::tempdir::TempDir,
+    source: std::io::Error,
+) -> SessionError {
+    let mut cleanup_failures = Vec::new();
+    for directory in [&mut files_dir, &mut working_dir] {
+        directory.mark_cleaned_up();
+        if let Err(error) = std::fs::remove_dir(directory.path()) {
+            cleanup_failures.push(format!("{}: {error}", directory.path().display()));
+            let error = SessionError::TempDir {
+                path: directory.path().to_path_buf(),
+                source: error,
+            };
+            log_cleanup_failure(session_id, directory.path(), &error);
+        }
+    }
+    files_directory_anchor_error(files_dir.path(), source, &cleanup_failures)
 }
 
 #[allow(
@@ -814,7 +867,9 @@ impl Session {
     /// [`SessionError::PathPermissions`] when the proc filesystem is not
     /// mounted. On POSIX, a failure to open the embedded-files directory that
     /// the call has just created is [`SessionError::TempDir`] for that
-    /// directory.
+    /// directory, and the call removes the embedded-files directory and the
+    /// working directory before it returns; a directory it cannot remove is
+    /// logged and named in the error's message.
     pub fn with_config(mut config: SessionConfig) -> Result<Self, SessionError> {
         // Validate the rules before creating any directory for a session
         // that would be rejected.
@@ -888,12 +943,22 @@ impl Session {
         // Anchor the embedded-files directory right after creating it, before
         // the session runs any action. Cross-user sessions give the session
         // user write access to the working directory, so the directory's
-        // pathname is not a stable identity; the open descriptor is.
+        // pathname is not a stable identity; the open descriptor is. When the
+        // open fails, the two directories just created are removed, because
+        // the caller gets no session through which to clean them up.
         #[cfg(unix)]
-        let files_directory_anchor = Some(
-            crate::embedded_files::open_files_directory_anchor(&files_directory)
-                .map_err(|source| files_directory_anchor_error(&files_directory, source))?,
-        );
+        let files_directory_anchor =
+            match crate::embedded_files::open_files_directory_anchor(&files_directory) {
+                Ok(anchor) => Some(anchor),
+                Err(source) => {
+                    return Err(remove_session_directories_after_a_failed_anchor_open(
+                        &config.session_id,
+                        working_dir,
+                        files_dir,
+                        source,
+                    ));
+                }
+            };
         #[cfg(not(unix))]
         let files_directory_anchor = None;
 
@@ -5599,6 +5664,7 @@ mod embedded_files_anchor_tests {
         let error = files_directory_anchor_error(
             files_directory,
             std::io::Error::from_raw_os_error(nix::libc::EMFILE),
+            &[],
         );
 
         assert_eq!(
@@ -5622,6 +5688,76 @@ mod embedded_files_anchor_tests {
             }
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    /// After a failed anchor open, `Session::with_config` removes the files
+    /// directory, then the working directory. A directory it cannot remove,
+    /// here because each still holds an entry, is logged as a cleanup
+    /// failure and named in the error's message, the anchor error stays the
+    /// source, and neither guard's `Drop` removes the directory afterwards.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_anchor_open_reports_the_session_directories_it_cannot_remove() {
+        testing_logger::setup();
+        let root = tempfile::TempDir::new().unwrap();
+        let working_dir =
+            crate::tempdir::TempDir::new(Some(root.path()), Some("w-"), None).unwrap();
+        let files_dir =
+            crate::tempdir::TempDir::new(Some(working_dir.path()), Some("embedded_files"), None)
+                .unwrap();
+        let working_path = working_dir.path().to_path_buf();
+        let files_path = files_dir.path().to_path_buf();
+        std::fs::write(files_path.join("left-behind"), "x").unwrap();
+        let emfile = std::io::Error::from_raw_os_error(nix::libc::EMFILE);
+        let not_empty = std::io::Error::from_raw_os_error(nix::libc::ENOTEMPTY);
+
+        let error = remove_session_directories_after_a_failed_anchor_open(
+            "session-1",
+            working_dir,
+            files_dir,
+            std::io::Error::from_raw_os_error(nix::libc::EMFILE),
+        );
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to create temp directory in {files}: could not open the embedded-files directory (cleanup after the failure could not remove {files}: {not_empty}; {working}: {not_empty}): {emfile}",
+                files = files_path.display(),
+                working = working_path.display(),
+            )
+        );
+        match &error {
+            SessionError::TempDir { path, source } => {
+                assert_eq!(path, &files_path);
+                assert_eq!(source.kind(), emfile.kind());
+                let original = std::error::Error::source(source)
+                    .and_then(|source| source.downcast_ref::<std::io::Error>())
+                    .expect("the source chain reaches the original error");
+                assert_eq!(original.raw_os_error(), Some(nix::libc::EMFILE));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let not_empty_text = crate::tempdir::os_error_text(&not_empty);
+        testing_logger::validate(|logs| {
+            let bodies: Vec<&str> = logs.iter().map(|log| log.body.as_str()).collect();
+            assert_eq!(
+                bodies,
+                [
+                    format!(
+                        "Files within temporary directory {} could not be deleted: {not_empty_text}",
+                        files_path.display()
+                    ),
+                    format!(
+                        "Files within temporary directory {} could not be deleted: {not_empty_text}",
+                        working_path.display()
+                    ),
+                ]
+            );
+            assert!(logs.iter().all(|log| log.level == log::Level::Error));
+        });
+        // The guards were disarmed, so dropping them removed nothing.
+        assert!(files_path.join("left-behind").exists());
+        std::fs::remove_dir_all(&working_path).unwrap();
     }
 
     /// A cross-user `Session::with_config` gives the session's directories

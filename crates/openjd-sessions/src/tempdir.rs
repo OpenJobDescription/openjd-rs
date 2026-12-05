@@ -308,8 +308,10 @@ impl TempDir {
         })
     }
 
-    /// Record the directory as removed without touching the disk. For a
-    /// directory nested in one whose own cleanup removes it.
+    /// Record the directory as removed without touching the disk, so that
+    /// `Drop` leaves it alone. For a directory nested in one whose own
+    /// cleanup removes it, and for a directory the caller removes itself, as
+    /// `Session::with_config` does after a failed anchor open.
     pub(crate) fn mark_cleaned_up(&mut self) {
         self.cleaned_up = true;
     }

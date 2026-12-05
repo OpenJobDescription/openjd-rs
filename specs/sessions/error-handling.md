@@ -96,9 +96,11 @@ users locate the problem in their template.
 
 ### EmbeddedFile
 
-Wraps `std::io::Error` from reserving, creating, or writing an embedded file, or from
-setting its owner-only mode. The `name` field is the embedded file's `name` from the
-template, not the filesystem path. On POSIX it also reports an `EmbeddedFiles` without a
+Wraps `std::io::Error` from reserving, creating, or writing an embedded file. The `name`
+field is the embedded file's `name` from the template, not the filesystem path. It also
+reports a target directory that allocation rejects at its first file: one that is not
+absolute, and on POSIX one that contains a NUL byte or whose final component is `..`; the
+source is then `InvalidInput`. On POSIX it also reports an `EmbeddedFiles` without a
 session anchor that cannot create or open its directory when it allocates its first file
 (see [embedded-files.md § Phase 1](embedded-files.md#phase-1-allocate_file_paths)). The
 source then keeps the original error kind, its message gives the directory and the step
@@ -111,13 +113,16 @@ can still be read through the source chain. Cross-user group and mode changes re
 Both wrap `std::io::Error` with the path that failed. `WorkingDirectory` reports a session
 root that cannot be made absolute, and a failed create or write of a session file outside
 the temporary-directory code: the helpers directory, the helper binary, and the file that
-stores the path mapping rules. `TempDir` reports creating, securing, or removing a
-temporary directory, which includes the session working directory and the embedded-files
+stores the path mapping rules. `TempDir` reports creating or removing a temporary
+directory, which includes the session working directory and the embedded-files
 directory. On POSIX it also reports `Session::with_config` failing to open the
 embedded-files directory as the files directory anchor right after creating it. The
 source then keeps the original error kind, reads
 `could not open the embedded-files directory: <error>`, and has the original error as its
-own source.
+own source. `Session::with_config` then removes the two directories it created; a
+directory it cannot remove is logged and named in that message, which reads
+`could not open the embedded-files directory (cleanup after the failure could not remove
+<path>: <error>): <error>`.
 
 ### SubprocessStart
 
@@ -145,8 +150,12 @@ the session.
 
 ### PathPermissions
 
-Wraps `chown`/`chmod` failures during cross-user file ownership setup. The `path` field
-is the filesystem path; `reason` describes the OS error.
+Reports a failed cross-user group or mode change: the `chown`/`chmod` step itself, the
+group lookup, or the path check before it (on Windows, the DACL change). The `path` field
+is the filesystem path. `reason` contains the operating system error when a system call
+failed, and otherwise a validation or file-type message, such as
+`Invalid path (error: path '<path>' has '..' as its final component)`,
+`Group '<group>' not found`, or `The path is neither a regular file nor a directory`.
 
 ### HelperCommunication
 

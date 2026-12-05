@@ -316,7 +316,11 @@ per action and does not have this effect.
    as the files directory anchor that every embedded-file operation resolves beneath (see
    [embedded-files.md](embedded-files.md#posix-operations-that-reject-symbolic-links-and-directory-replacement)).
    A failed open is `SessionError::TempDir` for that directory, whose source reads
-   `could not open the embedded-files directory: <error>`
+   `could not open the embedded-files directory: <error>`. Because the caller
+   doesn't get a session that could clean them up later, the call then removes the
+   files directory and the working directory, each with a plain `rmdir`, which works
+   without a descriptor. A directory the call cannot remove is logged as a cleanup
+   failure and named in the source's message
 5. Validates sticky bit on parent directories (POSIX security check)
 6. Logs host info (version, platform, architecture)
 7. Stores job parameter values, the path mapper, and other config for later use

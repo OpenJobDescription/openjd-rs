@@ -781,16 +781,17 @@ fn model_static_errors() {
 /// The embedded-files target's root is canonicalized, so a symbolic-link
 /// `TMPDIR` resolves to its real, symbolic-link-free target. The session's
 /// files directory anchor refuses a symbolic link in the final component, so
-/// the raw link would make it reject every file name (R8d-10). The anchor
-/// open and the canonicalization run on the same host, so the target cannot
-/// portably assert the anchor result here; this pins the canonicalization.
+/// the raw link would make it reject every file name.
 #[cfg(unix)]
 #[test]
-fn harness_root_from_resolves_a_symlinked_temp_dir() {
+fn harness_root_from_temp_dir_resolves_a_symlinked_temp_dir() {
     use std::os::unix::fs::symlink;
 
     let base =
         std::env::temp_dir().join(format!("openjd-fuzz-harness-root-{}", std::process::id()));
+    // A directory left by an earlier run with this process ID is the only
+    // thing this can remove; when there is none, the error is `NotFound`,
+    // and any other failure resurfaces in `create_dir_all` below.
     std::fs::remove_dir_all(&base).ok();
     let real = base.join("real");
     let link = base.join("link");
@@ -798,9 +799,105 @@ fn harness_root_from_resolves_a_symlinked_temp_dir() {
     symlink(&real, &link).unwrap();
     let expected = std::fs::canonicalize(&real).unwrap();
 
-    let root = openjd_fuzz::targets::sessions::harness_root_from(&link);
+    let root = openjd_fuzz::targets::sessions::harness_root_from_temp_dir(&link);
 
-    std::fs::remove_dir_all(&base).ok();
+    std::fs::remove_dir_all(&base).unwrap();
     assert_eq!(root, expected);
     assert_ne!(root, link);
+}
+
+/// When the temporary directory cannot be canonicalized, here because it
+/// does not exist, the root is the raw path, unchanged.
+#[test]
+fn harness_root_from_temp_dir_returns_a_missing_temp_dir_unchanged() {
+    let missing = std::env::temp_dir().join(format!(
+        "openjd-fuzz-missing-temp-dir-{}",
+        std::process::id()
+    ));
+    assert!(!missing.exists(), "{missing:?} exists");
+
+    let root = openjd_fuzz::targets::sessions::harness_root_from_temp_dir(&missing);
+
+    assert_eq!(root, missing);
+}
+
+/// The `sessions_embedded_files` target takes its root from
+/// `harness_root_from_temp_dir(std::env::temp_dir())`, so its corpus
+/// replays cleanly when `TMPDIR` is a symbolic link to a directory, a setup
+/// the default CI runners do not have. The test re-executes this test
+/// binary for itself with `TMPDIR` set to such a link and
+/// `OPENJD_FUZZ_TARGET` set to the target, and the child replays the
+/// target's corpus and regressions. The parent fails if the child fails or
+/// runs no test.
+#[cfg(unix)]
+#[test]
+fn sessions_embedded_files_replays_under_a_symlinked_temp_dir() {
+    use std::os::unix::fs::symlink;
+
+    const CHILD_MARKER: &str = "OPENJD_FUZZ_CHILD_REPLAYS_UNDER_A_SYMLINKED_TEMP_DIR";
+    const TEST_NAME: &str = "sessions_embedded_files_replays_under_a_symlinked_temp_dir";
+    const TARGET: &str = "sessions_embedded_files";
+
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        // Child: the parent set `TMPDIR` to a symbolic link. The target
+        // resolves it with `harness_root_from_temp_dir`; a target that used
+        // the link itself would fail every input, because the files
+        // directory anchor refuses a symbolic link.
+        let temp_dir = std::env::temp_dir();
+        assert!(
+            std::fs::symlink_metadata(&temp_dir)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "{temp_dir:?} is not a symbolic link"
+        );
+        // A name that matches no target, or a target without inputs, would
+        // replay nothing and pass.
+        assert!(
+            TARGETS.iter().any(|(name, _)| *name == TARGET),
+            "no target is named {TARGET}"
+        );
+        assert!(
+            !files_in(&root().join("corpus").join(TARGET)).is_empty(),
+            "the {TARGET} corpus has no inputs"
+        );
+        replay("corpus");
+        replay("regressions");
+        return;
+    }
+
+    let base = std::env::temp_dir().join(format!(
+        "openjd-fuzz-symlinked-temp-dir-{}",
+        std::process::id()
+    ));
+    // As in `harness_root_from_temp_dir_resolves_a_symlinked_temp_dir`: only
+    // an earlier run's directory can be removed here, and any other failure
+    // resurfaces in `create_dir_all`.
+    std::fs::remove_dir_all(&base).ok();
+    let real = base.join("real");
+    let link = base.join("link");
+    std::fs::create_dir_all(&real).unwrap();
+    symlink(&real, &link).unwrap();
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST_NAME, "--nocapture", "--test-threads=1"])
+        .env(CHILD_MARKER, "1")
+        .env("TMPDIR", &link)
+        .env("OPENJD_FUZZ_TARGET", TARGET)
+        .env_remove("OPENJD_FUZZ_REPLAY_DIR")
+        .output()
+        .unwrap();
+
+    std::fs::remove_dir_all(&base).unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "the child replay failed: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("test result: ok. 1 passed;"),
+        "the child ran no test:\n{stdout}"
+    );
 }

@@ -182,6 +182,11 @@ This matches openjd-sessions-for-python PR #348, with two differences:
    characters after `embedded_files`; that difference is not yet resolved.
 
 Both are stored in the `Session` struct and cleaned up by `Session::cleanup()`.
+When `Session::with_config` fails to open the files directory anchor right
+after creating them (POSIX), it removes both with `std::fs::remove_dir`, the
+files directory first, and disarms both guards with `TempDir::mark_cleaned_up`.
+Neither `Drop` then repeats the removal, or hides a failure with its silent
+`remove_dir_all`.
 
 ### Cleanup retries on Windows
 

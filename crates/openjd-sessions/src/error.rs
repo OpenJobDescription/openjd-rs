@@ -86,12 +86,14 @@ pub enum SessionError {
         source: std::io::Error,
     },
 
-    /// Failed to create, secure, or remove a temp directory.
+    /// Failed to create or remove a temp directory.
     ///
     /// On POSIX it is also the error when
     /// [`Session::with_config`](crate::Session::with_config) cannot open the
     /// embedded-files directory it just created as the session's anchor;
-    /// `path` is then that directory.
+    /// `path` is then that directory, and the source's message also names
+    /// any of the session's new directories that could not be removed
+    /// afterwards.
     #[error("Failed to create temp directory in {path}: {source}")]
     TempDir {
         path: PathBuf,

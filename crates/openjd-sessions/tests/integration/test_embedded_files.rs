@@ -43,7 +43,7 @@ fn test_writes_file() {
 
 #[cfg(unix)]
 #[test]
-fn test_write_rejects_symlink_without_modifying_target() {
+fn test_write_rejects_a_symbolic_link_without_modifying_its_target() {
     use std::os::unix::fs::symlink;
 
     let tmp = TempDir::new().unwrap();
@@ -352,12 +352,12 @@ fn test_write_resolves_a_relative_path_against_the_current_directory() {
 /// the test skips itself as root.
 #[cfg(unix)]
 #[test]
-fn write_resolves_a_relative_path_into_an_unreadable_current_directory() {
+fn test_write_resolves_a_relative_path_into_an_unreadable_current_directory() {
     use std::os::unix::fs::PermissionsExt;
 
-    const CHILD_MARKER: &str = "OPENJD_R9C1_CHILD";
+    const CHILD_MARKER: &str = "OPENJD_TEST_CHILD_WRITES_IN_AN_UNREADABLE_CURRENT_DIRECTORY";
     const TEST_NAME: &str =
-        "test_embedded_files::write_resolves_a_relative_path_into_an_unreadable_current_directory";
+        "test_embedded_files::test_write_resolves_a_relative_path_into_an_unreadable_current_directory";
 
     if nix::unistd::geteuid().is_root() {
         eprintln!("skipping: root bypasses permission checks, so the current directory's mode cannot fail the write");
@@ -438,6 +438,37 @@ fn test_write_rejects_a_path_longer_than_path_max() {
     assert_eq!(error.raw_os_error(), Some(nix::libc::ENAMETOOLONG));
 }
 
+/// A path that contains a NUL byte anywhere is rejected before any system
+/// call, with the standard library's own error for it: `InvalidInput`, no
+/// raw OS error, and the message `file name contained an unexpected NUL
+/// byte`. Nothing is created, not even a missing parent directory.
+#[cfg(unix)]
+#[test]
+fn test_write_rejects_a_path_with_a_nul_byte() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let tmp = TempDir::new().unwrap();
+    for suffix in [&b"/a\0b"[..], b"/sub\0/file.txt", b"/missing/a\0b"] {
+        let mut bytes = tmp.path().as_os_str().as_bytes().to_vec();
+        bytes.extend_from_slice(suffix);
+        let path = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
+        for result in [
+            write_embedded_file(&path, "data"),
+            write_embedded_file_with_options(&path, "data", true, None),
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{suffix:?}");
+            assert_eq!(error.raw_os_error(), None, "{suffix:?}");
+            assert_eq!(
+                error.to_string(),
+                "file name contained an unexpected NUL byte",
+                "{suffix:?}"
+            );
+        }
+    }
+    assert!(sorted_file_names(tmp.path()).is_empty());
+}
+
 /// Read what a non-blocking FIFO reader has received, stopping at end of
 /// file or when nothing more is available.
 #[cfg(unix)]
@@ -458,7 +489,7 @@ fn read_available(reader: &mut fs::File) -> Vec<u8> {
 
 #[cfg(unix)]
 #[test]
-fn test_chown_rejects_symlink_without_modifying_target_permissions() {
+fn test_chown_rejects_a_symbolic_link_without_modifying_its_target() {
     use openjd_sessions::session_user::PosixSessionUser;
     use openjd_sessions::SessionError;
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
@@ -561,6 +592,136 @@ fn test_chown_accepts_a_directory_with_a_trailing_slash() {
     let metadata = fs::metadata(&directory).unwrap();
     assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
     assert_eq!(metadata.permissions().mode() & 0o777, 0o770);
+}
+
+/// The session user for the cross-user tests: a user name that is not the
+/// process user, in the process's effective group, which the process can
+/// always give a file it owns.
+#[cfg(unix)]
+fn cross_user_in_the_process_group() -> openjd_sessions::session_user::PosixSessionUser {
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    openjd_sessions::session_user::PosixSessionUser::new(
+        "openjd-test-user-not-the-process-user",
+        Some(&group.name),
+    )
+}
+
+/// `chown_for_user` rejects a path whose final component, once trailing
+/// markers are removed, is `..`, before it opens anything: the component
+/// before `..` can be a symbolic link that the session user controls, so
+/// the directory `..` names is not one `O_NOFOLLOW` protects. That
+/// directory keeps its group and mode.
+#[cfg(unix)]
+#[test]
+fn test_chown_rejects_a_final_parent_component_without_changing_the_parent() {
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let tmp = TempDir::new().unwrap();
+    let parent = tmp.path().join("parent");
+    fs::create_dir_all(parent.join("sub")).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    let gid_before = fs::metadata(&parent).unwrap().gid();
+    let user = cross_user_in_the_process_group();
+    for suffix in ["/sub/..", "/sub/../", "/sub/../."] {
+        let spelled = std::path::PathBuf::from(format!("{}{suffix}", parent.display()));
+
+        let error = chown_for_user(&spelled, &user, true).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to set permissions on '{0}': Invalid path (error: path '{0}' has '..' as its final component)",
+                spelled.display()
+            ),
+            "{suffix:?}"
+        );
+        assert!(
+            matches!(error, SessionError::PathPermissions { .. }),
+            "{suffix:?}"
+        );
+        let metadata = fs::metadata(&parent).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o700, "{suffix:?}");
+        assert_eq!(metadata.gid(), gid_before, "{suffix:?}");
+    }
+}
+
+/// `chown_for_user` rejects the empty path, which names nothing.
+#[cfg(unix)]
+#[test]
+fn test_chown_rejects_the_empty_path() {
+    use openjd_sessions::SessionError;
+
+    let error = chown_for_user(
+        std::path::Path::new(""),
+        &cross_user_in_the_process_group(),
+        false,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "Failed to set permissions on '': Invalid path (error: the path is empty)"
+    );
+    assert!(matches!(error, SessionError::PathPermissions { .. }));
+}
+
+/// `chown_for_user` rejects a path that contains a NUL byte before any
+/// system call, and names the NUL byte in its reason.
+#[cfg(unix)]
+#[test]
+fn test_chown_rejects_a_path_with_a_nul_byte() {
+    use openjd_sessions::SessionError;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let prefix = tmp.path().join("a");
+    fs::write(&prefix, "x").unwrap();
+    fs::set_permissions(&prefix, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut bytes = prefix.as_os_str().as_bytes().to_vec();
+    bytes.extend_from_slice(b"\0b");
+    let path = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
+
+    let error = chown_for_user(&path, &cross_user_in_the_process_group(), false).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Failed to set permissions on '{}': Invalid path (error: file name contained an unexpected NUL byte)",
+            path.display()
+        )
+    );
+    assert!(matches!(error, SessionError::PathPermissions { .. }));
+    assert_eq!(
+        fs::metadata(&prefix).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(sorted_file_names(tmp.path()), ["a"]);
+}
+
+/// A trailing `/` on a regular file is accepted, as Python's by-path change
+/// accepts it: `chown_for_user` on `file/` gives the file the session group
+/// and mode 0o660 and keeps its contents.
+#[cfg(unix)]
+#[test]
+fn test_chown_accepts_a_regular_file_with_a_trailing_slash() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("file");
+    fs::write(&path, "keep").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let spelled = std::path::PathBuf::from(format!("{}/", path.display()));
+
+    chown_for_user(&spelled, &cross_user_in_the_process_group(), false).unwrap();
+
+    let metadata = fs::metadata(&path).unwrap();
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
+    assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
 }
 
 #[cfg(unix)]
@@ -895,7 +1056,7 @@ fn test_materialization_applies_cross_user_permissions_runnable() {
 /// directory's file keeps mode 0o600.
 #[cfg(unix)]
 #[test]
-fn direct_caller_cross_user_permissions_ignore_a_symlink_swapped_in_after_allocation() {
+fn direct_caller_cross_user_permissions_ignore_a_symbolic_link_swapped_in_after_allocation() {
     use openjd_expr::format_string::FormatString;
     use openjd_model::job::EmbeddedFile;
     use openjd_model::symbol_table::SymbolTable;
@@ -949,6 +1110,295 @@ fn direct_caller_cross_user_permissions_ignore_a_symlink_swapped_in_after_alloca
             & 0o777,
         0o600
     );
+}
+
+/// An embedded file named `file`, with `filename` `file.txt` when `named`,
+/// `data` `data` when `data`, and the given `runnable`.
+#[cfg(unix)]
+fn embedded_file_of_kind(
+    named: bool,
+    data: bool,
+    runnable: bool,
+) -> openjd_model::job::EmbeddedFile {
+    openjd_model::job::EmbeddedFile {
+        name: "file".to_string(),
+        file_type: openjd_model::types::FileType::Text,
+        filename: named.then(|| "file.txt".to_string()),
+        data: data.then(|| openjd_expr::format_string::FormatString::new("data").unwrap()),
+        runnable: Some(runnable),
+        end_of_line: None,
+    }
+}
+
+/// Materialize one file of the given kind into a new directory, with
+/// `user`, and return the directory and the file's path.
+#[cfg(unix)]
+fn materialize_one_file_of_kind(
+    user: Option<std::sync::Arc<dyn openjd_sessions::session_user::SessionUser>>,
+    named: bool,
+    data: bool,
+    runnable: bool,
+) -> (TempDir, std::path::PathBuf) {
+    use openjd_model::symbol_table::SymbolTable;
+
+    let tmp = TempDir::new().unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    )
+    .with_user(user);
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[embedded_file_of_kind(named, data, runnable)], &mut st)
+        .unwrap();
+    ef.write_file_contents(&st, None).unwrap();
+    let path = std::path::PathBuf::from(
+        st.get_value("Task.File.file")
+            .expect("the path is registered")
+            .to_display_string(),
+    );
+    (tmp, path)
+}
+
+/// With a user that is not the process user, phase 2 gives every embedded
+/// file the session group and mode 0o660, or 0o770 when it is runnable:
+/// named or unnamed, with or without `data`. A file without `data` stays
+/// empty.
+#[cfg(unix)]
+#[test]
+fn test_materialization_applies_cross_user_permissions_to_every_kind_of_file() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::Arc;
+
+    let egid = nix::unistd::getegid().as_raw();
+    for named in [false, true] {
+        for data in [false, true] {
+            for runnable in [false, true] {
+                let kind = format!("named={named} data={data} runnable={runnable}");
+                let (_tmp, path) = materialize_one_file_of_kind(
+                    Some(Arc::new(cross_user_in_the_process_group())),
+                    named,
+                    data,
+                    runnable,
+                );
+
+                let metadata = fs::metadata(&path).unwrap();
+                assert_eq!(metadata.gid(), egid, "{kind}");
+                assert_eq!(
+                    metadata.permissions().mode() & 0o777,
+                    if runnable { 0o770 } else { 0o660 },
+                    "{kind}"
+                );
+                assert_eq!(
+                    fs::read_to_string(&path).unwrap(),
+                    if data { "data" } else { "" },
+                    "{kind}"
+                );
+            }
+        }
+    }
+}
+
+/// The mode and group that a file created in `directory` with mode 0o666
+/// gets, which the process umask and the directory decide.
+#[cfg(unix)]
+fn creation_mode_and_group_in(directory: &std::path::Path) -> (u32, u32) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let reference = directory.join("reference-created-with-mode-0o666");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o666)
+        .open(&reference)
+        .unwrap();
+    let metadata = fs::metadata(&reference).unwrap();
+    fs::remove_file(&reference).unwrap();
+    (metadata.permissions().mode() & 0o777, metadata.gid())
+}
+
+/// Without a cross-user session user, phase 2 changes no group: a file
+/// with `data` gets mode 0o600, or 0o700 when it is runnable; an unnamed
+/// file without `data` keeps its reservation's 0o600; and a named file
+/// without `data` keeps the mode it was created with, 0o666 less the umask,
+/// which this test reads from a file it creates the same way rather than
+/// assuming a umask. Each case runs with no user and, when the process
+/// user's name resolves, with the process user.
+#[cfg(unix)]
+#[test]
+fn test_materialization_without_a_cross_user_keeps_owner_only_and_creation_modes() {
+    use openjd_sessions::session_user::{PosixSessionUser, SessionUser};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::Arc;
+
+    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
+        .unwrap()
+        .expect("the process group must have a name");
+    let process_user = nix::unistd::User::from_uid(nix::unistd::geteuid())
+        .ok()
+        .flatten()
+        .map(|user| Arc::new(PosixSessionUser::new(&user.name, Some(&group.name))));
+    if process_user.is_none() {
+        eprintln!("the process user has no name, so only the case without a user runs");
+    }
+    let mut users: Vec<Option<Arc<dyn SessionUser>>> = vec![None];
+    if let Some(user) = process_user {
+        assert!(user.is_process_user());
+        let user: Arc<dyn SessionUser> = user;
+        users.push(Some(user));
+    }
+    for user in users {
+        for named in [false, true] {
+            for data in [false, true] {
+                for runnable in [false, true] {
+                    let kind = format!(
+                        "user={} named={named} data={data} runnable={runnable}",
+                        user.is_some()
+                    );
+                    let (tmp, path) =
+                        materialize_one_file_of_kind(user.clone(), named, data, runnable);
+                    let (creation_mode, creation_group) = creation_mode_and_group_in(tmp.path());
+
+                    let metadata = fs::metadata(&path).unwrap();
+                    let expected_mode = match (named, data, runnable) {
+                        (_, true, true) => 0o700,
+                        (_, true, false) | (false, false, _) => 0o600,
+                        (true, false, _) => creation_mode,
+                    };
+                    assert_eq!(
+                        metadata.permissions().mode() & 0o777,
+                        expected_mode,
+                        "{kind}"
+                    );
+                    assert_eq!(metadata.gid(), creation_group, "{kind}");
+                }
+            }
+        }
+    }
+}
+
+/// A cross-user materialization keeps the contents of a named file without
+/// `data` that already exists, and gives it the session group and mode
+/// 0o660.
+#[cfg(unix)]
+#[test]
+fn test_materialization_applies_cross_user_permissions_to_an_existing_file_without_data() {
+    use openjd_model::symbol_table::SymbolTable;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::Arc;
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("file.txt");
+    fs::write(&path, "keep").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    )
+    .with_user(Some(Arc::new(cross_user_in_the_process_group())));
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[embedded_file_of_kind(true, false, false)], &mut st)
+        .unwrap();
+
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
+    let metadata = fs::metadata(&path).unwrap();
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
+    assert_eq!(metadata.gid(), nix::unistd::getegid().as_raw());
+}
+
+/// An unnamed file without `data` whose reservation the job removed before
+/// phase 2 is created again, empty, at its registered path.
+#[cfg(unix)]
+#[test]
+fn unnamed_file_without_data_is_created_again_when_its_reservation_is_removed() {
+    use openjd_model::symbol_table::SymbolTable;
+
+    let tmp = TempDir::new().unwrap();
+    let mut ef = EmbeddedFiles::new(
+        EmbeddedFilesScope::Step,
+        tmp.path().to_path_buf(),
+        "test-session",
+    );
+    let mut st = SymbolTable::new();
+    ef.allocate_file_paths(&[embedded_file_of_kind(false, false, false)], &mut st)
+        .unwrap();
+    let reservation = std::path::PathBuf::from(
+        st.get_value("Task.File.file")
+            .expect("the reservation is registered")
+            .to_display_string(),
+    );
+    fs::remove_file(&reservation).unwrap();
+
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert_eq!(fs::read(&reservation).unwrap(), b"");
+    assert_eq!(sorted_file_names(tmp.path()).len(), 1);
+}
+
+/// Phase 2 checks the file of an unnamed record without `data` too: a
+/// symbolic link planted at the reservation before phase 2 is refused with
+/// `ELOOP`, and the link's target keeps its contents, group, and mode, in a
+/// same-user session and in a cross-user one.
+#[cfg(unix)]
+#[test]
+fn unnamed_file_without_data_rejects_a_symbolic_link_planted_at_its_reservation() {
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::session_user::SessionUser;
+    use openjd_sessions::SessionError;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::Arc;
+
+    let users: [Option<Arc<dyn SessionUser>>; 2] =
+        [None, Some(Arc::new(cross_user_in_the_process_group()))];
+    for user in users {
+        let cross_user = user.is_some();
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join("target.txt");
+        fs::write(&target, "target").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let gid_before = fs::metadata(&target).unwrap().gid();
+        let mut ef = EmbeddedFiles::new(
+            EmbeddedFilesScope::Step,
+            tmp.path().join("files"),
+            "test-session",
+        )
+        .with_user(user);
+        let mut st = SymbolTable::new();
+        ef.allocate_file_paths(&[embedded_file_of_kind(false, false, false)], &mut st)
+            .unwrap();
+        let reservation = std::path::PathBuf::from(
+            st.get_value("Task.File.file")
+                .expect("the reservation is registered")
+                .to_display_string(),
+        );
+        fs::remove_file(&reservation).unwrap();
+        std::os::unix::fs::symlink(&target, &reservation).unwrap();
+
+        let error = ef.write_file_contents(&st, None).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to write embedded file 'file': {}",
+                std::io::Error::from_raw_os_error(nix::libc::ELOOP)
+            ),
+            "cross_user={cross_user}"
+        );
+        match error {
+            SessionError::EmbeddedFile { name, source } => {
+                assert_eq!(name, "file");
+                assert_eq!(source.raw_os_error(), Some(nix::libc::ELOOP));
+            }
+            other => panic!("cross_user={cross_user}: unexpected error: {other}"),
+        }
+        assert_eq!(fs::read_to_string(&target).unwrap(), "target");
+        let metadata = fs::metadata(&target).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_eq!(metadata.gid(), gid_before);
+    }
 }
 
 /// Mirrors Python TestMaterializeFilePosix::test_writes_file uid/gid assertions.
@@ -1320,7 +1770,7 @@ fn named_file_with_data_rejects_a_fifo_with_a_reader() {
 /// directory is unchanged.
 #[cfg(unix)]
 #[test]
-fn direct_caller_write_ignores_a_symlink_swapped_in_after_allocation() {
+fn direct_caller_write_ignores_a_symbolic_link_swapped_in_after_allocation() {
     use openjd_expr::format_string::FormatString;
     use openjd_model::job::EmbeddedFile;
     use openjd_model::symbol_table::SymbolTable;
@@ -1358,7 +1808,7 @@ fn direct_caller_write_ignores_a_symlink_swapped_in_after_allocation() {
     assert_eq!(fs::read_dir(&victim).unwrap().count(), 1);
 }
 
-/// Like `direct_caller_write_ignores_a_symlink_swapped_in_after_allocation`,
+/// Like `direct_caller_write_ignores_a_symbolic_link_swapped_in_after_allocation`,
 /// with a real directory moved into the files directory's place. `O_NOFOLLOW`
 /// does not reject a directory, so only the anchor opened during allocation
 /// keeps the write in the original directory.
@@ -1394,6 +1844,40 @@ fn direct_caller_write_ignores_a_directory_swapped_in_after_allocation() {
 
     assert_eq!(fs::read_to_string(held.join("script.sh")).unwrap(), "safe");
     assert_eq!(fs::read_dir(&embedded).unwrap().count(), 0);
+}
+
+/// A direct caller's materializer opens its anchor when it allocates the
+/// first file, not when it is built, so a directory moved into the files
+/// directory's place before allocation is the one the file is written into,
+/// as in Python; the original directory receives nothing.
+#[cfg(unix)]
+#[test]
+fn direct_caller_write_uses_a_directory_swapped_in_before_allocation() {
+    use openjd_model::symbol_table::SymbolTable;
+
+    let tmp = TempDir::new().unwrap();
+    let embedded = tmp.path().join("embedded_files");
+    let held = tmp.path().join("embedded_files.held");
+    let replacement = tmp.path().join("replacement");
+    fs::create_dir(&embedded).unwrap();
+    fs::create_dir(&replacement).unwrap();
+    let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session");
+    fs::rename(&embedded, &held).unwrap();
+    fs::rename(&replacement, &embedded).unwrap();
+    let mut st = SymbolTable::new();
+
+    ef.allocate_file_paths(
+        &[named_embedded_file("script", "script.sh", Some("safe"))],
+        &mut st,
+    )
+    .unwrap();
+    ef.write_file_contents(&st, None).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(embedded.join("script.sh")).unwrap(),
+        "safe"
+    );
+    assert_eq!(fs::read_dir(&held).unwrap().count(), 0);
 }
 
 #[cfg(unix)]
@@ -1812,6 +2296,162 @@ fn allocate_file_paths_rejects_a_target_path_that_is_a_regular_file() {
             other => panic!("unexpected error: {other}"),
         }
         assert_eq!(fs::read_to_string(&target).unwrap(), "not a directory");
+    }
+}
+
+/// Removes a directory that a test expects not to be created, if the code
+/// under test created it anyway, so a failing run leaves no residue in the
+/// package directory (the current directory of the test).
+struct RemoveIfCreated(std::path::PathBuf);
+
+impl Drop for RemoveIfCreated {
+    fn drop(&mut self) {
+        if self.0.exists() {
+            // The test has already failed its "not created" assertion, or is
+            // unwinding from another failure; a failed removal cannot change
+            // that outcome.
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// `EmbeddedFiles::new` requires an absolute directory: on every platform,
+/// allocation rejects a relative one at the first file, named or unnamed,
+/// before it creates the directory, opens an anchor, or reserves a file.
+#[test]
+fn allocate_file_paths_rejects_a_relative_target_directory() {
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::SessionError;
+
+    for named in [true, false] {
+        let relative = std::path::PathBuf::from(format!(
+            "openjd-test-relative-target-{}-{named}",
+            std::process::id()
+        ));
+        assert!(!relative.exists(), "{relative:?} exists before the test");
+        let _cleanup = RemoveIfCreated(relative.clone());
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, relative.clone(), "test-session");
+        let file = openjd_model::job::EmbeddedFile {
+            name: "first".to_string(),
+            file_type: openjd_model::types::FileType::Text,
+            filename: named.then(|| "script.sh".to_string()),
+            data: Some(openjd_expr::format_string::FormatString::new("safe").unwrap()),
+            runnable: None,
+            end_of_line: None,
+        };
+        let mut st = SymbolTable::new();
+
+        let error = ef.allocate_file_paths(&[file], &mut st).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to write embedded file 'first': the embedded-files directory '{}' must be an absolute path",
+                relative.display()
+            ),
+            "named={named}"
+        );
+        match error {
+            SessionError::EmbeddedFile { name, source } => {
+                assert_eq!(name, "first");
+                assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+                assert_eq!(source.raw_os_error(), None);
+            }
+            other => panic!("named={named}: unexpected error: {other}"),
+        }
+        assert!(
+            !relative.exists(),
+            "named={named}: {relative:?} was created"
+        );
+        assert!(st.get_value("Task.File.first").is_none(), "named={named}");
+    }
+}
+
+/// On POSIX, a target directory that contains a NUL byte fails allocation
+/// at the first file, named or unnamed, with the standard library's error
+/// for a NUL byte and no raw OS error, before anything is created.
+#[cfg(unix)]
+#[test]
+fn allocate_file_paths_rejects_a_target_directory_with_a_nul_byte() {
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::SessionError;
+    use std::os::unix::ffi::OsStrExt;
+
+    for named in [true, false] {
+        let tmp = TempDir::new().unwrap();
+        let mut bytes = tmp.path().as_os_str().as_bytes().to_vec();
+        bytes.extend_from_slice(b"/files\0x");
+        let target = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, target, "test-session");
+        let mut st = SymbolTable::new();
+
+        let error = ef
+            .allocate_file_paths(&[embedded_file_of_kind(named, true, false)], &mut st)
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "Failed to write embedded file 'file': file name contained an unexpected NUL byte",
+            "named={named}"
+        );
+        match error {
+            SessionError::EmbeddedFile { name, source } => {
+                assert_eq!(name, "file");
+                assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+                assert_eq!(source.raw_os_error(), None);
+            }
+            other => panic!("named={named}: unexpected error: {other}"),
+        }
+        assert!(sorted_file_names(tmp.path()).is_empty(), "named={named}");
+    }
+}
+
+/// On POSIX, a target directory whose final component, once trailing
+/// markers are removed, is `..` fails allocation at the first file, before
+/// any directory is created: nothing is written into the directory `..`
+/// names, and a missing directory before the `..` is not created.
+#[cfg(unix)]
+#[test]
+fn allocate_file_paths_rejects_a_target_directory_with_a_final_parent_component() {
+    use openjd_model::symbol_table::SymbolTable;
+    use openjd_sessions::SessionError;
+
+    for (directory, suffix) in [("files", "/.."), ("missing", "/.."), ("files", "/../")] {
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir(tmp.path().join("files")).unwrap();
+        let target =
+            std::path::PathBuf::from(format!("{}/{directory}{suffix}", tmp.path().display()));
+        let mut ef = EmbeddedFiles::new(EmbeddedFilesScope::Step, target.clone(), "test-session");
+        let mut st = SymbolTable::new();
+
+        let error = ef
+            .allocate_file_paths(
+                &[named_embedded_file("script", "script.sh", Some("safe"))],
+                &mut st,
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Failed to write embedded file 'script': path '{0}' has '..' as its final component",
+                target.display()
+            ),
+            "{target:?}"
+        );
+        match error {
+            SessionError::EmbeddedFile { name, source } => {
+                assert_eq!(name, "script");
+                assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+                assert_eq!(source.raw_os_error(), None);
+            }
+            other => panic!("{target:?}: unexpected error: {other}"),
+        }
+        assert_eq!(sorted_file_names(tmp.path()), ["files"], "{target:?}");
+        assert!(
+            sorted_file_names(&tmp.path().join("files")).is_empty(),
+            "{target:?}"
+        );
     }
 }
 

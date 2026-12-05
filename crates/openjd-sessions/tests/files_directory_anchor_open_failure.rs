@@ -71,8 +71,14 @@ fn original_os_error(error: &std::io::Error) -> Option<i32> {
     None
 }
 
+/// When the anchor open fails, `Session::with_config` returns
+/// `SessionError::TempDir` for the embedded-files directory, and it removes
+/// that directory and the working directory, so nothing is left under the
+/// session root. The removals are `rmdir`s, which need no descriptor, so
+/// they succeed while the descriptor limit that failed the open is still
+/// in force.
 #[test]
-fn with_config_reports_a_failed_anchor_open_as_a_temp_dir_error() {
+fn with_config_reports_a_failed_anchor_open_and_removes_the_session_directories() {
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().to_path_buf();
     let config = SessionConfig {
@@ -128,4 +134,12 @@ fn with_config_reports_a_failed_anchor_open_as_a_temp_dir_error() {
         }
         other => panic!("unexpected error: {other:?}"),
     }
+    let left_behind: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(
+        left_behind.is_empty(),
+        "the session root still holds {left_behind:?}"
+    );
 }

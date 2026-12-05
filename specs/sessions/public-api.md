@@ -130,7 +130,10 @@ impl Session {
     /// through `/proc/self/fd` (see `TempDir::new`), so it fails with
     /// `SessionError::PathPermissions` when the proc filesystem is not
     /// mounted. On POSIX, a failure to open the embedded-files directory it
-    /// just created is `SessionError::TempDir` for that directory.
+    /// just created is `SessionError::TempDir` for that directory, and the
+    /// call removes that directory and the working directory before it
+    /// returns; a directory it cannot remove is logged and named in the
+    /// error's message.
     pub fn with_config(config: SessionConfig) -> Result<Self, SessionError>;
 
     // ── Accessors ──
@@ -919,7 +922,10 @@ pub mod embedded_files {
     /// - any other existing path that is not a regular file, such as a
     ///   directory, a socket, or a device;
     /// - a path whose final component is empty, `.`, or `..`
-    ///   (`InvalidInput`).
+    ///   (`InvalidInput`);
+    /// - a path that contains a NUL byte anywhere (`InvalidInput`, the
+    ///   message `file name contained an unexpected NUL byte`, and no raw
+    ///   OS error), before any system call.
     /// A symbolic link earlier in the path is followed. The path is opened
     /// as `open(2)` opens it: a relative path is resolved against the
     /// current directory, a path longer than the system allows fails
@@ -937,18 +943,26 @@ pub mod embedded_files {
     /// POSIX opens the path without following a symbolic link in its
     /// final component, then applies the user's group + 0o660/0o770
     /// through that descriptor, widening the mode only after the group
-    /// is set. A trailing `/` or `/.` is removed first, so a path such as
-    /// `link/` cannot bypass the final-component check. On POSIX it fails
-    /// with `SessionError::PathPermissions`
-    /// for a symbolic link there; for a final component of `..` or an
-    /// empty path; for a path that is neither a regular
-    /// file nor a directory (a FIFO, socket, or device); when the group
-    /// cannot be found or set; on Linux, when the proc filesystem is not
-    /// mounted, because the mode change goes through `/proc/self/fd`;
-    /// and on other POSIX platforms, when the process cannot read the
-    /// path, unless it can bypass permission checks.
-    /// Windows sets a DACL granting the
-    /// session user Modify access.
+    /// is set. Trailing `/` and `/.` markers are removed first, so a path
+    /// such as `link/` cannot bypass the final-component check; `dir/`
+    /// and `file/` name a directory and a regular file, and a relative
+    /// path of only `.` components, such as `.` or `./`, names the
+    /// current directory. On POSIX it fails with
+    /// `SessionError::PathPermissions`:
+    /// - before any system call, with the reason `Invalid path (error:
+    ///   ...)`, for a path that contains a NUL byte (`file name contained
+    ///   an unexpected NUL byte`), the empty path (`the path is empty`),
+    ///   or a path whose final component, once the markers are removed,
+    ///   is `..` (`path '<path>' has '..' as its final component`);
+    /// - for a symbolic link in the final component;
+    /// - for a path that is neither a regular file nor a directory (a
+    ///   FIFO, socket, or device);
+    /// - when the group cannot be found or set;
+    /// - on Linux, when the proc filesystem is not mounted, because the
+    ///   mode change goes through `/proc/self/fd`;
+    /// - on other POSIX platforms, when the process cannot read the path,
+    ///   unless it can bypass permission checks.
+    /// Windows sets a DACL granting the session user Modify access.
     pub fn chown_for_user(
         path: &Path,
         user: &dyn SessionUser,
@@ -995,6 +1009,16 @@ pub mod embedded_files {
 }
 ```
 
+`EmbeddedFiles::new` takes an absolute directory. At the first file, before
+anything touches the disk, `allocate_file_paths()` rejects a directory that is
+not absolute, on every platform, and on POSIX one that contains a NUL byte or
+whose final component, once trailing `/` and `/.` markers are removed, is
+`..`. Each is `SessionError::EmbeddedFile` for the first file, whose source is
+`InvalidInput` with no raw OS error and the message
+`the embedded-files directory '<path>' must be an absolute path`,
+`file name contained an unexpected NUL byte`, or
+`path '<path>' has '..' as its final component`.
+
 On POSIX, `write_file_contents()` resolves each destination beneath the files
 directory anchor, an open descriptor for the embedded-files directory, using
 `openat` with the validated file name. A session supplies an anchor that
@@ -1018,24 +1042,32 @@ reader the path is rejected as not a regular file before anything is written.
 Writes follow a hard link planted at the final component, which they cannot
 detect (see
 [embedded-files.md](embedded-files.md#posix-operations-that-reject-symbolic-links-and-directory-replacement)).
-A named file without `data` is created when absent, with mode 0o666 less the
-`umask`, and preserved without content or mode changes when it already exists as
-a regular file. Any existing path that is not a regular file, including a
-directory or special file, is rejected. An unnamed file whose generated name
-already exists fails allocation with `SessionError::EmbeddedFile`, and the
-existing file is unchanged. Other platforms open each embedded file by its full
+A file without `data` keeps any contents it has: a missing one is created
+empty, with mode 0o666 less the `umask`, and an existing regular file, such
+as an unnamed file's reservation from allocation, keeps its contents and
+mode. Any existing path that is not a regular file, including a directory or
+special file, is rejected. An unnamed file whose generated name already exists
+fails allocation with `SessionError::EmbeddedFile`, and the existing file is
+unchanged. With a user that is not the process user, every file, named or
+unnamed and with or without `data`, then gets the user's group and mode 0o660,
+or 0o770 when it is runnable, and a file without `data` keeps its contents.
+On POSIX other than Linux, that change opens a file without `data` read-only,
+which needs read permission on the file, unless the process can bypass
+permission checks. Other platforms open each embedded file by its full
 path, so the directory-replacement protection is POSIX-only. A path that is
 rejected, or that fails to open, is `SessionError::EmbeddedFile` with the
 embedded file's name. A failed cross-user group or mode change is
 `SessionError::PathPermissions` with the file's path. On Linux, cross-user
 mode changes go through `/proc/self/fd/<fd>` and require the proc filesystem
-to be mounted. On Windows, a named file without `data` is handled by path: an
+to be mounted. On Windows, a file without `data` is handled by path: an
 existing path is left alone, and a missing path is created.
 
 These behaviors differ from the Python reference, which follows a replaced
 directory, blocks on or writes into a FIFO, doesn't create the directory at
-allocation, doesn't need read permission on it, retries a name collision, and
-changes group and mode by path, without the proc filesystem. See
+allocation, doesn't need read permission on it, resolves a relative target
+directory against the current directory, applies a target directory whose
+final component is `..`, retries a name collision, and changes group and mode
+by path, without the proc filesystem. See
 [embedded-files.md § Differences from the Python reference](embedded-files.md#differences-from-the-python-reference).
 
 ## Let Bindings
@@ -1212,9 +1244,11 @@ pub enum SessionError {
     /// Subprocess couldn't be spawned.
     SubprocessStart { command: String, source: std::io::Error },
 
-    /// Temp directory creation, securing, or cleanup failed. On POSIX
-    /// also `Session::with_config` failing to open the embedded-files
-    /// directory it just created as the session's anchor.
+    /// Temp directory creation or cleanup failed. On POSIX also
+    /// `Session::with_config` failing to open the embedded-files
+    /// directory it just created as the session's anchor; the source's
+    /// message then also names any of the session's new directories it
+    /// could not remove.
     TempDir { path: PathBuf, source: std::io::Error },
 
     /// Generic runtime error with a human-readable message.
