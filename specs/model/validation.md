@@ -40,7 +40,7 @@ as for any other document.
 
 | Pass | File | Purpose |
 |------|------|---------|
-| 5 | `limits.rs` | Enforce numeric limits (name lengths, counts); FEATURE_BUNDLE_1 raises many limits |
+| 5 | `limits.rs` | Enforce numeric limits (name lengths, counts), and every rule of an Environment's name; FEATURE_BUNDLE_1 raises many limits |
 | 6 | `structure.rs` | Structural validation (uniqueness, required fields, dependencies) |
 | 7 | `feature_bundle_1.rs` | Gate FEATURE_BUNDLE_1 features (simple actions, endOfLine) |
 | 8 | `format_strings/` | Validate format string variable references; adapts scopes and expression complexity based on EXPR |

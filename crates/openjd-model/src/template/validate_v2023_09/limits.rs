@@ -5,10 +5,10 @@
 //! Pass 5: Enforce limits.
 //!
 //! Walks the template and checks every name length, list count, and string length
-//! against `EffectiveLimits`. No extension checks — just enforces computed limits.
-//! A Job Template's `parameterDefinitions` count and name lengths are checked
-//! with their other rules in pass 6. An Environment's name gets all its
-//! rules here, not only its length.
+//! against `EffectiveLimits`, with no extension checks. An Environment's name
+//! gets all its rules here (`validate_environment_name`): non-empty, its length,
+//! and no control characters. A Job Template's `parameterDefinitions` count and
+//! name lengths are checked with their other rules in pass 6.
 
 use super::EffectiveLimits;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
