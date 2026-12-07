@@ -239,6 +239,28 @@ fn v2023_entry_errors() {
             r#"{"hash":"h","mtime":true,"path":"a","size":2}"#,
             "path entry missing 'mtime'",
         ),
+        // mtime is a signed 64-bit count of microseconds.
+        (
+            r#"{"hash":"h","mtime":9223372036854775808,"path":"a","size":2}"#,
+            "path entry missing 'mtime'",
+        ),
+        (
+            r#"{"hash":"h","mtime":-9223372036854775809,"path":"a","size":2}"#,
+            "path entry missing 'mtime'",
+        ),
+        // Floats other than a negative zero are of the wrong type.
+        (
+            r#"{"hash":"h","mtime":0.0,"path":"a","size":2}"#,
+            "path entry missing 'mtime'",
+        ),
+        (
+            r#"{"hash":"h","mtime":1,"path":"a","size":0.5}"#,
+            "path entry missing 'size'",
+        ),
+        (
+            r#"{"hash":"h","mtime":1e-400,"path":"a","size":2}"#,
+            "path entry missing 'mtime'",
+        ),
         // An entry that is not an object has no fields.
         ("1", "path entry missing 'path'"),
         (r#"["a.txt"]"#, "path entry missing 'path'"),
@@ -421,6 +443,17 @@ fn v2025_entry_members_of_the_wrong_type_are_absent() {
         err(decode_v2025(&json)),
         "Manifest validation error: regular file must have size and mtime: a.txt"
     );
+
+    // So is an mtime outside the i64 range.
+    let json = v2025(
+        "[]",
+        r#"[{"hash":"h","mtime":9223372036854775808,"name":"a.txt","size":2}]"#,
+        "",
+    );
+    assert_eq!(
+        err(decode_v2025(&json)),
+        "Manifest validation error: regular file must have size and mtime: a.txt"
+    );
 }
 
 #[test]
@@ -455,4 +488,86 @@ fn v2025_non_string_chunk_hashes_are_dropped() {
         decoded.files[0].chunk_hashes,
         Some(vec!["c1".to_string(), "c2".to_string()])
     );
+}
+
+/// A file dated before 1970 has a negative mtime. Every decoder reads it, and
+/// the `i64` bounds.
+#[test]
+fn negative_mtime_is_read() {
+    let paths = r#"[{"hash":"h1","mtime":-315619200000000,"path":"a.txt","size":2},{"hash":"h2","mtime":-9223372036854775808,"path":"b.txt","size":2},{"hash":"h3","mtime":9223372036854775807,"path":"c.txt","size":2}]"#;
+    let json = v2023(paths, "");
+    let expected = [Some(-315_619_200_000_000), Some(i64::MIN), Some(i64::MAX)];
+
+    let mtimes = |s: &Snapshot| s.files.iter().map(|f| f.mtime).collect::<Vec<_>>();
+    assert_eq!(mtimes(&decode_v2023(&json).unwrap()), expected);
+    assert_eq!(
+        mtimes(&rel_snapshot(decode_manifest(&json).unwrap())),
+        expected
+    );
+    let diff = decode_v2023_as_diff(&json).unwrap();
+    assert_eq!(
+        diff.files.iter().map(|f| f.mtime).collect::<Vec<_>>(),
+        expected
+    );
+
+    let mut streamed = Vec::new();
+    openjd_snapshots::decode_v2023_try_for_each_file(&json, |_, e| {
+        streamed.push(e.mtime);
+        Ok::<_, openjd_snapshots::SnapshotError>(())
+    })
+    .unwrap();
+    assert_eq!(streamed, expected);
+    let mut from_reader = Vec::new();
+    openjd_snapshots::decode_v2023_try_for_each_file_from_reader(json.as_bytes(), |_, e| {
+        from_reader.push(e.mtime);
+        Ok::<_, openjd_snapshots::SnapshotError>(())
+    })
+    .unwrap();
+    assert_eq!(from_reader, expected);
+
+    let files = r#"[{"hash":"h","mtime":-1,"name":"a.txt","size":2}]"#;
+    let json = v2025("[]", files, "");
+    assert_eq!(
+        mtimes(&rel_snapshot(decode_v2025(&json).unwrap())),
+        [Some(-1)]
+    );
+    assert_eq!(
+        mtimes(&rel_snapshot(decode_manifest(&json).unwrap())),
+        [Some(-1)]
+    );
+}
+
+/// `-0` is an integer zero in every integer member, as in Python's `json`.
+/// The decoder sees only the parsed float, so every literal that parses as
+/// negative zero (`-0.0`, `-0e0`, the underflowing `-1e-400`) is `0` too.
+#[test]
+fn negative_zero_is_zero() {
+    for zero in ["-0", "-0.0", "-0e0", "-1e-400"] {
+        let json = format!(
+            r#"{{"hashAlg":"xxh128","manifestVersion":"2023-03-03","paths":[{{"hash":"h","mtime":{zero},"path":"a.txt","size":{zero}}}],"totalSize":{zero}}}"#
+        );
+        let decoded = decode_v2023(&json).unwrap();
+        assert_eq!(decoded.total_size, 0, "{zero}");
+        assert_eq!(decoded.files[0].size, Some(0), "{zero}");
+        assert_eq!(decoded.files[0].mtime, Some(0), "{zero}");
+
+        let json = format!(
+            r#"{{"dirs":[],"fileChunkSizeBytes":-1,"files":[{{"hash":"h","mtime":{zero},"name":"a.txt","size":{zero}}}],"hashAlg":"xxh128","specificationVersion":"relative-manifest-snapshot-beta-2025-12","totalSize":{zero}}}"#
+        );
+        let decoded = rel_snapshot(decode_v2025(&json).unwrap());
+        assert_eq!(decoded.total_size, 0, "{zero}");
+        assert_eq!(decoded.files[0].size, Some(0), "{zero}");
+        assert_eq!(decoded.files[0].mtime, Some(0), "{zero}");
+
+        // A chunk size of 0 is invalid, whichever way it is written.
+        let json = json.replace(
+            r#""fileChunkSizeBytes":-1"#,
+            &format!(r#""fileChunkSizeBytes":{zero}"#),
+        );
+        assert_eq!(
+            err(decode_v2025(&json)),
+            "Manifest validation error: invalid fileChunkSizeBytes: got 0, must be -1 (WHOLE_FILE_CHUNK_SIZE) or a positive integer",
+            "{zero}"
+        );
+    }
 }

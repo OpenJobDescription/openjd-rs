@@ -13,8 +13,16 @@ use std::sync::LazyLock;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Identifier(pub String);
 
-static IDENTIFIER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap());
+/// Whether `s` is an `<Identifier>` (Template Schemas §7.1),
+/// `[A-Za-z_][A-Za-z0-9_]*`: an ASCII letter or `_`, then ASCII letters,
+/// digits, or `_`, of any length.
+pub(crate) fn is_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
 
 impl Identifier {
     #[allow(
@@ -28,7 +36,7 @@ impl Identifier {
                 s.len()
             )));
         }
-        if !IDENTIFIER_RE.is_match(s) {
+        if !is_identifier(s) {
             return Err(ModelError::DecodeValidation(format!(
                 "Identifier '{s}' does not match pattern [A-Za-z_][A-Za-z0-9_]*"
             )));
@@ -162,7 +170,7 @@ mod tests {
     //!
     //! Gold standard: failure tests assert the full error message including path.
 
-    use super::{Description, ExtensionName, Identifier};
+    use super::{is_identifier, Description, ExtensionName, Identifier};
     use crate::CallerLimits;
     use crate::{decode_environment_template, decode_job_template};
 
@@ -207,6 +215,18 @@ mod tests {
     // ══════════════════════════════════════════════════════════════
     // Identifier — unit-level tests via Identifier::new()
     // ══════════════════════════════════════════════════════════════
+
+    #[test]
+    fn identifier_pattern() {
+        assert!(is_identifier("Packages"));
+        assert!(is_identifier("_x9"));
+        assert!(!is_identifier(""));
+        assert!(!is_identifier("9x"));
+        assert!(!is_identifier("a-b"));
+        assert!(!is_identifier("ü"));
+        assert!(!is_identifier("aü"));
+        assert!(!is_identifier("a٣"));
+    }
 
     #[test]
     fn identifier_valid_simple() {
@@ -725,31 +745,36 @@ mod tests {
         );
     }
 
-    /// The full error for a `<Description>` that fails `Description::new`
-    /// with `message`, in a template of `specification_version`. A
-    /// `Description` is checked as it is deserialized, so the error carries
-    /// no field path.
-    fn description_error(specification_version: &str, message: &str) -> String {
-        format!("Validation error: '{specification_version}' failed checks: Validation error: {message}")
+    /// The full error for a `<Description>` at `path` that fails
+    /// `Description::new` with `message`, in a template of
+    /// `specification_version`. A `Description` is checked as it is
+    /// deserialized, so the path is the decode error's location: the
+    /// `description` field, or the whole parameter definition, which a
+    /// custom deserializer reads whole.
+    fn description_error(specification_version: &str, path: &str, message: &str) -> String {
+        format!(
+            "Validation error: '{specification_version}' failed checks: {path}: Validation error: {message}"
+        )
     }
 
-    /// The full error for an empty `<Description>` in a template of
+    /// The full error for an empty `<Description>` at `path` in a template of
     /// `specification_version`.
-    fn empty_description_message(specification_version: &str) -> String {
+    fn empty_description_message(specification_version: &str, path: &str) -> String {
         description_error(
             specification_version,
+            path,
             "Description should have at least 1 character",
         )
     }
 
-    /// Decoding the job template `s` fails with exactly the error for a
-    /// `<Description>` that fails with `message`.
+    /// Decoding the job template `s` fails with exactly the error for a job
+    /// `description` that fails with `message`.
     fn check_description_err(s: &str, message: &str) {
         let err = decode_job_template(yaml_val(s), None, &CallerLimits::default())
             .expect_err(&format!("Expected error for: {s}"));
         assert_eq!(
             err.to_string(),
-            description_error("jobtemplate-2023-09", message)
+            description_error("jobtemplate-2023-09", "description", message)
         );
     }
 
@@ -778,6 +803,7 @@ mod tests {
         let mut cases = vec![
             (
                 "job",
+                "description",
                 format!(
                     "{{specificationVersion: jobtemplate-2023-09, name: T, description: '', \
                      steps: [{step}]}}"
@@ -785,12 +811,14 @@ mod tests {
             ),
             (
                 "step",
+                "steps[0] -> description",
                 "{specificationVersion: jobtemplate-2023-09, name: T, \
                  steps: [{name: S, description: '', script: {actions: {onRun: {command: x}}}}]}"
                     .to_string(),
             ),
             (
                 "job environment",
+                "jobEnvironments[0] -> description",
                 format!(
                     "{{specificationVersion: jobtemplate-2023-09, name: T, \
                      jobEnvironments: [{{name: E, description: '', variables: {{A: b}}}}], \
@@ -799,6 +827,7 @@ mod tests {
             ),
             (
                 "step environment",
+                "steps[0] -> stepEnvironments[0] -> description",
                 "{specificationVersion: jobtemplate-2023-09, name: T, steps: [{name: S, \
                  stepEnvironments: [{name: E, description: '', variables: {A: b}}], \
                  script: {actions: {onRun: {command: x}}}}]}"
@@ -808,6 +837,7 @@ mod tests {
         for param_type in PARAMETER_TYPES {
             cases.push((
                 param_type,
+                "parameterDefinitions[0]",
                 format!(
                     "{{specificationVersion: jobtemplate-2023-09, extensions: [EXPR], name: T, \
                      parameterDefinitions: [{{name: P, type: '{param_type}', description: ''}}], \
@@ -817,11 +847,14 @@ mod tests {
         }
         let wrong: Vec<String> = cases
             .iter()
-            .filter_map(|(field, yaml)| {
+            .filter_map(|(field, path, yaml)| {
                 let result =
                     decode_job_template(yaml_val(yaml), Some(&["EXPR"]), &CallerLimits::default());
                 match result {
-                    Err(e) if e.to_string() == empty_description_message("jobtemplate-2023-09") => {
+                    Err(e)
+                        if e.to_string()
+                            == empty_description_message("jobtemplate-2023-09", path) =>
+                    {
                         None
                     }
                     Err(e) => Some(format!("{field}: {e}")),
@@ -840,12 +873,14 @@ mod tests {
         let cases = [
             (
                 "environment",
+                "environment -> description",
                 "{specificationVersion: environment-2023-09, \
                  environment: {name: E, description: '', variables: {A: b}}}"
                     .to_string(),
             ),
             (
                 "parameter",
+                "parameterDefinitions[0]",
                 format!(
                     "{{specificationVersion: environment-2023-09, \
                      parameterDefinitions: [{{name: P, type: INT, description: ''}}], \
@@ -855,11 +890,14 @@ mod tests {
         ];
         let wrong: Vec<String> = cases
             .iter()
-            .filter_map(|(field, yaml)| {
+            .filter_map(|(field, path, yaml)| {
                 let result =
                     decode_environment_template(yaml_val(yaml), None, &CallerLimits::default());
                 match result {
-                    Err(e) if e.to_string() == empty_description_message("environment-2023-09") => {
+                    Err(e)
+                        if e.to_string()
+                            == empty_description_message("environment-2023-09", path) =>
+                    {
                         None
                     }
                     Err(e) => Some(format!("{field}: {e}")),

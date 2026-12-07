@@ -87,6 +87,13 @@ The `dispatch` method centralizes this: it releases input values, calls the func
 implementation, and tracks the output value. This keeps function implementations pure
 (values in, value out) with memory tracking handled by the evaluator.
 
+Compiled regex patterns cached by the evaluator are also charged to the memory
+budget.  Each cached entry charges `REGEX_SIZE_LIMIT` (1 MiB) plus the pattern
+string length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
+patterns compiled after the cap is reached, or whose charge would not fit the
+memory budget, are used once and discarded without a persistent memory charge.
+See the [Regex Cache](#regex-cache) section below.
+
 ### Operation Counting
 
 Every function call increments the operation counter:
@@ -96,9 +103,14 @@ Every function call increments the operation counter:
 | Function/operator call | 1 |
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
+| Regex compile (cache miss, cached or not) | +max(len(pattern), 1) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.
+
+Each regex cache miss charges `max(len(pattern), 1)` operations before compiling,
+including compiles that are not retained (past the entry cap or the memory budget);
+cache hits charge nothing for the compile. See [Regex Cache](#regex-cache).
 
 The operation counter and the projected memory of `check_memory` saturate at `usize::MAX`
 rather than wrap, so a value there may stand for a larger true count, and it is treated as
@@ -211,7 +223,8 @@ better diagnostics, and all backed by explicit type checks that enforce
 the same constraint: `IfExp.test` uses `None` rather than `{BOOL}`
 (the explicit check produces "Condition must be a boolean, got X"
 instead of a generic coercion failure), subscript indices use `None`
-rather than `{INT}` ("Index must be an integer"), and list
+rather than `{INT}` (`Cannot subscript type list[int] with index of type
+string`, the message a run gives), and list
 comprehension conditions use `None` rather than `{BOOL}` ("List
 comprehension filter must be a boolean, got X"). An unresolved test or index of
 unknown type (`any`, a type variable) is accepted: a run's value may be one. So
@@ -494,7 +507,9 @@ than propagate: the branches of an unresolved-test conditional, the operands of 
 boolop after an unresolved one, the links of a chained comparison after an
 unresolved one, and the filter and body of a list comprehension
 typed over an unresolved iterable or filter. All use one helper, `speculate`
-(`eval_speculative` for a single node), which applies three rules:
+(`eval_speculative` for a single node), which applies three rules. The first two are
+`ExpressionError::is_independent_of_values` (see
+[error-formatting.md](error-formatting.md#expressionerrorkind)):
 
 - A budget error (`MemoryLimitExceeded` / `OperationLimitExceeded`, directly or
   inside a compound error's sub-errors) is never absorbed. The memory and
@@ -518,6 +533,8 @@ typed over an unresolved iterable or filter. All use one helper, `speculate`
 - Any other value error is absorbed and the live footprint (`current_memory`) is reset to
   what it was before the attempt, because the failed sub-expression's values are
   gone. Peak memory and the operation count keep what the attempt consumed.
+  Regex cache entries compiled during the attempt stay cached, so their charge
+  survives the reset (see [Regex Cache](#regex-cache)).
   Dispatch also releases a failed call's operands (see
   [Dispatch Flow](#dispatch-flow)); the reset applies regardless of how the
   sub-expression failed.
@@ -549,14 +566,22 @@ Ternary: `x if condition else y`. Evaluates the condition unconstrained
 (see [Target Type Propagation](#target-type-propagation)) and asserts it
 is bool-compatible, then evaluates only the selected branch with the
 parent target type. When the condition is unresolved, both branches are
-evaluated speculatively (see above) and the result is an `Unresolved`
-carrying only a type: the union of both branch types when both succeed;
-the other branch's type when exactly one fails with a value error (a
-runtime with the condition resolved may never take the failing branch);
-a compound error carrying both as sub-errors when both fail. A budget
-error or a name that resolves nowhere in either branch propagates
-immediately. Because the result
-carries no value, every branch value is released.
+evaluated speculatively (see above). When the condition has type `bool` and
+both give the same known value (the same type, equal, and for a float the
+same text, element by element in a list), that value is the result, and the
+other branch's value is released (2026-02 Expression Language, Static Type
+Checking via Unresolved Values: `c if U else c` is `c`). The result means `c`,
+if the run gives a value: every run either gives `c`, whichever branch it
+takes, or fails in the condition, just as `C and fail(x)` alone is
+`unresolved[bool]` and not an error. So `1 if (C and fail(x)) else 1` is `1`
+before the run, and the run with `C` true fails.
+Otherwise the result is an `Unresolved` carrying only a type: the union of
+both branch types when both succeed; the other branch's type when exactly
+one fails with a value error (a runtime with the condition resolved may
+never take the failing branch); a compound error carrying both as
+sub-errors when both fail. A budget error or a name that resolves nowhere in
+either branch propagates immediately. Because an `Unresolved` result carries
+no value, every branch value is then released.
 
 ### Call (`eval_call`)
 Handles both function calls (`len(x)`) and method calls (`x.upper()`).
@@ -758,8 +783,58 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
 ### Subscript (`eval_subscript`)
 Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
 
+- The receiver is not implicitly coerced (2026-02 §2.1.7 and §2.1.8 define
+  `__getitem__` for `list`, `range_expr` and `string` only, and §1.3.8 says a
+  `path` takes neither; §1.2.4 states the same rule for a method call's
+  receiver). `check_subscript_receiver` decides it from the receiver's
+  *type*, after the index or bounds are evaluated and before dispatch, by
+  matching the first parameter of the library's `__getitem__` signatures of
+  the call's arity (two for an index, four for a slice) with the signatures'
+  own index and bound types (type variables erased) and no coercion
+  (`FunctionLibrary::subscript_takes_receiver`). A concrete receiver and an unresolved one of the same type
+  therefore get the same decision and the message a run gives, `Cannot
+  subscript type int`, naming the receiver's type as written
+  (`FunctionLibrary::subscript_error_message` builds it for both). So a host-context check refuses `path("/a/b")[0]`, a PATH parameter's
+  `Param.P[0]` and an INT parameter's `Param.I[0:1]` as a run does. A union
+  receiver passes when one member does, and its result is typed from those
+  members only, so `X[0]` with `X` an unresolved `path | list[int]` is `int`
+  rather than `int | string`: `(Param.P if c else [1, 2])[0].upper()` is
+  refused at validation, as every run that reaches it fails. An error the
+  dispatch then reports names the narrowed receiver (`Cannot subscript type
+  list[int] with index of type string` for `X['a']`). An `any`
+  receiver passes because the signatures' type variables match it. A concrete
+  `list`, `string` or `range_expr` is left to the dispatch, which decides it by
+  the same signatures. The check runs after the index's and bounds' own checks
+  (an undefined name, a zero step, an index that cannot be an integer), so a
+  subscript with two defects reports those first, for every receiver: a
+  concrete path with a zero step gets `Slice step cannot be zero`. It matches
+  signatures only and builds no return type, and on refusal it releases the
+  operands, as a failed dispatch does. In a comprehension typed over an
+  unresolved list, a body that subscripts such a receiver fails to type, so the
+  comprehension is `list[nulltype]` (see ListComp) and indexing it is refused
+  as always empty: `[x[0] for x in Param.LP][0]` for a `LIST[PATH]` parameter
+  is refused at validation, as every run fails.
 - Negative indices wrap around (Python semantics)
-- Slices return the same type as the input (string→string, list→list)
+- Slices return the same type as the input (string→string, list→list). A
+  slice with an unresolved receiver, or of a concrete `range_expr` with an
+  unresolved bound, is typed by the `__getitem__` signatures, as an index is:
+  a `range_expr` slice is `range_expr | list[int]`, since a negative step
+  gives a list. A concrete `list[T]` or `string` with an unresolved bound
+  keeps its own type when every bound may be an `int` or null (an `int`,
+  `nulltype`, `any`, a type variable, or a union with such a member);
+  otherwise the slice goes to the dispatch, which refuses `[1, 2][0:Y]` with
+  `Y` a `string` as a run with `Y = 'a'` does.
+- An unresolved index that cannot be an integer is refused before the
+  receiver is checked, with the message a run gives: `Cannot subscript type
+  list[int] with index of type string`. A union receiver is named by its
+  members that take an index; an `any` receiver, or a union whose members
+  all take one, is named as written, and so is a union or `any` index
+  (`path | string`), where a run's message gives the one type its value
+  has. The test
+  assumes the default library's `int` index: a library whose index is
+  another type is judged by its signatures for the receiver only.
+- Known gap: an unresolved `any` receiver with a bound that cannot be an
+  integer (`X[0:Y]`, `Y` a `float`) passes check, though every run fails.
 - Out-of-bounds index raises an error; out-of-bounds slice clamps silently
 - Indexing a receiver every form of which is the empty list
   (`list[nulltype]`, e.g. `[None for x in L]`, or `[]` with an unresolved
@@ -781,9 +856,9 @@ Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
 - A slice's four operands (receiver, start, stop, step) are tracked and
   released symmetrically. An omitted bound is passed to `__getitem__` as
   a `Null` placeholder, which is tracked when created so that dispatch's
-  release of every operand matches. When the result is a type-only
-  `Unresolved` (the receiver or any bound is unresolved), the operands
-  are released before the result is tracked. This is a success path, so
+  release of every operand matches. When a concrete list or string with an
+  unresolved bound gives its own type (see above), the operands are released before the
+  result is tracked. This is a success path, so
   nothing else would reset the memory tracking.
 
 ## Dispatch Flow
@@ -840,15 +915,67 @@ as written (Template Schemas §7.3), so validation without EXPR uses
 
 The evaluator maintains a `HashMap<String, regex::Regex>` that caches compiled regex
 patterns across function calls within a single evaluation. When a regex function
-(`re_match`, `re_search`, `re_sub`) is called, the evaluator checks the cache
-before compiling. This avoids recompiling the same pattern when used multiple times,
-e.g., in a list comprehension like `[x for x in items if re_search(x, "shot") != null]`.
+(`re_match`, `re_search`, `re_sub`, `re_findall`) is called, the evaluator checks the
+cache before compiling. This avoids recompiling the same pattern when used multiple
+times, e.g., in a list comprehension like
+`[x for x in items if re_search(x, "shot") != null]`.
 
 The cache is per-evaluation, not global — it is created fresh for each `evaluate()` call
 and discarded afterward. Child evaluators (created for list comprehensions) share the
-parent's cache via move-and-return: the parent's cache is moved into the child before
-each iteration and moved back after, so patterns compiled in one iteration are available
-in subsequent iterations without recompilation.
+parent's cache via move-and-return: `lend_regex_cache` moves the parent's cache into the
+child before each iteration (and before the unresolved-iterable typing pass), and
+`absorb_spend_and_reset` moves it back on every exit — success, filter or body error,
+non-boolean filter, unresolved-filter bail-out — so patterns compiled in one iteration
+are available in subsequent iterations without recompilation.
+
+### Bounding
+
+The cache is bounded by two crate-internal constants in `eval/evaluator.rs`, which are
+not part of the public API: `REGEX_SIZE_LIMIT` (1 MiB), the per-regex compiled-program
+size limit passed to `RegexBuilder::size_limit` to reject adversarial NFA patterns, and
+`MAX_REGEX_CACHE_ENTRIES` (32), the per-evaluation entry cap. They bound the cache in
+two ways:
+
+1. **Entry count cap** — at most `MAX_REGEX_CACHE_ENTRIES` (32) patterns are retained.
+   When the cap is reached, new patterns compile normally but are not inserted into
+   the cache. They work correctly for the current call but pay the compile cost on
+   every subsequent call.
+
+2. **Memory charging** — each cached entry charges `REGEX_SIZE_LIMIT + pattern.len()`
+   bytes to the evaluator's memory budget (the same budget tracked by `current_memory`
+   and bounded by `memory_limit`). Patterns compiled past the cap are *not* charged,
+   since they are not retained. This ensures that expressions with many distinct
+   patterns stay within the memory limit rather than silently consuming unbounded
+   memory.
+
+3. **Uncached fallback** — when the cache has room but an entry's charge would not fit
+   the memory budget (`current_memory + REGEX_SIZE_LIMIT + pattern.len()` over
+   `memory_limit`), the regex is not cached and not charged: it is compiled, used for
+   the current call, and dropped, exactly as past the entry cap. The charge is only
+   projected (`check_memory`), so neither `current_memory` nor `peak_memory` includes
+   it. A regex that is not retained adds no persistent memory, so the footprint stays
+   bounded, and evaluations with a `memory_limit` below one entry (about 1 MiB) run
+   regex functions as before, paying the compile on every call.
+
+Every cache miss, including the uncached compiles of (1) and (3), charges
+`max(len(pattern), 1)` operations before compiling, so repeated uncached compiles are
+bounded by the operation budget.
+
+The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
+together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,
+and the child's `current_memory` (copied from the parent) already includes the charge.
+
+The cache is cumulative for the whole evaluation, but footprint resets (comprehension
+iteration and abandonment exits, absorbed speculative failures) drop transient values.
+To keep the cache's charge live across every reset, each reset baseline is captured *net*
+of the regex charge (`footprint_baseline` = `current_memory - regex_cache_bytes`), and
+each reset restores `baseline + regex_cache_bytes` as it stands at reset time
+(`reset_footprint`). Entries cached after the baseline therefore stay charged, and
+entries cached before it are counted exactly once. `absorb_spend_and_reset` reclaims the
+cache and its bytes from the child *before* resetting, so the reset sees the child's
+additions. Without this, a reset would uncharge resident entries, later cache hits would
+be free, and an expression could hold up to `MAX_REGEX_CACHE_ENTRIES` regexes while
+reporting the footprint of one.
 
 ## Divergence from Python
 

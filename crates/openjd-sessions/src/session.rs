@@ -2918,9 +2918,12 @@ impl Session {
     /// Populates job parameters (Param.* and RawParam.*), task parameters (Task.Param.* and Task.RawParam.*),
     /// and Session.WorkingDirectory.
     ///
-    /// If `base` is provided, clones it as the starting point (it already contains Param.*, RawParam.*,
-    /// Job.Name, Step.Name, and let bindings) and only layers Session.WorkingDirectory and Task.* on top.
+    /// If `base` is provided, clones it as the starting point (it already contains RawParam.*,
+    /// Param.* for parameters other than `PATH` and `LIST[PATH]`, Job.Name, Step.Name, and let
+    /// bindings), sets Param.* for the `PATH` and `LIST[PATH]` job parameters, path-mapped, from
+    /// self.job_parameter_values, and layers Session.WorkingDirectory and Task.* on top.
     /// If `base` is None, builds from scratch using self.job_parameter_values.
+    /// `specs/sessions/public-api.md` lists the errors.
     pub fn build_symbol_table(
         &self,
         task_parameter_values: Option<&openjd_model::types::TaskParameterSet>,
@@ -2929,6 +2932,11 @@ impl Session {
         use openjd_model::types::TaskParameterType;
 
         let host_path_format = openjd_expr::path_mapping::PathFormat::host();
+        // Parameters are seeded in byte-wise name order, so that when
+        // several values are invalid the error names the same one every
+        // time.
+        let mut job_params: Vec<_> = self.job_parameter_values.iter().collect();
+        job_params.sort_unstable_by(|a, b| a.0.cmp(b.0));
         let mut symtab = if let Some(base) = base {
             // Deserialize with host path format — this is the template→session boundary.
             // Path values stored as Posix in template scope get normalized to host format.
@@ -2940,16 +2948,12 @@ impl Session {
             // Re-apply path mapping to Param.* PATH values from the base symtab.
             // The base (resolved_symtab from create_job) has unmapped paths; the session
             // knows the worker's path mapping rules.
-            for (name, param) in &self.job_parameter_values {
+            for &(name, param) in &job_params {
                 use openjd_model::types::JobParameterType;
                 match param.param_type {
                     JobParameterType::Path => {
-                        let raw = match &param.value {
-                            openjd_expr::ExprValue::String(s) => s.as_str(),
-                            openjd_expr::ExprValue::Path { value, .. } => value.as_str(),
-                            _ => continue,
-                        };
                         let key = format!("Param.{name}");
+                        let raw = Self::path_param_text(&param.value, &key)?;
                         let mapped = self.apply_path_mapping_to_string(&key, raw)?;
                         s.set(
                             &key,
@@ -2961,15 +2965,6 @@ impl Session {
                         .map_err(|e| SessionError::Runtime(format!("Failed to set {key}: {e}")))?;
                     }
                     JobParameterType::ListPath => {
-                        use openjd_expr::ExprValue;
-                        if !matches!(
-                            param.value,
-                            ExprValue::ListString(..)
-                                | ExprValue::ListPath(..)
-                                | ExprValue::Path { .. }
-                        ) {
-                            continue;
-                        }
                         let key = format!("Param.{name}");
                         let mapped = self.map_list_path_param(&key, &param.value)?;
                         s.set(&key, mapped).map_err(|e| {
@@ -2982,7 +2977,7 @@ impl Session {
             s
         } else {
             let mut s = SymbolTable::new();
-            for (name, param) in &self.job_parameter_values {
+            for &(name, param) in &job_params {
                 use openjd_model::types::JobParameterType;
                 // RawParam.* — coerced to declared type so expressions like
                 // {{ RawParam.N + 1 }} work correctly with typed arithmetic.
@@ -3001,11 +2996,7 @@ impl Session {
                 let key = format!("Param.{name}");
                 let mapped_value = match param.param_type {
                     JobParameterType::Path => {
-                        let raw = match &param.value {
-                            openjd_expr::ExprValue::String(s) => s.as_str(),
-                            openjd_expr::ExprValue::Path { value, .. } => value.as_str(),
-                            _ => "",
-                        };
+                        let raw = Self::path_param_text(&param.value, &key)?;
                         let mapped = self.apply_path_mapping_to_string(&key, raw)?;
                         openjd_expr::ExprValue::new_path(
                             mapped,
@@ -3037,16 +3028,22 @@ impl Session {
             .map_err(|e| SessionError::Runtime(format!("Failed to set WorkingDirectory: {e}")))?;
 
         if let Some(task_params) = task_parameter_values {
+            // Name order too, like the job parameters, rather than the
+            // caller's insertion order.
+            let mut task_params: Vec<_> = task_params.iter().collect();
+            task_params.sort_unstable_by(|a, b| a.0.cmp(b.0));
             for (name, tv) in task_params {
-                // Task.RawParam.* — coerced to declared type so expressions
-                // like {{ Task.RawParam.Frame + 1 }} work correctly.
+                // Task.RawParam.* — coerced to the type template validation
+                // gives it (`raw_expr_type`; for CHUNK[INT], `chunk_param_value`), so expressions like
+                // {{ Task.RawParam.Frame + 1 }} work and a PATH's raw value is
+                // the unmapped string, whether it arrives as a string or a
+                // path.
                 let raw_key = format!("Task.RawParam.{name}");
                 let raw_value = match tv.param_type {
-                    TaskParameterType::Path => tv.value.clone(),
-                    TaskParameterType::ChunkInt => tv.value.clone(),
+                    TaskParameterType::ChunkInt => Self::chunk_param_value(&tv.value, &raw_key)?,
                     _ => Self::coerce_param_value(
                         &tv.value,
-                        &tv.param_type.expr_type(),
+                        &tv.param_type.raw_expr_type(),
                         host_path_format,
                         &raw_key,
                     )?,
@@ -3059,18 +3056,14 @@ impl Session {
                 let key = format!("Task.Param.{name}");
                 let param_value = match tv.param_type {
                     TaskParameterType::Path => {
-                        let s = match &tv.value {
-                            openjd_expr::ExprValue::String(s) => s.as_str(),
-                            openjd_expr::ExprValue::Path { value, .. } => value.as_str(),
-                            _ => "",
-                        };
+                        let s = Self::path_param_text(&tv.value, &key)?;
                         let mapped = self.apply_path_mapping_to_string(&key, s)?;
                         openjd_expr::ExprValue::new_path(
                             mapped,
                             openjd_expr::path_mapping::PathFormat::host(),
                         )
                     }
-                    TaskParameterType::ChunkInt => tv.value.clone(),
+                    TaskParameterType::ChunkInt => Self::chunk_param_value(&tv.value, &key)?,
                     _ => Self::coerce_param_value(
                         &tv.value,
                         &tv.param_type.expr_type(),
@@ -3087,6 +3080,47 @@ impl Session {
         Ok(symtab)
     }
 
+    /// The text of a PATH parameter's value, before path mapping.
+    ///
+    /// A PATH value arrives as a string or a path, and its text is mapped
+    /// as given. Any other value fails, naming the parameter (see
+    /// [`Session::non_path_value_error`]).
+    fn path_param_text<'v>(
+        value: &'v openjd_expr::ExprValue,
+        param_key: &str,
+    ) -> Result<&'v str, SessionError> {
+        match value {
+            openjd_expr::ExprValue::String(s) => Ok(s.as_str()),
+            openjd_expr::ExprValue::Path { value, .. } => Ok(value.as_str()),
+            other => Err(Self::non_path_value_error(
+                other,
+                &openjd_expr::ExprType::PATH,
+                param_key,
+            )),
+        }
+    }
+
+    /// The error for a PATH or LIST[PATH] parameter value that path mapping
+    /// cannot take. When `ExprValue::coerce` refuses the value for `target`,
+    /// its error is the one returned. A value it accepts without producing
+    /// text to map gets a message of the same form here: an unresolved
+    /// value, or a ListList whose elements don't match its element type
+    /// hint (which only direct construction of the variant gives).
+    fn non_path_value_error(
+        value: &openjd_expr::ExprValue,
+        target: &openjd_expr::ExprType,
+        param_key: &str,
+    ) -> SessionError {
+        let host = openjd_expr::path_mapping::PathFormat::host();
+        match Self::coerce_param_value(value, target, host, param_key) {
+            Err(e) => e,
+            Ok(_) => SessionError::Runtime(format!(
+                "Failed to coerce parameter '{param_key}': Cannot coerce {} to {target}",
+                value.expr_type()
+            )),
+        }
+    }
+
     /// Coerce a parameter value to its declared type using `ExprValue::coerce`.
     ///
     /// This ensures that string values arriving from the PyO3 boundary are
@@ -3101,6 +3135,42 @@ impl Session {
         value.clone().coerce(target_type, path_format).map_err(|e| {
             SessionError::Runtime(format!("Failed to coerce parameter '{param_key}': {e}"))
         })
+    }
+
+    /// The value of a CHUNK[INT] task parameter as a `range_expr`, its
+    /// `TaskParameterType::expr_type`. A `range_expr` value is kept as given,
+    /// with its display form. A string, as a chunk crosses the language
+    /// boundary, is parsed and written in canonical form, except that a
+    /// string written `<N>-<M>` (white space around it aside), the form of a
+    /// `CONTIGUOUS` chunk, is marked contiguous
+    /// ([`RangeExpr::with_contiguous`](openjd_expr::RangeExpr::with_contiguous))
+    /// and keeps that form: `"5-6"` is written `5-6`, and `"5,6"` and
+    /// `"5-6:1"` are written `5,6`. Any other value fails, naming the
+    /// parameter.
+    fn chunk_param_value(
+        value: &openjd_expr::ExprValue,
+        param_key: &str,
+    ) -> Result<openjd_expr::ExprValue, SessionError> {
+        use openjd_expr::ExprValue;
+        let ExprValue::String(text) = value else {
+            return Self::coerce_param_value(
+                value,
+                &openjd_expr::ExprType::RANGE_EXPR,
+                openjd_expr::path_mapping::PathFormat::host(),
+                param_key,
+            );
+        };
+        let r: openjd_expr::RangeExpr = text.parse().map_err(|e| {
+            SessionError::Runtime(format!("Failed to coerce parameter '{param_key}': {e}"))
+        })?;
+        let contiguous = r.clone().with_contiguous(true);
+        Ok(ExprValue::RangeExpr(
+            if contiguous.to_string() == text.trim() {
+                contiguous
+            } else {
+                r
+            },
+        ))
     }
 
     /// Apply path mapping rules to the value of parameter `key`, returning
@@ -3122,16 +3192,53 @@ impl Session {
 
     /// Map the value of the LIST[PATH] job parameter `key`. A list of
     /// strings becomes a list of host-format paths; a Path or ListPath
-    /// value is mapped in place. Both branches of
-    /// [`build_symbol_table`](Session::build_symbol_table) use this, so a
-    /// value maps the same way with or without a base symbol table.
+    /// value is mapped in place. Any other value is coerced to `list[path]`
+    /// and mapped, which takes an empty list of any element type; a coerce
+    /// error, an unresolved value, or a ListList whose elements don't match
+    /// its element type hint fails, naming the parameter (see
+    /// [`Session::non_path_value_error`]). Both
+    /// branches of [`build_symbol_table`](Session::build_symbol_table) use
+    /// this, so a value maps the same way with or without a base symbol
+    /// table.
     fn map_list_path_param(
         &self,
         key: &str,
         value: &openjd_expr::ExprValue,
     ) -> Result<openjd_expr::ExprValue, SessionError> {
-        let openjd_expr::ExprValue::ListString(elements, _) = value else {
-            return self.apply_path_mapping_to_value(key, value);
+        use openjd_expr::ExprValue;
+        let elements = match value {
+            ExprValue::ListString(elements, _) => elements,
+            ExprValue::ListPath(..) | ExprValue::Path { .. } => {
+                return self.apply_path_mapping_to_value(key, value);
+            }
+            other => {
+                // Any other list that `ExprValue::coerce` takes to
+                // `list[path]` (an empty list of any element type, as the
+                // Python bindings give for `[]`) is mapped like a ListPath.
+                // Coerce returns a value whose type already satisfies the
+                // target as it is, so a ListList (of paths, say) is rebuilt
+                // as a typed list first.
+                let target = openjd_expr::ExprType::list(openjd_expr::ExprType::PATH)
+                    .map_err(|e| SessionError::Runtime(e.message()))?;
+                let host = openjd_expr::path_mapping::PathFormat::host();
+                let coerced = match Self::coerce_param_value(other, &target, host, key)? {
+                    ExprValue::ListList(elements, _, _) => {
+                        ExprValue::make_list(elements, openjd_expr::ExprType::PATH).map_err(
+                            |e| {
+                                SessionError::Runtime(format!(
+                                    "Failed to coerce parameter '{key}': {}",
+                                    e.message()
+                                ))
+                            },
+                        )?
+                    }
+                    v => v,
+                };
+                if matches!(coerced, ExprValue::ListString(..) | ExprValue::ListPath(..)) {
+                    return self.map_list_path_param(key, &coerced);
+                }
+                return Err(Self::non_path_value_error(other, &target, key));
+            }
         };
         let mapped = elements
             .iter()
@@ -4347,23 +4454,99 @@ mod typed_param_seeding_tests {
         );
     }
 
+    /// A CHUNK[INT] value given as a string, as it crosses the language
+    /// boundary, is bound to `Task.Param.*` and `Task.RawParam.*` as a
+    /// `range_expr`, the type validation checks. It is written in canonical
+    /// form, except that a string written `<N>-<M>` keeps that form.
     #[test]
-    fn task_chunk_int_stays_string() {
-        // CHUNK[INT] — exempt from coercion, stays as string (range expression string)
-        let symtab = build_symtab_with_task_params(
-            vec![],
-            vec![(
-                "Chunk",
-                TaskParameterType::ChunkInt,
-                ExprValue::String("1-10".into()),
-            )],
-        )
-        .unwrap();
-        let val = symtab.get_value("Task.Param.Chunk").unwrap();
-        // ChunkInt maps to RANGE_EXPR via expr_type(), so coercion would parse it.
-        // But per the brief, ChunkInt is EXEMPT — stays as string.
-        // If the implementation coerces it, we'd get RangeExpr; if exempt, stays String.
-        assert_eq!(val, &ExprValue::String("1-10".into()));
+    fn task_chunk_int_string_is_a_range_expr() {
+        for (text, written) in [
+            ("1-10", "1-10"),
+            ("5-6", "5-6"),
+            ("5,6", "5,6"),
+            (" 1-3 ", "1-3"),
+            (" 5-6 ", "5-6"),
+            ("5-6:1", "5,6"),
+            ("6,5", "5,6"),
+        ] {
+            let symtab = build_symtab_with_task_params(
+                vec![],
+                vec![(
+                    "Chunk",
+                    TaskParameterType::ChunkInt,
+                    ExprValue::String(text.into()),
+                )],
+            )
+            .unwrap();
+            for key in ["Task.Param.Chunk", "Task.RawParam.Chunk"] {
+                let val = symtab.get_value(key).unwrap();
+                assert!(
+                    matches!(val, ExprValue::RangeExpr(_)),
+                    "{key} for {text:?}: expected RangeExpr, got {val:?}"
+                );
+                let expr = format!("{{{{ {key} }}}}");
+                assert_eq!(
+                    eval_str(&symtab, &expr).unwrap(),
+                    written,
+                    "{key} for {text:?}"
+                );
+            }
+            assert_eq!(
+                eval_str(&symtab, "{{ Task.Param.Chunk[0] + 1 }}").unwrap(),
+                if written.starts_with('5') { "6" } else { "2" }
+            );
+        }
+    }
+
+    /// A CHUNK[INT] value that is a range expression is bound to both
+    /// symbols as given, keeping its display form: a contiguous `5-6` stays
+    /// `5-6`, and the same values not marked contiguous are written `5,6`.
+    #[test]
+    fn task_chunk_int_range_expr_keeps_its_display_form() {
+        let r: openjd_expr::RangeExpr = "5-6".parse().unwrap();
+        for (value, written) in [(r.clone().with_contiguous(true), "5-6"), (r, "5,6")] {
+            let symtab = build_symtab_with_task_params(
+                vec![],
+                vec![(
+                    "Chunk",
+                    TaskParameterType::ChunkInt,
+                    ExprValue::RangeExpr(value),
+                )],
+            )
+            .unwrap();
+            for key in ["Task.Param.Chunk", "Task.RawParam.Chunk"] {
+                let expr = format!("{{{{ {key} }}}}");
+                assert_eq!(eval_str(&symtab, &expr).unwrap(), written, "{key}");
+            }
+        }
+    }
+
+    /// A CHUNK[INT] value that is neither a range expression nor its string
+    /// fails symbol table construction, naming the parameter.
+    #[test]
+    fn task_chunk_int_rejects_other_values() {
+        for (value, reason) in [
+            (ExprValue::String("1:5".into()), "Unexpected ':' in '1:5'"),
+            (ExprValue::Int(5), "Cannot coerce int to range_expr"),
+            (
+                ExprValue::new_path("/a".to_string(), openjd_expr::PathFormat::host()),
+                "Cannot coerce path to range_expr",
+            ),
+        ] {
+            let err = build_symtab_with_task_params(
+                vec![],
+                vec![("Chunk", TaskParameterType::ChunkInt, value.clone())],
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                SessionError::Runtime(format!(
+                    "Failed to coerce parameter 'Task.RawParam.Chunk': {reason}"
+                ))
+                .to_string(),
+                "{value:?}"
+            );
+        }
     }
 
     // ── RawParam contract ──
@@ -4379,6 +4562,86 @@ mod typed_param_seeding_tests {
         .unwrap();
         let result = eval_expr(&symtab, "{{RawParam.N + 1}}").unwrap();
         assert_eq!(result, ExprValue::Int(22));
+    }
+
+    /// The session binds `Task.Param.<name>` and `Task.RawParam.<name>` to
+    /// values of the types template validation checks them against,
+    /// `TaskParameterType::expr_type` and `raw_expr_type`, for a value that
+    /// arrives as a string (across the language boundary) or already typed
+    /// (from the parameter space or the CLI).
+    #[test]
+    fn task_param_values_have_the_types_validation_checks() {
+        let host = openjd_expr::PathFormat::host();
+        let range: openjd_expr::RangeExpr = "1-3".parse().unwrap();
+        let cases = [
+            (TaskParameterType::Int, ExprValue::String("7".into())),
+            (TaskParameterType::Int, ExprValue::Int(7)),
+            (TaskParameterType::Float, ExprValue::String("1.5".into())),
+            (TaskParameterType::String, ExprValue::String("s".into())),
+            (
+                TaskParameterType::String,
+                ExprValue::new_path("/s".to_string(), host),
+            ),
+            (TaskParameterType::Path, ExprValue::String("/p".into())),
+            (
+                TaskParameterType::Path,
+                ExprValue::new_path("/p".to_string(), host),
+            ),
+            (TaskParameterType::ChunkInt, ExprValue::RangeExpr(range)),
+            (TaskParameterType::ChunkInt, ExprValue::String("1-3".into())),
+        ];
+        for (t, value) in cases {
+            let symtab =
+                build_symtab_with_task_params(vec![], vec![("X", t, value.clone())]).unwrap();
+            for (key, want) in [
+                ("Task.Param.X", t.expr_type()),
+                ("Task.RawParam.X", t.raw_expr_type()),
+            ] {
+                let got = symtab.get_value(key).unwrap().expr_type();
+                assert_eq!(got, want, "{key} for {t} given {value:?}");
+            }
+        }
+    }
+
+    /// `Task.RawParam.<name>` of a PATH task parameter is the unmapped
+    /// string, whichever variant the value arrives as: the CLI's
+    /// `--task-param` passes a path value, the parameter space a string.
+    /// Template validation types it `string`
+    /// (`TaskParameterType::raw_expr_type`), so a string method such as
+    /// `upper()` that `openjd check` accepts must also run. The path value is
+    /// in POSIX format, so its text is `/a/b` on every host; a Windows path
+    /// value is written with `\` separators.
+    #[test]
+    fn task_raw_param_path_is_a_string_for_a_path_value() {
+        let symtab = build_symtab_with_task_params(
+            vec![],
+            vec![
+                (
+                    "P",
+                    TaskParameterType::Path,
+                    ExprValue::new_path("/a/b".to_string(), openjd_expr::PathFormat::Posix),
+                ),
+                (
+                    "Q",
+                    TaskParameterType::Path,
+                    ExprValue::String("/c/d".into()),
+                ),
+            ],
+        )
+        .unwrap();
+        // `ExprValue`'s `==` equates a string and a path with the same
+        // text, so match the variant.
+        for (key, want) in [("Task.RawParam.P", "/a/b"), ("Task.RawParam.Q", "/c/d")] {
+            let val = symtab.get_value(key).unwrap();
+            assert!(
+                matches!(val, ExprValue::String(s) if s == want),
+                "{key}: expected String({want:?}), got {val:?}"
+            );
+        }
+        assert_eq!(
+            eval_str(&symtab, "{{ Task.RawParam.P.upper() }}").unwrap(),
+            "/A/B"
+        );
     }
 
     #[test]
@@ -4520,6 +4783,264 @@ mod typed_param_seeding_tests {
             "Failed to coerce parameter 'RawParam.Tiles': \
              Cannot convert 'abc' to int: invalid digit found in string"
         );
+    }
+
+    // ── A PATH parameter whose value is neither a string nor a path ──
+    //
+    // Each of `build_symbol_table`'s three PATH arms must fail and name the
+    // parameter, rather than bind an empty path or keep an unmapped value.
+
+    #[test]
+    fn path_job_param_with_a_non_path_value_errors() {
+        let msg = build_symtab_from_scratch(vec![("P", JobParameterType::Path, ExprValue::Int(5))])
+            .expect_err("expected an error")
+            .to_string();
+        assert_eq!(
+            msg,
+            "Failed to coerce parameter 'Param.P': Cannot coerce int to path"
+        );
+    }
+
+    #[test]
+    fn path_job_param_with_a_non_path_value_errors_with_a_base_symtab() {
+        let mut session = Session::new_for_test(PathBuf::from("/tmp/test"));
+        session.set_job_parameter_values_for_test(HashMap::from([(
+            "P".to_string(),
+            JobParameterValue {
+                param_type: JobParameterType::Path,
+                value: ExprValue::Bool(true),
+            },
+        )]));
+        let mut base = openjd_model::symbol_table::SymbolTable::new();
+        base.set("RawParam.P", ExprValue::Bool(true)).unwrap();
+        let base = openjd_expr::SerializedSymbolTable::from_symtab(&base);
+        let msg = session
+            .build_symbol_table(None, Some(&base))
+            .expect_err("expected an error")
+            .to_string();
+        assert_eq!(
+            msg,
+            "Failed to coerce parameter 'Param.P': Cannot coerce bool to path"
+        );
+    }
+
+    #[test]
+    fn path_task_param_with_a_non_path_value_errors() {
+        let msg = build_symtab_with_task_params(
+            vec![],
+            vec![(
+                "F",
+                TaskParameterType::Path,
+                ExprValue::Float(openjd_expr::value::Float64::new(1.5).unwrap()),
+            )],
+        )
+        .expect_err("expected an error")
+        .to_string();
+        assert_eq!(
+            msg,
+            "Failed to coerce parameter 'Task.Param.F': Cannot coerce float to path"
+        );
+    }
+
+    #[test]
+    fn path_job_param_with_an_unresolved_value_errors() {
+        let msg = build_symtab_from_scratch(vec![(
+            "P",
+            JobParameterType::Path,
+            ExprValue::Unresolved(ExprType::PATH),
+        )])
+        .expect_err("expected an error")
+        .to_string();
+        assert_eq!(
+            msg,
+            "Failed to coerce parameter 'Param.P': Cannot coerce unresolved[path] to path"
+        );
+    }
+
+    #[test]
+    fn unresolved_values_coerce_accepts_still_fail() {
+        for (ptype, value, expected) in [
+            (
+                JobParameterType::Path,
+                ExprValue::Unresolved(ExprType::STRING),
+                "Failed to coerce parameter 'Param.X': Cannot coerce unresolved[string] to path",
+            ),
+            (
+                JobParameterType::ListPath,
+                ExprValue::Unresolved(ExprType::list(ExprType::STRING).unwrap()),
+                "Failed to coerce parameter 'Param.X': \
+                 Cannot coerce unresolved[list[string]] to list[path]",
+            ),
+        ] {
+            let msg = build_symtab_from_scratch(vec![("X", ptype, value)])
+                .expect_err("expected an error")
+                .to_string();
+            assert_eq!(msg, expected);
+        }
+    }
+
+    #[test]
+    fn path_job_param_with_an_unresolved_non_path_value_errors_as_coerce_does() {
+        let msg = build_symtab_from_scratch(vec![(
+            "P",
+            JobParameterType::Path,
+            ExprValue::Unresolved(ExprType::INT),
+        )])
+        .expect_err("expected an error")
+        .to_string();
+        assert_eq!(
+            msg,
+            "Failed to coerce parameter 'Param.P': Cannot coerce int to path"
+        );
+    }
+
+    #[test]
+    fn list_path_job_param_with_an_empty_list_of_another_type_maps_to_an_empty_list() {
+        // The Python bindings give a plain `[]` as an empty list of nulltype.
+        for value in [
+            ExprValue::make_list(vec![], ExprType::NULLTYPE).unwrap(),
+            ExprValue::ListInt(vec![]),
+        ] {
+            let params = || vec![("L", JobParameterType::ListPath, value.clone())];
+            for symtab in [
+                build_symtab_from_scratch(params()).unwrap(),
+                build_symtab_with_base(params()).unwrap(),
+            ] {
+                assert_eq!(
+                    eval_expr(&symtab, "{{ len(Param.L) }}").unwrap(),
+                    ExprValue::Int(0),
+                    "{value:?}"
+                );
+                assert!(
+                    matches!(
+                        symtab.get_value("Param.L"),
+                        Some(ExprValue::ListPath(items, _, _)) if items.is_empty()
+                    ),
+                    "{value:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn list_path_job_param_with_a_list_of_non_paths_errors() {
+        let msg = build_symtab_from_scratch(vec![(
+            "L",
+            JobParameterType::ListPath,
+            ExprValue::ListInt(vec![1]),
+        )])
+        .expect_err("expected an error")
+        .to_string();
+        assert_eq!(
+            msg,
+            "Failed to coerce parameter 'Param.L': Cannot coerce int to path"
+        );
+    }
+
+    /// Build with a base symbol table: the re-apply over `Param.*`.
+    fn build_symtab_with_base(
+        params: Vec<(&str, JobParameterType, ExprValue)>,
+    ) -> Result<openjd_model::symbol_table::SymbolTable, SessionError> {
+        let mut session = Session::new_for_test(PathBuf::from("/tmp/test"));
+        let mut base = openjd_model::symbol_table::SymbolTable::new();
+        let mut job_params = HashMap::new();
+        for (name, ptype, value) in params {
+            base.set(&format!("RawParam.{name}"), value.clone())
+                .unwrap();
+            job_params.insert(
+                name.to_string(),
+                JobParameterValue {
+                    param_type: ptype,
+                    value,
+                },
+            );
+        }
+        session.set_job_parameter_values_for_test(job_params);
+        let base = openjd_expr::SerializedSymbolTable::from_symtab(&base);
+        session.build_symbol_table(None, Some(&base))
+    }
+
+    #[test]
+    fn list_path_job_param_with_a_non_list_value_errors() {
+        let value = ExprValue::Int(5);
+        let expected = "Failed to coerce parameter 'Param.L': Cannot coerce int to list[path]";
+        let params = || vec![("L", JobParameterType::ListPath, value.clone())];
+        let msg = build_symtab_from_scratch(params())
+            .expect_err("from scratch")
+            .to_string();
+        assert_eq!(msg, expected);
+        let msg = build_symtab_with_base(params())
+            .expect_err("with a base")
+            .to_string();
+        assert_eq!(msg, expected);
+    }
+
+    #[test]
+    fn list_path_job_param_with_an_empty_list_maps_to_an_empty_list() {
+        let params = || {
+            vec![(
+                "L",
+                JobParameterType::ListPath,
+                ExprValue::ListString(vec![], 0),
+            )]
+        };
+        for symtab in [
+            build_symtab_from_scratch(params()).unwrap(),
+            build_symtab_with_base(params()).unwrap(),
+        ] {
+            assert_eq!(
+                eval_expr(&symtab, "{{ len(Param.L) }}").unwrap(),
+                ExprValue::Int(0)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_parameters_are_reported_in_name_order() {
+        // Each run builds a fresh job parameter HashMap, whose iteration
+        // order is seeded per map, so it can differ between runs. The error
+        // names the first invalid job parameter by name, and among task
+        // parameters (checked after every job parameter) the first by name
+        // rather than the first inserted.
+        for run in 0..32 {
+            let params = ["P5", "P3", "p0", "P1", "P4", "P2"]
+                .into_iter()
+                .map(|n| (n, JobParameterType::Path, ExprValue::Int(1)))
+                .collect();
+            let msg = build_symtab_from_scratch(params)
+                .expect_err("expected an error")
+                .to_string();
+            assert_eq!(
+                msg, "Failed to coerce parameter 'Param.P1': Cannot coerce int to path",
+                "run {run}"
+            );
+            let params = ["P5", "P3", "P1", "P4", "P2"]
+                .into_iter()
+                .map(|n| (n, JobParameterType::Path, ExprValue::Int(1)))
+                .collect();
+            let msg = build_symtab_with_base(params)
+                .expect_err("expected an error with a base")
+                .to_string();
+            assert_eq!(
+                msg, "Failed to coerce parameter 'Param.P1': Cannot coerce int to path",
+                "run {run}, with a base"
+            );
+            let msg = build_symtab_with_task_params(
+                vec![],
+                ["T5", "T3", "T1", "T4", "T2"]
+                    .into_iter()
+                    .map(|n| (n, TaskParameterType::Int, ExprValue::String("x".into())))
+                    .collect(),
+            )
+            .expect_err("expected an error")
+            .to_string();
+            assert_eq!(
+                msg,
+                "Failed to coerce parameter 'Task.RawParam.T1': \
+                 Cannot convert 'x' to int: invalid digit found in string",
+                "run {run}"
+            );
+        }
     }
 }
 

@@ -85,10 +85,10 @@ pub trait EvalContext {
 ```
 
 `get_or_compile_regex` has a default implementation that compiles the pattern on every
-call via `RegexBuilder` with a 1 MiB compiled-program size limit (to defend against
-adversarial patterns). The evaluator overrides it with a caching version that stores
-compiled regexes for reuse across repeated calls with the same pattern — the cache
-is per-evaluation, not global.
+call via `RegexBuilder` with a **1 MiB compiled-program size limit** (to defend against
+adversarial NFA patterns). The evaluator overrides it with a caching version that charges
+each cached entry to the memory budget and caps the cache at 32 entries — see the
+evaluator spec's Regex Cache section for the full bounding design.
 
 The evaluator implements `EvalContext` directly. This trait boundary prevents function
 implementations from calling evaluation methods (like `evaluate` or `dispatch`),
@@ -325,7 +325,17 @@ honors that flag in phase 2 by declining to coerce arg 0. Ordinary function call
 carry no such flag and coerce all arguments uniformly.
 
 If no match is found, the error message includes:
-- The function name (using operator symbols for dunders: `__add__` → `+`)
+- The function name (using operator symbols for dunders: `__add__` → `+`). A
+  subscript or slice, which users write as `x[i]` or `x[a:b:c]`, never names
+  `__getitem__` or its arity: `FunctionLibrary::subscript_error_message` gives
+  `Cannot subscript type int` when no signature of the call's arity takes the
+  receiver, and otherwise names the index or bounds that do not fit
+  (`Cannot subscript type list[int] with index of type string`, `Cannot
+  subscript type list[int] with slice bounds of type string, nulltype,
+  nulltype`). The evaluator's receiver check uses the same function, so
+  validation and a run make the same decision and, for a receiver and index
+  of one type each, give the same message (`specs/expr/evaluator.md` lists
+  the union and `any` exceptions).
 - The argument types provided
 - Available signatures for that name
 - "Did you mean?" suggestions via edit distance for unknown function names

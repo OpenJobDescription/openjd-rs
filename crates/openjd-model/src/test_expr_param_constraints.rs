@@ -9,10 +9,12 @@ use crate::template::{
     FlexFloat, FlexInt, Identifier, JobBoolParameterDefinition, JobListBoolParameterDefinition,
     JobListFloatParameterDefinition, JobListIntParameterDefinition,
     JobListListIntParameterDefinition, JobListPathParameterDefinition,
-    JobListStringParameterDefinition, JobRangeExprParameterDefinition, ListFloatItemConstraints,
-    ListIntItemConstraints, ListListIntItemConstraints, ListStringItemConstraints,
+    JobListStringParameterDefinition, JobParameterDefinition, JobRangeExprParameterDefinition,
+    ListFloatItemConstraints, ListIntItemConstraints, ListListIntItemConstraints,
+    ListStringItemConstraints, RangeExprLengthCheck,
 };
 use openjd_expr::{value::Float64, ExprType, ExprValue, PathFormat};
+use RangeExprLengthCheck::{AsWrittenAndCanonical, Unchecked};
 
 fn id(s: &str) -> Identifier {
     Identifier::new(s).unwrap()
@@ -79,7 +81,10 @@ fn test_range_expr_rejects_too_long() {
     let err = p
         .check_value_constraints(&ExprValue::RangeExpr(r))
         .unwrap_err();
-    assert_eq!(err, "Parameter 'Frames': value length 6 exceeds maximum 5");
+    assert_eq!(
+        err,
+        "Parameter 'Frames': canonical form '1-1000' length 6 exceeds maximum 5"
+    );
 }
 
 // ============================================================
@@ -656,7 +661,7 @@ fn test_range_expr_min_length_one_below() {
         .unwrap_err();
     assert_eq!(
         err,
-        "Parameter 'Frames': value length 3 is less than minimum 4"
+        "Parameter 'Frames': canonical form '1-5' length 3 is less than minimum 4"
     );
 }
 
@@ -689,7 +694,10 @@ fn test_range_expr_max_length_one_above() {
     let err = p
         .check_value_constraints(&ExprValue::RangeExpr(r))
         .unwrap_err();
-    assert_eq!(err, "Parameter 'Frames': value length 3 exceeds maximum 2");
+    assert_eq!(
+        err,
+        "Parameter 'Frames': canonical form '1-5' length 3 exceeds maximum 2"
+    );
 }
 
 // String input also checks length constraints
@@ -708,7 +716,7 @@ fn test_range_expr_string_min_length_check() {
         .unwrap_err();
     assert_eq!(
         err,
-        "Parameter 'Frames': value length 3 is less than minimum 10"
+        "Parameter 'Frames': value '1-5' length 3 is less than minimum 10"
     );
 }
 
@@ -725,7 +733,252 @@ fn test_range_expr_string_max_length_check() {
     let err = p
         .check_value_constraints(&ExprValue::String("1-5".into()))
         .unwrap_err();
-    assert_eq!(err, "Parameter 'Frames': value length 3 exceeds maximum 2");
+    assert_eq!(
+        err,
+        "Parameter 'Frames': value '1-5' length 3 exceeds maximum 2"
+    );
+}
+
+// §2.10: in a document that lists ENV_PARAMS (`AsWrittenAndCanonical`), a
+// value as written must satisfy the length constraints, and so must its
+// canonical form. Without ENV_PARAMS (`Unchecked`), template validation and
+// job creation check no length. An Environment
+// parameter is checked with `AsWrittenAndCanonical` (§4.5 item 4).
+fn range_expr_def(
+    min_length: Option<usize>,
+    max_length: Option<usize>,
+) -> JobRangeExprParameterDefinition {
+    JobRangeExprParameterDefinition {
+        name: id("Frames"),
+        description: None,
+        default: None,
+        min_length,
+        max_length,
+        user_interface: None,
+    }
+}
+
+/// Check `value` against `def` as `AsWrittenAndCanonical` does, through
+/// `check_range_expr_lengths`: a string as written and in canonical form, a
+/// `range_expr` in canonical form.
+fn check_range_expr_with_env_params(
+    def: JobRangeExprParameterDefinition,
+    value: &ExprValue,
+) -> Result<(), String> {
+    let (written, r) = match value {
+        ExprValue::String(s) => (Some(s.as_str()), s.parse().unwrap()),
+        ExprValue::RangeExpr(r) => (None, r.clone()),
+        other => panic!("not a RANGE_EXPR value: {other:?}"),
+    };
+    crate::template::check_range_expr_lengths(
+        def.name.as_str(),
+        written,
+        &r,
+        def.min_length,
+        def.max_length,
+    )
+}
+
+#[test]
+fn test_range_expr_length_check_for_job_parameter_follows_env_params() {
+    use crate::types::{Extensions, ModelExtension, ModelProfile, SpecificationRevision};
+    let profile = |exts: &[ModelExtension]| {
+        ModelProfile::new(SpecificationRevision::V2023_09)
+            .with_extensions(exts.iter().copied().collect::<Extensions>())
+    };
+    assert_eq!(
+        RangeExprLengthCheck::for_job_parameter(&profile(&[])),
+        Unchecked
+    );
+    assert_eq!(
+        RangeExprLengthCheck::for_job_parameter(&profile(&[ModelExtension::Expr])),
+        Unchecked
+    );
+    assert_eq!(
+        RangeExprLengthCheck::for_job_parameter(&profile(&[
+            ModelExtension::Expr,
+            ModelExtension::EnvParams
+        ])),
+        AsWrittenAndCanonical
+    );
+    assert!(!Unchecked.checks_lengths());
+    assert!(AsWrittenAndCanonical.checks_lengths());
+}
+
+#[test]
+fn test_range_expr_written_form_too_long_although_canonical_fits_with_env_params() {
+    // "1,2,3" is 5 characters; its canonical form "1-3" is 3.
+    let err = check_range_expr_with_env_params(
+        range_expr_def(None, Some(3)),
+        &ExprValue::String("1,2,3".into()),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "Parameter 'Frames': value '1,2,3' length 5 exceeds maximum 3"
+    );
+}
+
+#[test]
+fn test_range_expr_canonical_form_too_short_although_written_fits_with_env_params() {
+    // "1-3:2" is 5 characters; its canonical form "1,3" is 3.
+    let err = check_range_expr_with_env_params(
+        range_expr_def(Some(4), None),
+        &ExprValue::String("1-3:2".into()),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "Parameter 'Frames': canonical form '1,3' length 3 is less than minimum 4"
+    );
+}
+
+#[test]
+fn test_range_expr_public_check_reads_a_string_as_written() {
+    // `check_value_constraints` checks a string as written: "1-3:2" (5) meets minLength 4 although its canonical form
+    // "1,3" (3) does not, and "1,2,3" (5) meets minLength 5 and maxLength 5
+    // although its canonical form "1-3" (3) does not.
+    assert!(range_expr_def(Some(4), None)
+        .check_value_constraints(&ExprValue::String("1-3:2".into()))
+        .is_ok());
+    assert!(range_expr_def(Some(5), Some(5))
+        .check_value_constraints(&ExprValue::String("1,2,3".into()))
+        .is_ok());
+}
+
+#[test]
+fn test_range_expr_range_expr_value_checks_only_canonical_form() {
+    // A range_expr has no other spelling, so only its canonical form is
+    // checked: "1,2,3" parses to the range_expr whose canonical form "1-3"
+    // fits maxLength 3, and "1-3:2" to "1,3", below minLength 4.
+    let r = "1,2,3".parse::<openjd_expr::RangeExpr>().unwrap();
+    assert!(check_range_expr_with_env_params(
+        range_expr_def(None, Some(3)),
+        &ExprValue::RangeExpr(r)
+    )
+    .is_ok());
+    let r = "1-3:2".parse::<openjd_expr::RangeExpr>().unwrap();
+    assert_eq!(
+        check_range_expr_with_env_params(range_expr_def(Some(4), None), &ExprValue::RangeExpr(r))
+            .unwrap_err(),
+        "Parameter 'Frames': canonical form '1,3' length 3 is less than minimum 4"
+    );
+}
+
+#[test]
+fn test_range_expr_default_length_checked_only_with_env_params() {
+    // Without ENV_PARAMS a `default` is not checked against its lengths:
+    // "1,2,3" with maxLength 3 is accepted.
+    let def = JobRangeExprParameterDefinition {
+        default: Some("1,2,3".into()),
+        ..range_expr_def(None, Some(3))
+    };
+    assert!(def.validate_definition().is_ok());
+    assert!(def.validate_definition_with(Unchecked).is_ok());
+    assert_eq!(
+        def.validate_definition_with(AsWrittenAndCanonical)
+            .unwrap_err(),
+        ["Parameter 'Frames': value '1,2,3' length 5 exceeds maximum 3 (default)"]
+    );
+    // With ENV_PARAMS the canonical form is checked too.
+    let def = JobRangeExprParameterDefinition {
+        default: Some("1-3:2".into()),
+        ..range_expr_def(Some(4), None)
+    };
+    assert!(def.validate_definition_with(Unchecked).is_ok());
+    assert_eq!(
+        def.validate_definition_with(AsWrittenAndCanonical)
+            .unwrap_err(),
+        ["Parameter 'Frames': canonical form '1,3' length 3 is less than minimum 4 (default)"]
+    );
+    // A default that breaks a length both as written and in canonical form
+    // gets one message, about the form as written.
+    let def = JobRangeExprParameterDefinition {
+        default: Some("1-3:2".into()),
+        ..range_expr_def(Some(6), None)
+    };
+    assert!(def.validate_definition_with(Unchecked).is_ok());
+    assert_eq!(
+        def.validate_definition_with(AsWrittenAndCanonical)
+            .unwrap_err(),
+        ["Parameter 'Frames': value '1-3:2' length 5 is less than minimum 6 (default)"]
+    );
+    // An invalid default gets only `validate_definition`'s message.
+    let def = JobRangeExprParameterDefinition {
+        default: Some("x".into()),
+        ..range_expr_def(Some(6), None)
+    };
+    for length_check in [Unchecked, AsWrittenAndCanonical] {
+        assert_eq!(
+            def.validate_definition_with(length_check).unwrap_err(),
+            ["Parameter 'Frames': default 'x' is not a valid range expression."],
+            "{length_check:?}"
+        );
+    }
+}
+
+#[test]
+fn test_public_parameter_checks_use_the_rule_without_env_params() {
+    // The public `validate_definition` checks no RANGE_EXPR length, and
+    // `check_constraints` checks a string as written. The crate-private form for the declaring document's rule
+    // adds both lengths with ENV_PARAMS, and reports its message about the
+    // default before any other.
+    let limits = crate::template::validate_v2023_09::EffectiveLimits::from_context(
+        &crate::types::ValidationContext::new(crate::types::SpecificationRevision::V2023_09),
+    );
+    let def: JobParameterDefinition = serde_json::from_value(serde_json::json!({
+        "name": "Frames", "type": "RANGE_EXPR", "minLength": 4, "default": "1-3:2",
+        "userInterface": {"control": "CHECK_BOX"}
+    }))
+    .unwrap();
+    let canonical = "Parameter 'Frames': canonical form '1,3' length 3 is less than minimum 4";
+    let control = def.validate_definition(&limits).unwrap_err();
+    assert_eq!(
+        control,
+        ["Parameter 'Frames': unknown control 'CHECK_BOX'."]
+    );
+    assert_eq!(
+        def.validate_definition_with(&limits, Unchecked),
+        Err(control.clone())
+    );
+    assert_eq!(
+        def.validate_definition_with(&limits, AsWrittenAndCanonical)
+            .unwrap_err(),
+        [format!("{canonical} (default)"), control[0].clone()]
+    );
+    let value = ExprValue::String("1-3:2".into());
+    assert_eq!(def.check_constraints(&value), Ok(()));
+    assert_eq!(
+        def.check_environment_parameter_constraints(&value),
+        Err(canonical.to_string())
+    );
+    // A string that is not a range expression is reported as one.
+    let bogus = ExprValue::String("bogus".into());
+    assert_eq!(
+        def.check_environment_parameter_constraints(&bogus),
+        def.check_constraints(&bogus)
+    );
+    assert!(def
+        .check_environment_parameter_constraints(&bogus)
+        .unwrap_err()
+        .contains("is not a valid range expression"));
+    // Every other type is checked by the public method under either rule.
+    let def: JobParameterDefinition = serde_json::from_value(serde_json::json!({
+        "name": "S", "type": "STRING", "minLength": 3, "default": "ab"
+    }))
+    .unwrap();
+    let err = def.validate_definition(&limits).unwrap_err();
+    for length_check in [Unchecked, AsWrittenAndCanonical] {
+        assert_eq!(
+            def.validate_definition_with(&limits, length_check),
+            Err(err.clone()),
+            "{length_check:?}"
+        );
+    }
+    assert_eq!(
+        err,
+        ["Parameter 'S': default length 2 is less than minLength 3."]
+    );
 }
 
 // ============================================================

@@ -47,6 +47,11 @@ pub struct StepDependencyEdge {
 3. For each step's dependencies, creates edges from the dependency target to the step
 4. Errors on unknown dependency targets (step name not found)
 
+Every `job::StepDependency` is a Step edge. `create_job` writes a template `dependsOn:` entry
+and its ENV_PARAMS synonym `step:` (§3.2 item 2) as a `job::StepDependency`. It leaves an
+`environment:` entry (ENV_PARAMS) out of `job::Step::dependencies`, since it does not delay
+scheduling (§3.2 item 3), so the graph never sees one; a list left empty is `None`.
+
 ## Topological Sort
 
 `topo_sorted()` returns step indices in dependency-respecting order using iterative

@@ -378,9 +378,27 @@ The union source case is checked before the union target case. Testing the
 target first would ask whether the *whole* source satisfies a single member,
 which no multi-member union does — not even itself.
 
+### Fitting with int widening
+
+`fit_with_int_widening(target) -> Result<(), TypeFitError>` is the static check for a
+field that converts no type except `int` to `float` (Template Schemas §7.6 rule 2, the
+expression fields). `unresolved[U]` is read as `U`. Where `target` admits `nulltype`
+(`nulltype`, `any`, or a union with one) the type must fit it. Otherwise `nulltype` is
+`TypeFitError::NullType`, and the `nulltype` members of a union are dropped, so `U?` is
+accepted when `U` fits; its `null` is an error once the value is known. Fitting is
+`satisfies`, or `satisfies` after every `int` becomes `float`, inside lists and unions too.
+`TypeFitError::Mismatch` carries the type that was checked.
+
+`ExprValue::fit_with_int_widening(target) -> Result<ExprValue, ValueFitError>` is the same
+rule for a concrete value (for an `Unresolved` value, check its type with
+`ExprType::fit_with_int_widening`): a `null` is `ValueFitError::Null` unless `target` admits `nulltype`, a
+value whose type satisfies `target` is returned unchanged, one that fits only with `int`
+widened is returned widened (`3` becomes `3.0`, `[1, 2]` a `list[float]`), and anything
+else is `ValueFitError::Mismatch` with the value's type.
+
 ### Contrast with `match_type`
 
-The two are easy to confuse and are not interchangeable:
+`satisfies` and `match_type` are easy to confuse and are not interchangeable:
 
 | | `satisfies` | `match_type` |
 |---|---|---|

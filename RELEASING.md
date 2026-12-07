@@ -92,8 +92,9 @@ Yanks are not automated by release-plz.
 1. Create the crate under `crates/<new-crate>/`. Ensure `Cargo.toml` sets:
    - `version = "0.1.0"`
    - Workspace inherits for `edition`, `license`, `rust-version`, `authors`,
-     `repository`, `homepage`, `readme`.
-   - Its own `description`, `keywords` (max 5), `categories`.
+     `repository`. No `homepage`: Cargo's `redundant_homepage` lint flags one
+     that equals `repository`.
+   - Its own `readme`, `description`, `keywords` (max 5), `categories`.
    - Intra-workspace deps specify both `path` and `version`, e.g.
      `openjd-expr = { path = "../openjd-expr", version = "0.1.0" }`.
    - `LICENSE-Apache-2.0`, `LICENSE-MIT`, and `NOTICE` symlinked from the

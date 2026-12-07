@@ -75,7 +75,7 @@ fn snapshot(n: u64, chunk_size: i64) -> Snapshot {
     let files = (0..n)
         .map(|i| {
             let path = format!("shot_{:03}/layer_beauty/frame_{i:06}.exr", i / 1000);
-            let mut f = FileEntry::file(path, 1000 + i, 1_700_000_000_000_000 + i);
+            let mut f = FileEntry::file(path, 1000 + i, 1_700_000_000_000_000 + i as i64);
             f.hash = Some(format!("{:032x}", i.wrapping_mul(0x9e37_79b9_7f4a_7c15)));
             f
         })

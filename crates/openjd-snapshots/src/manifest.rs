@@ -168,8 +168,10 @@ pub struct FileEntry {
     pub hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    /// Modification time in microseconds since 1970-01-01T00:00:00 UTC,
+    /// negative for earlier times.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mtime: Option<u64>,
+    pub mtime: Option<i64>,
     #[serde(
         rename = "chunkhashes",
         default,
@@ -206,7 +208,7 @@ impl FileEntry {
         missing_docs,
         reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
     )]
-    pub fn file(path: impl Into<String>, size: u64, mtime: u64) -> Self {
+    pub fn file(path: impl Into<String>, size: u64, mtime: i64) -> Self {
         Self {
             size: Some(size),
             mtime: Some(mtime),

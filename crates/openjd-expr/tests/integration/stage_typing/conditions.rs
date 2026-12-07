@@ -43,6 +43,70 @@ fn conditional_test_that_never_gives_a_value_is_an_error() {
     );
 }
 
+#[test]
+fn equal_branches_under_a_condition_that_may_fail_are_the_branch_value() {
+    // `c if U else c` is `c`, if the run gives a value: every run either
+    // gives `c` or fails, just as `C and fail(x)` alone is
+    // `unresolved[bool]` and not an error. So a condition that only some
+    // runs fail does not reject the expression before the run; the run with
+    // `Task.Param.C` true fails, and the run with it false gives `1`.
+    let [p8, g2, mut rt] = states();
+    let expr = "1 if (Task.Param.C and fail(Param.LS[0])) else 1";
+    for (stage, st) in [("pass 8", &p8), ("gate 2", &g2)] {
+        assert_eq!(eval(expr, st), ExprValue::Int(1), "{stage}: {expr}");
+    }
+    assert_err_in(
+        expr,
+        &rt,
+        "run time",
+        &[
+            "a\n",
+            &format!("  {expr}\n"),
+            "                         ^~~~~~~~~~~~~~~~~",
+        ],
+    );
+    rt.set("Task.Param.C", ExprValue::Bool(false)).unwrap();
+    assert_eq!(eval(expr, &rt), ExprValue::Int(1), "run time: {expr}");
+}
+
+#[test]
+fn equal_branches_under_a_condition_that_always_fails_are_an_error() {
+    // A condition that every run fails is an error at every stage, though
+    // both branches are `1`.
+    let expr = "1 if (fail('message') or True) else 1";
+    assert_err_all(
+        expr,
+        &[
+            "message\n",
+            &format!("  {expr}\n"),
+            "        ^~~~~~~~~~~~~~~",
+        ],
+    );
+    // With the message unresolved, pass 8 cannot reach the failure, so it
+    // rejects the condition's `noreturn` type, as for the bare `fail(...)`
+    // test above; job creation and the run reach the failure itself.
+    let [p8, g2, rt] = states();
+    let expr = "1 if (fail(Param.LS[0]) or True) else 1";
+    assert_err_in(
+        expr,
+        &p8,
+        "pass 8",
+        &[
+            "Condition must be a boolean, got noreturn\n",
+            &format!("  {expr}\n"),
+            "        ^~~~~~~~~~~~~~~~~~~~~~~~~",
+        ],
+    );
+    for (stage, st) in [("gate 2", &g2), ("run time", &rt)] {
+        assert_err_in(
+            expr,
+            st,
+            stage,
+            &["a\n", &format!("  {expr}\n"), "        ^~~~~~~~~~~~~~~~~"],
+        );
+    }
+}
+
 // ── Indices ──
 
 #[test]
@@ -80,7 +144,7 @@ fn union_index_with_a_member_that_can_be_an_int() {
         &p8,
         "pass 8",
         &[
-            "Index must be an integer\n",
+            "Cannot subscript type list[int] with index of type string\n",
             &format!("  {expr}\n"),
             "  ~~~~~~^~~~~~~~~~~~~",
         ],
@@ -99,7 +163,7 @@ fn union_index_with_no_member_that_can_be_an_int_is_an_error() {
             st,
             stage,
             &[
-                "Index must be an integer\n",
+                "Cannot subscript type list[int] with index of type path | string\n",
                 &format!("  {expr}\n"),
                 "  ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~",
             ],

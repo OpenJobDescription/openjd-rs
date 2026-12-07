@@ -56,6 +56,7 @@ pub fn openjd_expr::error::ExpressionError::float_error(impl core::convert::Into
 pub fn openjd_expr::error::ExpressionError::from_kind(openjd_expr::error::ExpressionErrorKind) -> Self
 pub fn openjd_expr::error::ExpressionError::index_out_of_bounds(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn openjd_expr::error::ExpressionError::integer_overflow() -> Self
+pub fn openjd_expr::error::ExpressionError::is_independent_of_values(&self) -> bool
 pub fn openjd_expr::error::ExpressionError::kind(&self) -> &openjd_expr::error::ExpressionErrorKind
 pub fn openjd_expr::error::ExpressionError::message(&self) -> alloc::string::String
 pub fn openjd_expr::error::ExpressionError::message_with_expr_prefix(&self, &str) -> alloc::string::String
@@ -725,6 +726,17 @@ impl core::marker::Copy for openjd_expr::types::TypeCode
 impl core::marker::StructuralPartialEq for openjd_expr::types::TypeCode
 impl serde_core::ser::Serialize for openjd_expr::types::TypeCode
 pub fn openjd_expr::types::TypeCode::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub enum openjd_expr::types::TypeFitError
+pub openjd_expr::types::TypeFitError::Mismatch(openjd_expr::types::ExprType)
+pub openjd_expr::types::TypeFitError::NullType
+impl core::clone::Clone for openjd_expr::types::TypeFitError
+pub fn openjd_expr::types::TypeFitError::clone(&self) -> openjd_expr::types::TypeFitError
+impl core::cmp::Eq for openjd_expr::types::TypeFitError
+impl core::cmp::PartialEq for openjd_expr::types::TypeFitError
+pub fn openjd_expr::types::TypeFitError::eq(&self, &openjd_expr::types::TypeFitError) -> bool
+impl core::fmt::Debug for openjd_expr::types::TypeFitError
+pub fn openjd_expr::types::TypeFitError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_expr::types::TypeFitError
 pub struct openjd_expr::types::ExprType
 impl openjd_expr::types::ExprType
 pub const openjd_expr::types::ExprType::ANY: openjd_expr::types::ExprType
@@ -751,6 +763,7 @@ pub fn openjd_expr::types::ExprType::signature(alloc::vec::Vec<openjd_expr::type
 pub fn openjd_expr::types::ExprType::union(alloc::vec::Vec<openjd_expr::types::ExprType>) -> core::result::Result<Self, openjd_expr::error::ExpressionError>
 pub fn openjd_expr::types::ExprType::unresolved(openjd_expr::types::ExprType) -> core::result::Result<Self, openjd_expr::error::ExpressionError>
 impl openjd_expr::types::ExprType
+pub fn openjd_expr::types::ExprType::fit_with_int_widening(&self, &openjd_expr::types::ExprType) -> core::result::Result<(), openjd_expr::types::TypeFitError>
 pub fn openjd_expr::types::ExprType::is_concrete(&self) -> bool
 pub fn openjd_expr::types::ExprType::is_list(&self) -> bool
 pub fn openjd_expr::types::ExprType::is_symbolic(&self) -> bool
@@ -819,6 +832,7 @@ pub fn openjd_expr::value::ExprValue::coerce(self, &openjd_expr::types::ExprType
 pub fn openjd_expr::value::ExprValue::compare(&self, &openjd_expr::value::ExprValue) -> core::result::Result<core::cmp::Ordering, openjd_expr::error::ExpressionError>
 pub fn openjd_expr::value::ExprValue::equals(&self, &openjd_expr::value::ExprValue) -> bool
 pub fn openjd_expr::value::ExprValue::expr_type(&self) -> openjd_expr::types::ExprType
+pub fn openjd_expr::value::ExprValue::fit_with_int_widening(self, &openjd_expr::types::ExprType) -> core::result::Result<openjd_expr::value::ExprValue, openjd_expr::value::ValueFitError>
 pub fn openjd_expr::value::ExprValue::from_json_transport(&serde_json::value::Value, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>
 pub fn openjd_expr::value::ExprValue::from_str_coerce(&str, &openjd_expr::types::ExprType, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>
 pub fn openjd_expr::value::ExprValue::from_transport_value(&serde_json::value::Value, &openjd_expr::types::ExprType, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>
@@ -877,6 +891,17 @@ impl<'a> core::iter::traits::iterator::Iterator for openjd_expr::value::ListIter
 pub type openjd_expr::value::ListIter<'a>::Item = openjd_expr::value::ExprValue
 pub fn openjd_expr::value::ListIter<'a>::next(&mut self) -> core::option::Option<openjd_expr::value::ExprValue>
 pub fn openjd_expr::value::ListIter<'a>::size_hint(&self) -> (usize, core::option::Option<usize>)
+pub enum openjd_expr::value::ValueFitError
+pub openjd_expr::value::ValueFitError::Mismatch(openjd_expr::types::ExprType)
+pub openjd_expr::value::ValueFitError::Null
+impl core::clone::Clone for openjd_expr::value::ValueFitError
+pub fn openjd_expr::value::ValueFitError::clone(&self) -> openjd_expr::value::ValueFitError
+impl core::cmp::Eq for openjd_expr::value::ValueFitError
+impl core::cmp::PartialEq for openjd_expr::value::ValueFitError
+pub fn openjd_expr::value::ValueFitError::eq(&self, &openjd_expr::value::ValueFitError) -> bool
+impl core::fmt::Debug for openjd_expr::value::ValueFitError
+pub fn openjd_expr::value::ValueFitError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_expr::value::ValueFitError
 pub struct openjd_expr::value::Float64
 impl openjd_expr::value::Float64
 pub fn openjd_expr::value::Float64::new(f64) -> core::result::Result<Self, openjd_expr::error::ExpressionError>
@@ -965,6 +990,7 @@ pub fn openjd_expr::value::ExprValue::coerce(self, &openjd_expr::types::ExprType
 pub fn openjd_expr::value::ExprValue::compare(&self, &openjd_expr::value::ExprValue) -> core::result::Result<core::cmp::Ordering, openjd_expr::error::ExpressionError>
 pub fn openjd_expr::value::ExprValue::equals(&self, &openjd_expr::value::ExprValue) -> bool
 pub fn openjd_expr::value::ExprValue::expr_type(&self) -> openjd_expr::types::ExprType
+pub fn openjd_expr::value::ExprValue::fit_with_int_widening(self, &openjd_expr::types::ExprType) -> core::result::Result<openjd_expr::value::ExprValue, openjd_expr::value::ValueFitError>
 pub fn openjd_expr::value::ExprValue::from_json_transport(&serde_json::value::Value, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>
 pub fn openjd_expr::value::ExprValue::from_str_coerce(&str, &openjd_expr::types::ExprType, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>
 pub fn openjd_expr::value::ExprValue::from_transport_value(&serde_json::value::Value, &openjd_expr::types::ExprType, openjd_expr::path_mapping::PathFormat) -> core::result::Result<Self, alloc::string::String>
@@ -1121,6 +1147,28 @@ impl core::marker::Copy for openjd_expr::types::TypeCode
 impl core::marker::StructuralPartialEq for openjd_expr::types::TypeCode
 impl serde_core::ser::Serialize for openjd_expr::types::TypeCode
 pub fn openjd_expr::types::TypeCode::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub enum openjd_expr::TypeFitError
+pub openjd_expr::TypeFitError::Mismatch(openjd_expr::types::ExprType)
+pub openjd_expr::TypeFitError::NullType
+impl core::clone::Clone for openjd_expr::types::TypeFitError
+pub fn openjd_expr::types::TypeFitError::clone(&self) -> openjd_expr::types::TypeFitError
+impl core::cmp::Eq for openjd_expr::types::TypeFitError
+impl core::cmp::PartialEq for openjd_expr::types::TypeFitError
+pub fn openjd_expr::types::TypeFitError::eq(&self, &openjd_expr::types::TypeFitError) -> bool
+impl core::fmt::Debug for openjd_expr::types::TypeFitError
+pub fn openjd_expr::types::TypeFitError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_expr::types::TypeFitError
+pub enum openjd_expr::ValueFitError
+pub openjd_expr::ValueFitError::Mismatch(openjd_expr::types::ExprType)
+pub openjd_expr::ValueFitError::Null
+impl core::clone::Clone for openjd_expr::value::ValueFitError
+pub fn openjd_expr::value::ValueFitError::clone(&self) -> openjd_expr::value::ValueFitError
+impl core::cmp::Eq for openjd_expr::value::ValueFitError
+impl core::cmp::PartialEq for openjd_expr::value::ValueFitError
+pub fn openjd_expr::value::ValueFitError::eq(&self, &openjd_expr::value::ValueFitError) -> bool
+impl core::fmt::Debug for openjd_expr::value::ValueFitError
+pub fn openjd_expr::value::ValueFitError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_expr::value::ValueFitError
 pub struct openjd_expr::EvalBuilder<'a>
 impl<'a> openjd_expr::EvalBuilder<'a>
 pub fn openjd_expr::EvalBuilder<'a>::evaluate(self, &'a [&'a openjd_expr::symbol_table::SymbolTable]) -> core::result::Result<openjd_expr::value::ExprValue, openjd_expr::error::ExpressionError>
@@ -1179,6 +1227,7 @@ pub fn openjd_expr::types::ExprType::signature(alloc::vec::Vec<openjd_expr::type
 pub fn openjd_expr::types::ExprType::union(alloc::vec::Vec<openjd_expr::types::ExprType>) -> core::result::Result<Self, openjd_expr::error::ExpressionError>
 pub fn openjd_expr::types::ExprType::unresolved(openjd_expr::types::ExprType) -> core::result::Result<Self, openjd_expr::error::ExpressionError>
 impl openjd_expr::types::ExprType
+pub fn openjd_expr::types::ExprType::fit_with_int_widening(&self, &openjd_expr::types::ExprType) -> core::result::Result<(), openjd_expr::types::TypeFitError>
 pub fn openjd_expr::types::ExprType::is_concrete(&self) -> bool
 pub fn openjd_expr::types::ExprType::is_list(&self) -> bool
 pub fn openjd_expr::types::ExprType::is_symbolic(&self) -> bool
@@ -1217,6 +1266,7 @@ pub fn openjd_expr::error::ExpressionError::float_error(impl core::convert::Into
 pub fn openjd_expr::error::ExpressionError::from_kind(openjd_expr::error::ExpressionErrorKind) -> Self
 pub fn openjd_expr::error::ExpressionError::index_out_of_bounds(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn openjd_expr::error::ExpressionError::integer_overflow() -> Self
+pub fn openjd_expr::error::ExpressionError::is_independent_of_values(&self) -> bool
 pub fn openjd_expr::error::ExpressionError::kind(&self) -> &openjd_expr::error::ExpressionErrorKind
 pub fn openjd_expr::error::ExpressionError::message(&self) -> alloc::string::String
 pub fn openjd_expr::error::ExpressionError::message_with_expr_prefix(&self, &str) -> alloc::string::String

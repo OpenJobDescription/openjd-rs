@@ -127,6 +127,35 @@ fn duplicate_parameter_name() {
     );
 }
 
+/// Every rule of `parameterDefinitions` is checked in pass 6, by
+/// `validate_parameter_definitions`, so its errors follow pass 5's (a Step
+/// name's length), and each definition's come together: its duplicate name,
+/// then its name's length.
+#[test]
+fn parameter_definition_errors_come_together_after_pass_5() {
+    let long = "N".repeat(65);
+    assert_message(
+        &[],
+        &format!(
+            r#"
+specificationVersion: jobtemplate-2023-09
+name: Test
+parameterDefinitions: [{{name: {long}, type: STRING}}, {{name: {long}, type: STRING}}]
+steps:
+- {{name: {}, script: {{actions: {{onRun: {{command: x}}}}}}}}
+"#,
+            "S".repeat(65)
+        ),
+        &format!(
+            "Model validation error: 4 validation errors for JobTemplate\n\
+             steps[0] -> name:\n\texceeds 64 characters.\n\
+             parameterDefinitions[0]:\n\tname exceeds 64 characters.\n\
+             parameterDefinitions[1]:\n\tduplicate parameter name: '{long}'\n\
+             parameterDefinitions[1]:\n\tname exceeds 64 characters."
+        ),
+    );
+}
+
 /// A duplicated Job Parameter name is reported, and pass 8 types the name
 /// by its last definition.
 #[test]
@@ -749,11 +778,11 @@ steps:
     );
 }
 
-/// A Step Environment reads the values of the Step's `let` names from the
-/// Step's task scope, after the script's own `let` bindings, so a script
-/// `let` that shadows a Step `let` gives the Step Environment its type.
+/// A Step Environment reads the Step's `let` values from the Step's
+/// template scope, so a script `let` that shadows a Step `let` is reported
+/// and does not change the type the Step Environment sees.
 #[test]
-fn a_step_environment_reads_step_let_names_after_the_script_let_bindings() {
+fn a_script_let_does_not_reach_the_step_environments() {
     assert_message(
         &[],
         r#"
@@ -767,10 +796,8 @@ steps:
   stepEnvironments:
   - {name: E, variables: {V: "{{ x + 1 }}"}}
 "#,
-        "Model validation error: 2 validation errors for JobTemplate\n\
-         steps[0] -> script -> let[0]:\n\t'x' shadows enclosing scope.\n\
-         steps[0] -> stepEnvironments[0] -> variables -> V:\n\tFailed to parse interpolation \
-         expression at [0, 11]. Cannot use '+' operator with string and int\n  x + 1\n  ~~^~~",
+        "Model validation error: 1 validation error for JobTemplate\n\
+         steps[0] -> script -> let[0]:\n\t'x' shadows enclosing scope.",
     );
 }
 
@@ -800,11 +827,10 @@ steps:
     );
 }
 
-/// Structure reports a literal amount name that repeats an earlier literal
-/// one, and pass 8 reports a name that repeats a static one, so a literal
-/// name that repeats both is reported by each.
+/// A literal amount or attribute name that repeats an earlier literal one is
+/// reported once, by structure, though it also repeats a static one.
 #[test]
-fn a_duplicate_amount_name_is_reported_by_structure_and_by_pass_8() {
+fn a_duplicate_capability_name_is_reported_once() {
     assert_message(
         &[],
         r#"
@@ -818,12 +844,19 @@ steps:
     - {name: "{{ 'amount.custom.a' }}", min: 1}
     - {name: amount.custom.a, min: 1}
     - {name: amount.custom.a, min: 1}
+    attributes:
+    - {name: "{{ 'attr.custom.a' }}", anyOf: [x]}
+    - {name: attr.custom.a, anyOf: [x]}
+    - {name: attr.custom.a, anyOf: [x]}
   script: {actions: {onRun: {command: x}}}
 "#,
-        "Model validation error: 3 validation errors for JobTemplate\n\
+        "Model validation error: 4 validation errors for JobTemplate\n\
          steps[0] -> hostRequirements -> amounts[2]:\n\tduplicate amount name 'amount.custom.a'.\n\
+         steps[0] -> hostRequirements -> attributes[2]:\n\tduplicate attribute name \
+         'attr.custom.a'.\n\
          steps[0] -> hostRequirements -> amounts[1]:\n\tduplicate amount name 'amount.custom.a'.\n\
-         steps[0] -> hostRequirements -> amounts[2]:\n\tduplicate amount name 'amount.custom.a'.",
+         steps[0] -> hostRequirements -> attributes[1]:\n\tduplicate attribute name \
+         'attr.custom.a'.",
     );
 }
 
@@ -1205,5 +1238,32 @@ steps:
          steps[0] -> hostRequirements -> amounts[1]:\n\tduplicate amount name 'amount.custom.a'.\n\
          steps[0] -> hostRequirements -> attributes[1]:\n\tduplicate attribute name \
          'attr.custom.a'.",
+    );
+}
+
+/// A Step `let` binding with no expression has no value, so it brings
+/// nothing into a Step Environment, even when it is named like a task-scope
+/// symbol.
+#[test]
+fn a_let_binding_with_no_expression_brings_nothing_into_a_step_environment() {
+    assert_message(
+        &[],
+        r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [EXPR]
+name: T
+steps:
+- name: S
+  let: ["Task.Param.T ="]
+  parameterSpace: {taskParameterDefinitions: [{name: T, type: INT, range: "1-2"}]}
+  script: {actions: {onRun: {command: x}}}
+  stepEnvironments:
+  - {name: E, variables: {V: "{{ Task.Param.T }}"}}
+"#,
+        "Model validation error: 2 validation errors for JobTemplate\n\
+         steps[0] -> let[0]:\n\tbinding 'Task.Param.T' has no expression after '='.\n\
+         steps[0] -> stepEnvironments[0] -> variables -> V:\n\tFailed to parse interpolation \
+         expression at [0, 18]. Undefined variable: 'Task.Param.T'.\n  Task.Param.T\n  \
+         ~~~~~~~~~~~^",
     );
 }

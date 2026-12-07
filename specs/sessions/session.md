@@ -134,7 +134,8 @@ the callback reports it; and the session settles through `settle_after_action(Fa
 so it is ending-only (`ReadyEnding`). Two of these run before the action is reported
 `Running`, so they occur even for an environment with no `onEnter`/`onExit`: building the
 symbol table (an undeserializable `resolved_symtab`, a job parameter value that can't be
-coerced to its declared type, a `PATH` or `LIST[PATH]` value over the path mapping limit)
+coerced to its declared type, a `PATH` or `LIST[PATH]` value with no path to map or over
+the path mapping limit)
 and resolving an environment's `variables`. The rest run after `Running`: writing the path mapping rules file and resolving or
 writing an RFC 0008 wrap hook's symbols and embedded files (in the `onEnter`/`onExit`
 action branch), and, in `run_task` only, building the symbol table and coercing task
@@ -531,10 +532,29 @@ Populates a `SymbolTable` with:
 | `Task.Param.<name>` | Task parameter value (path-mapped) | `run_task()` call |
 | `Task.RawParam.<name>` | Task parameter value (no path mapping) | `run_task()` call |
 
-PATH-type parameters have path mapping rules applied. LIST_PATH parameters have rules
+PATH-type parameters have path mapping rules applied. A PATH value is a string or a path;
+any other value, for `Param.*` (with or without a base symbol table) or `Task.Param.*`,
+fails symbol table construction with `SessionError::Runtime`: `Failed to coerce parameter
+'<key>': <message>`, where the message is `ExprValue::coerce`'s for the value and the
+target `path` (for example `Cannot coerce int to path`). LIST_PATH parameters have rules
 applied to each element, whether the value is a list of strings, a list of paths, or a
 single path, and the same way whether or not a base symbol table (`resolved_symtab`)
-is given. A PATH or LIST_PATH value longer than 32 KiB
+is given. Any other resolved value that `ExprValue::coerce` takes to `list[path]`, such
+as an empty list of another element type (the Python bindings give `[]` as an empty
+`list[nulltype]`), is mapped the same way. Any other LIST_PATH value fails in the same
+form, with coerce's message for the target `list[path]` (for example `Cannot coerce int
+to list[path]`, or `Cannot coerce int to path` for a list of ints). An unresolved value
+that coerce accepts has no path to map, so for either type it fails with `Cannot coerce
+<value type> to <target>`, the value type as `ExprType` displays it (such as
+`unresolved[string]`). A `ListList` built directly with elements that don't match its
+element type hint, which `make_list` and the Python bindings never produce, also fails,
+naming the parameter. Job parameters are
+seeded first, then task parameters, each in byte-wise name order, so when several values are
+invalid the error names the same one every time. Values `preprocess_job_parameters`
+produces always pass these type checks: PATH values are strings and LIST_PATH values lists
+of strings.
+`create_job` copies the values it is given into `Job.parameters` unchanged, so a job created
+from other forms (such as LIST_PATH given as JSON text, or a single string) fails here. A PATH or LIST_PATH value longer than 32 KiB
 (`openjd_expr::path_mapping::MAX_PATH_LEN`) fails symbol table construction with
 `SessionError::Runtime`: `Failed to apply path mapping to <key>: the path is <n>
 bytes long, more than the limit of 32768 bytes`, as `apply_path_mapping` does. The
@@ -549,8 +569,18 @@ around the number (Expression Language §1.2.3, as for the numeric strings of Te
 Schemas §7.5): `" 5 "` → `Int(5)`, and
 `" 2.50 "` → a float that renders `2.50`. **Divergence from openjd-sessions-for-python:**
 Python does not parse parameter values, so it renders `" 5 "` as given.
-`CHUNK_INT` task parameters are exempt and remain strings — chunk range
-expressions are not numeric values. A value that cannot be coerced to its declared type
+`Task.RawParam.*` of a PATH task parameter is coerced to a string (its
+`TaskParameterType::raw_expr_type`, the type template validation checks it
+against), so it is the unmapped string whether the value arrives as a string or as
+a path, as the CLI's `--task-param` passes it. A `CHUNK_INT` value is bound to both
+symbols as a `range_expr`, its `expr_type`: a `range_expr` value as given, and a
+string parsed and written in canonical form, except that a string written `<N>-<M>`
+is marked contiguous, as a `CONTIGUOUS` chunk is, and keeps that form (`"5-6"` is
+written `5-6`; `"5,6"` and `"5-6:1"` are written `5,6`). A string that is not a range
+expression, or any other value (an int, a list, a path), fails, naming the parameter.
+**Divergence from openjd-sessions-for-python:** Python binds a `CHUNK_INT` value as
+a string, so an expression template validation accepts, such as
+`{{ Task.Param.Frames[0] + 1 }}`, fails there at run time. A value that cannot be coerced to its declared type
 (e.g. INT `"abc"`) fails symbol table construction with a `SessionError::Runtime` naming
 the parameter.
 

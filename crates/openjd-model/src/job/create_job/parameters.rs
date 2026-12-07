@@ -11,7 +11,9 @@ use indexmap::IndexMap;
 use openjd_expr::symbol_table::SymbolTable;
 
 use crate::error::ModelError;
-use crate::template::{EnvironmentTemplate, JobParameterDefinition, JobTemplate};
+use crate::template::{
+    EnvironmentTemplate, JobParameterDefinition, JobTemplate, RangeExprLengthCheck,
+};
 use crate::types::{
     DataFlow, JobParameterInputValues, JobParameterType, JobParameterValue, JobParameterValues,
     ObjectType,
@@ -21,6 +23,13 @@ use crate::types::{
 ///
 /// Per §1.2.1: environment templates are processed in order, job template last.
 /// Type conflicts are errors. Defaults come from the last template that defines one.
+///
+/// Each template's own extensions apply to the definitions it declares
+/// (Template Schemas §1.2 item 3), and each of a merged RANGE_EXPR's
+/// definitions keeps the `minLength` and `maxLength` rule of the document
+/// that contains it (§1.2.1, §2.10): those from a template that lists
+/// `ENV_PARAMS` constrain the value as written and its canonical form, and
+/// those from any other template constrain neither.
 pub fn merge_job_parameter_definitions(
     job_template: &JobTemplate,
     environment_templates: &[EnvironmentTemplate],
@@ -28,7 +37,10 @@ pub fn merge_job_parameter_definitions(
     let mut merged: IndexMap<String, MergedParameterDefinition> = IndexMap::new();
 
     // Helper: process one parameter definition into the merged map.
-    let mut process_param = |p: &JobParameterDefinition, source: &str| -> Result<(), ModelError> {
+    let mut process_param = |p: &JobParameterDefinition,
+                             source: &str,
+                             length_check: RangeExprLengthCheck|
+     -> Result<(), ModelError> {
         let name = p.name().to_string();
         if let Some(existing) = merged.get(&name) {
             if existing.param_type != p.job_param_type() {
@@ -79,7 +91,7 @@ pub fn merge_job_parameter_definitions(
                     m.data_flow = Some(v);
                 }
                 m.source = src.clone();
-                m.merge_constraints(p);
+                m.merge_constraints(p, length_check);
             })
             .or_insert_with(|| {
                 let mut m = MergedParameterDefinition {
@@ -95,6 +107,8 @@ pub fn merge_job_parameter_definitions(
                     max_value_f64: None,
                     min_length: None,
                     max_length: None,
+                    env_params_min_length: None,
+                    env_params_max_length: None,
                     allowed_values_int: None,
                     allowed_values_float: None,
                     allowed_values_str: None,
@@ -111,7 +125,7 @@ pub fn merge_job_parameter_definitions(
                     item_item_max_value_i64: None,
                     item_item_allowed_values_int: None,
                 };
-                m.merge_constraints(p);
+                m.merge_constraints(p, length_check);
                 m
             });
         Ok(())
@@ -120,15 +134,17 @@ pub fn merge_job_parameter_definitions(
     // Process env templates first (in order), job template last
     for et in environment_templates {
         let source = format!("EnvironmentTemplate '{}'", et.environment.name);
+        let length_check = RangeExprLengthCheck::for_job_parameter(&et.profile());
         if let Some(params) = &et.parameter_definitions {
             for p in params {
-                process_param(p, &source)?;
+                process_param(p, &source, length_check)?;
             }
         }
     }
     let source = "JobTemplate".to_string();
+    let length_check = RangeExprLengthCheck::for_job_parameter(&job_template.profile());
     for p in job_template.parameter_definitions_list() {
-        process_param(p, &source)?;
+        process_param(p, &source, length_check)?;
     }
 
     Ok(merged.into_values().collect())
@@ -158,6 +174,13 @@ pub struct MergedParameterDefinition {
     pub(crate) max_value_f64: Option<f64>,
     pub(crate) min_length: Option<usize>,
     pub(crate) max_length: Option<usize>,
+    /// A RANGE_EXPR's `minLength` and `maxLength` merged from the
+    /// definitions whose document lists `ENV_PARAMS`, the only ones that
+    /// constrain its value, as written and in canonical form (§2.10).
+    /// `min_length` and `max_length` merge every definition's, for
+    /// `validate_satisfiable`.
+    pub(crate) env_params_min_length: Option<usize>,
+    pub(crate) env_params_max_length: Option<usize>,
     pub(crate) allowed_values_int: Option<Vec<i64>>,
     pub(crate) allowed_values_float: Option<Vec<f64>>,
     pub(crate) allowed_values_str: Option<Vec<String>>,
@@ -177,8 +200,15 @@ pub struct MergedParameterDefinition {
 }
 
 impl MergedParameterDefinition {
-    /// Merge constraints from a parameter definition into this merged definition.
-    fn merge_constraints(&mut self, def: &JobParameterDefinition) {
+    /// Merge constraints from a parameter definition into this merged
+    /// definition. `length_check` is the rule of the document that declares
+    /// `def`; under `AsWrittenAndCanonical` a RANGE_EXPR's `minLength` and
+    /// `maxLength` also go into the bounds its values are checked against.
+    fn merge_constraints(
+        &mut self,
+        def: &JobParameterDefinition,
+        length_check: RangeExprLengthCheck,
+    ) {
         if let Some(v) = def.min_value_i64() {
             self.min_value_i64 = Some(self.min_value_i64.map_or(v, |cur| cur.max(v)));
         }
@@ -196,6 +226,16 @@ impl MergedParameterDefinition {
         }
         if let Some(v) = def.max_length() {
             self.max_length = Some(self.max_length.map_or(v, |cur| cur.min(v)));
+        }
+        if length_check.checks_lengths() && self.param_type == JobParameterType::RangeExpr {
+            if let Some(v) = def.min_length() {
+                self.env_params_min_length =
+                    Some(self.env_params_min_length.map_or(v, |cur| cur.max(v)));
+            }
+            if let Some(v) = def.max_length() {
+                self.env_params_max_length =
+                    Some(self.env_params_max_length.map_or(v, |cur| cur.min(v)));
+            }
         }
         // allowedValues: intersect
         if let Some(new_vals) = def.allowed_values_strings() {
@@ -343,7 +383,10 @@ impl MergedParameterDefinition {
         Ok(())
     }
 
-    /// Check a coerced value against the merged constraints.
+    /// Check a coerced value against the merged constraints. A RANGE_EXPR
+    /// `range_expr` is checked in canonical form against the lengths of the
+    /// definitions whose document lists `ENV_PARAMS`, and against no lengths
+    /// when none does (§2.10).
     pub fn check_constraints(&self, value: &openjd_expr::ExprValue) -> Result<(), ModelError> {
         match value {
             openjd_expr::ExprValue::Int(v) => {
@@ -645,9 +688,32 @@ impl MergedParameterDefinition {
                     }
                 }
             }
-            _ => {} // BOOL, RANGE_EXPR — no cross-template mergeable constraints
+            // A range_expr has no spelling but its canonical form (§2.10).
+            openjd_expr::ExprValue::RangeExpr(r) => self.check_range_expr(None, r)?,
+            _ => {} // BOOL — no cross-template mergeable constraints
         }
         Ok(())
+    }
+
+    /// Check a RANGE_EXPR value `r`, and its spelling as `written` when it
+    /// has one (a submitted string or number, or a `default`), against the
+    /// merged `minLength` and `maxLength` of the definitions whose document
+    /// lists `ENV_PARAMS`, through
+    /// [`check_range_expr_lengths`](crate::template::check_range_expr_lengths)
+    /// (§2.10). With no such definition, no length is checked.
+    pub(crate) fn check_range_expr(
+        &self,
+        written: Option<&str>,
+        r: &openjd_expr::RangeExpr,
+    ) -> Result<(), ModelError> {
+        crate::template::check_range_expr_lengths(
+            &self.name,
+            written,
+            r,
+            self.env_params_min_length,
+            self.env_params_max_length,
+        )
+        .map_err(ModelError::DecodeValidation)
     }
 }
 
@@ -824,7 +890,11 @@ pub struct PathParameterOptions<'a> {
     pub path_format: openjd_expr::path_mapping::PathFormat,
     /// If `false`, PATH defaults (and `LIST[PATH]` default elements) must be relative
     /// and within `job_template_dir`.
-    /// If `true`, absolute defaults and `..` walk-up are permitted.
+    /// If `true`, absolute defaults and `..` walk-up are permitted, and `job_template_dir`
+    /// may be relative, in which case a relative default is left as written. Template
+    /// validation of a document that lists `ENV_PARAMS` already rejects absolute and
+    /// escaping defaults (§2.2), so for such a document the option decides only whether a
+    /// relative `job_template_dir` is accepted.
     pub allow_template_dir_walk_up: bool,
     /// If `true`, URI values (`scheme://...`) in PATH parameters are preserved as-is
     /// (requires EXPR extension). If `false` with EXPR, URIs are rejected with an error.
@@ -925,6 +995,23 @@ pub fn preprocess_job_parameters(
                     Some(input_val.clone())
                 };
             let Some(coerced) = coerced_opt else { continue };
+            // With ENV_PARAMS, a RANGE_EXPR submitted as a string is checked
+            // as written too (§2.10), once it has parsed, so an invalid
+            // string is reported as one. A number is written as the string
+            // `coerce_to_job_parameter_type` parses it from, so `5` is
+            // checked as `'5'`. (A boolean never parses as one.) A
+            // `range_expr` has no spelling but its canonical form, which is
+            // checked below too.
+            let written = match (param_type, &coerced) {
+                (JobParameterType::RangeExpr, openjd_expr::ExprValue::String(s)) => Some(s.clone()),
+                (JobParameterType::RangeExpr, openjd_expr::ExprValue::Int(i)) => {
+                    Some(i.to_string())
+                }
+                (JobParameterType::RangeExpr, openjd_expr::ExprValue::Float(f)) => {
+                    Some(f.to_string())
+                }
+                _ => None,
+            };
             let coerced = coerce_to_job_parameter_type(&coerced, param_type)
                 .map_err(|e| format!("Parameter '{}': {e}", param.name))
                 .and_then(|v| {
@@ -932,7 +1019,13 @@ pub fn preprocess_job_parameters(
                 });
             match coerced {
                 Ok(expr_value) => {
-                    if let Err(e) = param.check_constraints(&expr_value) {
+                    let checked = match &expr_value {
+                        openjd_expr::ExprValue::RangeExpr(r) => {
+                            param.check_range_expr(written.as_deref(), r)
+                        }
+                        _ => param.check_constraints(&expr_value),
+                    };
+                    if let Err(e) = checked {
                         errors.push(model_err_message(e));
                     } else {
                         result.insert(
@@ -971,7 +1064,15 @@ pub fn preprocess_job_parameters(
                 // re-checks job-template parameters, but only this pass sees parameters
                 // contributed by environment templates.
                 Ok(expr_value) => {
-                    if let Err(e) = param.check_constraints(&expr_value) {
+                    // With ENV_PARAMS, a RANGE_EXPR default is checked as
+                    // written too (§2.10).
+                    let checked = match &expr_value {
+                        openjd_expr::ExprValue::RangeExpr(r) => {
+                            param.check_range_expr(Some(&value_str), r)
+                        }
+                        _ => param.check_constraints(&expr_value),
+                    };
+                    if let Err(e) = checked {
                         errors.push(model_err_message(e));
                     } else {
                         result.insert(
@@ -1180,6 +1281,76 @@ impl PathResolver<'_> {
     }
 }
 
+/// The errors template validation reports for a PATH parameter's literal default, or
+/// each element of a `LIST[PATH]` parameter's literal default, in a document that lists
+/// `ENV_PARAMS`: the §2.2 default rules checked with both POSIX and Windows path rules
+/// (§2.2, §2.12). The caller checks that the document lists `ENV_PARAMS`; without it,
+/// template validation does not apply these rules.
+///
+/// The Job Template's directory is not known at template validation, so each element
+/// goes through [`PathResolver::resolve`], the code job creation runs, with stand-in
+/// absolute directories and walk-up not permitted, whatever a caller later passes as
+/// [`PathParameterOptions::allow_template_dir_walk_up`]. Each path format uses two
+/// stand-ins with different names: a default that walks up out of the directory and
+/// back into one of the same name (`../a/x` from `/a`) stays within that one but not
+/// the other, so a default is rejected exactly when it escapes some directory. Every
+/// stand-in is one component below its root, so a walk-up always reaches the root.
+///
+/// URIs are exempt, since `ENV_PARAMS` requires `EXPR`. Returns one message per bad
+/// element: the one for POSIX paths when the element breaks the rules with them, and
+/// otherwise the one for Windows paths.
+pub(crate) fn path_default_errors_in_both_path_formats(
+    param: &JobParameterDefinition,
+) -> Vec<String> {
+    use openjd_expr::path_mapping::PathFormat;
+    let (name, elements): (&str, Vec<(Option<usize>, &str)>) = match param {
+        JobParameterDefinition::PATH(p) => (
+            p.name.as_str(),
+            p.default.iter().map(|d| (None, d.as_str())).collect(),
+        ),
+        JobParameterDefinition::LIST_PATH(p) => (
+            p.name.as_str(),
+            p.default
+                .iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, d)| (Some(i), d.as_str()))
+                .collect(),
+        ),
+        _ => return Vec::new(),
+    };
+    const STAND_IN_DIRS: [(PathFormat, &str, [&str; 2]); 2] = [
+        (PathFormat::Posix, "POSIX", ["/a", "/b"]),
+        (PathFormat::Windows, "Windows", ["C:\\a", "C:\\b"]),
+    ];
+    let mut errors = Vec::new();
+    for (index, element) in elements {
+        let failure = STAND_IN_DIRS.iter().find_map(|(path_format, label, dirs)| {
+            dirs.iter().find_map(|dir| {
+                let resolver = PathResolver {
+                    job_template_dir: dir,
+                    current_working_dir: "",
+                    path_format: *path_format,
+                    allow_job_template_dir_walk_up: false,
+                    allow_uri_path_values: true,
+                    has_expr: true,
+                };
+                resolver
+                    .resolve(element, PathOrigin::Default, name, index)
+                    .err()
+                    .map(|message| (message, *label))
+            })
+        });
+        if let Some((message, label)) = failure {
+            errors.push(format!(
+                "{message} With the ENV_PARAMS extension, a default must follow these rules with \
+                 both POSIX and Windows paths, and this one breaks them with {label} paths."
+            ));
+        }
+    }
+    errors
+}
+
 /// Check whether a path string is absolute according to the given path format.
 ///
 /// Delegates to `openjd_expr::functions::path::is_absolute` which handles
@@ -1321,7 +1492,7 @@ fn path_is_within(path: &str, base: &str, format: openjd_expr::path_mapping::Pat
 ///
 /// `LIST[LIST[INT]]` yields `LIST[INT]`, so nesting is handled by the same recursion
 /// rather than a special case.
-pub(super) fn list_element_type(param_type: JobParameterType) -> Option<JobParameterType> {
+pub(crate) fn list_element_type(param_type: JobParameterType) -> Option<JobParameterType> {
     Some(match param_type {
         JobParameterType::ListString => JobParameterType::String,
         JobParameterType::ListPath => JobParameterType::Path,
@@ -1348,7 +1519,7 @@ pub(super) fn list_element_type(param_type: JobParameterType) -> Option<JobParam
 ///
 /// A value that is not a list where a list type is declared is an error: the declared type
 /// is the only thing that can say so, and no later stage checks it.
-pub(super) fn coerce_json_to_job_parameter_type(
+pub(crate) fn coerce_json_to_job_parameter_type(
     val: &serde_json::Value,
     param_type: JobParameterType,
 ) -> Result<openjd_expr::ExprValue, String> {

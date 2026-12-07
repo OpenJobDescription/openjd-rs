@@ -7,6 +7,8 @@
 //! Each `tests/integration/test_*.rs` file is included as a module here so
 //! cargo links one test executable for this crate instead of one per file.
 
+#[path = "integration/env_params_common.rs"]
+mod env_params_common;
 #[path = "common/expansion_reference.rs"]
 mod expansion_reference;
 #[path = "integration/test_actions_and_steps.rs"]
@@ -25,6 +27,30 @@ mod test_combination_expr;
 mod test_create_job;
 #[path = "integration/test_embedded.rs"]
 mod test_embedded;
+#[path = "integration/test_env_params_as_written.rs"]
+mod test_env_params_as_written;
+#[path = "integration/test_env_params_decline.rs"]
+mod test_env_params_decline;
+#[path = "integration/test_env_params_empty_host_requirements.rs"]
+mod test_env_params_empty_host_requirements;
+#[path = "integration/test_env_params_env_template_job_params.rs"]
+mod test_env_params_env_template_job_params;
+#[path = "integration/test_env_params_host_requirements.rs"]
+mod test_env_params_host_requirements;
+#[path = "integration/test_env_params_known_enable_if.rs"]
+mod test_env_params_known_enable_if;
+#[path = "integration/test_env_params_path_defaults.rs"]
+mod test_env_params_path_defaults;
+#[path = "integration/test_env_params_schema.rs"]
+mod test_env_params_schema;
+#[path = "integration/test_env_params_scope.rs"]
+mod test_env_params_scope;
+#[path = "integration/test_env_params_selection_at_validation.rs"]
+mod test_env_params_selection_at_validation;
+#[path = "integration/test_env_params_unevaluated.rs"]
+mod test_env_params_unevaluated;
+#[path = "integration/test_env_params_value_length.rs"]
+mod test_env_params_value_length;
 #[path = "integration/test_environment_template.rs"]
 mod test_environment_template;
 #[path = "integration/test_error_messages.rs"]

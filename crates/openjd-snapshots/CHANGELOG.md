@@ -4,6 +4,13 @@ All notable changes to this crate are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.6.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-snapshots-v0.5.2...openjd-snapshots-v0.6.0) - 2026-12-02
+
+### Bug fixes
+
+- [**breaking**] Read and write pre-1970 mtimes as negative i64 ([#642](https://github.com/OpenJobDescription/openjd-rs/pull/642)) ([#642](https://github.com/OpenJobDescription/openjd-rs/pull/642))
+
+
 ## [0.5.2](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-snapshots-v0.5.1...openjd-snapshots-v0.5.2) - 2026-12-01
 
 ### Miscellaneous

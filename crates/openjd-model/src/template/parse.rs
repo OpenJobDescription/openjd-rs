@@ -8,7 +8,9 @@
 
 use std::str::FromStr;
 
-use crate::error::{path_field, path_index, ModelError, PathElement, ValidationErrors};
+use crate::error::{
+    path_field, path_index, path_to_string, ModelError, PathElement, ValidationErrors,
+};
 use crate::template::constrained_strings::ExtensionName;
 use crate::template::validation as validate;
 use crate::template::{EnvironmentTemplate, JobTemplate};
@@ -94,6 +96,10 @@ pub fn document_string_to_object(
 /// set and the caller's allowlist, accumulating problems into
 /// `errors`.
 ///
+/// `ENV_PARAMS` is recognized only when `accept_unreleased_env_params`
+/// (`CallerLimits::accept_unreleased_env_params`) is set; otherwise it is
+/// reported as unsupported, as an unknown name is.
+///
 /// The returned [`Extensions`] contains every entry that was both
 /// recognized by [`ModelExtension`] and permitted by
 /// `supported_extensions`. Invalid entries don't stop the function;
@@ -116,6 +122,7 @@ pub fn document_string_to_object(
 fn validate_extensions_list(
     template_exts: Option<&[ExtensionName]>,
     supported_extensions: Option<&[&str]>,
+    accept_unreleased_env_params: bool,
     errors: &mut ValidationErrors,
 ) -> Extensions {
     let path = path_field(&[], "extensions");
@@ -164,10 +171,12 @@ fn validate_extensions_list(
     let mut unsupported: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for ext in exts {
         let name = ext.as_str();
-        match (
-            ModelExtension::from_str(name).ok(),
-            allowlist.contains(name),
-        ) {
+        // `ENV_PARAMS` is supported only for a caller that opts in
+        // (`CallerLimits::accept_unreleased_env_params`); for any other it
+        // is reported like an unknown name.
+        let known = ModelExtension::from_listed_name(name)
+            .filter(|known| *known != ModelExtension::EnvParams || accept_unreleased_env_params);
+        match (known, allowlist.contains(name)) {
             (Some(known), true) => {
                 result.insert(known);
             }
@@ -191,14 +200,19 @@ fn validate_extensions_list(
 /// it should be reported at.
 type WrittenTypeName = (Vec<PathElement>, String);
 
-/// Collect the `type` string of every parameter definition, as written, from the
-/// raw document.
+/// Collect the `type` string of every Job Parameter and Task Parameter
+/// definition, as written, from the raw document.
+///
+/// An Environment's `envParameterDefinitions` (ENV_PARAMS) are not collected:
+/// a document that lists `ENV_PARAMS` lists `EXPR` too (Template Schemas §1.1
+/// item 3), under which type names are case-insensitive, and template
+/// validation rejects any other document that has them.
 ///
 /// The two kinds are collected separately so each can be checked against its own
 /// type table. Deserialization matches the tag case-blind (§2 makes type names
 /// case-insensitive under EXPR), so the author's spelling does not survive it, and
 /// the effective extension set does not exist until after it. This runs before the
-/// document is moved into `serde_json::from_value`, and
+/// document is moved into deserialization (`decode_as`), and
 /// `check_type_name_canonical_case` consumes the result once the extensions are
 /// known.
 ///
@@ -296,6 +310,35 @@ fn canonical_case_message(kind: &str, written: &str, canonical: &str) -> String 
     )
 }
 
+/// Deserialize a template of version `version_str` as `T`. A decode error
+/// is a [`ModelError::DecodeValidation`] that names where in the document
+/// it is, as model validation errors write paths: `steps[1] -> bogus:
+/// unknown field ...` for an unknown key. A missing key of the document
+/// itself has no location: ``missing field `steps` ``.
+fn decode_as<T: serde::de::DeserializeOwned>(
+    template: serde_json::Value,
+    version_str: &str,
+) -> Result<T, ModelError> {
+    serde_path_to_error::deserialize(template).map_err(|e| {
+        let path: Vec<PathElement> = e
+            .path()
+            .iter()
+            .filter_map(|segment| match segment {
+                serde_path_to_error::Segment::Map { key } => Some(PathElement::Field(key.clone())),
+                serde_path_to_error::Segment::Seq { index } => Some(PathElement::Index(*index)),
+                serde_path_to_error::Segment::Enum { .. }
+                | serde_path_to_error::Segment::Unknown => None,
+            })
+            .collect();
+        let at = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{}: ", path_to_string(&path))
+        };
+        ModelError::DecodeValidation(format!("'{version_str}' failed checks: {at}{}", e.inner()))
+    })
+}
+
 /// Decode and validate a job template from a YAML value.
 pub fn decode_job_template(
     template: serde_json::Value,
@@ -338,17 +381,19 @@ pub fn decode_job_template(
     let jt: JobTemplate = match version.revision() {
         // Future revisions may decode into a different struct layout.
         // Making the match explicit now localizes the dispatch point.
-        SpecificationRevision::V2023_09 => serde_json::from_value(template).map_err(|e| {
-            ModelError::DecodeValidation(format!("'{version_str}' failed checks: {e}"))
-        })?,
+        SpecificationRevision::V2023_09 => decode_as(template, &version_str)?,
     };
 
     // Build extension set with collect-all error reporting. Any problems
     // (empty list, duplicates, unsupported names) are reported through
     // `errors` with path `extensions` and aggregated messages.
     let mut errors = ValidationErrors::default();
-    let extensions =
-        validate_extensions_list(jt.extensions.as_deref(), supported_extensions, &mut errors);
+    let extensions = validate_extensions_list(
+        jt.extensions.as_deref(),
+        supported_extensions,
+        caller_limits.accept_unreleased_env_params,
+        &mut errors,
+    );
     check_type_name_canonical_case(&job_type_names, &task_type_names, &extensions, &mut errors);
     errors.into_result("JobTemplate")?;
 
@@ -406,16 +451,18 @@ pub fn decode_environment_template(
         // Future revisions may decode into a different struct layout.
         // Making the match explicit now localizes the dispatch point,
         // mirroring `decode_job_template`.
-        SpecificationRevision::V2023_09 => serde_json::from_value(template).map_err(|e| {
-            ModelError::DecodeValidation(format!("'{version_str}' failed checks: {e}"))
-        })?,
+        SpecificationRevision::V2023_09 => decode_as(template, &version_str)?,
     };
 
     // Build extension set with collect-all error reporting. Same helper
     // as decode_job_template; the error model name is different.
     let mut errors = ValidationErrors::default();
-    let extensions =
-        validate_extensions_list(et.extensions.as_deref(), supported_extensions, &mut errors);
+    let extensions = validate_extensions_list(
+        et.extensions.as_deref(),
+        supported_extensions,
+        caller_limits.accept_unreleased_env_params,
+        &mut errors,
+    );
     check_type_name_canonical_case(&job_type_names, &task_type_names, &extensions, &mut errors);
     errors.into_result("EnvironmentTemplate")?;
 

@@ -148,7 +148,7 @@ pub struct FileEntry {
     pub path: String,
     pub hash: Option<String>,
     pub size: Option<u64>,
-    pub mtime: Option<u64>,
+    pub mtime: Option<i64>,                  // µs since 1970-01-01 UTC, negative before
     pub chunk_hashes: Option<Vec<String>>,   // serialized as "chunkhashes"
     pub symlink_target: Option<String>,
     pub runnable: bool,
@@ -157,7 +157,7 @@ pub struct FileEntry {
 
 impl FileEntry {
     pub fn new(path: impl Into<String>) -> Self;
-    pub fn file(path: impl Into<String>, size: u64, mtime: u64) -> Self;
+    pub fn file(path: impl Into<String>, size: u64, mtime: i64) -> Self;
     pub fn symlink(path: impl Into<String>, target: impl Into<String>) -> Self;
     pub fn deleted(path: impl Into<String>) -> Self;
 }
@@ -327,7 +327,11 @@ otherwise v2025 when it has a `specificationVersion` key, and otherwise fails.
 The decoders fail with `SnapshotError::Validation`. Text that is not valid
 JSON anywhere in the document is rejected. A member of the wrong JSON type
 is treated as absent, a repeated key takes its last value, and unknown
-members are ignored. Duplicate paths are rejected. See
+members are ignored. An `mtime` outside the `i64` range is of the wrong
+type, where Python's decoder accepts it. `-0` reads as `0` in every integer
+member, and so does any float literal that parses as negative zero
+(`-0.0`, `-1e-400`), where Python's v2023 decoder rejects those. Duplicate
+paths are rejected. See
 [snapshot_codec.md § Decoding](snapshot_codec.md#decoding) for the full
 reading rules, error order, and memory constraints.
 
@@ -548,11 +552,11 @@ impl HashCache {
     pub fn new(cache_dir: impl AsRef<Path>) -> Result<Self>;
     pub fn open_default() -> Result<Self>;
     pub fn get(&self, file_path: &Path, algorithm: &str,
-               range_start: i64, range_end: i64) -> Option<(String, u64)>;
+               range_start: i64, range_end: i64) -> Option<(String, i64)>;
     pub fn put(&self, file_path: &Path, algorithm: &str,
-               range_start: i64, range_end: i64, hash: &str, mtime: u64) -> Result<()>;
+               range_start: i64, range_end: i64, hash: &str, mtime: i64) -> Result<()>;
     pub fn get_if_fresh(&self, file_path: &Path, algorithm: &str,
-                        range_start: i64, range_end: i64, current_mtime: u64) -> Option<String>;
+                        range_start: i64, range_end: i64, current_mtime: i64) -> Option<String>;
 }
 ```
 
@@ -562,6 +566,10 @@ be created, and with `SnapshotError::Cache` on SQLite errors; a `Cache` error
 names the database file. If SQLite cannot use WAL journaling they still
 succeed and log a warning. See
 [snapshot_hash_cache.md § Journal Mode](snapshot_hash_cache.md#journal-mode).
+
+The `mtime` values are manifest `mtime`s: signed microseconds since 1970.
+`get` and `get_if_fresh` return `None` for a row whose stored time is not
+one, such as a row the Python implementation wrote.
 
 ## S3 Check Cache
 

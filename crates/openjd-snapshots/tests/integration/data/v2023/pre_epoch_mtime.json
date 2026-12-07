@@ -1,0 +1,1 @@
+{"hashAlg":"xxh128","manifestVersion":"2023-03-03","paths":[{"hash":"a1a1","mtime":-315619200000000,"path":"before_1970.txt","size":3},{"hash":"b2b2","mtime":-1,"path":"just_before_epoch.txt","size":4}],"totalSize":7}
