@@ -43,7 +43,7 @@ src/
 │       ├── limits.rs         # Pass 5: EffectiveLimits enforcement
 │       ├── structure.rs      # Pass 6: Structural validation via EffectiveRules
 │       ├── feature_bundle_1.rs # Pass 7: FEATURE_BUNDLE_1 gating
-│       ├── format_strings.rs # Pass 8: Format string reference validation
+│       ├── format_strings/   # Pass 8: Format string reference validation
 │       ├── task_chunking.rs  # Pass 9: TASK_CHUNKING gating
 │       ├── wrap_actions.rs   # Pass 10: WRAP_ACTIONS gating
 │       ├── env_params.rs     # Pass 11: ENV_PARAMS gating and structural checks; pass 8's Job Environment index
