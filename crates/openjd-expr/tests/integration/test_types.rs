@@ -158,6 +158,177 @@ fn parse_signature_generic() {
     assert_eq!(*t.sig_return(), ExprType::T1);
 }
 
+fn sig(params: Vec<ExprType>, ret: ExprType) -> ExprType {
+    ExprType::signature(params, ret).unwrap()
+}
+
+fn union(types: Vec<ExprType>) -> ExprType {
+    ExprType::union(types).unwrap()
+}
+
+fn or_null(t: ExprType) -> ExprType {
+    union(vec![t, ExprType::NULLTYPE])
+}
+
+/// A signature inside a union or a nullable is written in parentheses, so
+/// that its text parses back to the same type. A signature anywhere else,
+/// including another signature's parameter list, is written bare.
+#[test]
+fn signature_display_round_trips() {
+    let int_to_int = sig(vec![ExprType::INT], ExprType::INT);
+    let cases: Vec<(ExprType, &str)> = vec![
+        // In a union.
+        (
+            union(vec![int_to_int.clone(), ExprType::INT]),
+            "((int) -> int) | int",
+        ),
+        (
+            union(vec![sig(vec![], ExprType::INT), ExprType::STRING]),
+            "(() -> int) | string",
+        ),
+        // A union that starts and ends with a signature.
+        (
+            union(vec![
+                sig(vec![], ExprType::INT),
+                sig(vec![], ExprType::STRING),
+            ]),
+            "(() -> int) | (() -> string)",
+        ),
+        // Nullable, alone and with other members.
+        (or_null(int_to_int.clone()), "((int) -> int)?"),
+        (
+            or_null(union(vec![int_to_int.clone(), ExprType::INT])),
+            "((int) -> int) | int | nulltype",
+        ),
+        // As a parameter.
+        (
+            sig(vec![int_to_int.clone()], ExprType::STRING),
+            "((int) -> int) -> string",
+        ),
+        (
+            sig(vec![ExprType::INT, int_to_int.clone()], ExprType::STRING),
+            "(int, (int) -> int) -> string",
+        ),
+        (
+            sig(
+                vec![union(vec![int_to_int.clone(), ExprType::INT])],
+                ExprType::STRING,
+            ),
+            "(((int) -> int) | int) -> string",
+        ),
+        (
+            sig(vec![or_null(int_to_int.clone())], ExprType::STRING),
+            "(((int) -> int)?) -> string",
+        ),
+        // As a return type: bare, and in parentheses inside a returned union.
+        (
+            sig(vec![ExprType::INT], int_to_int.clone()),
+            "(int) -> (int) -> int",
+        ),
+        (
+            sig(vec![ExprType::INT], or_null(int_to_int.clone())),
+            "(int) -> ((int) -> int)?",
+        ),
+        (
+            sig(
+                vec![ExprType::INT],
+                union(vec![int_to_int.clone(), ExprType::STRING]),
+            ),
+            "(int) -> ((int) -> int) | string",
+        ),
+        // In brackets: bare.
+        (
+            ExprType::list(int_to_int.clone()).unwrap(),
+            "list[(int) -> int]",
+        ),
+        (
+            ExprType::unresolved(int_to_int.clone()).unwrap(),
+            "unresolved[(int) -> int]",
+        ),
+        (
+            or_null(ExprType::list(int_to_int.clone()).unwrap()),
+            "list[(int) -> int]?",
+        ),
+    ];
+    for (t, text) in cases {
+        assert_eq!(t.to_string(), text);
+        assert_eq!(
+            ExprType::parse(text).unwrap_or_else(|e| panic!("{text}: {e}")),
+            t,
+            "{text}"
+        );
+    }
+}
+
+/// A signature's return type runs to the end of the text, so the
+/// unparenthesised forms keep their meaning: a signature that returns a union
+/// or a nullable.
+#[test]
+fn signature_return_extends_to_the_end() {
+    let returns_union = p("(int) -> int | string");
+    assert_eq!(
+        returns_union,
+        sig(
+            vec![ExprType::INT],
+            union(vec![ExprType::INT, ExprType::STRING])
+        )
+    );
+    assert_eq!(returns_union.to_string(), "(int) -> int | string");
+    let returns_nullable = p("(int) -> int?");
+    assert_eq!(
+        returns_nullable,
+        sig(vec![ExprType::INT], or_null(ExprType::INT))
+    );
+    assert_eq!(returns_nullable.to_string(), "(int) -> int?");
+    // Text that does not start with a signature splits at each ` | ` first,
+    // so a bare signature after the first member returns only `int`.
+    assert_eq!(
+        p("int | (int) -> int | string"),
+        union(vec![
+            sig(vec![ExprType::INT], ExprType::INT),
+            ExprType::INT,
+            ExprType::STRING
+        ])
+    );
+}
+
+/// Normalization can display a parsed type deeper than `parse`'s limit: a
+/// union with an `unresolved` member is hoisted into `unresolved[...]`.
+#[test]
+fn hoisted_unresolved_can_display_past_the_parse_limit() {
+    let lists = |n: usize| format!("{}int{}", "list[".repeat(n), "]".repeat(n));
+    let t = p(&format!("{} | unresolved[string]", lists(9)));
+    let shown = t.to_string();
+    assert_eq!(shown, format!("unresolved[{} | string]", lists(9)));
+    assert_eq!(
+        ExprType::parse(&shown).unwrap_err(),
+        "Type nesting depth exceeded"
+    );
+    // One level shallower, the text parses back.
+    let t = p(&format!("{} | unresolved[string]", lists(8)));
+    assert_eq!(p(&t.to_string()), t);
+}
+
+/// Parentheses group only a signature, once.
+#[test]
+fn parenthesised_type_must_be_one_signature() {
+    for (text, err) in [
+        ("(int)", "Unknown type string: (int)"),
+        ("(int)?", "Unknown type string: (int)"),
+        ("int | (string)", "Unknown type string: (string)"),
+        ("(((int) -> int))", "Unknown type string: (((int) -> int))"),
+        ("((int) -> int", "Unknown type string: ((int) -> int"),
+        ("(int) -> int)", "Unknown type string: int)"),
+        ("()", "Unknown type string: ()"),
+        ("(int] -> int", "Unknown type string: (int] -> int"),
+        ("(int[) -> int]", "Unknown type string: (int[) -> int]"),
+        ("(int) ->  int", "Unknown type string:  int"),
+        ("(int) ->int", "Unknown type string: (int) ->int"),
+    ] {
+        assert_eq!(ExprType::parse(text).unwrap_err(), err, "{text}");
+    }
+}
+
 #[test]
 fn parse_list_types() {
     assert_eq!(p("list[int]"), ExprType::list(ExprType::INT).unwrap());
