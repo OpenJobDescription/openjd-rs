@@ -6,8 +6,9 @@
 //!
 //! Walks the template and checks every name length, list count, and string length
 //! against `EffectiveLimits`. No extension checks — just enforces computed limits.
-//! A Job Template's `parameterDefinitions` count and name lengths, and every
-//! Environment's name length, are checked with their other rules in pass 6.
+//! A Job Template's `parameterDefinitions` count and name lengths are checked
+//! with their other rules in pass 6. An Environment's name gets all its
+//! rules here, not only its length.
 
 use super::EffectiveLimits;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
@@ -95,7 +96,7 @@ pub fn enforce_limits(jt: &JobTemplate, limits: &EffectiveLimits, errors: &mut V
 }
 
 /// Pass 5 for an Environment Template: the limits of its Environment, at
-/// `environment`, as for a Job Template's. Its parameter definitions'
+/// `environment`, as for a Job Template's Environments. Its parameter definitions'
 /// count and name lengths are checked with their other rules in
 /// `validate_environment_template`.
 pub fn enforce_environment_template_limits(
@@ -107,15 +108,18 @@ pub fn enforce_environment_template_limits(
     enforce_environment_limits(&et.environment, &env_path, limits, errors);
 }
 
-/// The limits of one Environment at `path`: its script's embedded file
-/// names and filenames. Its name's length is checked with its other
-/// rules in pass 6 (`validate_environment_name`).
+/// The limits of one Environment at `path`: its name, with all its §4.1
+/// rules (`validate_environment_name`), then its script's embedded file
+/// names and filenames. The name is checked here rather than in pass 6
+/// so that its errors come before the Environment's other errors, as in
+/// the Python reference.
 fn enforce_environment_limits(
     env: &Environment,
     path: &[PathElement],
     limits: &EffectiveLimits,
     errors: &mut ValidationErrors,
 ) {
+    super::helpers::validate_environment_name(&env.name, &path_field(path, "name"), limits, errors);
     if let Some(script) = &env.script {
         if let Some(files) = &script.embedded_files {
             let files_path = path_field(&path_field(path, "script"), "embeddedFiles");

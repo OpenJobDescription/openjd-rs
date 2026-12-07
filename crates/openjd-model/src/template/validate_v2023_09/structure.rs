@@ -370,7 +370,7 @@ pub fn validate_single_environment(
     if env.script.is_none() && env.variables.is_none() {
         errors.add(path, "must have at least one of 'script' or 'variables'.");
     }
-    validate_environment_name(&env.name, &path_field(path, "name"), limits, errors);
+    // The name is checked in pass 5 (`limits.rs`).
 
     if let Some(vars) = &env.variables {
         let vars_path = path_field(path, "variables");

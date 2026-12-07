@@ -404,18 +404,76 @@ fn env_name_too_long_is_reported_once() {
 #[test]
 fn env_template_parameter_errors_precede_environment_errors() {
     let long_name = "E".repeat(65);
+    let long_param = "Q".repeat(65);
     assert_env_message(
         &format!(
             r#"{{
         "specificationVersion": "environment-2023-09",
-        "parameterDefinitions": [{{"name": "P", "type": "INT"}}, {{"name": "P", "type": "INT"}}],
+        "parameterDefinitions": [{{"name": "P", "type": "INT"}}, {{"name": "P", "type": "INT"}},
+            {{"name": "{long_param}", "type": "INT"}}],
         "environment": {{"name": "{long_name}", "variables": {{"X": "1"}}}}
     }}"#
         ),
-        "Model validation error: 2 validation errors for EnvironmentTemplate\n\
+        "Model validation error: 3 validation errors for EnvironmentTemplate\n\
          parameterDefinitions[1]:\n\tduplicate parameter name: 'P'\n\
+         parameterDefinitions[2]:\n\tname exceeds 64 characters.\n\
          environment -> name:\n\texceeds 64 characters.",
     );
+}
+
+/// An Environment's name errors come before its embedded files' errors, as
+/// the Python reference lists them, for a Job Environment, a Step
+/// Environment and the Environment of an Environment Template.
+#[test]
+fn env_name_errors_precede_embedded_file_errors() {
+    let env = |name: &str| {
+        format!(
+            r#"{{"name": "{name}", "script": {{
+                "actions": {{"onEnter": {{"command": "c"}}}},
+                "embeddedFiles": [{{"name": "{file}", "type": "TEXT", "data": "d"}}]
+            }}}}"#,
+            file = "N".repeat(65)
+        )
+    };
+    for (name, message) in [
+        ("E".repeat(65), "exceeds 64 characters."),
+        (String::new(), "must not be empty."),
+        ("E\\u0001".to_string(), "contains control characters."),
+    ] {
+        let env = env(&name);
+        let file_error = "embeddedFiles[0] -> name:\n\texceeds 64 characters.";
+        for (envs, path) in [
+            (
+                format!(r#""jobEnvironments": [{env}], "steps": [{{"name": "S","#),
+                "jobEnvironments[0]",
+            ),
+            (
+                format!(r#""steps": [{{"name": "S", "stepEnvironments": [{env}],"#),
+                "steps[0] -> stepEnvironments[0]",
+            ),
+        ] {
+            assert_message(
+                &[],
+                &format!(
+                    r#"{{"specificationVersion": "jobtemplate-2023-09", "name": "J", {envs}
+                        "script": {{"actions": {{"onRun": {{"command": "c"}}}}}}}}]}}"#
+                ),
+                &format!(
+                    "Model validation error: 2 validation errors for JobTemplate\n\
+                     {path} -> name:\n\t{message}\n\
+                     {path} -> script -> {file_error}"
+                ),
+            );
+        }
+        assert_env_message(
+            &format!(r#"{{"specificationVersion": "environment-2023-09", "environment": {env}}}"#),
+            &format!(
+                "Model validation error: 2 validation errors for EnvironmentTemplate\n\
+                 environment -> name:\n\t{message}\n\
+                 environment -> script -> {file_error}"
+            ),
+        );
+    }
 }
 
 /// An Environment Template's parameter names get the `<Identifier>` length

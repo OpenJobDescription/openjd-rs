@@ -63,7 +63,8 @@
 //! scopes in pass 8.
 
 use super::helpers::{
-    validate_environment_name, validate_identifier, validate_parameter_definitions, EnvPlacement,
+    validate_environment_name, validate_identifier, validate_parameter_definitions,
+    validate_parameter_name_length, EnvPlacement,
 };
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -706,12 +707,7 @@ fn check_definition(
     errors: &mut ValidationErrors,
 ) {
     let pt = def.job_param_type();
-    if def.name().chars().count() > limits.max_identifier_len {
-        errors.add(
-            def_path,
-            format!("name exceeds {} characters.", limits.max_identifier_len),
-        );
-    }
+    validate_parameter_name_length(def.name(), def_path, limits, errors);
     // §4.5: any type a `<JobParameterDefinition>` has in a document
     // that lists `EXPR`, which `ENV_PARAMS` requires, so every type decodes
     // to one that is allowed. §4.5: `userInterface`,

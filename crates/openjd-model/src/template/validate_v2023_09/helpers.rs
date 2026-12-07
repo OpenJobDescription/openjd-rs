@@ -217,7 +217,8 @@ pub(crate) fn validate_environment_name(
 /// The §7.1 `<Identifier>` length limit on a parameter definition's
 /// `name`, reported at the definition's path `p_path`: at most
 /// `limits.max_identifier_len` characters. Checks a Job Template's and an
-/// Environment Template's `parameterDefinitions`.
+/// Environment Template's `parameterDefinitions` and an Environment's
+/// `envParameterDefinitions` (ENV_PARAMS).
 pub(crate) fn validate_parameter_name_length(
     name: &str,
     p_path: &[PathElement],
