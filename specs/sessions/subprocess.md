@@ -107,7 +107,7 @@ two streams and deciding which gets priority — merging avoids this complexity.
 ```rust
 let stdout = child.stdout.take().unwrap();
 let mut reader = BufReader::new(stdout);
-let mut pending_line = CappedLine::default();
+let mut pending_line = BoundedLine::default();
 
 loop {
     tokio::select! {
@@ -127,7 +127,7 @@ loop {
                 Ok(true) => {
                     // decoded and cut to 64KB, without its newline or a
                     // Windows \r (see below)
-                    let line = pending_line.take_text();
+                    let line = take_text(&mut pending_line);
                     let (callbacks, pass_through, modified) = filter.filter_message(&line, session_id);
                     for cb in callbacks {
                         let msg = map_callback_to_message(cb);
@@ -160,18 +160,20 @@ random branch selection.
 
 Lines longer than 64KB (`LOG_LINE_MAX_LENGTH`) are truncated, while they are read.
 `read_line_capped` reads the pipe through the `BufReader`'s buffer and keeps at most
-64KB of a line's bytes in a `CappedLine`; once a line reaches that, the rest of it, up to
+64KB of a line's bytes in a `BoundedLine`; once a line reaches that, the rest of it, up to
 its newline, is read and dropped, and the line is handed on once, at its newline (or at
 EOF), with the same timing as any other line. So a subprocess that writes a long run of
 output without a newline holds at most 64KB of it here, in a buffer that may have
 allocated up to twice that, plus the `BufReader`'s 8KB buffer
 (`read_line_capped_caps_the_line_while_reading`).
 
-The cross-user helper's line framer (`helper/src/framer.rs`, `MAX_LINE_BYTES`) keeps the
-same bytes of each line (`capped_lines_match_the_helper_framer`). What happens to them
-next differs: `CappedLine::kept_bytes` strips a trailing `\r` from a line that was not cut
-(a `\r` at a cut is not the line's end and stays), and from a cut line drops a UTF-8
-character the cut split, while the framer keeps both.
+`BoundedLine` (`helper/src/bounded_line.rs`, included here with `#[path]`) holds the cap
+rule, and the cross-user helper's line framer (`helper/src/framer.rs`) keeps each line in
+one too, so both readers keep the same bytes of a line; `LOG_LINE_MAX_LENGTH` is its
+`MAX_LINE_BYTES`. What happens to the bytes next differs: `kept_bytes` strips a trailing
+`\r` from a line that was not cut (a `\r` at a cut is not the line's end and stays), and
+from a cut line drops a UTF-8 character the cut split, while the framer keeps both
+(`session_lines_differ_from_the_helper_framer_only_in_cr_and_split_character`).
 
 The cap counts raw bytes. Dropping the split character means a line of valid UTF-8 decodes
 to the same text `truncate_line` gives for the whole line
@@ -180,8 +182,8 @@ alone (`utf8_complete_prefix_len`): a lead byte in the last three, followed only
 continuation bytes than it needs, is dropped even when the whole line shows the sequence
 is not valid UTF-8 (an overlong `E0 80`, a surrogate `ED A0`, or `E2` followed after the
 cut by `a`), where escaping the whole line would have left part of a `\xNN` escape.
-`CappedLine::take_text` decodes the kept bytes, cuts the text to 64KB again with
-`truncate_line`, since escaping can lengthen it (below), and empties the `CappedLine`
+`take_text` decodes the kept bytes, cuts the text to 64KB again with
+`truncate_line`, since escaping can lengthen it (below), and empties the `BoundedLine`
 for the next line, keeping its buffer. `read_line_capped` finds the newline with
 `memchr`.
 
@@ -190,7 +192,7 @@ The Python library splits a long line instead: it reads with `readline(64000)`, 
 implementation keeps the first 64KB as one line and drops the rest.
 
 `read_line_capped` is cancel-safe, as the `select!` loop needs: its only await is
-`fill_buf`, and the bytes that returns are moved into the `CappedLine` and consumed
+`fill_buf`, and the bytes that returns are moved into the `BoundedLine` and consumed
 before the next await, so a call dropped for another branch loses nothing and the next
 call continues the line (`read_line_capped_is_cancel_safe`). So when a timeout or cancel
 stops the subprocess partway through a line, the part read is still handed on at EOF
