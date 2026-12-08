@@ -60,6 +60,13 @@ pub(crate) const LOG_LINE_MAX_LENGTH: usize = 64 * 1024;
 
 /// A line of subprocess output read so far, kept between calls to
 /// [`read_line_capped`] so that a call dropped by `select!` loses nothing.
+///
+/// The cross-user helper's `LineFramer` (`helper/src/framer.rs`) keeps a
+/// line the same way: the same cap, the rest dropped up to the newline, the
+/// line handed on at its newline or at EOF. `capped_lines_match_the_helper_framer`
+/// pins the two to the same kept bytes. They differ after that: `take` strips a
+/// Windows `\r` and drops a character the cut split, and `LineFramer` does
+/// neither.
 #[derive(Default)]
 struct CappedLine {
     /// The line's bytes without its newline, at most `LOG_LINE_MAX_LENGTH`.
@@ -90,14 +97,19 @@ impl CappedLine {
         }
     }
 
-    /// The line's kept bytes, leaving it empty for the next line. When the
-    /// line was cut at `LOG_LINE_MAX_LENGTH`, a UTF-8 character the cut split
-    /// is dropped, so the line decodes to the text [`truncate_line`] gives
-    /// for the whole line, without a `\xNN` escape for the part kept.
+    /// The line's kept bytes, leaving it empty for the next line.
+    ///
+    /// A line that was not cut loses a trailing `\r` (a Windows line
+    /// ending). A line cut at `LOG_LINE_MAX_LENGTH` keeps a `\r` at the cut,
+    /// which is not its end, and loses a UTF-8 character the cut split, so it
+    /// decodes to the text [`truncate_line`] gives for the whole line,
+    /// without a `\xNN` escape for the part kept.
     fn take(&mut self) -> Vec<u8> {
         let mut bytes = std::mem::take(&mut self.bytes);
         if std::mem::take(&mut self.discarding) {
             bytes.truncate(utf8_complete_prefix_len(&bytes));
+        } else if bytes.last() == Some(&b'\r') {
+            bytes.pop();
         }
         bytes
     }
@@ -828,11 +840,7 @@ pub async fn run_subprocess(
                     match n {
                         Ok(false) => break, // EOF
                         Ok(true) => {
-                            let mut line_buf = pending_line.take();
-                            // Strip a trailing \r (a Windows line ending)
-                            if line_buf.last() == Some(&b'\r') {
-                                line_buf.pop();
-                            }
+                            let line_buf = pending_line.take();
                             let line = decode_backslashreplace(&line_buf);
                             let line = truncate_line(&line).to_string();
                             let (display, pass_through) = process_line(&line, filter, session_id, &message_tx, &mut saw_fail);
@@ -1980,6 +1988,103 @@ mod tests {
         let kept = line.take();
         let decoded = decode_backslashreplace(&kept);
         assert_eq!(truncate_line(&decoded), truncate_line(&whole));
+    }
+
+    /// What `read_line_capped` and `take` give for `input`, read in reads of
+    /// at most `chunk` bytes.
+    fn capped_lines(input: &[u8], chunk: usize) -> Vec<Vec<u8>> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut reader = BufReader::with_capacity(chunk, input);
+            let mut line = CappedLine::default();
+            let mut lines = Vec::new();
+            while read_line_capped(&mut reader, &mut line).await.unwrap() {
+                lines.push(line.take());
+            }
+            lines
+        })
+    }
+
+    /// A line that is not cut keeps an incomplete UTF-8 sequence at its end
+    /// (for `decode_backslashreplace` to escape) and loses a trailing `\r`;
+    /// a cut line keeps a `\r` at the cut.
+    #[test]
+    fn take_drops_a_split_character_and_keeps_a_cr_only_at_a_cut() {
+        assert_eq!(
+            capped_lines(b"abc\xe2\nde\r\nf\r", 4096),
+            [b"abc\xe2".to_vec(), b"de".to_vec(), b"f".to_vec()]
+        );
+        let mut cr_at_cut = vec![b'a'; LOG_LINE_MAX_LENGTH - 1];
+        cr_at_cut.extend_from_slice(b"\rbbbb\n");
+        let mut kept = vec![b'a'; LOG_LINE_MAX_LENGTH - 1];
+        kept.push(b'\r');
+        assert_eq!(capped_lines(&cr_at_cut, 4096), [kept]);
+        let mut crlf_at_limit = vec![b'a'; LOG_LINE_MAX_LENGTH - 1];
+        crlf_at_limit.extend_from_slice(b"\r\n");
+        assert_eq!(
+            capped_lines(&crlf_at_limit, 4096),
+            [vec![b'a'; LOG_LINE_MAX_LENGTH - 1]]
+        );
+    }
+
+    /// `CappedLine` and the helper's `LineFramer` keep the same bytes of each
+    /// line: for ASCII output without `\r`, where `take`'s and the framer's
+    /// handling after the cap agree, they give the same lines, whatever the
+    /// line lengths and read sizes.
+    #[test]
+    fn capped_lines_match_the_helper_framer() {
+        let max = LOG_LINE_MAX_LENGTH;
+        let mut inputs: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"one\ntwo\n\nthree".to_vec(),
+            b"\n\n".to_vec(),
+        ];
+        for len in [max - 1, max, max + 1, 3 * max + 7] {
+            let mut line = vec![b'x'; len];
+            line.extend_from_slice(b"\nEND\n");
+            inputs.push(line.clone());
+            line.truncate(len);
+            inputs.push(line);
+        }
+        for input in &inputs {
+            let mut framer = crate::helper_framer::LineFramer::new();
+            let mut framed = Vec::new();
+            for chunk_size in [1, 7, 4096, 8192, 100_000] {
+                framed.clear();
+                for chunk in input.chunks(chunk_size) {
+                    framer.push(chunk, &mut |l| framed.push(l.into_bytes()));
+                }
+                framer.finish(&mut |l| framed.push(l.into_bytes()));
+                assert_eq!(
+                    capped_lines(input, chunk_size),
+                    framed,
+                    "input of {} bytes in reads of {chunk_size}",
+                    input.len()
+                );
+            }
+        }
+    }
+
+    /// A timeout partway through a line still hands on what was read of it:
+    /// the line is kept outside the read's future, so the read's next call
+    /// returns it at EOF.
+    #[cfg(unix)]
+    #[test]
+    fn test_run_subprocess_timeout_keeps_a_partial_line() {
+        let (r, _) = run_with_config(SubprocessConfig {
+            args: vec!["sh".into(), "-c".into(), "printf partial; sleep 5".into()],
+            env_vars: HashMap::new(),
+            working_dir: None,
+            timeout: Some(Duration::from_millis(500)),
+            user: None,
+            cancel_method: CancelMethod::Terminate,
+            cancel_request_rx: None,
+            debug_collect_stdout: true,
+        });
+        assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(r.stdout, "partial\n");
     }
 
     /// Through `run_subprocess`, a newline-free run of 1 MiB is one output

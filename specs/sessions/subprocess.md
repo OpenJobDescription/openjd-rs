@@ -164,21 +164,35 @@ Lines longer than 64KB (`LOG_LINE_MAX_LENGTH`) are truncated, while they are rea
 64KB of a line's bytes in a `CappedLine`; once a line reaches that, the rest of it, up to
 its newline, is read and dropped, and the line is handed on once, at its newline (or at
 EOF), with the same timing as any other line. So a subprocess that writes a long run of
-output without a newline holds at most 64KB of it here, plus the `BufReader`'s 8KB
-buffer (`read_line_capped_caps_the_line_while_reading`). The cross-user helper's line
-framer (`helper/src/framer.rs`, `MAX_LINE_BYTES`) caps the same way. The Python library
-has the same limit.
+output without a newline holds at most 64KB of it here, in a buffer that may have
+allocated up to twice that, plus the `BufReader`'s 8KB buffer
+(`read_line_capped_caps_the_line_while_reading`).
 
-The cap counts raw bytes. When it splits a UTF-8 character, `CappedLine::take` drops the
-part of the character kept, so a line of valid UTF-8 decodes to the same text
-`truncate_line` gives for the whole line
-(`a_cut_line_of_multibyte_characters_matches_truncate_line`). The decoded line is then
-cut to 64KB again by `truncate_line`, since escaping can lengthen it (below).
+The cross-user helper's line framer (`helper/src/framer.rs`, `MAX_LINE_BYTES`) keeps the
+same bytes of each line (`capped_lines_match_the_helper_framer`). What happens to them
+next differs: `CappedLine::take` strips a trailing `\r` from a line that was not cut
+(a `\r` at a cut is not the line's end and stays), and from a cut line drops a UTF-8
+character the cut split, while the framer keeps both.
+
+The cap counts raw bytes. Dropping the split character means a line of valid UTF-8 decodes
+to the same text `truncate_line` gives for the whole line
+(`a_cut_line_of_multibyte_characters_matches_truncate_line`). The test is on the kept bytes
+alone (`utf8_complete_prefix_len`): a lead byte in the last three, followed only by fewer
+continuation bytes than it needs, is dropped even when the whole line shows the sequence
+is not valid UTF-8 (an overlong `E0 80`, a surrogate `ED A0`, or `E2` followed after the
+cut by `a`), where escaping the whole line would have left part of a `\xNN` escape. The decoded line is then cut to
+64KB again by `truncate_line`, since escaping can lengthen it (below).
+
+The Python library splits a long line instead: it reads with `readline(64000)`, so a
+150,000-character line becomes lines of 64,000, 64,000 and 22,000 characters. This
+implementation keeps the first 64KB as one line and drops the rest.
 
 `read_line_capped` is cancel-safe, as the `select!` loop needs: its only await is
 `fill_buf`, and the bytes that returns are moved into the `CappedLine` and consumed
 before the next await, so a call dropped for another branch loses nothing and the next
-call continues the line (`read_line_capped_is_cancel_safe`).
+call continues the line (`read_line_capped_is_cancel_safe`). So when a timeout or cancel
+stops the subprocess partway through a line, the part read is still handed on at EOF
+(`test_run_subprocess_timeout_keeps_a_partial_line`).
 
 ### Decoding Undecodable Output Bytes
 
