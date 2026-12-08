@@ -131,6 +131,10 @@ pub fn fit_out_payload(s: &str) -> &str {
 
 /// Byte-stream to bounded-logical-line state machine.
 ///
+/// `subprocess.rs`'s `CappedLine` and `read_line_capped` keep a same-user
+/// action's lines the same way; `capped_lines_match_the_helper_framer` there
+/// pins the two to the same kept bytes.
+///
 /// [`push`](LineFramer::push) takes `fill_buf` chunks and emits one string per
 /// `\n`-terminated line. An over-cap line keeps its truncated 64 KiB prefix,
 /// discards the rest to the next `\n`, and still emits its single `Out` once at
