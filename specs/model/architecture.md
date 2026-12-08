@@ -43,7 +43,16 @@ src/
 │       ├── limits.rs         # Pass 5: EffectiveLimits enforcement
 │       ├── structure.rs      # Pass 6: Structural validation via EffectiveRules
 │       ├── feature_bundle_1.rs # Pass 7: FEATURE_BUNDLE_1 gating
-│       ├── format_strings.rs # Pass 8: Format string reference validation
+│       ├── format_strings/   # Pass 8: Format string reference validation
+│       │   ├── mod.rs        # Entry points: Job Template, Environments, Steps, parameter space, Environment Template
+│       │   ├── scope.rs      # Symbol tables and scopes (FsCtx), Step `let` scopes
+│       │   ├── lets.rs       # `let` binding validation and evaluation
+│       │   ├── eval.rs       # FsEval, format string checks, error reporting
+│       │   ├── constraints.rs # Resolved-value constraints (ResolvedConstraint)
+│       │   ├── actions.rs    # Step scripts, Environment bodies, actions and their timing
+│       │   ├── host_requirements.rs # hostRequirements format strings and expressions
+│       │   ├── env_params.rs # ENV_PARAMS: known enableIf values, defaults, entry values, enableIf
+│       │   └── carried_forward.rs # Job creation's re-checks of resolved values
 │       ├── task_chunking.rs  # Pass 9: TASK_CHUNKING gating
 │       ├── wrap_actions.rs   # Pass 10: WRAP_ACTIONS gating
 │       ├── env_params.rs     # Pass 11: ENV_PARAMS gating and structural checks; pass 8's Job Environment index

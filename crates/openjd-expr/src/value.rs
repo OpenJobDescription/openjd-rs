@@ -999,7 +999,7 @@ impl ExprValue {
         }
         // openjd-model's template validation gives this message for an
         // attribute's list of lists before any value is known
-        // (`add_coercion_error` in its `format_strings.rs`); its test
+        // (`add_coercion_error` in its `format_strings/host_requirements.rs`); its test
         // `the_list_of_lists_message_is_job_creations` pins the two.
         Err(format!("Cannot coerce {source_type} to {target}"))
     }
