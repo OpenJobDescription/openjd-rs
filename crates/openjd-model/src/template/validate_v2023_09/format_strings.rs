@@ -1447,7 +1447,7 @@ fn check_int(
             return;
         }
         Some(ExprValue::Int(v)) => *v,
-        Some(other) => match other.to_display_string().trim().parse::<i64>() {
+        Some(other) => match crate::numeric::parse_intstring(&other.to_display_string()) {
             Ok(v) => v,
             Err(_) => {
                 errors.add(path, parse_msg);
