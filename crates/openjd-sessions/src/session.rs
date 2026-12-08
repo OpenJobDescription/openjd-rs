@@ -5725,8 +5725,8 @@ mod embedded_files_anchor_tests {
                 .unwrap_err();
 
             let enoent = std::io::Error::from_raw_os_error(nix::libc::ENOENT);
-            // Only Linux reports the removal through the anchor, so only
-            // there does the error explain it. Elsewhere it is the ENOENT.
+            // The runtime checks for the removal only on Linux, so only there
+            // does the error explain it. Elsewhere it is the ENOENT.
             let expected = if cfg!(target_os = "linux") {
                 format!(
                     "Failed to write embedded file 'Script': could not open embedded file '{}': the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced: {enoent}",

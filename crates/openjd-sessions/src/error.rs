@@ -58,9 +58,9 @@ pub enum SessionError {
     ///   reads `could not set owner-only mode 0o600 on unnamed embedded-file
     ///   reservation '<path>': <error>`. On Linux, when a removed anchor
     ///   causes `ENOENT`, the source names the intended file and anchored
-    ///   directory and explains that the pathname was not reopened; other
-    ///   POSIX platforms do not report the removal, and the source is the
-    ///   `ENOENT`. A content-write failure's
+    ///   directory and explains that the pathname was not reopened; on other
+    ///   POSIX platforms the runtime does not check for the removal, and the
+    ///   source is the `ENOENT`. A content-write failure's
     ///   source reads `could not write contents to '<path>': <error>`; a
     ///   later owner-only mode failure reads `could not set owner-only mode
     ///   0o600 on '<path>' after writing its contents: <error>` (or `0o700`

@@ -290,9 +290,10 @@ is removed, so the resulting `SessionError::EmbeddedFile` also includes the
 intended file path and anchored directory, says that the directory was
 removed and the pathname was not reopened, and keeps the original `ENOENT` in
 its source chain. macOS reports a link count above 0 for the removed
-directory, and other POSIX platforms do not document what they report, so on
-those platforms the error is the `ENOENT` alone (`removed_anchor_reason_from`
-and `anchored_directory_has_no_links` in `embedded_files.rs`).
+directory. The runtime checks the link count only on Linux, and on other
+POSIX platforms the error is the `ENOENT` alone
+(`removed_anchor_reason_from_link_count` and `anchored_directory_has_no_links`
+in `embedded_files.rs`).
 
 An `EmbeddedFiles` built directly with `EmbeddedFiles::new` has no session
 anchor. Its `allocate_file_paths` opens one at the first file, so a

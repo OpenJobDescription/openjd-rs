@@ -1643,13 +1643,13 @@ fn validated_target_directory(directory: &Path) -> Result<PathBuf, std::io::Erro
 /// A directory with no links left was removed. The explanation says so, and
 /// that the pathname is not reopened, because it may name a replacement.
 /// A directory with links left still exists, so the failure is about the
-/// file and gets no explanation. Neither does `None`, from a platform that
-/// does not report the removal. A failed inspection is reported.
+/// file and gets no explanation. Neither does `None`, which means the link
+/// count was not checked. A failed inspection is reported.
 ///
 /// It takes the report as input and is compiled for tests on every
 /// platform, so that every CI job runs its tests.
 #[cfg(any(unix, test))]
-fn removed_anchor_reason_from(
+fn removed_anchor_reason_from_link_count(
     directory: &Path,
     has_no_links: Option<Result<bool, std::io::Error>>,
 ) -> Option<String> {
@@ -1678,11 +1678,11 @@ fn anchored_directory_has_no_links(anchor: &File) -> Option<Result<bool, std::io
     )
 }
 
-/// `None`, because the link count does not show a removal here: macOS
-/// reports a link count above 0 for a directory that was removed while it
-/// is open, and other POSIX platforms do not document what they report. So
-/// a removed anchored directory reads like one that still exists, and
-/// [`removed_anchor_reason_from`] adds no explanation.
+/// `None`: the runtime checks the link count only on Linux. macOS reports a
+/// link count above 0 for a directory that was removed while it is open, so
+/// the check would not show a removal there, and other POSIX platforms are
+/// not checked either. A removed anchored directory then gets no
+/// explanation from [`removed_anchor_reason_from_link_count`].
 #[cfg(all(unix, not(target_os = "linux")))]
 fn anchored_directory_has_no_links(_anchor: &File) -> Option<Result<bool, std::io::Error>> {
     None
@@ -1743,9 +1743,9 @@ impl EmbeddedFiles {
     /// later operations fail closed with `ENOENT`, and recreating the
     /// pathname does not make the materializer reopen or adopt the
     /// replacement. On Linux the error also names the file path and the
-    /// removed directory and keeps the original `ENOENT` as its source. Other
-    /// POSIX platforms do not report the removal through the anchor, so there
-    /// the error is the `ENOENT` alone. A
+    /// removed directory and keeps the original `ENOENT` as its source. The
+    /// runtime checks for the removal only on Linux, so on other POSIX
+    /// platforms the error is the `ENOENT` alone. A
     /// materializer that a session builds
     /// uses the session's anchor instead, which
     /// [`Session::with_config`](crate::Session::with_config) opens before the
@@ -1826,10 +1826,10 @@ impl EmbeddedFiles {
 
     /// When a `NotFound` failure came from a directory removed after its
     /// anchor opened, return the policy explanation shared by every anchored
-    /// operation ([`removed_anchor_reason_from`]). An inspection failure of
-    /// the anchor is included instead of being discarded.
+    /// operation ([`removed_anchor_reason_from_link_count`]). An inspection
+    /// failure of the anchor is included instead of being discarded.
     ///
-    /// Only Linux reports the removal through the anchor
+    /// The runtime checks for the removal only on Linux
     /// ([`anchored_directory_has_no_links`]). On other POSIX platforms this
     /// returns `None`, and the failure keeps the operating system's error
     /// alone. Either way the operation has already failed closed.
@@ -1839,7 +1839,7 @@ impl EmbeddedFiles {
             return None;
         }
         let anchor = self.files_directory_anchor.get()?;
-        removed_anchor_reason_from(
+        removed_anchor_reason_from_link_count(
             &self.target_directory,
             anchored_directory_has_no_links(anchor),
         )
@@ -2403,23 +2403,26 @@ mod tests {
     /// The removed-anchor explanation follows what the platform reports
     /// about the anchored directory: no links left is a removal, and it is
     /// explained; links left mean the failure is about the file; a failed
-    /// inspection is reported; and a platform that does not report the
-    /// removal (`None`) gets no explanation. This test runs on every
-    /// platform, Windows included, although only POSIX has an anchor.
+    /// inspection is reported; and an unchecked link count (`None`) gets no
+    /// explanation. This test runs on every platform, Windows included,
+    /// although only POSIX has an anchor.
     #[test]
-    fn removed_anchor_reason_from_explains_only_a_reported_removal() {
+    fn removed_anchor_reason_from_link_count_explains_only_a_reported_removal() {
         let directory = Path::new("/session/embedded_files");
 
         assert_eq!(
-            removed_anchor_reason_from(directory, Some(Ok(true))).as_deref(),
+            removed_anchor_reason_from_link_count(directory, Some(Ok(true))).as_deref(),
             Some(
                 "the anchored embedded-files directory '/session/embedded_files' was removed; refusing to reopen that pathname because it may have been replaced"
             )
         );
-        assert_eq!(removed_anchor_reason_from(directory, Some(Ok(false))), None);
-        assert_eq!(removed_anchor_reason_from(directory, None), None);
         assert_eq!(
-            removed_anchor_reason_from(
+            removed_anchor_reason_from_link_count(directory, Some(Ok(false))),
+            None
+        );
+        assert_eq!(removed_anchor_reason_from_link_count(directory, None), None);
+        assert_eq!(
+            removed_anchor_reason_from_link_count(
                 directory,
                 Some(Err(std::io::Error::other("bad file descriptor")))
             )
@@ -3091,7 +3094,7 @@ mod posix_descriptor_tests {
         ));
     }
 
-    /// Off Linux the link count does not show a removal, so the anchor's
+    /// Off Linux the runtime does not check the link count, so the anchor's
     /// directory is never reported as removed, before or after its removal,
     /// and `removed_anchor_reason` adds no explanation.
     #[cfg(all(unix, not(target_os = "linux")))]
@@ -3111,9 +3114,9 @@ mod posix_descriptor_tests {
     /// Recreating the pathname does not make the materializer follow the new
     /// directory: both cases fail closed with the original `ENOENT`. On
     /// Linux the error also names the intended file and removed directory
-    /// and explains why the pathname is not reopened; other POSIX platforms
-    /// do not report the removal through the anchor, so there the error is
-    /// the `ENOENT` alone.
+    /// and explains why the pathname is not reopened; on other POSIX
+    /// platforms the runtime does not check for the removal, so there the
+    /// error is the `ENOENT` alone.
     #[test]
     fn removed_files_directory_anchor_fails_closed_even_after_the_path_is_recreated() {
         for recreate_path in [false, true] {
@@ -4086,8 +4089,8 @@ mod posix_descriptor_tests {
     /// before its cross-user reopen fails the reopen closed with `ENOENT`,
     /// and recreating the pathname is not followed. On Linux the error also
     /// carries the same removed-anchor policy context as every other
-    /// anchored operation. Other POSIX platforms do not report the removal
-    /// through the anchor, so there the error says only which open failed.
+    /// anchored operation. On other POSIX platforms the runtime does not
+    /// check for the removal, so there the error says only which open failed.
     #[test]
     fn cross_user_reopen_after_anchor_removal_fails_closed() {
         for recreate_path in [false, true] {

@@ -1091,8 +1091,8 @@ changes. If the anchored directory is removed, later file operations fail
 closed with `ENOENT`. A directory recreated at the same pathname is not
 adopted because the runtime does not reopen a pathname the session user may
 have replaced. The `SessionError::EmbeddedFile` reports the original
-`ENOENT`. On Linux, the only platform that reports the removal through the
-anchor, it also includes the intended file and anchored directory and
+`ENOENT`. On Linux, the only platform where the runtime checks for the
+removal, it also includes the intended file and anchored directory and
 explains that the directory was removed and the pathname was not reopened. A symbolic link in the final path component is rejected. A FIFO there
 fails without blocking: with no reader the open fails at once, with `ENXIO`
 when the process may open the FIFO for writing and with `EACCES` when it may
@@ -1337,9 +1337,11 @@ pub enum SessionError {
     /// whose source reads `could not open '<path>' for the cross-user
     /// group and mode change: <error>`. An unnamed-reservation mode source
     /// reads `could not set owner-only mode 0o600 on unnamed embedded-file
-    /// reservation '<path>': <error>`. A removed-anchor source names the
-    /// intended file and anchored directory and explains that the pathname
-    /// was not reopened. Content-write and owner-only mode sources name the
+    /// reservation '<path>': <error>`. On Linux, a removed-anchor source
+    /// names the intended file and anchored directory and explains that the
+    /// pathname was not reopened; on other POSIX platforms the runtime does
+    /// not check for the removal, and the source is the `ENOENT`.
+    /// Content-write and owner-only mode sources name the
     /// operation and path; the mode source also says the contents were
     /// already written. Contextual sources retain the original error kind
     /// and source. For the first two, `name` is the first file's name. The
