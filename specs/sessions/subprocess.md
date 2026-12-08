@@ -125,8 +125,8 @@ loop {
             match n {
                 Ok(false) => break, // EOF
                 Ok(true) => {
-                    let mut line_buf = pending_line.take(); // without its newline
-                    if line_buf.last() == Some(&b'\r') { line_buf.pop(); }
+                    // without its newline, or a Windows \r (see below)
+                    let line_buf = pending_line.take();
                     let line = decode_backslashreplace(&line_buf);
                     let line = truncate_line(&line).to_string();
                     let (callbacks, pass_through, modified) = filter.filter_message(&line, session_id);
@@ -192,7 +192,9 @@ implementation keeps the first 64KB as one line and drops the rest.
 before the next await, so a call dropped for another branch loses nothing and the next
 call continues the line (`read_line_capped_is_cancel_safe`). So when a timeout or cancel
 stops the subprocess partway through a line, the part read is still handed on at EOF
-(`test_run_subprocess_timeout_keeps_a_partial_line`).
+(`test_run_subprocess_timeout_keeps_a_partial_line`). When the loop ends without EOF,
+at the drain deadline (a process outside the process group still holds the pipe) or on
+a read error, a line still being read is dropped.
 
 ### Decoding Undecodable Output Bytes
 
