@@ -257,18 +257,18 @@ Give the auditor these inputs:
    of scope, or decided by the user and the decision), and the root-cause
    class of each high (step 7);
 7. for a change that edits spec, doc or skill text, the standing audit
-   checklist (below).
+   checklist (below), if the project keeps one.
 
-**Standing audit checklist.** The project that runs the loop keeps one file
+**Standing audit checklist.** The project that runs the loop may keep one file
 of the checks its auditors have found worth repeating, such as how to
 calibrate severity, which stage reports an error (`openjd check` runs only
-template validation), and diffing rewritten base text against the merge
-base. This skill leaves the file's location to that project, outside this
-repository. Every brief for a change that edits spec, doc or skill text
-includes the file, and at the end of the task the implementer appends to it
-the reusable learnings its auditors reported. The file holds ways to check,
-not criteria: a learning that changes the quality bar goes into
-`docs/dev/quality-criteria.md` (see `AGENTS.md`).
+template validation), and diffing rewritten base text against the merge base.
+This skill leaves the file and its location to that project, outside this
+repository. When the project keeps one, every brief for a change that edits
+spec, doc or skill text includes the file, and at the end of the task the
+implementer appends to it the reusable learnings its auditors reported. The
+file holds ways to check, not criteria: a learning that changes the quality
+bar goes into `docs/dev/quality-criteria.md` (see `AGENTS.md`).
 
 The working tree MUST be clean when the audit starts, with everything under
 audit committed.
@@ -336,7 +336,8 @@ Handle each finding from the audit:
   in scope (Q11), not a pre-existing problem.
 
 **A paragraph flagged twice.** When a round flags a paragraph of spec, doc
-or skill text that an earlier round already flagged, do not patch the
+or skill text that an earlier round already flagged (in a code change, or a
+docs-only change the user has had audited again), do not patch the
 sentence again. Rewrite the rule as an enumerated list of its cases, starting
 from the smallest, and search for its copies as step 3 says. Diff every
 sentence the rewrite changes that the merge base already had against the
@@ -357,7 +358,8 @@ listed for the user in step 6 do not count against a clean round unless the
 user brings them into scope. Low findings fixed or deferred after a clean
 round do not need another audit.
 
-If the round was not clean, return to step 5 with a new auditor.
+If the round was not clean, return to step 5 with a new auditor, unless
+the change is docs-only (below).
 
 A round whose mutation or stress checks stopped at the §6 time budget can
 still be clean. What they left untested goes to the next round, or into the
@@ -392,9 +394,9 @@ user: what failed and what the environment needs, such as an installed Rust
 toolchain or a tool allowlist that permits `cargo` and file writes. Changing
 the environment is the user's decision. Resume at step 5 once it is fixed.
 
-**Docs-only changes.** A change that edits only docs, specs, skills,
-process docs or comments, with no code, CI workflow or build file, gets one
-audit round. Fix what it confirms as step 6 says. That round then counts as
+**Docs-only changes.** A change in the first tier of "Audit depth", or in
+the second with no CI workflow change, is docs-only and gets one audit
+round. Fix what it confirms as step 6 says. That round then counts as
 clean, and the loop ends without an audit of the fixes. Audit again only if
 the user asks.
 
@@ -410,25 +412,26 @@ finding that the latest round's audit returned:
 So a round 6 happens only if round 5 found a high. When a limit stops the
 loop, fix what you can, then report to the user instead of continuing: the
 outstanding findings, the record of earlier findings (step 5, input 6), and
-the design questions still open. A change that does not converge within
-these limits usually has a scoping or design problem, and more rounds will
-not solve it. Start the rounds again from round 1 only when the user decides
-to. The new auditors get inputs 1 to 4 and, from their first round, the
-record of earlier findings (input 6). They do not get the earlier auditors'
-reasoning, probe results or cargo-mutants results (input 5), since their
-round 1 covers the whole change again.
+the design questions still open. A change that does not converge within these
+limits usually has a scoping or design problem, and more rounds will not solve
+it. Start the rounds again from round 1 only when the user decides to. The new
+auditors get inputs 1 to 4, input 7 when it applies, and, from their first
+round, the record of earlier findings (input 6). They do not get the earlier
+auditors' reasoning, probe results or cargo-mutants results (input 5), since
+their round 1 covers the whole change again.
 
-**Three rounds with no high.** When three rounds in a row from one brief
-(the same instructions, with only the step 5 inputs updated) confirm no high,
-do not run a fourth from that brief. Fix the latest
-round's findings, then run one exploratory review: a new auditor with the
-step 5 inputs but a brief written fresh from the scope statement, taking
-angles the earlier briefs did not, such as its own probe harness, the
-observable changes against the base ("The pull request"), and code on the
-target branch that the change relies on. The exploratory review is an audit
-round. It counts toward the round limits, its mutation and stress checks keep
-the §6 time budget, and it ends the loop if it is clean. If it is not clean,
-later rounds use its brief, and the count of three starts with it.
+**Three rounds with no high.** When three rounds in a row from one brief (the
+same instructions, with only the step 5 inputs updated) confirm no high, do
+not run a fourth from that brief. An `ENVIRONMENT FAILURE` round does not
+count toward the three. Fix the latest round's findings, then run one
+exploratory review: a new auditor with the step 5 inputs but a brief written
+fresh from the scope statement, taking angles the earlier briefs did not, such
+as its own probe harness, the observable changes against the base ("The pull
+request"), and code on the target branch that the change relies on. The
+exploratory review is an audit round. It counts toward the round limits, its
+mutation and stress checks keep the §6 time budget, and it ends the loop if it
+is clean. If it is not clean, later rounds use its brief, and the count of
+three starts with it.
 
 ### 8. Report
 
