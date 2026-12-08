@@ -58,6 +58,110 @@ const STDOUT_DRAIN_AFTER_KILL: Duration = Duration::from_secs(1);
 /// Maximum line length for stdout reading.
 pub(crate) const LOG_LINE_MAX_LENGTH: usize = 64 * 1024;
 
+/// A line of subprocess output read so far, kept between calls to
+/// [`read_line_capped`] so that a call dropped by `select!` loses nothing.
+#[derive(Default)]
+struct CappedLine {
+    /// The line's bytes without its newline, at most `LOG_LINE_MAX_LENGTH`.
+    bytes: Vec<u8>,
+    /// Set once the line reached `LOG_LINE_MAX_LENGTH` bytes: the rest of it,
+    /// up to the newline, is read and dropped.
+    discarding: bool,
+}
+
+impl CappedLine {
+    /// Whether any of a line has been read.
+    fn is_started(&self) -> bool {
+        self.discarding || !self.bytes.is_empty()
+    }
+
+    /// Append a newline-free segment, keeping at most `LOG_LINE_MAX_LENGTH`
+    /// bytes of the line.
+    fn append(&mut self, segment: &[u8]) {
+        if self.discarding {
+            return;
+        }
+        let room = LOG_LINE_MAX_LENGTH - self.bytes.len();
+        if segment.len() <= room {
+            self.bytes.extend_from_slice(segment);
+        } else {
+            self.bytes.extend_from_slice(&segment[..room]);
+            self.discarding = true;
+        }
+    }
+
+    /// The line's kept bytes, leaving it empty for the next line. When the
+    /// line was cut at `LOG_LINE_MAX_LENGTH`, a UTF-8 character the cut split
+    /// is dropped, so the line decodes to the text [`truncate_line`] gives
+    /// for the whole line, without a `\xNN` escape for the part kept.
+    fn take(&mut self) -> Vec<u8> {
+        let mut bytes = std::mem::take(&mut self.bytes);
+        if std::mem::take(&mut self.discarding) {
+            bytes.truncate(utf8_complete_prefix_len(&bytes));
+        }
+        bytes
+    }
+}
+
+/// The length of `bytes` without a UTF-8 character it ends partway through:
+/// a lead byte at most three bytes from the end, followed only by
+/// continuation bytes and fewer of them than it needs. Bytes that are not
+/// valid UTF-8 for any other reason are kept, for `decode_backslashreplace`
+/// to escape.
+fn utf8_complete_prefix_len(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    for back in 1..=len.min(3) {
+        let byte = bytes[len - back];
+        if byte & 0xC0 == 0x80 {
+            continue; // a continuation byte: keep looking for its lead byte
+        }
+        let needed = match byte {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => return len,
+        };
+        return if back < needed { len - back } else { len };
+    }
+    len
+}
+
+/// Read the next line of `reader` into `line`, keeping at most
+/// `LOG_LINE_MAX_LENGTH` bytes of it and dropping the rest as it is read, as
+/// the cross-user helper's line framer (`helper/src/framer.rs`) does. So a
+/// subprocess that writes a long run of output without a newline holds at
+/// most that much memory here.
+///
+/// Returns `Ok(true)` when `line` holds a line: one that ended with a newline
+/// (not kept), or the last one at EOF. Returns `Ok(false)` at EOF with no line
+/// started. Cancel-safe: the only await is `fill_buf`, and the bytes it
+/// returns are moved into `line` and consumed before the next await, so a
+/// call dropped by `select!` loses nothing and the next call continues the
+/// line.
+async fn read_line_capped<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut CappedLine,
+) -> std::io::Result<bool> {
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(line.is_started());
+        }
+        match available.iter().position(|&b| b == b'\n') {
+            Some(newline) => {
+                line.append(&available[..newline]);
+                reader.consume(newline + 1);
+                return Ok(true);
+            }
+            None => {
+                let len = available.len();
+                line.append(available);
+                reader.consume(len);
+            }
+        }
+    }
+}
+
 /// Truncate a line to at most `LOG_LINE_MAX_LENGTH` bytes on a valid UTF-8 char boundary.
 pub(crate) fn truncate_line(line: &str) -> &str {
     if line.len() > LOG_LINE_MAX_LENGTH {
@@ -644,7 +748,7 @@ pub async fn run_subprocess(
 
     if let Some(stdout) = stdout_for_reading {
         let mut reader = BufReader::new(stdout);
-        let mut line_buf = Vec::new();
+        let mut pending_line = CappedLine::default();
 
         // Create timeout future once, pin it for reuse across loop iterations
         let timeout_fut = async {
@@ -720,20 +824,17 @@ pub async fn run_subprocess(
                     terminate_sent = true;
                 }
 
-                n = reader.read_until(b'\n', &mut line_buf) => {
+                n = read_line_capped(&mut reader, &mut pending_line) => {
                     match n {
-                        Ok(0) => break, // EOF
-                        Ok(_) => {
-                            // Strip trailing newline (and \r on Windows)
-                            if line_buf.last() == Some(&b'\n') {
-                                line_buf.pop();
-                            }
+                        Ok(false) => break, // EOF
+                        Ok(true) => {
+                            let mut line_buf = pending_line.take();
+                            // Strip a trailing \r (a Windows line ending)
                             if line_buf.last() == Some(&b'\r') {
                                 line_buf.pop();
                             }
                             let line = decode_backslashreplace(&line_buf);
                             let line = truncate_line(&line).to_string();
-                            line_buf.clear();
                             let (display, pass_through) = process_line(&line, filter, session_id, &message_tx, &mut saw_fail);
                             if pass_through && filter.min_log_level() <= 20 {
                                 session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
@@ -1748,6 +1849,159 @@ mod tests {
         assert!(truncated.len() <= LOG_LINE_MAX_LENGTH);
         // Must be valid UTF-8 (the fact that we can call .chars() without panic proves it)
         assert!(truncated.chars().count() > 0);
+    }
+
+    /// An `AsyncRead` that yields `len` bytes of `a` with no newline, in
+    /// reads of at most `chunk` bytes, then `tail`.
+    struct NewlineFreeRun {
+        left: usize,
+        chunk: usize,
+        tail: &'static [u8],
+    }
+
+    impl tokio::io::AsyncRead for NewlineFreeRun {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if self.left > 0 {
+                let n = self.left.min(self.chunk).min(buf.remaining());
+                buf.put_slice(&vec![b'a'; n]);
+                self.left -= n;
+            } else {
+                let n = self.tail.len().min(buf.remaining());
+                buf.put_slice(&self.tail[..n]);
+                self.tail = &self.tail[n..];
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// The line is cut at `LOG_LINE_MAX_LENGTH` while it is read: after
+    /// 64 MiB with no newline, the line holds 64 KiB and has allocated no
+    /// more than twice that. The next line is read whole.
+    #[tokio::test]
+    async fn read_line_capped_caps_the_line_while_reading() {
+        let mut reader = BufReader::new(NewlineFreeRun {
+            left: 64 * 1024 * 1024,
+            chunk: 1024,
+            tail: b"\nEND\n",
+        });
+        let mut line = CappedLine::default();
+        assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
+        assert_eq!(line.bytes.len(), LOG_LINE_MAX_LENGTH);
+        assert!(
+            line.bytes.capacity() <= 2 * LOG_LINE_MAX_LENGTH,
+            "capacity {}",
+            line.bytes.capacity()
+        );
+        assert_eq!(line.take(), vec![b'a'; LOG_LINE_MAX_LENGTH]);
+        assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
+        assert_eq!(line.take(), b"END");
+        assert!(!read_line_capped(&mut reader, &mut line).await.unwrap());
+    }
+
+    /// A last line with no newline is returned at EOF, cut to the limit if
+    /// it is longer; EOF with nothing read returns `false`.
+    #[tokio::test]
+    async fn read_line_capped_returns_a_final_line_without_a_newline() {
+        for len in [3, LOG_LINE_MAX_LENGTH + 10] {
+            let mut reader = BufReader::new(NewlineFreeRun {
+                left: len,
+                chunk: 4096,
+                tail: b"",
+            });
+            let mut line = CappedLine::default();
+            assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
+            assert_eq!(line.take().len(), len.min(LOG_LINE_MAX_LENGTH), "len {len}");
+            assert!(!read_line_capped(&mut reader, &mut line).await.unwrap());
+        }
+        let mut empty = BufReader::new(&b""[..]);
+        assert!(!read_line_capped(&mut empty, &mut CappedLine::default())
+            .await
+            .unwrap());
+    }
+
+    /// A call dropped while it waits for more output loses nothing: the
+    /// next call continues the same line, as `select!` relies on.
+    #[tokio::test]
+    async fn read_line_capped_is_cancel_safe() {
+        use tokio::io::AsyncWriteExt;
+        let (mut writer, read_half) = tokio::io::duplex(64);
+        let mut reader = BufReader::new(read_half);
+        let mut line = CappedLine::default();
+        writer.write_all(b"first ").await.unwrap();
+        let waited = tokio::time::timeout(
+            Duration::from_millis(50),
+            read_line_capped(&mut reader, &mut line),
+        )
+        .await;
+        assert!(waited.is_err(), "no newline yet, so the read waits");
+        writer.write_all(b"half\nsecond\n").await.unwrap();
+        assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
+        assert_eq!(line.take(), b"first half");
+        assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
+        assert_eq!(line.take(), b"second");
+    }
+
+    /// A cut that splits a UTF-8 character drops the part kept, so the line
+    /// decodes as `truncate_line` cuts the whole line; other bytes that are
+    /// not valid UTF-8 stay, to be escaped.
+    #[test]
+    fn utf8_complete_prefix_len_drops_only_a_split_character() {
+        assert_eq!(utf8_complete_prefix_len(b"ab"), 2);
+        assert_eq!(utf8_complete_prefix_len(b""), 0);
+        // "€" is E2 82 AC.
+        assert_eq!(utf8_complete_prefix_len(b"a\xe2"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xe2\x82"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xe2\x82\xac"), 4);
+        // "😀" is F0 9F 98 80.
+        assert_eq!(utf8_complete_prefix_len(b"a\xf0\x9f\x98"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xc3"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xc3\xa9"), 3);
+        // Not the start of a character: kept for decode_backslashreplace.
+        assert_eq!(utf8_complete_prefix_len(b"a\x97"), 2);
+        assert_eq!(utf8_complete_prefix_len(b"a\xff"), 2);
+        assert_eq!(utf8_complete_prefix_len(b"\x82\x82\x82\x82"), 4);
+    }
+
+    /// A line of multi-byte characters longer than the limit gives the same
+    /// text as `truncate_line` of the whole line, with no escape for a
+    /// character the byte cut split.
+    #[tokio::test]
+    async fn a_cut_line_of_multibyte_characters_matches_truncate_line() {
+        let whole = "€".repeat(LOG_LINE_MAX_LENGTH);
+        let mut input = whole.clone().into_bytes();
+        input.push(b'\n');
+        let mut reader = BufReader::new(&input[..]);
+        let mut line = CappedLine::default();
+        assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
+        let kept = line.take();
+        let decoded = decode_backslashreplace(&kept);
+        assert_eq!(truncate_line(&decoded), truncate_line(&whole));
+    }
+
+    /// Through `run_subprocess`, a newline-free run of 1 MiB is one output
+    /// line of exactly the 64 KiB prefix, and the line after it streams.
+    #[cfg(unix)]
+    #[test]
+    fn test_run_subprocess_long_line_is_one_capped_line() {
+        let (r, _) = run_simple(vec![
+            "sh".into(),
+            "-c".into(),
+            "head -c 1048576 /dev/zero | tr '\\0' 'a'; printf '\\nEND\\n'".into(),
+        ]);
+        assert_eq!(r.state, ActionState::Success);
+        let lines: Vec<&str> = r.stdout.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "lines: {:?}",
+            lines.iter().map(|l| l.len()).collect::<Vec<_>>()
+        );
+        assert_eq!(lines[0], "a".repeat(LOG_LINE_MAX_LENGTH));
+        assert_eq!(lines[1], "END");
     }
 
     #[test]
