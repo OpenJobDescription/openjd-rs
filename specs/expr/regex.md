@@ -5,7 +5,7 @@ How the evaluator caches the regexes the built-in regex functions (`re_match`,
 their compiles and searches are charged to the expression budgets. The budgets
 themselves are in [evaluator.md](evaluator.md#resource-bounding); the public hooks
 (`EvalContext`, `PortableRegex`, `compile_regex`) are in [public-api.md](public-api.md).
-Code: `src/eval/evaluator.rs` (the cache), `src/functions/regex.rs` (validation, cost
+Code: `src/eval/evaluator.rs` (the cache), `src/functions/regex/` (validation, cost
 estimates, searches), `src/function_library.rs` (the hooks).
 
 ## Regex Cache
@@ -107,7 +107,7 @@ estimate below, they bound the cache and its compiles in four ways:
 
 ### Compile Cost
 
-`functions::regex::regex_compile_cost` estimates what compiling a pattern costs from
+`functions::regex::cost::regex_compile_cost` estimates what compiling a pattern costs from
 its `regex_syntax` HIR, parsed with the same defaults `RegexBuilder` uses. The
 evaluator's `get_or_compile_regex` and the `EvalContext` default compile through
 `functions::regex::compile_regex`. The evaluator's `get_or_compile_portable_regex` and
@@ -169,7 +169,7 @@ is one unit: its compile fails at once and reports the error. The walk stops cou
 at 65,536 units, past which neither charge below changes, so the part of the HIR it
 visits is bounded whatever the pattern. The arithmetic saturates.
 
-From the units, with crate-internal constants in `functions/regex.rs`:
+From the units, with crate-internal constants in `functions/regex/`:
 
 - **`ops`** = `REGEX_COMPILE_BASE_OPS` (64) + max(units, the compiled pattern length),
   where the walk stops counting units at `MAX_REGEX_COMPILE_OPS` (65,536). The base
@@ -221,7 +221,7 @@ Aho-Corasick automaton. The reverse-inner optimization extracts and builds one f
 top-level concatenation until one is fast: `[a-j]{2}` repeated 300 times took 9.5 ms
 against 0.4 ms without prefilters.
 
-`functions::regex::charge_prefilters` charges this after the program's units and before
+`functions::regex::prefilter::charge_prefilters` charges this after the program's units and before
 the build's memory projection, for regex-automata 0.4.19's meta regex (the exact version
 the crate pins), which both the built-in functions' regexes and the regex crate's
 `Regex` use. The charge is an upper bound from the HIR alone of every extraction and
@@ -453,7 +453,7 @@ class such as `\W` builds a Unicode table of 797 ranges (8 µs, 25 KB), each tab
 of a bracketed class is unioned into the class built so far, which sorts it again, and
 case-insensitive matching folds a class's cased ranges one codepoint at a time, so
 `(?i:[\s\S])` takes about 4 ms. Unmetered, 200,000 copies of `[\w\W]` (a 1.2 MB pattern)
-would take 2.7 GB of heap under the 100 MB default. `functions::regex::TranslationCost`
+would take 2.7 GB of heap under the 100 MB default. `functions::regex::translate::TranslationCost`
 walks the AST, before translating it, and counts:
 
 - **ranges**: each Perl class's table (`\d`, `\s`, `\w` and their negations, read once

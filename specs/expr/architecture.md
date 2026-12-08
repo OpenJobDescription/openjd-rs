@@ -59,7 +59,7 @@ src/
     ├── string.rs           String methods and operations
     ├── path.rs             Path properties and methods
     ├── path_parse.rs       Format-aware path parsing (sep, split, parts, etc.)
-    ├── regex.rs            re_match, re_search, re_findall, re_sub, re_escape, re_split (see regex.md)
+    ├── regex/              re_match, re_search, re_findall, re_sub, re_escape, re_split (see regex.md)
     ├── repr.rs             repr_sh, repr_cmd, repr_pwsh, repr_py, repr_json
     ├── list.rs             List operations (sorted, reversed, unique, flatten, etc.)
     ├── math.rs             abs, min, max, sum, floor, ceil, round

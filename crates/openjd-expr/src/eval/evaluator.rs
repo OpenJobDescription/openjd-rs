@@ -203,7 +203,7 @@ pub const DEFAULT_OPERATION_LIMIT: usize = 10_000_000;
 /// is generous for any legitimate template (most use 1–3 distinct patterns)
 /// while bounding the number of compiled regexes an evaluation holds; their
 /// memory is charged to the memory budget (see
-/// `functions::regex::regex_compile_cost`).
+/// `functions::regex::cost::regex_compile_cost`).
 const MAX_REGEX_CACHE_ENTRIES: usize = 32;
 
 /// Per-regex compiled-program size limit passed to `RegexBuilder::size_limit`.
@@ -212,7 +212,7 @@ const MAX_REGEX_CACHE_ENTRIES: usize = 32;
 /// growth; this limit rejects adversarial NFA patterns, and stops their
 /// compile, before they consume excessive compile time and memory. It does
 /// not bound a multi-literal prefilter, which the crate can build without a
-/// program (see `functions::regex::charge_prefilters`).
+/// program (see `functions::regex::prefilter::charge_prefilters`).
 pub(crate) const REGEX_SIZE_LIMIT: usize = 1 << 20; // 1 MiB
 
 /// The key of a compiled regex in the evaluator's cache.
