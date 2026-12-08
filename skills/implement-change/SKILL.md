@@ -255,7 +255,20 @@ Give the auditor these inputs:
    that round: its summary, criterion and severity, what was done with it
    (fixed and how, deferred and why, withdrawn and the evidence, listed as out
    of scope, or decided by the user and the decision), and the root-cause
-   class of each high (step 7).
+   class of each high (step 7);
+7. for a change that edits spec, doc or skill text, the standing audit
+   checklist (below).
+
+**Standing audit checklist.** The project that runs the loop keeps one file
+of the checks its auditors have found worth repeating, such as how to
+calibrate severity, which stage reports an error (`openjd check` runs only
+template validation), and diffing rewritten base text against the merge
+base. This skill leaves the file's location to that project, outside this
+repository. Every brief for a change that edits spec, doc or skill text
+includes the file, and at the end of the task the implementer appends to it
+the reusable learnings its auditors reported. The file holds ways to check,
+not criteria: a learning that changes the quality bar goes into
+`docs/dev/quality-criteria.md` (see `AGENTS.md`).
 
 The working tree MUST be clean when the audit starts, with everything under
 audit committed.
@@ -322,6 +335,14 @@ Handle each finding from the audit:
   whether it joins this change. An unfixed copy of a rule the change fixes is
   in scope (Q11), not a pre-existing problem.
 
+**A paragraph flagged twice.** When a round flags a paragraph of spec, doc
+or skill text that an earlier round already flagged, do not patch the
+sentence again. Rewrite the rule as an enumerated list of its cases, starting
+from the smallest, and search for its copies as step 3 says. Diff every
+sentence the rewrite changes that the merge base already had against the
+merge base (`git show <merge-base>:<file>`), so that the rewrite drops nothing
+the base said.
+
 Before the fix commit, re-read every spec line and comment the branch adds,
 and every comment that names a symbol the fix changed, and correct what the
 fix made false (Q1, Q10). Search every copy of each claim the fix changes, as
@@ -357,19 +378,33 @@ user, and go on only when the user agrees with it, after a fresh-context
 review if the user asks for one. Put the note in the fix commit's body. This
 stop is separate from the round limits below, and the rounds still count.
 
+**A high in fixed code.** When a round confirms a high in code that an
+earlier round's fix changed, start the next fix with one table-driven test
+over every path that reaches that code and every kind of value it handles
+(Q12, Q13): for example, each entry point and copy of a rule, crossed with
+resolved, unresolved, empty, and a list with an unknown member. Check that
+the test fails without the fix (step 3). When the high also repeats a class,
+the table's paths are the design note's paths.
+
 An `ENVIRONMENT FAILURE` verdict is never clean, and it does not count toward
 the round limits below. Stop the loop and report the auditor's diagnosis to the
 user: what failed and what the environment needs, such as an installed Rust
 toolchain or a tool allowlist that permits `cargo` and file writes. Changing
 the environment is the user's decision. Resume at step 5 once it is fixed.
 
-The round limits depend on the most severe `CONFIRMED` finding that the
-latest round's audit returned:
+**Docs-only changes.** A change that edits only docs, specs, skills,
+process docs or comments, with no code, CI workflow or build file, gets one
+audit round. Fix what it confirms as step 6 says. That round then counts as
+clean, and the loop ends without an audit of the fixes. Audit again only if
+the user asks.
+
+For any other change, the round limits depend on the most severe `CONFIRMED`
+finding that the latest round's audit returned:
 
 | Latest round found | Action |
 |--------------------|--------|
 | Nothing high or medium | The round was clean. Stop. |
-| Medium, but no high | Fix, and audit again, up to round **5**. |
+| Medium, but no high | Fix, and audit again, up to round **5**, with the three-round stop below. |
 | High | Fix, and audit again, up to round **10**. |
 
 So a round 6 happens only if round 5 found a high. When a limit stops the
@@ -383,6 +418,18 @@ record of earlier findings (input 6). They do not get the earlier auditors'
 reasoning, probe results or cargo-mutants results (input 5), since their
 round 1 covers the whole change again.
 
+**Three rounds with no high.** When three rounds in a row from one brief
+(the same instructions, with only the step 5 inputs updated) confirm no high,
+do not run a fourth from that brief. Fix the latest
+round's findings, then run one exploratory review: a new auditor with the
+step 5 inputs but a brief written fresh from the scope statement, taking
+angles the earlier briefs did not, such as its own probe harness, the
+observable changes against the base ("The pull request"), and code on the
+target branch that the change relies on. The exploratory review is an audit
+round. It counts toward the round limits, its mutation and stress checks keep
+the §6 time budget, and it ends the loop if it is clean. If it is not clean,
+later rounds use its brief, and the count of three starts with it.
+
 ### 8. Report
 
 Tell the user:
@@ -391,7 +438,8 @@ Tell the user:
 - the gate commands and their results, and, while CI is pending, the hash
   of the commit the local results are for;
 - the number of audit rounds, findings fixed, findings deferred (with
-  reasons), and findings withdrawn;
+  reasons), and findings withdrawn, and for a docs-only change the fixes
+  that no round audited;
 - the mutants, hand mutations and stress probes still untested when the
   loop ended (§6 "Mutation testing"), and any design note from a repeated
   class of high;
