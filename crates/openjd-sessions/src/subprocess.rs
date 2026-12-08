@@ -1968,9 +1968,23 @@ mod tests {
         assert_eq!(utf8_complete_prefix_len(b"a\xf0\x9f\x98"), 1);
         assert_eq!(utf8_complete_prefix_len(b"a\xc3"), 1);
         assert_eq!(utf8_complete_prefix_len(b"a\xc3\xa9"), 3);
+        // The edges of each lead-byte range.
+        assert_eq!(utf8_complete_prefix_len(b"a\xc2"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xdf"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xe0"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xef\xbf"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xf4\x8f\xbf"), 1);
+        // An overlong E0 80 and a surrogate ED A0 can never be valid, but the
+        // test is on the kept bytes alone, so they are dropped too.
+        assert_eq!(utf8_complete_prefix_len(b"a\xe0\x80"), 1);
+        assert_eq!(utf8_complete_prefix_len(b"a\xed\xa0"), 1);
         // Not the start of a character: kept for decode_backslashreplace.
         assert_eq!(utf8_complete_prefix_len(b"a\x97"), 2);
         assert_eq!(utf8_complete_prefix_len(b"a\xff"), 2);
+        assert_eq!(utf8_complete_prefix_len(b"a\xc0"), 2);
+        assert_eq!(utf8_complete_prefix_len(b"a\xc1"), 2);
+        assert_eq!(utf8_complete_prefix_len(b"a\xf5"), 2);
+        assert_eq!(utf8_complete_prefix_len(b"a\xf7\x80"), 3);
         assert_eq!(utf8_complete_prefix_len(b"\x82\x82\x82\x82"), 4);
     }
 
@@ -2069,7 +2083,7 @@ mod tests {
 
     /// A timeout partway through a line still hands on what was read of it:
     /// the line is kept outside the read's future, so the read's next call
-    /// returns it at EOF.
+    /// returns it at EOF. Unix only, as the rest of this tier.
     #[cfg(unix)]
     #[test]
     fn test_run_subprocess_timeout_keeps_a_partial_line() {
@@ -2089,6 +2103,8 @@ mod tests {
 
     /// Through `run_subprocess`, a newline-free run of 1 MiB is one output
     /// line of exactly the 64 KiB prefix, and the line after it streams.
+    /// Unix only, as the rest of this tier (`run_simple` runs `sh`); the
+    /// read loop it covers has no platform branch.
     #[cfg(unix)]
     #[test]
     fn test_run_subprocess_long_line_is_one_capped_line() {
