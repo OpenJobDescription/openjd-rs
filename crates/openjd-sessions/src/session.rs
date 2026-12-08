@@ -5680,8 +5680,9 @@ mod embedded_files_anchor_tests {
 
     /// A session-created materializer keeps the anchor from
     /// `Session::with_config`. Removing that directory, with or without a
-    /// replacement at its pathname, fails the task with the removed-anchor
-    /// diagnostic instead of making a runner open the pathname again.
+    /// replacement at its pathname, fails the task with `ENOENT` instead of
+    /// making a runner open the pathname again. On Linux the error also
+    /// carries the removed-anchor diagnostic.
     #[cfg(unix)]
     #[tokio::test]
     async fn session_task_fails_closed_after_its_files_directory_is_removed() {
@@ -5724,15 +5725,18 @@ mod embedded_files_anchor_tests {
                 .unwrap_err();
 
             let enoent = std::io::Error::from_raw_os_error(nix::libc::ENOENT);
-            assert_eq!(
-                error.to_string(),
+            // Only Linux reports the removal through the anchor, so only
+            // there does the error explain it. Elsewhere it is the ENOENT.
+            let expected = if cfg!(target_os = "linux") {
                 format!(
                     "Failed to write embedded file 'Script': could not open embedded file '{}': the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced: {enoent}",
                     path.display(),
                     files.display()
-                ),
-                "recreate_path={recreate_path}"
-            );
+                )
+            } else {
+                format!("Failed to write embedded file 'Script': {enoent}")
+            };
+            assert_eq!(error.to_string(), expected, "recreate_path={recreate_path}");
             if recreate_path {
                 assert_eq!(std::fs::read_dir(&files).unwrap().count(), 0);
             }

@@ -279,13 +279,20 @@ anchored.
 
 If the anchored directory itself is removed, its descriptor remains valid for
 inspection but the operating system does not allow new directory entries under
-it. Later embedded-file operations fail closed even after a directory is
-recreated at the same pathname, because the runtime does not reopen a path that
-might refer to a replacement selected by the session user. A resulting `SessionError::EmbeddedFile` includes the intended
-file path and anchored directory, says that the directory was removed and the
-pathname was not reopened, and retains the original `ENOENT` in its source
-chain. This behavior applies to a session anchor and to an anchor opened by a
+it. Later embedded-file operations fail closed with `ENOENT` even after a
+directory is recreated at the same pathname, because the runtime does not
+reopen a path that might refer to a replacement selected by the session user.
+This behavior applies to a session anchor and to an anchor opened by a
 directly built `EmbeddedFiles`.
+
+On Linux, `fstat` of the anchor reports a link count of 0 once the directory
+is removed, so the resulting `SessionError::EmbeddedFile` also includes the
+intended file path and anchored directory, says that the directory was
+removed and the pathname was not reopened, and keeps the original `ENOENT` in
+its source chain. macOS reports a link count above 0 for the removed
+directory, and other POSIX platforms do not document what they report, so on
+those platforms the error is the `ENOENT` alone (`removed_anchor_reason_from`
+and `anchored_directory_has_no_links` in `embedded_files.rs`).
 
 An `EmbeddedFiles` built directly with `EmbeddedFiles::new` has no session
 anchor. Its `allocate_file_paths` opens one at the first file, so a
@@ -434,9 +441,9 @@ For each allocated file without `data`, named or unnamed:
    group ownership and widen permissions through it (POSIX). The contents
    are kept. A failure of that open, or a path there that is not a regular
    file, is `SessionError::EmbeddedFile`, whose source normally reads `could
-   not open '<path>' for the cross-user group and mode change: <error>`. When
-   the anchor was removed, the source inserts the anchored directory and
-   refusal-to-reopen policy before `<error>`.
+   not open '<path>' for the cross-user group and mode change: <error>`. On
+   Linux, when the anchor was removed, the source inserts the anchored
+   directory and refusal-to-reopen policy before `<error>`.
 
 ## Cross-User File Permissions
 
@@ -508,7 +515,7 @@ otherwise.
 | Input | Python 0.14.0 | Rust |
 |-------|---------------|------|
 | A session's embedded-files directory is renamed and replaced by a symbolic link to another directory, or by another directory, after `Session::with_config` returns | Writes the file into the replacement | Writes the file into the original directory, beneath the files directory anchor, which `Session::with_config` opens when it creates the directory, before any action (POSIX) |
-| A session's anchored embedded-files directory is removed after `Session::with_config` returns, either leaving the pathname absent or recreating a directory there | With the pathname absent, fails with `ENOENT` naming the attempted file path. With a recreated directory, writes the file into that directory | Fails closed in both cases with `SessionError::EmbeddedFile`: the error includes the intended file and anchored directory, says the anchor's directory was removed and the pathname was not reopened, and retains `ENOENT` as its source (POSIX) |
+| A session's anchored embedded-files directory is removed after `Session::with_config` returns, either leaving the pathname absent or recreating a directory there | With the pathname absent, fails with `ENOENT` naming the attempted file path. With a recreated directory, writes the file into that directory | Fails closed in both cases with `SessionError::EmbeddedFile` and `ENOENT` (POSIX). On Linux the error also includes the intended file and anchored directory, says the anchor's directory was removed and the pathname was not reopened, and keeps `ENOENT` as its source |
 | A directly built `EmbeddedFiles`'s directory is replaced the same way between allocation and the write | Writes the file into the replacement | Writes the file into the original directory, beneath the anchor that allocation opened at the first file (POSIX) |
 | A directly built `EmbeddedFiles`'s directory is replaced by another directory before allocation | Writes the file into the replacement | Writes the file into the replacement, the directory that exists when allocation opens the anchor. A symbolic link put there instead fails allocation, as the row for a target that is a symbolic link to a directory describes (POSIX) |
 | The path of a named file with `data` is a FIFO with no reader, which the process may write | The write blocks | Fails at once with `ENXIO` (POSIX) |

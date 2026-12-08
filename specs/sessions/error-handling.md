@@ -113,9 +113,10 @@ reports:
   owner-only mode of an embedded file, including a path there that is not a
   regular file and, on POSIX, the existence check of a file without `data`.
   An unnamed-reservation mode failure reads `could not set owner-only mode
-  0o600 on unnamed embedded-file reservation '<path>': <error>`. When a
-  removed anchor causes `ENOENT`, the source includes the intended file
-  and anchored directory and says the pathname was not reopened. A
+  0o600 on unnamed embedded-file reservation '<path>': <error>`. On Linux,
+  when a removed anchor causes `ENOENT`, the source includes the intended
+  file and anchored directory and says the pathname was not reopened; on
+  other POSIX platforms the source is the `ENOENT`. A
   content-write source reads `could not write contents to '<path>': <error>`.
   A later mode failure reads `could not set owner-only mode 0o600 on '<path>'
   after writing its contents: <error>` (or `0o700` for a runnable file). Each
@@ -124,8 +125,8 @@ reports:
   again for its group and mode change, or a path there that is not a regular file; the
   source's message then reads `could not open '<path>' for the cross-user group and mode
   change: <error>`, and the source keeps the original error kind and has the original
-  error as its own source. When the anchor was removed, the message inserts the anchored
-  directory and refusal-to-reopen policy before `<error>`.
+  error as its own source. On Linux, when the anchor was removed, the message inserts the
+  anchored directory and refusal-to-reopen policy before `<error>`.
 
 For the first two, `name` is the first file's name. The group lookup, the group change,
 and the mode change of a cross-user embedded file report `PathPermissions` instead.

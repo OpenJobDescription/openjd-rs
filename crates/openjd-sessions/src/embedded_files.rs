@@ -1636,6 +1636,58 @@ fn validated_target_directory(directory: &Path) -> Result<PathBuf, std::io::Erro
     }
 }
 
+/// The explanation that an operation beneath the files directory anchor for
+/// `directory` adds to its `NotFound` failure, given `has_no_links`: what
+/// [`anchored_directory_has_no_links`] reported for the anchor.
+///
+/// A directory with no links left was removed. The explanation says so, and
+/// that the pathname is not reopened, because it may name a replacement.
+/// A directory with links left still exists, so the failure is about the
+/// file and gets no explanation. Neither does `None`, from a platform that
+/// does not report the removal. A failed inspection is reported.
+///
+/// It takes the report as input and is compiled for tests on every
+/// platform, so that every CI job runs its tests.
+#[cfg(any(unix, test))]
+fn removed_anchor_reason_from(
+    directory: &Path,
+    has_no_links: Option<Result<bool, std::io::Error>>,
+) -> Option<String> {
+    match has_no_links? {
+        Ok(true) => Some(format!(
+            "the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced",
+            directory.display()
+        )),
+        Ok(false) => None,
+        Err(inspect_error) => Some(format!(
+            "the anchored embedded-files directory '{}' could not be inspected after the failure (error: {inspect_error})",
+            directory.display()
+        )),
+    }
+}
+
+/// Whether the directory open as `anchor` has no links left, from the link
+/// count (`st_nlink`) that `fstat` of the descriptor gives. Linux reports a
+/// link count of 0 for a directory that was removed while it is open.
+#[cfg(target_os = "linux")]
+fn anchored_directory_has_no_links(anchor: &File) -> Option<Result<bool, std::io::Error>> {
+    Some(
+        nix::sys::stat::fstat(anchor)
+            .map(|stat| stat.st_nlink == 0)
+            .map_err(std::io::Error::from),
+    )
+}
+
+/// `None`, because the link count does not show a removal here: macOS
+/// reports a link count above 0 for a directory that was removed while it
+/// is open, and other POSIX platforms do not document what they report. So
+/// a removed anchored directory reads like one that still exists, and
+/// [`removed_anchor_reason_from`] adds no explanation.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn anchored_directory_has_no_links(_anchor: &File) -> Option<Result<bool, std::io::Error>> {
+    None
+}
+
 struct FileRecord {
     symbol: String,
     filename: PathBuf,
@@ -1688,9 +1740,12 @@ impl EmbeddedFiles {
     /// needed, and every later file operation resolves beneath that
     /// descriptor. Replacing the directory pathname after that open therefore
     /// cannot redirect materialization. Removing the anchored directory makes
-    /// later operations fail closed, and recreating the pathname does not make
-    /// the materializer reopen or adopt the replacement; the error names the
-    /// file path and removed directory and retains the original `ENOENT`. A
+    /// later operations fail closed with `ENOENT`, and recreating the
+    /// pathname does not make the materializer reopen or adopt the
+    /// replacement. On Linux the error also names the file path and the
+    /// removed directory and keeps the original `ENOENT` as its source. Other
+    /// POSIX platforms do not report the removal through the anchor, so there
+    /// the error is the `ENOENT` alone. A
     /// materializer that a session builds
     /// uses the session's anchor instead, which
     /// [`Session::with_config`](crate::Session::with_config) opens before the
@@ -1771,25 +1826,23 @@ impl EmbeddedFiles {
 
     /// When a `NotFound` failure came from a directory removed after its
     /// anchor opened, return the policy explanation shared by every anchored
-    /// operation. The anchor inspection failure is included instead of being
-    /// discarded.
+    /// operation ([`removed_anchor_reason_from`]). An inspection failure of
+    /// the anchor is included instead of being discarded.
+    ///
+    /// Only Linux reports the removal through the anchor
+    /// ([`anchored_directory_has_no_links`]). On other POSIX platforms this
+    /// returns `None`, and the failure keeps the operating system's error
+    /// alone. Either way the operation has already failed closed.
     #[cfg(unix)]
     fn removed_anchor_reason(&self, source: &std::io::Error) -> Option<String> {
         if source.kind() != std::io::ErrorKind::NotFound {
             return None;
         }
         let anchor = self.files_directory_anchor.get()?;
-        match nix::sys::stat::fstat(anchor.as_ref()) {
-            Ok(stat) if stat.st_nlink == 0 => Some(format!(
-                "the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced",
-                self.target_directory.display()
-            )),
-            Ok(_) => None,
-            Err(inspect_error) => Some(format!(
-                "the anchored embedded-files directory '{}' could not be inspected after the failure (error: {inspect_error})",
-                self.target_directory.display()
-            )),
-        }
+        removed_anchor_reason_from(
+            &self.target_directory,
+            anchored_directory_has_no_links(anchor),
+        )
     }
 
     /// Add the operation and path to a removed-anchor reason, while keeping
@@ -1869,9 +1922,9 @@ impl EmbeddedFiles {
     ///
     /// A failure keeps the original error's kind and has it as its source.
     /// Its message normally reads `could not open '<path>' for the cross-user
-    /// group and mode change: <error>`. When a removed anchor caused
-    /// `NotFound`, the same prefix is followed by the anchored directory and
-    /// refusal-to-reopen policy before `<error>`.
+    /// group and mode change: <error>`. On Linux, when a removed anchor
+    /// caused `NotFound`, the same prefix is followed by the anchored
+    /// directory and refusal-to-reopen policy before `<error>`.
     #[cfg(unix)]
     fn open_file_without_data_for_permission_change(
         &self,
@@ -2200,9 +2253,11 @@ impl EmbeddedFiles {
     /// On POSIX every operation resolves the file name beneath the files
     /// directory anchor, so a directory replaced after phase 1 cannot
     /// redirect it. If the anchored directory is removed, later operations
-    /// fail closed even when its pathname is recreated; their error names the
-    /// intended file and anchored directory, explains why the pathname is not
-    /// reopened, and retains the original `ENOENT`. A symbolic link at the
+    /// fail closed with `ENOENT` even when its pathname is recreated. On
+    /// Linux their error also names the intended file and anchored
+    /// directory, explains why the pathname is not reopened, and keeps the
+    /// original `ENOENT` as its source; on other POSIX platforms it is the
+    /// `ENOENT` alone. A symbolic link at the
     /// file name is rejected, a FIFO fails without blocking, and any other
     /// existing path that is not a regular file is rejected, each as
     /// [`SessionError::EmbeddedFile`]. A failure to write contents has source
@@ -2343,6 +2398,36 @@ mod tests {
     #[test]
     fn test_random_hex_filename_no_collision() {
         assert_ne!(random_hex_filename(), random_hex_filename());
+    }
+
+    /// The removed-anchor explanation follows what the platform reports
+    /// about the anchored directory: no links left is a removal, and it is
+    /// explained; links left mean the failure is about the file; a failed
+    /// inspection is reported; and a platform that does not report the
+    /// removal (`None`) gets no explanation. This test runs on every
+    /// platform, Windows included, although only POSIX has an anchor.
+    #[test]
+    fn removed_anchor_reason_from_explains_only_a_reported_removal() {
+        let directory = Path::new("/session/embedded_files");
+
+        assert_eq!(
+            removed_anchor_reason_from(directory, Some(Ok(true))).as_deref(),
+            Some(
+                "the anchored embedded-files directory '/session/embedded_files' was removed; refusing to reopen that pathname because it may have been replaced"
+            )
+        );
+        assert_eq!(removed_anchor_reason_from(directory, Some(Ok(false))), None);
+        assert_eq!(removed_anchor_reason_from(directory, None), None);
+        assert_eq!(
+            removed_anchor_reason_from(
+                directory,
+                Some(Err(std::io::Error::other("bad file descriptor")))
+            )
+            .as_deref(),
+            Some(
+                "the anchored embedded-files directory '/session/embedded_files' could not be inspected after the failure (error: bad file descriptor)"
+            )
+        );
     }
 
     #[test]
@@ -2984,11 +3069,51 @@ mod posix_descriptor_tests {
         assert!(std::error::Error::source(&error).is_none());
     }
 
+    /// Linux reports that an anchored directory has links while it exists
+    /// and none after it is removed, which is the report
+    /// `removed_anchor_reason` explains a removal by.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn anchored_directory_has_no_links_only_after_its_removal_on_linux() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let embedded = tmp.path().join("embedded_files");
+        fs::create_dir(&embedded).unwrap();
+        let anchor = open_files_directory_anchor(&embedded).unwrap();
+
+        assert!(matches!(
+            anchored_directory_has_no_links(&anchor),
+            Some(Ok(false))
+        ));
+        fs::remove_dir(&embedded).unwrap();
+        assert!(matches!(
+            anchored_directory_has_no_links(&anchor),
+            Some(Ok(true))
+        ));
+    }
+
+    /// Off Linux the link count does not show a removal, so the anchor's
+    /// directory is never reported as removed, before or after its removal,
+    /// and `removed_anchor_reason` adds no explanation.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn anchored_directory_removal_is_not_reported_off_linux() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let embedded = tmp.path().join("embedded_files");
+        fs::create_dir(&embedded).unwrap();
+        let anchor = open_files_directory_anchor(&embedded).unwrap();
+
+        assert!(anchored_directory_has_no_links(&anchor).is_none());
+        fs::remove_dir(&embedded).unwrap();
+        assert!(anchored_directory_has_no_links(&anchor).is_none());
+    }
+
     /// Removing the anchored directory makes later file creation impossible.
     /// Recreating the pathname does not make the materializer follow the new
-    /// directory: both cases fail closed, name the intended file and removed
-    /// directory, explain why the pathname is not reopened, and retain the
-    /// original `ENOENT` in the source chain.
+    /// directory: both cases fail closed with the original `ENOENT`. On
+    /// Linux the error also names the intended file and removed directory
+    /// and explains why the pathname is not reopened; other POSIX platforms
+    /// do not report the removal through the anchor, so there the error is
+    /// the `ENOENT` alone.
     #[test]
     fn removed_files_directory_anchor_fails_closed_even_after_the_path_is_recreated() {
         for recreate_path in [false, true] {
@@ -3019,21 +3144,28 @@ mod posix_descriptor_tests {
 
             let path = embedded.join("script.sh");
             let enoent = std::io::Error::from_raw_os_error(nix::libc::ENOENT);
-            assert_eq!(
-                error.to_string(),
+            let expected = if cfg!(target_os = "linux") {
                 format!(
                     "Failed to write embedded file 'script': could not open embedded file '{}': the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced: {enoent}",
                     path.display(),
                     embedded.display()
-                ),
-                "recreate_path={recreate_path}"
-            );
+                )
+            } else {
+                format!("Failed to write embedded file 'script': {enoent}")
+            };
+            assert_eq!(error.to_string(), expected, "recreate_path={recreate_path}");
             match &error {
                 SessionError::EmbeddedFile { source, .. } => {
                     assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
-                    let original = std::error::Error::source(source)
-                        .and_then(|source| source.downcast_ref::<std::io::Error>())
-                        .expect("the source chain reaches the original ENOENT");
+                    // The explained error on Linux keeps the original ENOENT
+                    // as its source. Elsewhere the source is that ENOENT.
+                    let original = if cfg!(target_os = "linux") {
+                        std::error::Error::source(source)
+                            .and_then(|source| source.downcast_ref::<std::io::Error>())
+                            .expect("the source chain reaches the original ENOENT")
+                    } else {
+                        source
+                    };
                     assert_eq!(original.raw_os_error(), Some(nix::libc::ENOENT));
                 }
                 other => panic!("unexpected error: {other:?}"),
@@ -3951,11 +4083,13 @@ mod posix_descriptor_tests {
     }
 
     /// Removing the files directory after the no-data existence check but
-    /// before its cross-user reopen gets the same removed-anchor policy
-    /// context as every other anchored operation. Recreating the pathname is
-    /// not followed.
+    /// before its cross-user reopen fails the reopen closed with `ENOENT`,
+    /// and recreating the pathname is not followed. On Linux the error also
+    /// carries the same removed-anchor policy context as every other
+    /// anchored operation. Other POSIX platforms do not report the removal
+    /// through the anchor, so there the error says only which open failed.
     #[test]
-    fn cross_user_reopen_after_anchor_removal_reports_the_anchor_and_policy() {
+    fn cross_user_reopen_after_anchor_removal_fails_closed() {
         for recreate_path in [false, true] {
             let tmp = tempfile::TempDir::new().unwrap();
             let files = tmp.path().join("files");
@@ -3995,15 +4129,19 @@ mod posix_descriptor_tests {
                 .unwrap_err();
 
             let enoent = std::io::Error::from_raw_os_error(nix::libc::ENOENT);
-            assert_eq!(
-                error.to_string(),
+            let expected = if cfg!(target_os = "linux") {
                 format!(
                     "Failed to write embedded file 'empty': could not open '{}' for the cross-user group and mode change: the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced: {enoent}",
                     path.display(),
                     files.display()
-                ),
-                "recreate_path={recreate_path}"
-            );
+                )
+            } else {
+                format!(
+                    "Failed to write embedded file 'empty': could not open '{}' for the cross-user group and mode change: {enoent}",
+                    path.display()
+                )
+            };
+            assert_eq!(error.to_string(), expected, "recreate_path={recreate_path}");
             match &error {
                 SessionError::EmbeddedFile { source, .. } => {
                     assert_eq!(source.kind(), std::io::ErrorKind::NotFound);

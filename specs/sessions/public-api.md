@@ -1088,11 +1088,12 @@ allocates, before any write. The directories that allocation created stay when
 the open fails. Renaming or replacing the directory pathname
 after the anchor is open cannot redirect writes, ownership changes, or mode
 changes. If the anchored directory is removed, later file operations fail
-closed. A directory recreated at the same pathname is not adopted because the
-runtime does not reopen a pathname the session user may have replaced. The
-`SessionError::EmbeddedFile` then names the intended file and anchored
-directory, explains that the directory was removed and the pathname was not
-reopened, and keeps the original `ENOENT` in its source chain. A symbolic link in the final path component is rejected. A FIFO there
+closed with `ENOENT`. A directory recreated at the same pathname is not
+adopted because the runtime does not reopen a pathname the session user may
+have replaced. The `SessionError::EmbeddedFile` reports the original
+`ENOENT`. On Linux, the only platform that reports the removal through the
+anchor, it also includes the intended file and anchored directory and
+explains that the directory was removed and the pathname was not reopened. A symbolic link in the final path component is rejected. A FIFO there
 fails without blocking: with no reader the open fails at once, with `ENXIO`
 when the process may open the FIFO for writing and with `EACCES` when it may
 not, such as a FIFO the session user made with mode 0o644, and with a reader
@@ -1125,8 +1126,8 @@ data was written. Each keeps the original error's kind and source. During a
 cross-user change, an absent `data` field requires a reopen that returns
 `SessionError::EmbeddedFile` for either an open failure or a non-regular path.
 Its source normally reads `could not open '<path>' for the cross-user group and mode
-change: <error>`. When the anchor was removed, the source inserts the anchored
-directory and refusal-to-reopen policy before `<error>`. A failed group
+change: <error>`. On Linux, when the anchor was removed, the source inserts
+the anchored directory and refusal-to-reopen policy before `<error>`. A failed group
 lookup, group change, or mode change of a cross-user file is
 `SessionError::PathPermissions` with the file's path. A file without `data`
 whose owner is another user, such as one the session user put at its name,

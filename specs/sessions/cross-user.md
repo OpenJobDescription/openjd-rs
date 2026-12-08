@@ -170,10 +170,10 @@ beneath the files directory anchor, then passes that descriptor to
 existing regular file is kept as it is and a missing one is created empty, and
 then phase 2 opens a descriptor for it beneath the anchor, checks that it is a
 regular file, and gives it the same group and mode through that descriptor.
-A failure of that open or of that check is `SessionError::EmbeddedFile`. If a
-removed anchor caused the open failure, its source includes the anchored
-directory and refusal-to-reopen policy as well as the file path and original
-error. A failed group lookup, group change, or mode change is
+A failure of that open or of that check is `SessionError::EmbeddedFile`. On
+Linux, if a removed anchor caused the open failure, its source includes the
+anchored directory and refusal-to-reopen policy as well as the file path and
+original error. A failed group lookup, group change, or mode change is
 `SessionError::PathPermissions`. The session user can write the files
 directory, so it can put a file of its own at the name of a file without
 `data`, such as before a later task. A process user that is not root cannot

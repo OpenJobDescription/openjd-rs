@@ -328,9 +328,10 @@ per action and does not have this effect.
    [embedded-files.md](embedded-files.md#posix-operations-that-reject-symbolic-links-and-directory-replacement)).
    A replacement at the pathname cannot redirect those operations. If the
    anchored directory is removed, later embedded-file operations fail closed
-   even after the pathname is recreated, rather than redirecting to the
-   replacement. The error includes the intended file and removed directory
-   while retaining `ENOENT` as its source.
+   with `ENOENT` even after the pathname is recreated, rather than redirecting
+   to the replacement. On Linux the error also includes the intended file and
+   removed directory while retaining `ENOENT` as its source; on other POSIX
+   platforms it is the `ENOENT` alone.
    A failed open is `SessionError::TempDir` for that directory, whose source reads
    `could not open the embedded-files directory: <error>`. Because the caller
    doesn't get a session that could clean them up later, the call then removes the

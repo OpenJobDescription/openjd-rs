@@ -56,9 +56,11 @@ pub enum SessionError {
     ///   that is not a regular file and, on POSIX, the existence check of a
     ///   file without `data`. An unnamed-reservation mode failure's source
     ///   reads `could not set owner-only mode 0o600 on unnamed embedded-file
-    ///   reservation '<path>': <error>`. When a removed anchor causes
-    ///   `ENOENT`, the source names the intended file and anchored directory
-    ///   and explains that the pathname was not reopened. A content-write failure's
+    ///   reservation '<path>': <error>`. On Linux, when a removed anchor
+    ///   causes `ENOENT`, the source names the intended file and anchored
+    ///   directory and explains that the pathname was not reopened; other
+    ///   POSIX platforms do not report the removal, and the source is the
+    ///   `ENOENT`. A content-write failure's
     ///   source reads `could not write contents to '<path>': <error>`; a
     ///   later owner-only mode failure reads `could not set owner-only mode
     ///   0o600 on '<path>' after writing its contents: <error>` (or `0o700`
@@ -68,8 +70,9 @@ pub enum SessionError {
     ///   without `data` again for its group and mode change, or a path there
     ///   that is not a regular file; the source's message then reads
     ///   `could not open '<path>' for the cross-user group and mode change:
-    ///   <error>`. When the anchor was removed, the message inserts the
-    ///   anchored directory and refusal-to-reopen policy before `<error>`.
+    ///   <error>`. On Linux, when the anchor was removed, the message inserts
+    ///   the anchored directory and refusal-to-reopen policy before
+    ///   `<error>`.
     ///
     /// For the first two, `name` is the first file's name. A failed group
     /// lookup, group change, or mode change of a cross-user file is
