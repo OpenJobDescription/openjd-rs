@@ -54,6 +54,7 @@ helper/                     # Standalone helper binary crate
 └── src/
     ├── main.rs             # Shared stdin reader, command dispatch loop
     ├── protocol.rs         # Command/Response JSON serde types
+    ├── bounded_line.rs     # 64 KiB line buffer, shared with subprocess.rs
     ├── framer.rs           # Bounded line framer for child output (both runners)
     ├── runner.rs           # poll(2) loop, child management, cancel handling
     ├── runner_win.rs       # Windows runner: spawn, output threads, cancel

@@ -37,11 +37,18 @@ pub(crate) mod win32_remove;
 #[cfg(all(windows, feature = "test-utils"))]
 pub mod win32_permissions;
 
+// The bounded line that both `subprocess::read_line_capped` and the helper's
+// line framer keep a line of child output in, so the two apply one cap rule.
+// It lives in the helper's source tree (std-only); same `#[path]` technique as
+// win32_locate.rs: the helper is a nested crate, not a shared dependency. The
+// framer refers to it as `crate::bounded_line`.
+#[path = "helper/src/bounded_line.rs"]
+mod bounded_line;
+
 // The bounded line framer lives in the helper's source tree (std-only) and
 // compiles into both runners. Included here under test so this crate can
 // unit-test it and pin its `decode_backslashreplace` byte-for-byte to
-// `subprocess::decode_backslashreplace`. Same `#[path]` technique as
-// win32_locate.rs: the helper is a nested crate, not a shared dependency.
+// `subprocess::decode_backslashreplace`.
 #[cfg(test)]
 #[path = "helper/src/framer.rs"]
 mod helper_framer;
