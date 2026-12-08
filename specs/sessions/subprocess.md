@@ -125,10 +125,9 @@ loop {
             match n {
                 Ok(false) => break, // EOF
                 Ok(true) => {
-                    // without its newline, or a Windows \r (see below)
-                    let line_buf = pending_line.take();
-                    let line = decode_backslashreplace(&line_buf);
-                    let line = truncate_line(&line).to_string();
+                    // decoded and cut to 64KB, without its newline or a
+                    // Windows \r (see below)
+                    let line = pending_line.take_text();
                     let (callbacks, pass_through, modified) = filter.filter_message(&line, session_id);
                     for cb in callbacks {
                         let msg = map_callback_to_message(cb);
@@ -170,7 +169,7 @@ allocated up to twice that, plus the `BufReader`'s 8KB buffer
 
 The cross-user helper's line framer (`helper/src/framer.rs`, `MAX_LINE_BYTES`) keeps the
 same bytes of each line (`capped_lines_match_the_helper_framer`). What happens to them
-next differs: `CappedLine::take` strips a trailing `\r` from a line that was not cut
+next differs: `CappedLine::kept_bytes` strips a trailing `\r` from a line that was not cut
 (a `\r` at a cut is not the line's end and stays), and from a cut line drops a UTF-8
 character the cut split, while the framer keeps both.
 
@@ -180,8 +179,11 @@ to the same text `truncate_line` gives for the whole line
 alone (`utf8_complete_prefix_len`): a lead byte in the last three, followed only by fewer
 continuation bytes than it needs, is dropped even when the whole line shows the sequence
 is not valid UTF-8 (an overlong `E0 80`, a surrogate `ED A0`, or `E2` followed after the
-cut by `a`), where escaping the whole line would have left part of a `\xNN` escape. The decoded line is then cut to
-64KB again by `truncate_line`, since escaping can lengthen it (below).
+cut by `a`), where escaping the whole line would have left part of a `\xNN` escape.
+`CappedLine::take_text` decodes the kept bytes, cuts the text to 64KB again with
+`truncate_line`, since escaping can lengthen it (below), and empties the `CappedLine`
+for the next line, keeping its buffer. `read_line_capped` finds the newline with
+`memchr`.
 
 The Python library splits a long line instead: it reads with `readline(64000)`, so a
 150,000-character line becomes lines of 64,000, 64,000 and 22,000 characters. This
@@ -192,9 +194,19 @@ implementation keeps the first 64KB as one line and drops the rest.
 before the next await, so a call dropped for another branch loses nothing and the next
 call continues the line (`read_line_capped_is_cancel_safe`). So when a timeout or cancel
 stops the subprocess partway through a line, the part read is still handed on at EOF
-(`test_run_subprocess_timeout_keeps_a_partial_line`). When the loop ends without EOF,
-at the drain deadline (a process outside the process group still holds the pipe) or on
-a read error, a line still being read is dropped.
+(`test_run_subprocess_timeout_keeps_a_partial_line`), as the cross-user helper's framer
+flushes it and as the Python library processes it. It is processed like any other line,
+including as an `openjd_*` directive (see [action-filter.md](action-filter.md)), so the
+text cut off by the stop decides the effect (`test_session.rs`, `*_mid_line_*`):
+
+- `openjd_fail: half` sets the action's failure message to `half`.
+- `openjd_env: FOO`, cut off before its `=`, is a malformed directive: it sets the
+  malformed-command failure message, and after a cancel ends the action Failed instead
+  of Canceled.
+- `openjd_env: FOO=trunc` sets `FOO` to `trunc`, the value read so far.
+
+When the loop ends without EOF, at the drain deadline (a process outside the process
+group still holds the pipe) or on a read error, a line still being read is dropped.
 
 ### Decoding Undecodable Output Bytes
 
