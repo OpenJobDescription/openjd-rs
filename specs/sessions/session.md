@@ -292,8 +292,10 @@ delivery.
 The optional `cancel_token` provides external cancellation support. When provided, all
 action cancel tokens are created as children of this token via `parent.child_token()`.
 Canceling the parent cascades to all current and future actions in the session. This
-applies to cross-user sessions too: `run_via_helper` awaits the action's token and
-sends the helper a cancel command through the helper's own stdin when it fires, so a bare
+applies to cross-user sessions too: `run_via_helper` awaits the action's token and,
+when it fires, sends the helper a cancel command through the helper's own stdin unless
+the helper's queued responses show the command has already exited
+([embedded-cross-user-helper.md § Timeout](embedded-cross-user-helper.md#timeout)), so a bare
 `cancel_token.cancel()` (not routed through `cancel_action` / `SessionCancelHandle`)
 cancels a helper-run action and reports it `Canceled`.
 

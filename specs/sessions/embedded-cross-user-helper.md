@@ -630,7 +630,15 @@ cancel that comes due with the exit. This keeps a cancel from reaching an idle
 helper, which the Windows helper would apply to its next Run (see
 [Cancel before Run](#cancel-before-run)). Otherwise the cancel is written after
 that output. The count is fixed when the branch fires, so a command that keeps
-writing delays its cancel by at most the output already queued. A cancel can
+writing delays its cancel by at most the output already queued. That queue
+stays short: a pass of the loop polls the token and timeout before it takes a
+response, which costs more than handling an `out` line, so after the response
+it waited for, the response branch also handles up to `RESPONSE_BATCH` (64)
+responses already queued before it polls again
+(`real_reader_flood_keeps_the_queue_short_and_the_timeout_on_time`). Taking
+one response per pass would let the reader thread's queue grow without bound
+during a flood (about 300,000 responses after 3 s on a Linux test host), and
+with it the drain before the cancel. A cancel can
 still reach an idle Windows helper when the command exits after the count is
 taken and before the helper reads the cancel, and through a late
 `cancel_action` / `SessionCancelHandle` (below).
@@ -824,7 +832,8 @@ async fn run_via_helper(
                 // action, else send_cancel_command(helper, ..)
             }
             resp = helper.async_reader().next_response() => {
-                // responses.handle(resp, ..):
+                // responses.handle(resp, ..), then up to RESPONSE_BATCH
+                // queued ones with responses.handle_ready(..) (see "Timeout"):
                 // process pid/out/exited/error, feed through ActionFilter;
                 // classify Timeout if the timeout fired, else Canceled when
                 // the watch channel fired, the token is cancelled, OR a

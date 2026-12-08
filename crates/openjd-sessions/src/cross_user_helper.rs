@@ -577,6 +577,10 @@ impl AsyncHelper for CrossUserHelperWin {
     }
 }
 
+/// How many already-queued responses [`run_via_helper`] handles after one
+/// it waited for, before it polls the cancel and timeout again.
+const RESPONSE_BATCH: usize = 64;
+
 /// Execute a subprocess via a CrossUserHelper, returning the result.
 ///
 /// This is async — the helper stdout is read via `AsyncHelperReader`, allowing
@@ -724,8 +728,8 @@ pub(crate) async fn run_via_helper(
                     .as_ref()
                     .is_some_and(|rx| rx.has_changed().unwrap_or(false));
                 if !cancel_delivered && !watch_fired {
-                    let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
-                    if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
+                    let stop = || crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                    if let Some(result) = responses.handle_queued(helper.async_reader(), &stop)? {
                         return Ok(result);
                     }
                     send_cancel_command(helper, &config.cancel_method, None, session_id);
@@ -739,15 +743,25 @@ pub(crate) async fn run_via_helper(
             _ = &mut timeout_fut, if !timed_out && !cancel_delivered => {
                 timed_out = true;
                 cancel_delivered = true;
-                let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
-                if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
+                let stop = || crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                if let Some(result) = responses.handle_queued(helper.async_reader(), &stop)? {
                     return Ok(result);
                 }
                 send_cancel_command(helper, &config.cancel_method, None, session_id);
             }
             resp = helper.async_reader().next_response() => {
-                let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
-                if let Some(result) = responses.handle(resp, stop)? {
+                let stop = || crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                if let Some(result) = responses.handle(resp, &stop)? {
+                    return Ok(result);
+                }
+                // A pass of this loop polls the token and the timeout before
+                // it takes a response, which costs more than handling an
+                // `out` line. Taking one response per pass would let the
+                // reader thread's queue grow without bound while the command
+                // floods its output, and with it the time `handle_queued`
+                // takes before a cancel. So handle the responses already
+                // queued too, up to a batch, before polling again.
+                if let Some(result) = responses.handle_ready(helper.async_reader(), &stop, RESPONSE_BATCH)? {
                     return Ok(result);
                 }
             }
@@ -769,13 +783,15 @@ struct HelperResponses<'a> {
 
 impl HelperResponses<'_> {
     /// Handles one response, or `None` for the helper's closed stdout.
-    /// Returns the action's result once the action has ended. `stop` is the
-    /// state a timeout or cancel gives it, if one was asked for
-    /// ([`crate::subprocess::stop_requested_state`]).
+    /// Returns the action's result once the action has ended. `stop` gives
+    /// the state a timeout or cancel gives the action, if one has been asked
+    /// for ([`crate::subprocess::stop_requested_state`]); it is called when
+    /// the action ends, so it sees a cancel that arrived since the response
+    /// was queued.
     fn handle(
         &mut self,
         resp: Option<Result<serde_json::Value, SessionError>>,
-        stop: Option<ActionState>,
+        stop: &dyn Fn() -> Option<ActionState>,
     ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
         let session_id = self.session_id;
         let resp = match resp {
@@ -787,7 +803,7 @@ impl HelperResponses<'_> {
             // specs/sessions/embedded-cross-user-helper.md § Helper
             // exit during an action.
             None => {
-                let Some(state) = stop else {
+                let Some(state) = stop() else {
                     return Err(SessionError::HelperCommunication(
                         "Helper process closed stdout unexpectedly".into(),
                     ));
@@ -852,7 +868,7 @@ impl HelperResponses<'_> {
                 exit_code
             );
 
-            let state = if let Some(state) = stop {
+            let state = if let Some(state) = stop() {
                 state
             } else if self.saw_fail {
                 ActionState::Failed
@@ -881,6 +897,28 @@ impl HelperResponses<'_> {
         )))
     }
 
+    /// Handles at most `max` responses the reader has already queued, and
+    /// the helper's closed stdout if it is reached. Returns the action's
+    /// result if they end the action.
+    fn handle_ready(
+        &mut self,
+        reader: &mut dyn AsyncHelperReader,
+        stop: &dyn Fn() -> Option<ActionState>,
+        max: usize,
+    ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
+        for _ in 0..max {
+            let resp = match reader.try_next_response() {
+                QueuedResponse::Ready(resp) => Some(resp),
+                QueuedResponse::Closed => None,
+                QueuedResponse::Empty => break,
+            };
+            if let Some(result) = self.handle(resp, stop)? {
+                return Ok(Some(result));
+            }
+        }
+        Ok(None)
+    }
+
     /// Handles the responses the reader has already queued: as many as are
     /// queued when it is called, plus one more, which is a response that
     /// arrived since or the helper's closed stdout. Returns the action's
@@ -892,26 +930,18 @@ impl HelperResponses<'_> {
     /// helper applies to its next Run. After a closed stdout the helper has
     /// exited and can't take a cancel. The count is fixed when it is called,
     /// so a command that keeps writing output delays the cancel by at most
-    /// the output already queued.
+    /// the output already queued, which the response branch keeps short
+    /// ([`RESPONSE_BATCH`]).
     fn handle_queued(
         &mut self,
         reader: &mut dyn AsyncHelperReader,
-        stop: Option<ActionState>,
+        stop: &dyn Fn() -> Option<ActionState>,
     ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
         // One more than the count, so a closed stdout behind the queued
         // responses is seen too. Nothing is queued after a close, so the
         // extra pass can also take only a response that arrived since.
-        for _ in 0..=reader.queued_responses() {
-            let resp = match reader.try_next_response() {
-                QueuedResponse::Ready(resp) => Some(resp),
-                QueuedResponse::Closed => None,
-                QueuedResponse::Empty => break,
-            };
-            if let Some(result) = self.handle(resp, stop)? {
-                return Ok(Some(result));
-            }
-        }
-        Ok(None)
+        let max = reader.queued_responses().saturating_add(1);
+        self.handle_ready(reader, stop, max)
     }
 }
 
@@ -2306,6 +2336,92 @@ mod torn_line_after_cancel_tests {
                 QueuedResponse::Ready(r) => panic!("unexpected response: {:?}", r.ok()),
             }
         }
+    }
+
+    /// Stands in for a helper whose command floods its output: a cancel
+    /// kills the child, and records when it came and how many responses
+    /// were queued then. The child `exec`s the flood, so killing it closes
+    /// the pipe.
+    struct FloodingShellHelper {
+        reader: UnixAsyncHelperReader,
+        child: std::process::Child,
+        start: std::time::Instant,
+        cancel: Option<(std::time::Duration, usize)>,
+    }
+
+    impl AsyncHelper for FloodingShellHelper {
+        fn async_reader(&mut self) -> &mut dyn AsyncHelperReader {
+            &mut self.reader
+        }
+        fn send_command(&mut self, cmd: &serde_json::Value) -> Result<(), SessionError> {
+            if cmd.get("command").is_none() && self.cancel.is_none() {
+                self.cancel = Some((self.start.elapsed(), self.reader.queued_responses()));
+                let _ = self.child.kill();
+            }
+            Ok(())
+        }
+    }
+
+    /// Over the real reader, a flood doesn't build up a queue of responses
+    /// while the loop polls the cancel and timeout, so the timeout's cancel
+    /// is written on time rather than after a long drain.
+    #[tokio::test]
+    async fn real_reader_flood_keeps_the_queue_short_and_the_timeout_on_time() {
+        let timeout = std::time::Duration::from_millis(500);
+        let mut child = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#"exec yes '{"out":"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}'"#,
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let reader = UnixAsyncHelperReader::new(child.stdout.take().unwrap()).unwrap();
+        let mut helper = FloodingShellHelper {
+            reader,
+            child,
+            start: std::time::Instant::now(),
+            cancel: None,
+        };
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(None);
+        let config = crate::subprocess::SubprocessConfig {
+            args: vec!["work".into()],
+            env_vars: Default::default(),
+            working_dir: None,
+            timeout: Some(timeout),
+            user: None,
+            cancel_method: crate::runner::CancelMethod::Terminate,
+            cancel_request_rx: Some(cancel_rx),
+            debug_collect_stdout: false,
+        };
+        let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let r = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            run_via_helper(
+                &mut helper,
+                &config,
+                &mut filter,
+                "s",
+                tx,
+                None,
+                &Default::default(),
+            ),
+        )
+        .await;
+        let _ = helper.child.kill();
+        let _ = helper.child.wait();
+        let r = r.expect("the action must end once its cancel kills the flood");
+        assert_eq!(r.map(|r| r.state).ok(), Some(ActionState::Timeout));
+        let (cancel_at, queued) = helper.cancel.expect("the timeout writes a cancel");
+        assert!(
+            queued < 10_000,
+            "{queued} responses were queued when the timeout fired"
+        );
+        assert!(
+            cancel_at < timeout + std::time::Duration::from_secs(2),
+            "the cancel came {cancel_at:?} after the start, for a {timeout:?} timeout"
+        );
     }
 
     const TORN: &str = r#"printf '{"pid":7}\n'; sleep 0.2; printf '{"out":"par'"#;
