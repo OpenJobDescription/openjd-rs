@@ -1340,7 +1340,10 @@ pub enum SessionError {
     /// reservation '<path>': <error>`. On Linux, a removed-anchor source
     /// names the intended file and anchored directory and explains that the
     /// pathname was not reopened; on other POSIX platforms the runtime does
-    /// not check for the removal, and the source is the `ENOENT`.
+    /// not check for the removal and adds no such explanation, so a failed
+    /// open or existence check has the `ENOENT` as its source, and the
+    /// cross-user reopen keeps its `could not open` prefix before the
+    /// `ENOENT`.
     /// Content-write and owner-only mode sources name the
     /// operation and path; the mode source also says the contents were
     /// already written. Contextual sources retain the original error kind

@@ -331,7 +331,7 @@ per action and does not have this effect.
    with `ENOENT` even after the pathname is recreated, rather than redirecting
    to the replacement. On Linux the error also includes the intended file and
    removed directory while retaining `ENOENT` as its source; on other POSIX
-   platforms it is the `ENOENT` alone.
+   platforms it has no such explanation.
    A failed open is `SessionError::TempDir` for that directory, whose source reads
    `could not open the embedded-files directory: <error>`. Because the caller
    doesn't get a session that could clean them up later, the call then removes the

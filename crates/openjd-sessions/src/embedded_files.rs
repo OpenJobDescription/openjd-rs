@@ -1637,8 +1637,9 @@ fn validated_target_directory(directory: &Path) -> Result<PathBuf, std::io::Erro
 }
 
 /// The explanation that an operation beneath the files directory anchor for
-/// `directory` adds to its `NotFound` failure, given `has_no_links`: what
-/// [`anchored_directory_has_no_links`] reported for the anchor.
+/// `directory` adds to its `NotFound` failure, given `has_no_links`: the
+/// result of the link check that [`anchored_directory_has_no_links`] makes
+/// on the anchor.
 ///
 /// A directory with no links left was removed. The explanation says so, and
 /// that the pathname is not reopened, because it may name a replacement.
@@ -1646,10 +1647,10 @@ fn validated_target_directory(directory: &Path) -> Result<PathBuf, std::io::Erro
 /// file and gets no explanation. Neither does `None`, which means the link
 /// count was not checked. A failed inspection is reported.
 ///
-/// It takes the report as input and is compiled for tests on every
+/// It takes the result as input and is compiled for tests on every
 /// platform, so that every CI job runs its tests.
 #[cfg(any(unix, test))]
-fn removed_anchor_reason_from_link_count(
+fn removed_anchor_reason_from_link_check(
     directory: &Path,
     has_no_links: Option<Result<bool, std::io::Error>>,
 ) -> Option<String> {
@@ -1682,7 +1683,7 @@ fn anchored_directory_has_no_links(anchor: &File) -> Option<Result<bool, std::io
 /// link count above 0 for a directory that was removed while it is open, so
 /// the check would not show a removal there, and other POSIX platforms are
 /// not checked either. A removed anchored directory then gets no
-/// explanation from [`removed_anchor_reason_from_link_count`].
+/// explanation from [`removed_anchor_reason_from_link_check`].
 #[cfg(all(unix, not(target_os = "linux")))]
 fn anchored_directory_has_no_links(_anchor: &File) -> Option<Result<bool, std::io::Error>> {
     None
@@ -1745,7 +1746,7 @@ impl EmbeddedFiles {
     /// replacement. On Linux the error also names the file path and the
     /// removed directory and keeps the original `ENOENT` as its source. The
     /// runtime checks for the removal only on Linux, so on other POSIX
-    /// platforms the error is the `ENOENT` alone. A
+    /// platforms the error has no such explanation. A
     /// materializer that a session builds
     /// uses the session's anchor instead, which
     /// [`Session::with_config`](crate::Session::with_config) opens before the
@@ -1826,20 +1827,20 @@ impl EmbeddedFiles {
 
     /// When a `NotFound` failure came from a directory removed after its
     /// anchor opened, return the policy explanation shared by every anchored
-    /// operation ([`removed_anchor_reason_from_link_count`]). An inspection
+    /// operation ([`removed_anchor_reason_from_link_check`]). An inspection
     /// failure of the anchor is included instead of being discarded.
     ///
     /// The runtime checks for the removal only on Linux
     /// ([`anchored_directory_has_no_links`]). On other POSIX platforms this
-    /// returns `None`, and the failure keeps the operating system's error
-    /// alone. Either way the operation has already failed closed.
+    /// returns `None`, so the callers add no explanation to the failure.
+    /// Either way the operation has already failed closed.
     #[cfg(unix)]
     fn removed_anchor_reason(&self, source: &std::io::Error) -> Option<String> {
         if source.kind() != std::io::ErrorKind::NotFound {
             return None;
         }
         let anchor = self.files_directory_anchor.get()?;
-        removed_anchor_reason_from_link_count(
+        removed_anchor_reason_from_link_check(
             &self.target_directory,
             anchored_directory_has_no_links(anchor),
         )
@@ -2256,8 +2257,8 @@ impl EmbeddedFiles {
     /// fail closed with `ENOENT` even when its pathname is recreated. On
     /// Linux their error also names the intended file and anchored
     /// directory, explains why the pathname is not reopened, and keeps the
-    /// original `ENOENT` as its source; on other POSIX platforms it is the
-    /// `ENOENT` alone. A symbolic link at the
+    /// original `ENOENT` as its source; on other POSIX platforms it has no
+    /// such explanation. A symbolic link at the
     /// file name is rejected, a FIFO fails without blocking, and any other
     /// existing path that is not a regular file is rejected, each as
     /// [`SessionError::EmbeddedFile`]. A failure to write contents has source
@@ -2407,22 +2408,22 @@ mod tests {
     /// explanation. This test runs on every platform, Windows included,
     /// although only POSIX has an anchor.
     #[test]
-    fn removed_anchor_reason_from_link_count_explains_only_a_reported_removal() {
+    fn removed_anchor_reason_from_link_check_explains_only_a_reported_removal() {
         let directory = Path::new("/session/embedded_files");
 
         assert_eq!(
-            removed_anchor_reason_from_link_count(directory, Some(Ok(true))).as_deref(),
+            removed_anchor_reason_from_link_check(directory, Some(Ok(true))).as_deref(),
             Some(
                 "the anchored embedded-files directory '/session/embedded_files' was removed; refusing to reopen that pathname because it may have been replaced"
             )
         );
         assert_eq!(
-            removed_anchor_reason_from_link_count(directory, Some(Ok(false))),
+            removed_anchor_reason_from_link_check(directory, Some(Ok(false))),
             None
         );
-        assert_eq!(removed_anchor_reason_from_link_count(directory, None), None);
+        assert_eq!(removed_anchor_reason_from_link_check(directory, None), None);
         assert_eq!(
-            removed_anchor_reason_from_link_count(
+            removed_anchor_reason_from_link_check(
                 directory,
                 Some(Err(std::io::Error::other("bad file descriptor")))
             )
@@ -3161,6 +3162,70 @@ mod posix_descriptor_tests {
                 SessionError::EmbeddedFile { source, .. } => {
                     assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
                     // The explained error on Linux keeps the original ENOENT
+                    // as its source. Elsewhere the source is that ENOENT.
+                    let original = if cfg!(target_os = "linux") {
+                        std::error::Error::source(source)
+                            .and_then(|source| source.downcast_ref::<std::io::Error>())
+                            .expect("the source chain reaches the original ENOENT")
+                    } else {
+                        source
+                    };
+                    assert_eq!(original.raw_os_error(), Some(nix::libc::ENOENT));
+                }
+                other => panic!("unexpected error: {other:?}"),
+            }
+            if recreate_path {
+                assert_eq!(fs::read_dir(&embedded).unwrap().count(), 0);
+            }
+        }
+    }
+
+    /// A file without `data` whose directory was removed after allocation
+    /// fails its existence check closed with `ENOENT`, whether or not the
+    /// pathname is recreated, and nothing is created in a recreated
+    /// directory. On Linux the error also carries the removed-anchor
+    /// explanation; on other POSIX platforms the runtime does not check for
+    /// the removal, so there the source is the `ENOENT` itself.
+    #[test]
+    fn removed_files_directory_anchor_fails_the_existence_check_of_a_file_without_data_closed() {
+        for recreate_path in [false, true] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let embedded = tmp.path().join("embedded_files");
+            fs::create_dir(&embedded).unwrap();
+            let anchor = open_files_directory_anchor(&embedded).unwrap();
+            let mut files =
+                EmbeddedFiles::new(EmbeddedFilesScope::Step, embedded.clone(), "test-session")
+                    .with_files_directory_anchor(Some(anchor));
+            let mut symtab = SymbolTable::new();
+            files
+                .allocate_file_paths(
+                    &[embedded_file_with_filename("empty", "empty.txt", None)],
+                    &mut symtab,
+                )
+                .unwrap();
+            fs::remove_dir(&embedded).unwrap();
+            if recreate_path {
+                fs::create_dir(&embedded).unwrap();
+            }
+
+            let error = files.write_file_contents(&symtab, None).unwrap_err();
+
+            let path = embedded.join("empty.txt");
+            let enoent = std::io::Error::from_raw_os_error(nix::libc::ENOENT);
+            let expected = if cfg!(target_os = "linux") {
+                format!(
+                    "Failed to write embedded file 'empty': could not create or inspect embedded file '{}': the anchored embedded-files directory '{}' was removed; refusing to reopen that pathname because it may have been replaced: {enoent}",
+                    path.display(),
+                    embedded.display()
+                )
+            } else {
+                format!("Failed to write embedded file 'empty': {enoent}")
+            };
+            assert_eq!(error.to_string(), expected, "recreate_path={recreate_path}");
+            match &error {
+                SessionError::EmbeddedFile { source, .. } => {
+                    assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+                    // On Linux the explained error keeps the original ENOENT
                     // as its source. Elsewhere the source is that ENOENT.
                     let original = if cfg!(target_os = "linux") {
                         std::error::Error::source(source)
