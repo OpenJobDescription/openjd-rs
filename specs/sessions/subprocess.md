@@ -196,14 +196,17 @@ call continues the line (`read_line_capped_is_cancel_safe`). So when a timeout o
 stops the subprocess partway through a line, the part read is still handed on at EOF
 (`test_run_subprocess_timeout_keeps_a_partial_line`), as the cross-user helper's framer
 flushes it and as the Python library processes it. It is processed like any other line,
-including as an `openjd_*` directive (see [action-filter.md](action-filter.md)), so the
-text cut off by the stop decides the effect (`test_session.rs`, `*_mid_line_*`):
+including as an `openjd_*` directive (see [action-filter.md](action-filter.md)). Every
+directive kind takes effect with the text read before the stop, for example
+(`test_session.rs`, `*_mid_line_*`):
 
 - `openjd_fail: half` sets the action's failure message to `half`.
 - `openjd_env: FOO`, cut off before its `=`, is a malformed directive: it sets the
   malformed-command failure message, and after a cancel ends the action Failed instead
   of Canceled.
 - `openjd_env: FOO=trunc` sets `FOO` to `trunc`, the value read so far.
+- `openjd_redacted_env: TOK=supers` redacts `supers`, a prefix of the value the action
+  meant to set, and not the rest of it.
 
 When the loop ends without EOF, at the drain deadline (a process outside the process
 group still holds the pipe) or on a read error, a line still being read is dropped.
