@@ -101,9 +101,9 @@ impl CappedLine {
     ///
     /// A line that was not cut loses a trailing `\r` (a Windows line
     /// ending). A line cut at `LOG_LINE_MAX_LENGTH` keeps a `\r` at the cut,
-    /// which is not its end, and loses a UTF-8 character the cut split, so it
-    /// decodes to the text [`truncate_line`] gives for the whole line,
-    /// without a `\xNN` escape for the part kept.
+    /// which is not its end, and loses a UTF-8 character the cut split, so a
+    /// line of valid UTF-8 decodes to the text [`truncate_line`] gives for
+    /// the whole line, without a `\xNN` escape for the part kept.
     fn take(&mut self) -> Vec<u8> {
         let mut bytes = std::mem::take(&mut self.bytes);
         if std::mem::take(&mut self.discarding) {
