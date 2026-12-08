@@ -22,7 +22,7 @@ use super::env_params::IndexedJobEnvironments;
 use super::helpers;
 use super::structure;
 use super::EffectiveLimits;
-use actions::{validate_env_body, validate_step_script};
+use actions::{validate_env_body, validate_env_comprehensions, validate_step_script};
 pub(crate) use carried_forward::{
     check_carried_forward_environment, check_carried_forward_let_bindings,
     check_carried_forward_step_script,
@@ -37,7 +37,7 @@ use env_params::{
 };
 use eval::{validate_fs_with, validate_int_range_fs};
 use host_requirements::validate_host_requirements_fs;
-use lets::{let_names, validate_env_comprehensions};
+use lets::let_names;
 pub(crate) use scope::unresolve_template_paths;
 use scope::{FsCtx, RetainedBindings, RETAINED_SCOPE_BUDGET};
 

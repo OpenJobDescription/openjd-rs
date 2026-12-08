@@ -351,3 +351,24 @@ pub(super) fn validate_env_body(
         errors,
     );
 }
+
+/// The comprehension-variable rules for an Environment's script against
+/// its `let` names.
+pub(super) fn validate_env_comprehensions(env: &Environment, errors: &mut ValidationErrors) {
+    let Some(script) = &env.script else { return };
+    let env_let_names = let_names(script.let_bindings.as_deref());
+    if env_let_names.is_empty() {
+        return;
+    }
+    let path: Vec<PathElement> = vec![];
+    for action in script.actions.iter_actions() {
+        if let Err(e) = action.command.validate_comprehension_vars(&env_let_names) {
+            errors.add(&path, e.to_string());
+        }
+        for arg in action.args.iter().flatten() {
+            if let Err(e) = arg.validate_comprehension_vars(&env_let_names) {
+                errors.add(&path, e.to_string());
+            }
+        }
+    }
+}

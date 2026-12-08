@@ -880,7 +880,7 @@ mod tests {
     /// Job creation's check scope for a step script types each task
     /// parameter's `Task.Param.*` and `Task.RawParam.*` by
     /// `TaskParameterType::expr_type` and `raw_expr_type`, as template validation's task scope does (see
-    /// `format_strings`' test).
+    /// `format_strings::scope`' test).
     #[test]
     fn task_check_scope_types_task_parameters_by_their_type() {
         let jt = crate::template::test_support::template_with_every_task_parameter_type();
