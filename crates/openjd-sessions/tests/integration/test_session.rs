@@ -2186,6 +2186,27 @@ async fn test_timeout_mid_line_malformed_openjd_env_sets_fail_message() {
     );
 }
 
+/// An `openjd_redacted_env:` cut off by a timeout redacts the part of the
+/// value read so far, and not the rest of it.
+#[tokio::test]
+async fn test_timeout_mid_line_openjd_redacted_env_redacts_the_partial_value() {
+    let tmp = TempDir::new().unwrap();
+    let mut s = Session::new_for_test(tmp.path().to_path_buf());
+    let r = s
+        .run_task(
+            "t",
+            &step_timing_out_after("openjd_redacted_env: TOK=supers"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.state, ActionState::Timeout);
+    assert_eq!(s.redact("x supers y"), "x ******** y");
+    assert_eq!(s.redact("supersecret"), "********ecret");
+}
+
 /// A cancel partway through a malformed `openjd_env:` line fails the
 /// action instead of canceling it, as the complete line does.
 #[tokio::test]
