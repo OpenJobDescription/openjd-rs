@@ -607,12 +607,30 @@ to the helper's stdin with `send_command`. No OS thread needed.
 The `select!` is `biased`, with the token cancel and timeout branches ahead of
 the helper's responses, as in the same-user loop (see
 [subprocess.md § Why `biased` in select!](subprocess.md#why-biased-in-select)).
-While the command floods its output, the reader thread keeps a response ready,
-so a branch polled after the reader would never run. Each ready response
-charges the task's cooperative budget, so the task still yields, and when it
-is polled again the timeout and token branches are checked first. A timeout
-or token cancel that is due at the same time as an `exited` response is
-handled first, and the exit is classified from it (`Timeout` or `Canceled`).
+While the command writes output faster than the loop handles it, the reader
+thread keeps a response queued, so a response is ready on every poll, and a
+branch polled after the responses would not run until the output stopped
+(`timeout_fires_while_output_floods`, `bare_token_cancel_fires_while_output_floods`).
+Each ready response charges the task's cooperative budget, so the task still
+yields, and when it is polled again the token and timeout branches are checked
+first. When both are ready on one poll, the token cancel is handled first
+(`token_cancel_comes_before_a_timeout_due_at_the_same_poll`).
+
+Before the timeout or token branch writes its cancel command, it handles the
+responses already queued (`HelperResponses::handle_queued`): as many as
+`AsyncHelperReader::queued_responses` counts at that moment, then a closed
+stdout if one follows them. If they include the command's `exited`, or the
+helper's stdout has closed, the command is no longer running, so no cancel is
+written and the action ends there: `Timeout` or `Canceled`, with the exit code
+when there is one, as the same-user loop classifies a timeout or cancel that
+comes due with the exit. This keeps a cancel from reaching a helper with no
+command running, which the Windows helper would apply to its next Run (see
+[Cancel before Run](#cancel-before-run)). Otherwise the cancel is written after
+that output. The count is fixed when the branch fires, so a command that keeps
+writing delays its cancel by at most the output already queued. A cancel can
+still reach an idle Windows helper when the command exits after the count is
+taken and before the helper reads the cancel, and through a late
+`cancel_action` / `SessionCancelHandle` (below).
 
 ### External cancel token
 
@@ -715,6 +733,10 @@ Both platforms use a reader thread + `tokio::sync::mpsc` channel:
 ```rust
 trait AsyncHelperReader: Send {
     fn next_response(&mut self) -> NextResponseFuture<'_>;
+    // rx.len(): responses queued now.
+    fn queued_responses(&self) -> usize;
+    // rx.try_recv(): Ready(response), Empty, or Closed (stdout closed).
+    fn try_next_response(&mut self) -> QueuedResponse;
 }
 
 struct UnixAsyncHelperReader {
@@ -739,7 +761,9 @@ bytes or more and skips it. A final line with no newline is handled as
 
 The reader thread performs blocking I/O on the anonymous pipe. The async code
 receives from the channel with `.recv().await`, which yields to the tokio
-runtime between responses. This allows `drive_action`'s `select!` loop to
+runtime when the channel is empty or the task's cooperative budget is spent.
+`run_via_helper` also takes the responses already queued without waiting,
+before it writes a timeout or token cancel (see [Timeout](#timeout)). This allows `drive_action`'s `select!` loop to
 interleave message processing naturally.
 
 Windows uses the same thread body (`WindowsAsyncHelperReader`) over its
@@ -786,13 +810,17 @@ async fn run_via_helper(
             // The reader future is dropped before a branch body runs, so
             // these bodies can call send_command on the helper.
             _ = cancel_token.cancelled(), if !token_seen => {
-                // bare external token cancel: send_cancel_command(helper,
-                // ..) unless the watch channel already fired
-            }
-            _ = &mut timeout_fut, if !timed_out && !cancel_delivered => {
+                // bare external token cancel, unless the watch channel
+                // already fired: responses.handle_queued(..) (see
+                // "Timeout"), returning if they end the action, else
                 // send_cancel_command(helper, ..)
             }
+            _ = &mut timeout_fut, if !timed_out && !cancel_delivered => {
+                // responses.handle_queued(..), returning if they end the
+                // action, else send_cancel_command(helper, ..)
+            }
             resp = helper.async_reader().next_response() => {
+                // responses.handle(resp, ..):
                 // process pid/out/exited/error, feed through ActionFilter;
                 // classify Timeout if the timeout fired, else Canceled when
                 // the watch channel fired, the token is cancelled, OR a
