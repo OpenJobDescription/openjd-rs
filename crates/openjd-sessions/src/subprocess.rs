@@ -1946,6 +1946,19 @@ mod tests {
         assert!(line.bytes.capacity() >= LOG_LINE_MAX_LENGTH);
     }
 
+    /// `take_text` cuts the decoded text to the limit again: escaping
+    /// lengthens each undecodable byte to four characters, so 64 KiB of
+    /// `\xff` bytes decodes to 256 KiB of text.
+    #[tokio::test]
+    async fn take_text_cuts_an_escaped_line_to_the_limit() {
+        let mut input = vec![0xff; LOG_LINE_MAX_LENGTH + 10];
+        input.push(b'\n');
+        let mut reader = BufReader::new(&input[..]);
+        let mut line = CappedLine::default();
+        assert!(read_line_capped(&mut reader, &mut line).await.unwrap());
+        assert_eq!(line.take_text(), "\\xff".repeat(LOG_LINE_MAX_LENGTH / 4));
+    }
+
     /// A last line with no newline is returned at EOF, cut to the limit if
     /// it is longer; EOF with nothing read returns `false`.
     #[tokio::test]
