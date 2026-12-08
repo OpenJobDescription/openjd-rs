@@ -2175,6 +2175,10 @@ fn comprehension_whose_loop_variable_no_run_binds_leaves_no_stale_footprint() {
     for (name, ty) in [
         ("Task.Param.I", openjd_expr::ExprType::INT),
         ("Task.Param.C", openjd_expr::ExprType::BOOL),
+        (
+            "Task.Param.E",
+            openjd_expr::ExprType::list(openjd_expr::ExprType::NULLTYPE).unwrap(),
+        ),
     ] {
         st.set(name, ExprValue::unresolved(ty)).unwrap();
     }
@@ -2187,6 +2191,6 @@ fn comprehension_whose_loop_variable_no_run_binds_leaves_no_stale_footprint() {
     };
     assert_eq!(
         peak("[x for x in (Task.Param.I if Task.Param.C else [])]"),
-        peak("[x for x in ([] if Task.Param.C else [])]")
+        peak("[x for x in ([] if Task.Param.C else Task.Param.E)]")
     );
 }

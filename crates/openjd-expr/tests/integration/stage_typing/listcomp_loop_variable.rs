@@ -407,7 +407,10 @@ fn nullable_iterable_with_a_member_that_can_be_iterated_is_accepted() {
     }
     for (iterable, ty) in [
         ("Task.Param.E", "unresolved[list[nulltype]]"),
-        ("([] if Task.Param.C else [])", "unresolved[list[nulltype]]"),
+        (
+            "([] if Task.Param.C else Task.Param.E)",
+            "unresolved[list[nulltype]]",
+        ),
         ("Task.Param.NE", "unresolved[list[nulltype]]"),
         ("Task.Param.NIE", "unresolved[list[nulltype]]"),
         (
