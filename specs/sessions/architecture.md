@@ -99,8 +99,8 @@ pub use session_user::{WindowsSessionUser, BadCredentialsError};
 When provided, all action cancel tokens are created as children of this token via
 `parent.child_token()`. Canceling the parent cascades to all current and future actions
 in the session, including cross-user actions: `run_via_helper` awaits the action's token
-and signals the helper when it fires, unless the command has already exited
-([embedded-cross-user-helper.md § Timeout](embedded-cross-user-helper.md#timeout)). This enables the worker agent to cancel an entire
+and signals the helper when it fires, unless the command has already exited or the
+helper's stdout has closed ([embedded-cross-user-helper.md § Timeout](embedded-cross-user-helper.md#timeout)). This enables the worker agent to cancel an entire
 session from outside the session's async context. A tokio token can't be reset once
 canceled, so this cancellation is permanent; `Session::clear_ending_only()` refuses with
 `SessionError::SessionCanceled` once it has fired (see

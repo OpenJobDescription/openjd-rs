@@ -112,19 +112,30 @@ pub(crate) enum QueuedResponse {
     Closed,
 }
 
+/// The reader thread's channel, shared by both platforms.
+type ResponseReceiver =
+    tokio::sync::mpsc::UnboundedReceiver<Result<serde_json::Value, SessionError>>;
+/// The sending side of [`ResponseReceiver`].
+type ResponseSender = tokio::sync::mpsc::UnboundedSender<Result<serde_json::Value, SessionError>>;
+
+/// A reader thread's channel.
+fn response_channel() -> (ResponseSender, ResponseReceiver) {
+    tokio::sync::mpsc::unbounded_channel()
+}
+
+/// The most responses [`HelperResponses::handle_queued`] handles before
+/// [`run_via_helper`] writes a timeout or token cancel.
+const PRE_CANCEL_RESPONSE_LIMIT: usize = 1024;
+
 /// [`AsyncHelperReader::queued_responses`] for the reader thread's channel,
 /// shared by both platforms.
-fn queued_response_count(
-    rx: &tokio::sync::mpsc::UnboundedReceiver<Result<serde_json::Value, SessionError>>,
-) -> usize {
+fn queued_response_count(rx: &ResponseReceiver) -> usize {
     rx.len()
 }
 
 /// [`AsyncHelperReader::try_next_response`] for the reader thread's channel,
 /// shared by both platforms.
-fn try_recv_response(
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Result<serde_json::Value, SessionError>>,
-) -> QueuedResponse {
+fn try_recv_response(rx: &mut ResponseReceiver) -> QueuedResponse {
     match rx.try_recv() {
         Ok(resp) => QueuedResponse::Ready(resp),
         Err(tokio::sync::mpsc::error::TryRecvError::Empty) => QueuedResponse::Empty,
@@ -143,10 +154,7 @@ fn try_recv_response(
 /// parses as a whole response. Otherwise it is dropped and the stream ends
 /// as at EOF, so [`run_via_helper`] classifies the exit from its cancel and
 /// timeout state rather than from a parse error.
-fn relay_helper_responses<R: Read>(
-    stdout: R,
-    tx: &tokio::sync::mpsc::UnboundedSender<Result<serde_json::Value, SessionError>>,
-) {
+fn relay_helper_responses<R: Read>(stdout: R, tx: &ResponseSender) {
     use std::io::BufRead;
     let mut reader = std::io::BufReader::new(stdout);
     let mut line = String::new();
@@ -192,14 +200,14 @@ fn relay_helper_responses<R: Read>(
 /// simple, uniform across platforms, and has negligible overhead.
 #[cfg(unix)]
 pub(crate) struct UnixAsyncHelperReader {
-    rx: tokio::sync::mpsc::UnboundedReceiver<Result<serde_json::Value, SessionError>>,
+    rx: ResponseReceiver,
     _thread: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(unix)]
 impl UnixAsyncHelperReader {
     pub fn new(stdout: std::process::ChildStdout) -> Result<Self, SessionError> {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = response_channel();
         let thread = std::thread::spawn(move || relay_helper_responses(stdout, &tx));
         Ok(Self {
             rx,
@@ -224,14 +232,14 @@ impl AsyncHelperReader for UnixAsyncHelperReader {
 /// Windows: reader thread relays lines from the sync pipe to an async channel.
 #[cfg(windows)]
 pub(crate) struct WindowsAsyncHelperReader {
-    rx: tokio::sync::mpsc::UnboundedReceiver<Result<serde_json::Value, SessionError>>,
+    rx: ResponseReceiver,
     _thread: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(windows)]
 impl WindowsAsyncHelperReader {
     pub fn new(stdout: std::fs::File) -> Self {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = response_channel();
         let thread = std::thread::spawn(move || relay_helper_responses(stdout, &tx));
         Self {
             rx,
@@ -756,11 +764,9 @@ pub(crate) async fn run_via_helper(
                 }
                 // A pass of this loop polls the token and the timeout before
                 // it takes a response, which costs more than handling an
-                // `out` line. Taking one response per pass would let the
-                // reader thread's queue grow without bound while the command
-                // floods its output, and with it the time `handle_queued`
-                // takes before a cancel. So handle the responses already
-                // queued too, up to a batch, before polling again.
+                // `out` line. So handle the responses already queued too, up
+                // to a batch, before polling again, so the helper's output
+                // isn't held back by more than the handling costs.
                 if let Some(result) = responses.handle_ready(helper.async_reader(), &stop, RESPONSE_BATCH)? {
                     return Ok(result);
                 }
@@ -928,10 +934,10 @@ impl HelperResponses<'_> {
     /// token cancel. After a queued `exited` the helper runs no command, so
     /// a cancel written now would reach an idle helper, which the Windows
     /// helper applies to its next Run. After a closed stdout the helper has
-    /// exited and can't take a cancel. The count is fixed when it is called,
-    /// so a command that keeps writing output delays the cancel by at most
-    /// the output already queued, which the response branch keeps short
-    /// ([`RESPONSE_BATCH`]).
+    /// exited and can't take a cancel. It handles at most
+    /// [`PRE_CANCEL_RESPONSE_LIMIT`] responses, so a cancel is delayed by at
+    /// most that much output however long the queue has grown; an `exited`
+    /// behind more than that is not seen, and the cancel is written.
     fn handle_queued(
         &mut self,
         reader: &mut dyn AsyncHelperReader,
@@ -940,7 +946,10 @@ impl HelperResponses<'_> {
         // One more than the count, so a closed stdout behind the queued
         // responses is seen too. Nothing is queued after a close, so the
         // extra pass can also take only a response that arrived since.
-        let max = reader.queued_responses().saturating_add(1);
+        let max = reader
+            .queued_responses()
+            .saturating_add(1)
+            .min(PRE_CANCEL_RESPONSE_LIMIT);
         self.handle_ready(reader, stop, max)
     }
 }
@@ -1407,6 +1416,9 @@ mod run_via_helper_gate_tests {
         exit_after_cancel: Option<i64>,
         /// Set by [`FakeHelper::send_command`] when it sends a cancel.
         cancel_sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Runs once, at the first `try_next_response` that finds a
+        /// response in `rx`.
+        before_first_queued: Option<Box<dyn FnOnce() + Send>>,
     }
 
     /// How a [`FakeReader`] answers before a cancel is sent.
@@ -1475,7 +1487,12 @@ mod run_via_helper_gate_tests {
                 return QueuedResponse::Ready(Ok(serde_json::json!({"out": "y"})));
             }
             match self.rx.try_recv() {
-                Ok(resp) => QueuedResponse::Ready(Ok(resp)),
+                Ok(resp) => {
+                    if let Some(hook) = self.before_first_queued.take() {
+                        hook();
+                    }
+                    QueuedResponse::Ready(Ok(resp))
+                }
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => QueuedResponse::Empty,
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => QueuedResponse::Closed,
             }
@@ -1539,6 +1556,7 @@ mod run_via_helper_gate_tests {
                     mode: ReaderMode::Channel,
                     exit_after_cancel: None,
                     cancel_sent: Default::default(),
+                    before_first_queued: None,
                 },
                 pipe,
                 fail_after_run: false,
@@ -1811,6 +1829,26 @@ mod run_via_helper_gate_tests {
         assert_eq!(r.exit_code, None);
     }
 
+    /// The drain before a cancel stops at [`PRE_CANCEL_RESPONSE_LIMIT`]
+    /// responses: an `exited` queued behind more output than that is not
+    /// reached, and the cancel is written.
+    #[tokio::test]
+    async fn the_pre_cancel_drain_stops_at_its_limit() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(50)));
+        s.helper.reader.mode = ReaderMode::Hold;
+        for _ in 0..PRE_CANCEL_RESPONSE_LIMIT {
+            s.responses.send(serde_json::json!({"out": "y"})).unwrap();
+        }
+        s.responses.send(serde_json::json!({"exited": 0})).unwrap();
+        let r = run(&mut s, Some(&HelperRunGate::new()), &Default::default()).await;
+        assert_eq!(
+            pipe(&s),
+            [run_line(), cancel(&CancelMethod::Terminate, None)]
+        );
+        assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(r.exit_code, Some(0));
+    }
+
     /// A timeout that fires with output queued but no exit writes its
     /// cancel after that output.
     #[tokio::test]
@@ -1834,16 +1872,43 @@ mod run_via_helper_gate_tests {
     /// When a bare token cancel and the timeout are ready on the same poll,
     /// the token cancel is handled first: its command is written and the
     /// action is Canceled.
+    ///
+    /// Run 100 times, because without `biased` the `select!` picks its first
+    /// branch at random and the token still wins in some runs.
     #[tokio::test(start_paused = true)]
     async fn token_cancel_comes_before_a_timeout_due_at_the_same_poll() {
-        let mut s = setup(ntt(8), Some(Duration::from_millis(50)));
-        let token = tokio_util::sync::CancellationToken::new();
-        s.helper.reader.mode =
-            ReaderMode::CancelTokenAndAdvance(token.clone(), Duration::from_millis(60));
-        s.helper.reader.exit_after_cancel = Some(143);
-        let r = run(&mut s, Some(&HelperRunGate::new()), &token).await;
-        assert_eq!(pipe(&s), [run_line(), cancel(&ntt(8), None)]);
+        for run_index in 0..100 {
+            let mut s = setup(ntt(8), Some(Duration::from_millis(50)));
+            let token = tokio_util::sync::CancellationToken::new();
+            s.helper.reader.mode =
+                ReaderMode::CancelTokenAndAdvance(token.clone(), Duration::from_millis(60));
+            s.helper.reader.exit_after_cancel = Some(143);
+            let r = run(&mut s, Some(&HelperRunGate::new()), &token).await;
+            assert_eq!(
+                pipe(&s),
+                [run_line(), cancel(&ntt(8), None)],
+                "run {run_index}"
+            );
+            assert_eq!(r.state, ActionState::Canceled, "run {run_index}");
+        }
+    }
+
+    /// A cancel that arrives while the response branch handles a batch of
+    /// queued responses classifies the exit the batch reaches: the stop
+    /// state is read when the action ends, not when the batch begins.
+    #[tokio::test]
+    async fn a_cancel_during_a_batch_classifies_its_exit() {
+        let mut s = setup(CancelMethod::Terminate, None);
+        let watch = s.cancel_tx.clone();
+        s.helper.reader.before_first_queued = Some(Box::new(move || {
+            watch.send(None).unwrap();
+        }));
+        s.responses.send(serde_json::json!({"out": "a"})).unwrap();
+        s.responses.send(serde_json::json!({"exited": 0})).unwrap();
+        let r = run(&mut s, Some(&HelperRunGate::new()), &Default::default()).await;
+        assert_eq!(pipe(&s), [run_line()]);
         assert_eq!(r.state, ActionState::Canceled);
+        assert_eq!(r.exit_code, Some(0));
     }
 
     /// A bare token cancel disarms the timeout: one command, and the action
@@ -2147,7 +2212,7 @@ mod relay_helper_responses_tests {
 
     /// What the reader sends for `output`, until the stream ends.
     fn relay(output: &[u8]) -> Vec<Result<serde_json::Value, String>> {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = response_channel();
         relay_helper_responses(output, &tx);
         drop(tx);
         let mut sent = Vec::new();
@@ -2338,12 +2403,48 @@ mod torn_line_after_cancel_tests {
         }
     }
 
+    /// The real reader, with each response it hands out costing
+    /// [`SlowReader::COST`] first, as a slow log callback makes each line
+    /// cost: more than the reader thread takes to queue one.
+    struct SlowReader(UnixAsyncHelperReader);
+
+    impl SlowReader {
+        const COST: std::time::Duration = std::time::Duration::from_micros(20);
+
+        fn spend() {
+            let start = std::time::Instant::now();
+            while start.elapsed() < Self::COST {
+                std::hint::spin_loop();
+            }
+        }
+    }
+
+    impl AsyncHelperReader for SlowReader {
+        fn next_response(&mut self) -> NextResponseFuture<'_> {
+            Box::pin(async {
+                let resp = self.0.next_response().await;
+                Self::spend();
+                resp
+            })
+        }
+        fn queued_responses(&self) -> usize {
+            self.0.queued_responses()
+        }
+        fn try_next_response(&mut self) -> QueuedResponse {
+            let resp = self.0.try_next_response();
+            if matches!(resp, QueuedResponse::Ready(_)) {
+                Self::spend();
+            }
+            resp
+        }
+    }
+
     /// Stands in for a helper whose command floods its output: a cancel
     /// kills the child, and records when it came and how many responses
     /// were queued then. The child `exec`s the flood, so killing it closes
     /// the pipe.
     struct FloodingShellHelper {
-        reader: UnixAsyncHelperReader,
+        reader: SlowReader,
         child: std::process::Child,
         start: std::time::Instant,
         cancel: Option<(std::time::Duration, usize)>,
@@ -2362,11 +2463,12 @@ mod torn_line_after_cancel_tests {
         }
     }
 
-    /// Over the real reader, a flood doesn't build up a queue of responses
-    /// while the loop polls the cancel and timeout, so the timeout's cancel
-    /// is written on time rather than after a long drain.
+    /// Over the real reader, with each response costing more to handle
+    /// than the reader thread takes to queue it, the queue grows during a
+    /// flood, and the timeout's cancel is still written on time: the drain
+    /// before it handles at most [`PRE_CANCEL_RESPONSE_LIMIT`] responses.
     #[tokio::test]
-    async fn real_reader_flood_keeps_the_queue_short_and_the_timeout_on_time() {
+    async fn real_reader_flood_writes_the_timeout_cancel_on_time() {
         let timeout = std::time::Duration::from_millis(500);
         let mut child = std::process::Command::new("sh")
             .args([
@@ -2378,7 +2480,7 @@ mod torn_line_after_cancel_tests {
             .unwrap();
         let reader = UnixAsyncHelperReader::new(child.stdout.take().unwrap()).unwrap();
         let mut helper = FloodingShellHelper {
-            reader,
+            reader: SlowReader(reader),
             child,
             start: std::time::Instant::now(),
             cancel: None,
@@ -2413,13 +2515,9 @@ mod torn_line_after_cancel_tests {
         let _ = helper.child.wait();
         let r = r.expect("the action must end once its cancel kills the flood");
         assert_eq!(r.map(|r| r.state).ok(), Some(ActionState::Timeout));
-        let (cancel_at, queued) = helper.cancel.expect("the timeout writes a cancel");
+        let (cancel_at, _) = helper.cancel.expect("the timeout writes a cancel");
         assert!(
-            queued < 10_000,
-            "{queued} responses were queued when the timeout fired"
-        );
-        assert!(
-            cancel_at < timeout + std::time::Duration::from_secs(2),
+            cancel_at < timeout + std::time::Duration::from_millis(500),
             "the cancel came {cancel_at:?} after the start, for a {timeout:?} timeout"
         );
     }

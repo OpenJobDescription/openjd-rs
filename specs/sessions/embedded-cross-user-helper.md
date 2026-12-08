@@ -611,9 +611,9 @@ While the command writes output faster than the loop handles it, the reader
 thread keeps a response queued, so a response is ready on every poll, and a
 branch polled after the responses would not run until the output stopped
 (`timeout_fires_while_output_floods`, `bare_token_cancel_fires_while_output_floods`).
-Each ready response charges the task's cooperative budget, so the task still
-yields, and when it is polled again the token and timeout branches are checked
-first. When both are ready on one poll, the token cancel is handled first
+Each response `next_response` returns charges the task's cooperative budget,
+so the task still yields, and when it is polled again the token and timeout
+branches are checked first. When both are ready on one poll, the token cancel is handled first
 (`token_cancel_comes_before_a_timeout_due_at_the_same_poll`).
 
 Before the timeout or token branch writes its cancel command, it handles the
@@ -630,15 +630,19 @@ cancel that comes due with the exit. This keeps a cancel from reaching an idle
 helper, which the Windows helper would apply to its next Run (see
 [Cancel before Run](#cancel-before-run)). Otherwise the cancel is written after
 that output. The count is fixed when the branch fires, so a command that keeps
-writing delays its cancel by at most the output already queued. That queue
-stays short: a pass of the loop polls the token and timeout before it takes a
+writing delays its cancel by at most the output already queued, and the drain
+stops at `PRE_CANCEL_RESPONSE_LIMIT` (1024) responses, so an `exited` queued
+behind more output than that is not seen and the cancel is written
+(`the_pre_cancel_drain_stops_at_its_limit`). The reader thread's channel is
+unbounded, so when each response costs more to handle than the helper takes to
+write it (a slow log callback, for example), the queue grows during a flood:
+the cancel is still written on time
+(`real_reader_flood_writes_the_timeout_cancel_on_time`), and the
+action ends once the queued output before the command's `exited` has been
+handled. A pass of the loop polls the token and timeout before it takes a
 response, which costs more than handling an `out` line, so after the response
 it waited for, the response branch also handles up to `RESPONSE_BATCH` (64)
-responses already queued before it polls again
-(`real_reader_flood_keeps_the_queue_short_and_the_timeout_on_time`). Taking
-one response per pass would let the reader thread's queue grow without bound
-during a flood (about 300,000 responses after 3 s on a Linux test host), and
-with it the drain before the cancel. A cancel can
+responses already queued before it polls again. A cancel can
 still reach an idle Windows helper when the command exits after the count is
 taken and before the helper reads the cancel, and through a late
 `cancel_action` / `SessionCancelHandle` (below).
