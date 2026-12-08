@@ -61,7 +61,10 @@ The structural template types — `template::JobTemplate`,
 `template::EmbeddedFile`, `template::StepScript`,
 `template::StepActions`, `template::CancelationMode`,
 `template::HostRequirements`, `template::AmountRequirement`,
-`template::AttributeRequirement`, `template::StepDependency`,
+`template::AttributeRequirement`, `template::AttributeValues` (an
+attribute's `anyOf` or `allOf`: `List` of format strings, or, with
+ENV_PARAMS, one `Expression`; see [template-types.md](template-types.md)),
+`template::StepDependency`,
 `template::SimpleAction`, `template::SimpleActionKind`, `template::Description`,
 `template::ExtensionName`, `template::TaskParameterDefinition`
 and its 5 per-variant inner struct types
@@ -323,6 +326,7 @@ impl JobTemplate {
 ```rust
 pub struct EnvironmentTemplate {
     pub specification_version: String,
+    pub schema: Option<String>,                 // "$schema", accepted and ignored
     pub extensions: Option<Vec<ExtensionName>>,
     pub parameter_definitions: Option<Vec<JobParameterDefinition>>,
     pub environment: template::Environment,
@@ -333,6 +337,8 @@ impl EnvironmentTemplate {
     /// The template's revision and the extensions it lists, as
     /// `JobTemplate::profile` gives a Job Template's.
     pub fn profile(&self) -> ModelProfile;
+    /// `ValidationContext::from_profile(self.profile())`.
+    pub fn default_validation_context(&self) -> ValidationContext;
 }
 ```
 
@@ -635,9 +641,11 @@ pub struct job::Step {
     pub parameter_space: Option<StepParameterSpace>,
     pub host_requirements: Option<HostRequirements>,
     pub dependencies: Option<Vec<StepDependency>>,
-    /// Complete symbol table at step scope in JSON transport format.
-    /// Contains Param.*, RawParam.*, Job.Name, Step.Name, and step-level
-    /// let bindings. The session deserializes this with `PathFormat::host()`
+    /// Symbol table at step scope in JSON transport format, filtered to the
+    /// symbols this step's worker-resolved format strings and `let` bindings
+    /// reference, including those of its step environments. Its entries come
+    /// from Param.*, RawParam.*, Job.Name, Step.Name, and step-level let
+    /// bindings. The session deserializes this with `PathFormat::host()`
     /// and layers Session.* and Task.* values on top at runtime.
     pub resolved_symtab: Option<SerializedSymbolTable>,
 }
@@ -665,6 +673,8 @@ pub struct job::Environment {
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
     /// Filtered symbol table with only the symbols this environment references.
+    /// `None` for a step environment, whose symbols are carried in the
+    /// step's `Step::resolved_symtab`.
     pub resolved_symtab: Option<SerializedSymbolTable>,
 }
 
@@ -1031,9 +1041,10 @@ pub mod parse {
     /// Document format.
     pub enum DocumentType { Json, Yaml }
 
-    /// Maximum structural nesting depth for template documents.
-    /// Matches serde_json's hardcoded recursion limit so YAML and JSON
-    /// behave identically on deeply nested input.
+    /// Maximum structural nesting depth for YAML template documents: a
+    /// YAML document parses up to 128 containers deep, counting the
+    /// top-level mapping. A JSON document parses up to 127 deep, the
+    /// limit of serde_json's own recursion check (parsing.md § Pass 1).
     pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
     /// Parse a document string into a generic JSON value, enforcing the
@@ -1184,7 +1195,12 @@ pub struct PathParameterOptions<'a> {
 
     /// If false, PATH defaults (and `LIST[PATH]` default elements)
     /// must be relative and within `job_template_dir`. If true,
-    /// absolute defaults and `..` walk-up are permitted.
+    /// absolute defaults and `..` walk-up are permitted, and
+    /// `job_template_dir` may be relative (a relative default is then
+    /// left as written). Template validation of a document that lists
+    /// `ENV_PARAMS` already rejects absolute and escaping defaults
+    /// (§2.2), so for such a document the option decides only whether a
+    /// relative `job_template_dir` is accepted.
     pub allow_template_dir_walk_up: bool,
 
     /// If true, URI values (`scheme://...`) in PATH parameters are

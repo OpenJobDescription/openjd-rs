@@ -881,6 +881,16 @@ pub fn env_gen(data: &[u8]) {
     let Ok(t) = decode_environment_template(g.doc, Some(&exts), &lim) else {
         return;
     };
+    // The default context is the template's own profile.
+    let (ctx, own) = (t.default_validation_context().profile, t.profile());
+    oracle!(
+        ctx.revision() == own.revision()
+            && ModelExtension::ALL
+                .iter()
+                .chain([&ModelExtension::EnvParams])
+                .all(|e| ctx.has_extension(*e) == own.has_extension(*e)),
+        "EnvironmentTemplate::default_validation_context differs from its profile"
+    );
     let mut st = SymbolTable::new();
     for p in &g.params {
         let v = crate::gen::value::value_of(&mut u, &p.ty, PathFormat::Posix);

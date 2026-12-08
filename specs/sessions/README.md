@@ -39,7 +39,7 @@ The primary consumer is the Deadline Cloud worker agent. Understanding its usage
 drove the API design:
 
 1. Agent creates a `Session` with `SessionConfig` (session_id, job parameters, path mapping
-   rules, user, callback, os_env_vars, session_root_directory, revision_extensions).
+   rules, user, callback, os_env_vars, session_root_directory, profile).
 2. The callback fires on every action start, `openjd_*` directive, and action completion —
    the agent forwards these to the Deadline service as real-time progress updates.
 3. Actions (`enter_environment`, `exit_environment`, `run_task`) are async — the agent

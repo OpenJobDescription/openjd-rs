@@ -87,14 +87,15 @@ fn where_an_environments_host_requirements_are_permitted() {
 // ── §3.3: the per-source checks at template validation ───────────────
 
 /// §3.3: an Environment's requirements get a Step's checks at template
-/// validation, constraint 1 included, and names and values use the
+/// validation, except constraint 1, which does not apply with
+/// `ENV_PARAMS` (so `{}` is valid, ET-46), and names and values use the
 /// standard capability tables.
 #[test]
 fn an_environments_requirements_get_the_per_source_checks() {
     let et_hr = |hr: &str| et("E", &format!("  hostRequirements:\n    {hr}\n"));
     decode_table(&[
         (
-            // §3.3 constraint 1 holds for an Environment's requirements.
+            // `Empty` is valid.
             "Job Environment structural checks",
             decoding(
                 &jt(&format!(
@@ -108,7 +109,6 @@ fn an_environments_requirements_get_the_per_source_checks() {
                      steps:\n- name: A\n  {RUN}\n"
                 )),
                 &[
-                    "jobEnvironments[0] -> hostRequirements:\n\tmust have at least one of amounts or attributes.",
                     "jobEnvironments[1] -> hostRequirements -> amounts[1]:\n\tduplicate amount name 'AMOUNT.Custom'.",
                     "jobEnvironments[2] -> hostRequirements -> amounts[0] -> min:\n\tmust be non-negative.",
                     "jobEnvironments[2] -> hostRequirements -> amounts[1]:\n\tmin (3) > max (2).",
@@ -118,10 +118,7 @@ fn an_environments_requirements_get_the_per_source_checks() {
         ),
         (
             "Environment Template empty object",
-            decoding(
-                &et("E", "  hostRequirements: {}\n"),
-                &["environment -> hostRequirements:\n\tmust have at least one of amounts or attributes."],
-            ),
+            decoding(&et("E", "  hostRequirements: {}\n"), &[]),
         ),
         (
             "Environment Template amount without a bound",

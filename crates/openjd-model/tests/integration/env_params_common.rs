@@ -217,6 +217,18 @@ pub fn env(body: &str) -> String {
     )
 }
 
+/// Job Environment `E` with `X` without a default, and a Step with no entry.
+pub fn job_environment_without_default_and_plain_step(enable_if: &str) -> String {
+    format!(
+        "{HEAD}parameterDefinitions:\n  - {{name: F, type: BOOL, default: true}}\n\
+         jobEnvironments:\n  - name: E\n    enableIf: \"{enable_if}\"\n    \
+         envParameterDefinitions:\n      - {{name: X, type: STRING}}\n    \
+         script:\n      actions:\n        onEnter: {{command: echo, args: [ENTER, E]}}\n\
+         steps:\n  - name: A\n    script:\n      actions:\n        \
+         onRun: {{command: echo, args: [TASK, A]}}\n"
+    )
+}
+
 /// A `jobEnvironments` entry `name` with the line `scope` (for example `activation: ALWAYS`) and wrap hooks.
 pub fn wrap_env(name: &str, scope: &str) -> String {
     format!(
@@ -242,12 +254,68 @@ pub fn at(path: &str, message: &str) -> String {
     format!("{path}:\n\t{message}")
 }
 
+/// The constraint 7 reason for `jobEnvironments` entries.
+pub const EVERY_JOB_ENVIRONMENT: &str = "every jobEnvironments entry with activation ALWAYS, each \
+     one with activation BY_DEFAULT that the Step does not decline, and each one with activation \
+     ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7";
+
+/// The constraint 7 message for Step `step` and the reason `why`, listing
+/// `missing` (for example `'P' of Environment 'E'`): "parameter" when it
+/// names one parameter (no ", " or "; " outside [`DISABLED_NOTE`]), else
+/// "parameters".
+pub fn must_supply(step: &str, why: &str, missing: &str) -> String {
+    let names = missing.replace(DISABLED_NOTE, "");
+    let one = !names.contains(", ") && !names.contains("; ");
+    let parameters = if one { "parameter" } else { "parameters" };
+    format!(
+        "Step '{step}' does not supply required {parameters} {missing}. In an 'environment:' \
+         dependency, a Step must supply every parameter without a default of each Environment \
+         that applies to it ({why}), whatever that Environment's own enableIf is."
+    )
+}
+
+/// [`must_supply`] for the Job Template's own Environments.
+pub fn missing_parameters_message(step: &str, missing: &str) -> String {
+    must_supply(step, EVERY_JOB_ENVIRONMENT, missing)
+}
+
+/// The note the constraint 7 message adds to an Environment whose entry the Step has disabled.
+pub const DISABLED_NOTE: &str = " (the Step's 'environment:' dependency for it is disabled by its \
+     enableIf, so it supplies nothing; Template Schemas §3.2 item 3.2)";
+
+/// The §3.2 item 3.2 error at `path` (an entry's `enableIf`) for Step `step`, whose disabled entry names the `ALWAYS` Environment `label`.
+pub fn always_disabled(path: &str, step: &str, label: &str) -> String {
+    format!(
+        "{path}:\n\tis false, so Step '{step}' would decline Environment {label}, whose \
+         activation is ALWAYS: no Step can leave out an ALWAYS Environment (Template Schemas §3.2 \
+         item 3.2)."
+    )
+}
+
 /// The §4 item 4 error at `path` for the `ALWAYS` Environment `env` whose `enableIf` is false for `steps`.
 pub fn always_false(path: &str, env: &str, steps: &str) -> String {
     format!(
         "{path} -> enableIf:\n\tEnvironment '{env}' has activation ALWAYS, so it cannot be \
          disabled, but its enableIf is false for {steps} (Template Schemas §4 item 4)."
     )
+}
+
+/// The error at Step `step`'s `entry` for its `key`, which the Environment `label` (declaring `declared`) lacks.
+pub fn undeclared(entry: &str, step: &str, key: &str, label: &str, declared: &str) -> String {
+    format!(
+        "{entry} -> parameters -> {key}:\n\tStep '{step}' supplies parameter '{key}' to \
+         Environment {label}, which declares no such parameter. Declared: {declared}."
+    )
+}
+
+/// The error at `path` for the parameter `name`'s `value`, below `min`.
+pub fn below_minimum(path: &str, name: &str, value: i64, min: i64) -> String {
+    format!("{path}:\n\tParameter '{name}': value {value} is less than minimum {min}")
+}
+
+/// The error at `path` for the parameter `name`'s `value`, not one of its `allowedValues`.
+pub fn not_allowed(path: &str, name: &str, value: &str) -> String {
+    format!("{path}:\n\tParameter '{name}': value '{value}' is not in allowed values")
 }
 
 /// The §1.1 item 3 gate error at `path` for the Environment field `field`.

@@ -1339,6 +1339,12 @@ impl ExprType {
 
     /// Parse a type string like "int", "list\[string\]", "int?", "int | string", "unresolved\[int\]".
     ///
+    /// Text that starts with a signature is that signature, and its return
+    /// type runs to the end of the text. Any other text splits at each
+    /// " | " outside brackets and parentheses. `Display` writes a signature
+    /// in a union or a nullable in parentheses: "((int) -> int) | string",
+    /// "((int) -> int)?".
+    ///
     /// Parsing stops at 10 levels of nesting, so a parsed type is at most 11
     /// deep, well below [`MAX_TYPE_DEPTH`].
     pub fn parse(s: &str) -> Result<ExprType, String> {
@@ -1349,21 +1355,26 @@ impl ExprType {
         if depth > Self::MAX_PARSE_DEPTH {
             return Err("Type nesting depth exceeded".to_string());
         }
-        // Signature: (T1, T2) -> T3  — check before union split since return type may contain |
-        if s.starts_with('(') {
-            if let Some(arrow_pos) = s.find(") -> ") {
-                let params_str = &s[1..arrow_pos];
-                let ret_str = &s[arrow_pos + 5..];
-                let param_types = if params_str.is_empty() {
-                    Vec::new()
-                } else {
-                    split_params(params_str)
-                        .iter()
-                        .map(|p| Self::parse_inner(p, depth + 1))
-                        .collect::<Result<Vec<_>, _>>()?
-                };
-                let return_type = Self::parse_inner(ret_str, depth + 1)?;
-                return ExprType::signature(param_types, return_type).map_err(|e| e.to_string());
+        // Signature: (T1, T2) -> T3, checked before the union split because
+        // the return type runs to the end of the text and may contain ` | `.
+        if let Some((params_str, ret_str)) = split_signature(s) {
+            let param_types = if params_str.is_empty() {
+                Vec::new()
+            } else {
+                split_params(params_str)
+                    .iter()
+                    .map(|p| Self::parse_inner(p, depth + 1))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            let return_type = Self::parse_inner(ret_str, depth + 1)?;
+            return ExprType::signature(param_types, return_type).map_err(|e| e.to_string());
+        }
+        // A signature in parentheses, as `Display` writes one inside a union
+        // or a nullable. It parses at this depth, so the
+        // parentheses count no level of their own.
+        if let Some(inner) = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+            if closing_paren(s) == Some(s.len() - 1) && split_signature(inner).is_some() {
+                return Self::parse_inner(inner, depth);
             }
         }
         // Union: split on " | " outside brackets/parens
@@ -1417,6 +1428,36 @@ impl ExprType {
         }
         Err(format!("Unknown type string: {s}"))
     }
+}
+
+/// The index of the `)` that closes the `(` at the start of `s`, counting
+/// brackets and parentheses together as `split_union` and `split_params` do.
+fn closing_paren(s: &str) -> Option<usize> {
+    if !s.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'[' | b'(' => depth += 1,
+            b']' | b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (b == b')').then_some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Split `(params) -> ret` into its parameter text and return text, or
+/// `None` if `s` is not that form.
+fn split_signature(s: &str) -> Option<(&str, &str)> {
+    let close = closing_paren(s)?;
+    let ret = s[close + 1..].strip_prefix(" -> ")?;
+    Some((&s[1..close], ret))
 }
 
 fn split_union(s: &str) -> Vec<&str> {
@@ -1517,10 +1558,10 @@ impl fmt::Display for ExprType {
                     .collect();
                 let has_null = non_null.len() < self.params.len();
                 if has_null && non_null.len() == 1 {
-                    return write!(f, "{}?", non_null[0]);
+                    return write!(f, "{}?", Grouped(non_null[0]));
                 }
                 let mut parts: Vec<std::string::String> =
-                    non_null.iter().map(|t| t.to_string()).collect();
+                    non_null.iter().map(|t| Grouped(t).to_string()).collect();
                 if has_null {
                     parts.push("nulltype".to_string());
                 }
@@ -1532,6 +1573,23 @@ impl fmt::Display for ExprType {
                 let param_strs: Vec<String> = params.iter().map(|p| p.to_string()).collect();
                 write!(f, "({}) -> {}", param_strs.join(", "), ret)
             }
+        }
+    }
+}
+
+/// Writes a type as a member of a union or the inner type of a nullable: a
+/// signature in parentheses, since its return type would otherwise take in
+/// the ` | ` or `?` that follows it, and any other type as `Display` writes
+/// it. A signature's parameters need no parentheses, because the commas and
+/// the closing parenthesis of the parameter list end each one.
+struct Grouped<'a>(&'a ExprType);
+
+impl fmt::Display for Grouped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.code == TypeCode::Signature {
+            write!(f, "({})", self.0)
+        } else {
+            write!(f, "{}", self.0)
         }
     }
 }
@@ -2482,15 +2540,20 @@ mod tests {
         let unions = |n: usize| format!("{}int{}", "list[string | ".repeat(n), "]".repeat(n));
         assert!(ExprType::parse(&unions(5)).unwrap().depth <= 11);
         assert!(ExprType::parse(&unions(6)).is_err());
+        // A signature in parentheses counts no level of its own: each
+        // `(() -> T)?` is two, the nullable and the signature.
+        let grouped = |n: usize| format!("{}int{}", "(() -> ".repeat(n), ")?".repeat(n));
+        assert_eq!(ExprType::parse(&grouped(5)).unwrap().depth, 11);
+        assert!(ExprType::parse(&grouped(6)).is_err());
         // Each other nesting form counts toward parse's limit too: a
-        // signature's return type, `T?` and `unresolved[T]`. (A
-        // signature's parameters are split at the first `) -> `, so a
-        // signature cannot be one.)
+        // signature's parameter and return type, `T?` and `unresolved[T]`.
+        let params = |n: usize| format!("{}int{}", "(".repeat(n), ") -> int".repeat(n));
         let returns = |n: usize| format!("{}int", "() -> ".repeat(n));
         let optionals = |n: usize| format!("int{}", "?".repeat(n));
         let unresolved = |n: usize| format!("{}int{}", "unresolved[".repeat(n), "]".repeat(n));
         for (form, f) in [
-            ("returns", &returns as &dyn Fn(usize) -> String),
+            ("params", &params as &dyn Fn(usize) -> String),
+            ("returns", &returns),
             ("optionals", &optionals),
             ("unresolved", &unresolved),
         ] {

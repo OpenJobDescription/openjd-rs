@@ -122,6 +122,24 @@ pub struct SubprocessResult {
     pub stdout: String,
 }
 
+/// The state of an action that ended after its timeout fired or a cancel
+/// was requested, or `None` when neither happened.
+///
+/// The same-user loop ([`run_subprocess`]) and the cross-user loop
+/// (`cross_user_helper::run_via_helper`, for an `exited` response and for a
+/// helper that exits without one) both classify through it. Timeout comes
+/// before Canceled: a cancel that lands while a timed-out action is still
+/// exiting doesn't relabel it.
+pub(crate) fn stop_requested_state(timed_out: bool, cancel_requested: bool) -> Option<ActionState> {
+    if timed_out {
+        Some(ActionState::Timeout)
+    } else if cancel_requested {
+        Some(ActionState::Canceled)
+    } else {
+        None
+    }
+}
+
 /// Configuration for running a subprocess.
 pub struct SubprocessConfig {
     pub args: Vec<String>,
@@ -786,10 +804,10 @@ pub async fn run_subprocess(
         exit_code.map_or("N/A".to_string(), |c| c.to_string())
     );
 
-    let state = if timed_out {
-        ActionState::Timeout
-    } else if cancel_requested || cancel_token.is_cancelled() {
-        ActionState::Canceled
+    let state = if let Some(state) =
+        stop_requested_state(timed_out, cancel_requested || cancel_token.is_cancelled())
+    {
+        state
     } else if saw_fail {
         ActionState::Failed
     } else if exit_status.is_some_and(|s| s.success()) {

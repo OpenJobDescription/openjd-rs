@@ -2,14 +2,16 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! `ENV_PARAMS` value-reference scopes at template validation.
+//! `ENV_PARAMS` value-reference scopes and the template-validation checks
+//! of entries that name a Job Environment.
 //!
 //! Covers: `Env.Param.*` / `Env.RawParam.*` within the declaring
 //! Environment only (§4 `Env.*` scope, §7.3.1, RFC Value references),
 //! with their EXPR types (§7.3.1); the scope of a `default`
 //! (§4.5 item 1) and of an `environment:` entry value (§3.2); the EXPR
-//! target-type check of single-expression values (§7.4); a duplicated
-//! name; and the spec samples and RFC examples.
+//! target-type check of single-expression values (§7.4);
+//! §3.2 constraints 5–7 for `jobEnvironments` entries; the carried-forward
+//! checks at job creation; and the spec samples and RFC examples.
 
 use super::env_params_common::*;
 
@@ -351,10 +353,26 @@ environment:
                 &["jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tFailed to parse interpolation expression at [0, 18]. Cannot use '+' operator with string and int"],
             ),
         ),
+        (
+            "a LIST format-string default is one expression",
+            decoding(
+                &jt_step(
+                    r#"parameterDefinitions: [{name: Dir, type: PATH, default: d}]
+jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: A, type: "LIST[PATH]", default: "{{ [RawParam.Dir] }}"}
+  - {name: B, type: "LIST[PATH]", default: "{{RawParam.Dir}} more"}
+  variables: {V: x}
+"#,
+                ),
+                &["jobEnvironments[0] -> envParameterDefinitions[1] -> default:\n\ta LIST[PATH] parameter has no string form, so a format-string value for it must be a single '{{ }}' expression."],
+            ),
+        ),
         // A static type that can never convert is an error in a `default`
         // that a Step takes (C). A string that might parse as an INT (B) is
-        // left to job creation, and so is a `default` that every Step
-        // supplies (A; §4.5 item 2).
+        // not reported, and neither is a `default` that every Step supplies
+        // (A; §4.5 item 2).
         (
             "a single-expression default is type checked",
             decoding(
@@ -457,16 +475,287 @@ steps:
                 ],
             ),
         ),
+        (
+            "a LIST Job Environment value is one expression",
+            decoding(
+                &jt(
+                    r#"parameterDefinitions: [{name: Dir, type: PATH, default: d}]
+jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: M, type: "LIST[PATH]", default: []}]
+  variables: {V: x}
+steps:
+- name: S
+  dependencies: [{environment: E, parameters: {M: "{{RawParam.Dir}},/b"}}]
+  script: {actions: {onRun: {command: x}}}
+- name: T
+  dependencies: [{environment: E, parameters: {M: ["{{RawParam.Dir}}"]}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    "steps[0] -> dependencies[0] -> parameters -> M:\n\ta LIST[PATH] parameter has no string form, so a format-string value for it must be a single '{{ }}' expression.",
+                    "steps[1] -> dependencies[0] -> parameters -> M[0]:\n\tthe elements of a list literal are literals, not format strings. Write the whole value as one '{{ }}' expression, for example '{{ [RawParam.Dir] }}'.",
+                ],
+            ),
+        ),
     ]);
 }
 
-// ── A duplicated name ──────────────────────────────────────────────
+// ── Constraints 5–7 for jobEnvironments entries ────────────────────
 
-/// A duplicated name is reported by its own check, and an entry value and
-/// `Env.Param.*` are typed by the first definition.
+/// §3.2 constraints 5–7 for entries that name a Job Environment: keys
+/// must be declared (the declared names are listed once per entry, at most
+/// 50), literal values must fit the definition, and every Step supplies
+/// the parameters without a default (one error per Step, listing at most
+/// 50).
+#[test]
+fn constraints_5_to_7() {
+    let fifty_one: Vec<String> = (0..51)
+        .map(|i| format!("  - {{name: D{i}, type: STRING, default: a}}"))
+        .collect();
+    let first_50: Vec<String> = (0..50).map(|i| format!("D{i}")).collect();
+    let capped_c5 = format!(
+        "steps[0] -> dependencies[0] -> parameters -> Q:\n\tStep 'S' supplies parameter 'Q' to Environment 'E', which declares no such parameter. Declared: {}, and 1 more.",
+        first_50.join(", ")
+    );
+    let missing = |index: usize, step: &str, what: &str| {
+        format!(
+            "steps[{index}]:\n\t{}",
+            missing_parameters_message(step, what)
+        )
+    };
+    let twenty_each: Vec<String> = (0..3)
+        .map(|e| {
+            let defs: Vec<String> = (0..20)
+                .map(|d| format!("{{name: P{d}, type: STRING}}"))
+                .collect();
+            format!(
+                "- {{name: E{e}, envParameterDefinitions: [{}], variables: {{V: x}}}}",
+                defs.join(", ")
+            )
+        })
+        .collect();
+    let list = |e: usize, n: usize| {
+        (0..n)
+            .map(|d| format!("'P{d}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+            + &format!(" of Environment 'E{e}'")
+    };
+    let capped_c7 = format!(
+        "{}; {}; {}; and 10 more",
+        list(0, 20),
+        list(1, 20),
+        list(2, 10)
+    );
+    decode_table(&[
+        (
+            "c5: keys must be declared",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: A, type: STRING, default: a}
+  - {name: B, type: STRING, default: b}
+  variables: {V: x}
+- name: Plain
+  variables: {V: x}
+steps:
+- name: S
+  dependencies:
+  - {environment: E, parameters: {A: x, Zed: 1}}
+  - {environment: Plain, parameters: {A: x, B: y}}
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    &undeclared("steps[0] -> dependencies[0]", "S", "Zed", "'E'", "A, B"),
+                    "steps[0] -> dependencies[1] -> parameters:\n\tStep 'S' supplies parameters A, B to Environment 'Plain', which declares no parameters, so this entry must not supply any.",
+                ],
+            ),
+        ),
+        // 51 definitions is itself an error; the constraint 5 message lists
+        // the first 50 names only.
+        (
+            "c5: the list of declared names is capped",
+            decoding(
+                &jt(&format!(
+                    "jobEnvironments:\n- name: E\n  variables: {{V: x}}\n  envParameterDefinitions:\n{}\nsteps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{Q: x}}}}]\n  {RUN}\n",
+                    fifty_one.join("\n")
+                )),
+                &[
+                    "jobEnvironments[0] -> envParameterDefinitions:\n\tmust not contain more than 50 elements.",
+                    &capped_c5,
+                ],
+            ),
+        ),
+        (
+            "c5: the declared names are listed once per entry",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: A, type: STRING, default: a}, {name: B, type: STRING, default: b}]
+  variables: {V: x}
+steps:
+- name: S
+  dependencies: [{environment: E, parameters: {X: 1, Y: 2, Z: 3}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    &undeclared("steps[0] -> dependencies[0]", "S", "X", "'E'", "A, B"),
+                    "steps[0] -> dependencies[0] -> parameters -> Y:\n\tStep 'S' supplies parameter 'Y' to Environment 'E', which declares no such parameter.",
+                    "steps[0] -> dependencies[0] -> parameters -> Z:\n\tStep 'S' supplies parameter 'Z' to Environment 'E', which declares no such parameter.",
+                ],
+            ),
+        ),
+        (
+            "c6: literal values against the definition",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- name: L
+  envParameterDefinitions:
+  - {name: Product, type: STRING, allowedValues: [arnold, redshift]}
+  - {name: Seats, type: INT, default: 1, minValue: 1}
+  - {name: Ratio, type: FLOAT, default: 1.0}
+  variables: {V: x}
+steps:
+- name: A
+  dependencies: [{environment: L, parameters: {Product: vray, Seats: 0}}]
+  script: {actions: {onRun: {command: x}}}
+- name: B
+  # A Job Parameter STRING default must be a string, so 7 is not
+  # a STRING literal; INT and FLOAT accept numeric strings.
+  dependencies: [{environment: L, parameters: {Product: 7, Seats: "2", Ratio: "x"}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    &not_allowed("steps[0] -> dependencies[0] -> parameters -> Product", "Product", "vray"),
+                    &below_minimum("steps[0] -> dependencies[0] -> parameters -> Seats", "Seats", 0, 1),
+                    "steps[1] -> dependencies[0] -> parameters -> Product:\n\tis not a valid STRING value: invalid type: integer `7`, expected a string",
+                    "steps[1] -> dependencies[0] -> parameters -> Ratio:\n\tis not a valid FLOAT value: Cannot parse 'x' as float",
+                ],
+            ),
+        ),
+        (
+            "c7: every Step supplies parameters without a default",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- name: L
+  envParameterDefinitions:
+  - {name: Product, type: STRING}
+  - {name: Seats, type: INT, default: 1}
+  variables: {V: "{{Env.Param.Product}}"}
+steps:
+- name: Supplies
+  dependencies: [{environment: L, parameters: {Product: arnold}}]
+  script: {actions: {onRun: {command: x}}}
+- name: NoEntry
+  script: {actions: {onRun: {command: x}}}
+- name: EntryWithoutIt
+  dependencies: [{environment: L, parameters: {Seats: 2}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    &missing(1, "NoEntry", "'Product' of Environment 'L'"),
+                    &missing(2, "EntryWithoutIt", "'Product' of Environment 'L'"),
+                ],
+            ),
+        ),
+        (
+            "c7: counts only entries naming that Environment",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- name: A
+  envParameterDefinitions: [{name: P, type: STRING}]
+  variables: {V: x}
+- name: B
+  envParameterDefinitions: [{name: P, type: STRING, default: b}]
+  variables: {V: x}
+steps:
+- name: S
+  dependencies: [{environment: B, parameters: {P: x}}, {environment: Ext, parameters: {P: y}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[&missing(0, "S", "'P' of Environment 'A'")],
+            ),
+        ),
+        // Two Environments with required parameters; the Step supplies one.
+        (
+            "c7: one error per Step",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- name: L
+  envParameterDefinitions: [{name: A, type: STRING}, {name: B, type: STRING}]
+  variables: {V: x}
+- name: M
+  envParameterDefinitions: [{name: C, type: STRING}]
+  variables: {V: x}
+steps:
+- name: S
+  dependencies: [{environment: L, parameters: {B: b}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[&missing(
+                    0,
+                    "S",
+                    "'A' of Environment 'L'; 'C' of Environment 'M'",
+                )],
+            ),
+        ),
+        // Many missing parameters: one error per Step, listing 50.
+        (
+            "c7: the list is capped",
+            decoding(
+                &jt(&format!(
+                    "jobEnvironments:\n{}\nsteps:\n- name: S\n  {RUN}\n- name: T\n  {RUN}\n",
+                    twenty_each.join("\n")
+                )),
+                &[&missing(0, "S", &capped_c7), &missing(1, "T", &capped_c7)],
+            ),
+        ),
+    ]);
+}
+
+/// A duplicated name is reported by its own check, and everything else
+/// resolves it to its first definition: constraint 5's list of declared
+/// names and constraint 7 name each parameter once, and an entry value
+/// and `Env.Param.*` are typed by the first definition.
 #[test]
 fn a_duplicated_name_resolves_to_the_first() {
     decode_table(&[
+        (
+            "parameter: reported once downstream",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: P, type: STRING}, {name: P, type: STRING}]
+  variables: {V: x}
+steps:
+- name: S
+  dependencies: [{environment: E, parameters: {Q: x}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    "jobEnvironments[0] -> envParameterDefinitions[1]:\n\tduplicate parameter name: 'P'",
+                    &undeclared("steps[0] -> dependencies[0]", "S", "Q", "'E'", "P"),
+                    &format!("steps[0]:\n\t{}", missing_parameters_message("S", "'P' of Environment 'E'")),
+                ],
+            ),
+        ),
         (
             "parameter: an entry value is typed by the first",
             decoding(
@@ -504,6 +793,24 @@ steps:
 "#,
                 ),
                 &["jobEnvironments[0] -> envParameterDefinitions[1]:\n\tduplicate parameter name: 'X'"],
+            ),
+        ),
+        // Only the duplicate is reported: the entry is checked against the
+        // first `E`, which declares `P`.
+        (
+            "Job Environment: an entry is checked against the first",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- {name: E, envParameterDefinitions: [{name: P, type: STRING}], variables: {V: x}}
+- {name: E, envParameterDefinitions: [{name: Q, type: STRING}], variables: {V: x}}
+steps:
+- name: S
+  dependencies: [{environment: E, parameters: {P: x}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &["jobEnvironments[1]:\n\tduplicate environment name: 'E'"],
             ),
         ),
     ]);
@@ -573,6 +880,10 @@ fn spec_samples_and_rfc_examples() {
     .map(|(step, dep, form)| form_gate(&format!("steps[{step}] -> dependencies[{dep}]"), form))
     .collect();
     // "a Step without a RenderLicense entry is a template validation error"
+    let without = RENDER_LICENSE.replace(
+        "    dependencies:\n      - environment: RenderLicense\n        parameters: { Product: \"arnold\" }\n",
+        "",
+    );
     type Row = (String, bool, Vec<String>);
     let rows: Vec<(&str, Row)> = vec![
         ("the Conda sample", (CONDA.to_string(), true, vec![])),
@@ -615,6 +926,20 @@ fn spec_samples_and_rfc_examples() {
         (
             "the RFC's render license example",
             (RENDER_LICENSE.to_string(), false, vec![]),
+        ),
+        (
+            "the render license example without a Step's entry",
+            (
+                without,
+                false,
+                vec![format!(
+                    "steps[0]:\n\t{}",
+                    missing_parameters_message(
+                        "BeautyPass",
+                        "'Product' of Environment 'RenderLicense'"
+                    )
+                )],
+            ),
         ),
     ];
     table(&rows, |(doc, is_env, expected)| {

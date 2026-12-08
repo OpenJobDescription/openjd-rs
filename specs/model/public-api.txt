@@ -675,6 +675,15 @@ pub fn openjd_model::template::parse::decode_environment_template(serde_json::va
 pub fn openjd_model::template::parse::decode_job_template(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<openjd_model::template::JobTemplate, openjd_model::error::ModelError>
 pub fn openjd_model::template::parse::decode_template(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<openjd_model::template::parse::DecodedTemplate, openjd_model::error::ModelError>
 pub fn openjd_model::template::parse::document_string_to_object(&str, openjd_model::template::parse::DocumentType, &openjd_model::types::CallerLimits) -> core::result::Result<serde_json::value::Value, openjd_model::error::ModelError>
+pub enum openjd_model::template::AttributeValues
+pub openjd_model::template::AttributeValues::Expression(openjd_expr::format_string::FormatString)
+pub openjd_model::template::AttributeValues::List(alloc::vec::Vec<openjd_expr::format_string::FormatString>)
+impl core::clone::Clone for openjd_model::template::AttributeValues
+pub fn openjd_model::template::AttributeValues::clone(&self) -> openjd_model::template::AttributeValues
+impl core::fmt::Debug for openjd_model::template::AttributeValues
+pub fn openjd_model::template::AttributeValues::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::AttributeValues
+pub fn openjd_model::template::AttributeValues::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub enum openjd_model::template::CancelationMode
 pub openjd_model::template::CancelationMode::DeferredMode
 pub openjd_model::template::CancelationMode::DeferredMode::mode: openjd_expr::format_string::FormatString
@@ -926,8 +935,8 @@ pub fn openjd_model::template::AmountRequirement::fmt(&self, &mut core::fmt::For
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::AmountRequirement
 pub fn openjd_model::template::AmountRequirement::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::template::AttributeRequirement
-pub openjd_model::template::AttributeRequirement::all_of: core::option::Option<alloc::vec::Vec<openjd_expr::format_string::FormatString>>
-pub openjd_model::template::AttributeRequirement::any_of: core::option::Option<alloc::vec::Vec<openjd_expr::format_string::FormatString>>
+pub openjd_model::template::AttributeRequirement::all_of: core::option::Option<openjd_model::template::AttributeValues>
+pub openjd_model::template::AttributeRequirement::any_of: core::option::Option<openjd_model::template::AttributeValues>
 pub openjd_model::template::AttributeRequirement::name: openjd_expr::format_string::FormatString
 impl core::clone::Clone for openjd_model::template::AttributeRequirement
 pub fn openjd_model::template::AttributeRequirement::clone(&self) -> openjd_model::template::AttributeRequirement
@@ -1070,8 +1079,10 @@ pub struct openjd_model::template::EnvironmentTemplate
 pub openjd_model::template::EnvironmentTemplate::environment: openjd_model::template::Environment
 pub openjd_model::template::EnvironmentTemplate::extensions: core::option::Option<alloc::vec::Vec<openjd_model::template::ExtensionName>>
 pub openjd_model::template::EnvironmentTemplate::parameter_definitions: core::option::Option<alloc::vec::Vec<openjd_model::template::JobParameterDefinition>>
+pub openjd_model::template::EnvironmentTemplate::schema: core::option::Option<alloc::string::String>
 pub openjd_model::template::EnvironmentTemplate::specification_version: alloc::string::String
 impl openjd_model::template::EnvironmentTemplate
+pub fn openjd_model::template::EnvironmentTemplate::default_validation_context(&self) -> openjd_model::types::ValidationContext
 pub fn openjd_model::template::EnvironmentTemplate::environment(&self) -> &openjd_model::template::Environment
 pub fn openjd_model::template::EnvironmentTemplate::profile(&self) -> openjd_model::types::ModelProfile
 impl core::clone::Clone for openjd_model::template::EnvironmentTemplate
