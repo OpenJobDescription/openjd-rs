@@ -1643,9 +1643,10 @@ fn validated_target_directory(directory: &Path) -> Result<PathBuf, std::io::Erro
 ///
 /// A directory with no links left was removed. The explanation says so, and
 /// that the pathname is not reopened, because it may name a replacement.
-/// A directory with links left still exists, so the failure is about the
-/// file and gets no explanation. Neither does `None`, which means the link
-/// count was not checked. A failed inspection is reported.
+/// Links left mean the link check did not find a removal. The failure is
+/// then treated as being about the file, and the function returns `None`.
+/// So does `None`, which means the link count was not checked. A failed
+/// inspection is reported.
 ///
 /// It takes the result as input and is compiled for tests on every
 /// platform, so that every CI job runs its tests.
