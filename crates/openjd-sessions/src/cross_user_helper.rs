@@ -112,6 +112,14 @@ pub(crate) enum QueuedResponse {
     Closed,
 }
 
+/// [`AsyncHelperReader::queued_responses`] for the reader thread's channel,
+/// shared by both platforms.
+fn queued_response_count(
+    rx: &tokio::sync::mpsc::UnboundedReceiver<Result<serde_json::Value, SessionError>>,
+) -> usize {
+    rx.len()
+}
+
 /// [`AsyncHelperReader::try_next_response`] for the reader thread's channel,
 /// shared by both platforms.
 fn try_recv_response(
@@ -206,7 +214,7 @@ impl AsyncHelperReader for UnixAsyncHelperReader {
         Box::pin(async { self.rx.recv().await })
     }
     fn queued_responses(&self) -> usize {
-        self.rx.len()
+        queued_response_count(&self.rx)
     }
     fn try_next_response(&mut self) -> QueuedResponse {
         try_recv_response(&mut self.rx)
@@ -238,7 +246,7 @@ impl AsyncHelperReader for WindowsAsyncHelperReader {
         Box::pin(async { self.rx.recv().await })
     }
     fn queued_responses(&self) -> usize {
-        self.rx.len()
+        queued_response_count(&self.rx)
     }
     fn try_next_response(&mut self) -> QueuedResponse {
         try_recv_response(&mut self.rx)
@@ -873,24 +881,26 @@ impl HelperResponses<'_> {
         )))
     }
 
-    /// Handles the responses the reader has already queued, as many as are
-    /// queued when it is called, and a closed stdout found right after them.
-    /// Returns the action's result if they end the action.
+    /// Handles the responses the reader has already queued: as many as are
+    /// queued when it is called, plus one more, which is a response that
+    /// arrived since or the helper's closed stdout. Returns the action's
+    /// result if they end the action.
     ///
     /// [`run_via_helper`] calls this before it writes a timeout or bare
-    /// token cancel. A queued `exited` (or a closed stdout) means the
-    /// helper's command has ended, and a cancel written now would reach a
-    /// helper with no command running, which the Windows helper applies to
-    /// its next Run. The count is fixed when it is called, so a command that
-    /// keeps writing output delays the cancel by at most the output already
-    /// queued.
+    /// token cancel. After a queued `exited` the helper runs no command, so
+    /// a cancel written now would reach an idle helper, which the Windows
+    /// helper applies to its next Run. After a closed stdout the helper has
+    /// exited and can't take a cancel. The count is fixed when it is called,
+    /// so a command that keeps writing output delays the cancel by at most
+    /// the output already queued.
     fn handle_queued(
         &mut self,
         reader: &mut dyn AsyncHelperReader,
         stop: Option<ActionState>,
     ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
         // One more than the count, so a closed stdout behind the queued
-        // responses is seen too.
+        // responses is seen too. Nothing is queued after a close, so the
+        // extra pass can also take only a response that arrived since.
         for _ in 0..=reader.queued_responses() {
             let resp = match reader.try_next_response() {
                 QueuedResponse::Ready(resp) => Some(resp),
@@ -2311,6 +2321,59 @@ mod torn_line_after_cancel_tests {
             run_over(TORN, false).await,
             Err("Cross-user helper error: Helper process closed stdout unexpectedly".to_string())
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_reader_tests {
+    //! [`WindowsAsyncHelperReader`] over a file standing in for the helper's
+    //! stdout pipe: its thread reads to EOF, as at a closed pipe.
+    use super::*;
+
+    /// The Windows reader counts the responses its thread has queued, and
+    /// hands them out without waiting, then reports the closed stdout.
+    #[tokio::test]
+    async fn queued_responses_are_counted_and_taken_without_waiting() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("stdout");
+        std::fs::write(&path, b"{\"pid\":7}\n{\"out\":\"a\"}\n{\"exited\":0}\n").unwrap();
+        let mut reader = WindowsAsyncHelperReader::new(std::fs::File::open(&path).unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while reader.queued_responses() < 3 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reader thread queued {} of 3 responses",
+                reader.queued_responses()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(reader.queued_responses(), 3);
+        for expected in [
+            serde_json::json!({"pid": 7}),
+            serde_json::json!({"out": "a"}),
+            serde_json::json!({"exited": 0}),
+        ] {
+            match reader.try_next_response() {
+                QueuedResponse::Ready(Ok(resp)) => assert_eq!(resp, expected),
+                QueuedResponse::Ready(Err(e)) => panic!("error response: {e}"),
+                QueuedResponse::Empty => panic!("empty before {expected}"),
+                QueuedResponse::Closed => panic!("closed before {expected}"),
+            }
+        }
+        assert_eq!(reader.queued_responses(), 0);
+        loop {
+            match reader.try_next_response() {
+                QueuedResponse::Closed => break,
+                QueuedResponse::Empty => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the channel never closed"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                QueuedResponse::Ready(r) => panic!("unexpected response: {:?}", r.ok()),
+            }
+        }
     }
 }
 

@@ -618,13 +618,16 @@ first. When both are ready on one poll, the token cancel is handled first
 
 Before the timeout or token branch writes its cancel command, it handles the
 responses already queued (`HelperResponses::handle_queued`): as many as
-`AsyncHelperReader::queued_responses` counts at that moment, then a closed
-stdout if one follows them. If they include the command's `exited`, or the
-helper's stdout has closed, the command is no longer running, so no cancel is
-written and the action ends there: `Timeout` or `Canceled`, with the exit code
-when there is one, as the same-user loop classifies a timeout or cancel that
-comes due with the exit. This keeps a cancel from reaching a helper with no
-command running, which the Windows helper would apply to its next Run (see
+`AsyncHelperReader::queued_responses` counts at that moment, plus one more,
+which is a response that arrived since or the helper's closed stdout. If they
+include the command's `exited`, the helper runs no command; if the helper's
+stdout has closed, the helper has exited and can't take a cancel (on POSIX
+the command may still run, see
+[Helper exit during an action](#helper-exit-during-an-action)). Either way no
+cancel is written and the action ends there: `Timeout` or `Canceled`, with the
+exit code when there is one, as the same-user loop classifies a timeout or
+cancel that comes due with the exit. This keeps a cancel from reaching an idle
+helper, which the Windows helper would apply to its next Run (see
 [Cancel before Run](#cancel-before-run)). Otherwise the cancel is written after
 that output. The count is fixed when the branch fires, so a command that keeps
 writing delays its cancel by at most the output already queued. A cancel can
@@ -639,7 +642,8 @@ A cross-user action can also be canceled through the session-wide
 `cancel_action` / `SessionCancelHandle`. Each action's token is a child of it.
 `run_via_helper` takes the per-action
 `CancellationToken` and awaits it in its own `select!` branch, ahead of the
-timeout and the helper's responses, mirroring the same-user loop. When that branch fires it writes a cancel command to the
+timeout and the helper's responses, mirroring the same-user loop. When that branch fires, unless the responses already queued
+end the action (see [Timeout](#timeout)), it writes a cancel command to the
 helper's stdin with `send_command` (which adds the token), built from the
 action's configured cancel method and no
 `time_limit`, as the timeout branch does (see
