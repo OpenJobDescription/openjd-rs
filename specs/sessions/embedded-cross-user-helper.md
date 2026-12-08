@@ -604,14 +604,24 @@ Action timeouts use `tokio::time::sleep` in a `select!` branch within the
 async `run_via_helper`. When the timeout fires, a cancel command is written
 to the helper's stdin with `send_command`. No OS thread needed.
 
+The `select!` is `biased`, with the token cancel and timeout branches ahead of
+the helper's responses, as in the same-user loop (see
+[subprocess.md § Why `biased` in select!](subprocess.md#why-biased-in-select)).
+While the command floods its output, the reader thread keeps a response ready,
+so a branch polled after the reader would never run. Each ready response
+charges the task's cooperative budget, so the task still yields, and when it
+is polled again the timeout and token branches are checked first. A timeout
+or token cancel that is due at the same time as an `exited` response is
+handled first, and the exit is classified from it (`Timeout` or `Canceled`).
+
 ### External cancel token
 
 A cross-user action can also be canceled through the session-wide
 `SessionConfig.cancel_token` with a bare `token.cancel()`, rather than through
 `cancel_action` / `SessionCancelHandle`. Each action's token is a child of it.
 `run_via_helper` takes the per-action
-`CancellationToken` and awaits it in a third `select!` branch, mirroring the
-same-user loop. When that branch fires it writes a cancel command to the
+`CancellationToken` and awaits it in its own `select!` branch, ahead of the
+timeout and the helper's responses, mirroring the same-user loop. When that branch fires it writes a cancel command to the
 helper's stdin with `send_command` (which adds the token), built from the
 action's configured cancel method and no
 `time_limit`, as the timeout branch does (see
@@ -771,6 +781,17 @@ async fn run_via_helper(
 
     loop {
         tokio::select! {
+            // Cancel and timeout before the responses (see "Timeout").
+            biased;
+            // The reader future is dropped before a branch body runs, so
+            // these bodies can call send_command on the helper.
+            _ = cancel_token.cancelled(), if !token_seen => {
+                // bare external token cancel: send_cancel_command(helper,
+                // ..) unless the watch channel already fired
+            }
+            _ = &mut timeout_fut, if !timed_out && !cancel_delivered => {
+                // send_cancel_command(helper, ..)
+            }
             resp = helper.async_reader().next_response() => {
                 // process pid/out/exited/error, feed through ActionFilter;
                 // classify Timeout if the timeout fired, else Canceled when
@@ -778,15 +799,6 @@ async fn run_via_helper(
                 // cancel held before Run was written. Closed stdout (None)
                 // is classified the same way, with no exit code, and is a
                 // HelperCommunication error only when neither happened.
-            }
-            // The reader future is dropped before a branch body runs, so
-            // the bodies below can call send_command on the helper.
-            _ = cancel_token.cancelled(), if !token_seen => {
-                // bare external token cancel: send_cancel_command(helper,
-                // ..) unless the watch channel already fired
-            }
-            _ = &mut timeout_fut, if !timed_out && !cancel_delivered => {
-                // send_cancel_command(helper, ..)
             }
         }
     }

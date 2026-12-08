@@ -649,7 +649,38 @@ pub(crate) async fn run_via_helper(
 
     loop {
         tokio::select! {
+            // Cancel and timeout come before the helper's responses, as in
+            // the same-user loop: while the command floods its output a
+            // response is always ready, so a branch polled after it would
+            // never run.
             biased;
+            _ = cancel_token.cancelled(), if !token_seen => {
+                token_seen = true;
+                // `cancel_action` / `SessionCancelHandle` fire the watch
+                // channel (and write the pipe command themselves) before
+                // canceling the token, so a watch that has already changed
+                // means the command is on its way — don't send a second,
+                // possibly conflicting, one. A bare external
+                // `SessionConfig.cancel_token.cancel()` fires only the token:
+                // this is the branch that signals the helper for it.
+                let watch_fired = config
+                    .cancel_request_rx
+                    .as_ref()
+                    .is_some_and(|rx| rx.has_changed().unwrap_or(false));
+                if !cancel_delivered && !watch_fired {
+                    send_cancel_command(helper, &config.cancel_method, None, session_id);
+                }
+                cancel_delivered = true;
+            }
+            // After a cancel has been delivered the timeout can't fire, as in
+            // the same-user loop (`if !cancel_requested && !timed_out`), so a
+            // cancel whose grace period outlasts the timeout stays Canceled
+            // and the helper's escalation deadline isn't reset.
+            _ = &mut timeout_fut, if !timed_out && !cancel_delivered => {
+                timed_out = true;
+                cancel_delivered = true;
+                send_cancel_command(helper, &config.cancel_method, None, session_id);
+            }
             resp = helper.async_reader().next_response() => {
                 let resp = match resp {
                     // The helper exited without reporting the command's exit.
@@ -751,33 +782,6 @@ pub(crate) async fn run_via_helper(
                     "Unexpected helper response: {}",
                     resp
                 )));
-            }
-            _ = cancel_token.cancelled(), if !token_seen => {
-                token_seen = true;
-                // `cancel_action` / `SessionCancelHandle` fire the watch
-                // channel (and write the pipe command themselves) before
-                // canceling the token, so a watch that has already changed
-                // means the command is on its way — don't send a second,
-                // possibly conflicting, one. A bare external
-                // `SessionConfig.cancel_token.cancel()` fires only the token:
-                // this is the branch that signals the helper for it.
-                let watch_fired = config
-                    .cancel_request_rx
-                    .as_ref()
-                    .is_some_and(|rx| rx.has_changed().unwrap_or(false));
-                if !cancel_delivered && !watch_fired {
-                    send_cancel_command(helper, &config.cancel_method, None, session_id);
-                }
-                cancel_delivered = true;
-            }
-            // After a cancel has been delivered the timeout can't fire, as in
-            // the same-user loop (`if !cancel_requested && !timed_out`), so a
-            // cancel whose grace period outlasts the timeout stays Canceled
-            // and the helper's escalation deadline isn't reset.
-            _ = &mut timeout_fut, if !timed_out && !cancel_delivered => {
-                timed_out = true;
-                cancel_delivered = true;
-                send_cancel_command(helper, &config.cancel_method, None, session_id);
             }
         }
     }
@@ -1237,11 +1241,31 @@ mod run_via_helper_gate_tests {
 
     const TOKEN: &str = "AbCdEfGhIjKlMnOpQrStUv";
 
-    struct FakeReader(tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>);
+    struct FakeReader {
+        rx: tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+        /// `Some(code)`: until a cancel is sent, every response is an `out`
+        /// line that is ready at once, then the command exits with `code`.
+        flood_exit_code: Option<i64>,
+        /// Set by [`FakeHelper::send_command`] when it sends a cancel.
+        cancel_sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
 
     impl AsyncHelperReader for FakeReader {
         fn next_response(&mut self) -> NextResponseFuture<'_> {
-            Box::pin(async move { self.0.recv().await.map(Ok) })
+            Box::pin(async move {
+                if let Some(code) = self.flood_exit_code {
+                    // A ready response charges the task's cooperative
+                    // budget, as a receive from the real readers' channel
+                    // does.
+                    tokio::task::consume_budget().await;
+                    if !self.cancel_sent.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Some(Ok(serde_json::json!({"out": "y"})));
+                    }
+                    self.flood_exit_code = None;
+                    return Some(Ok(serde_json::json!({"exited": code})));
+                }
+                self.rx.recv().await.map(Ok)
+            })
         }
     }
 
@@ -1260,6 +1284,11 @@ mod run_via_helper_gate_tests {
         /// cancel) as its JSON with the token added, as the real
         /// `send_command` sends it.
         fn send_command(&mut self, cmd: &serde_json::Value) -> Result<(), SessionError> {
+            if cmd.get("command").is_none() {
+                self.reader
+                    .cancel_sent
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             if self.fail_after_run && cmd.get("command").is_none() {
                 return Err(SessionError::HelperCommunication("broken pipe".into()));
             }
@@ -1292,7 +1321,11 @@ mod run_via_helper_gate_tests {
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(None);
         Setup {
             helper: FakeHelper {
-                reader: FakeReader(rx),
+                reader: FakeReader {
+                    rx,
+                    flood_exit_code: None,
+                    cancel_sent: Default::default(),
+                },
                 pipe,
                 fail_after_run: false,
             },
@@ -1459,6 +1492,54 @@ mod run_via_helper_gate_tests {
             [run_line(), cancel(&CancelMethod::Terminate, None)]
         );
         assert_eq!(r.state, ActionState::Timeout);
+    }
+
+    /// The bound on how long a flood test waits for `run_via_helper`: much
+    /// longer than its timeout or cancel delay, so reaching it means the
+    /// timeout or cancel never fired.
+    const FLOOD_TEST_LIMIT: Duration = Duration::from_secs(20);
+
+    /// A timeout fires while the helper's responses never stop arriving:
+    /// one cancel command, and the action is Timeout.
+    #[tokio::test]
+    async fn timeout_fires_while_output_floods() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(200)));
+        s.helper.reader.flood_exit_code = Some(137);
+        let token = tokio_util::sync::CancellationToken::new();
+        let r = tokio::time::timeout(
+            FLOOD_TEST_LIMIT,
+            run(&mut s, Some(&HelperRunGate::new()), &token),
+        )
+        .await
+        .expect("the 200 ms timeout must fire while the output floods");
+        assert_eq!(
+            pipe(&s),
+            [run_line(), cancel(&CancelMethod::Terminate, None)]
+        );
+        assert_eq!(r.state, ActionState::Timeout);
+    }
+
+    /// A bare token cancel fires while the helper's responses never stop
+    /// arriving: one cancel command, and the action is Canceled.
+    #[tokio::test]
+    async fn bare_token_cancel_fires_while_output_floods() {
+        let mut s = setup(ntt(8), None);
+        s.helper.reader.flood_exit_code = Some(143);
+        let token = tokio_util::sync::CancellationToken::new();
+        let late_token = token.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            late_token.cancel();
+        });
+        let r = tokio::time::timeout(
+            FLOOD_TEST_LIMIT,
+            run(&mut s, Some(&HelperRunGate::new()), &token),
+        )
+        .await
+        .expect("the token cancel must reach the helper while the output floods");
+        canceller.join().unwrap();
+        assert_eq!(pipe(&s), [run_line(), cancel(&ntt(8), None)]);
+        assert_eq!(r.state, ActionState::Canceled);
     }
 
     /// A bare token cancel disarms the timeout: one command, and the action
