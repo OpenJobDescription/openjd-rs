@@ -635,14 +635,13 @@ stops at `PRE_CANCEL_RESPONSE_LIMIT` (1024) responses, so an `exited` queued
 behind more output than that is not seen and the cancel is written
 (`the_pre_cancel_drain_stops_at_its_limit`). The reader thread's channel is
 unbounded, so when each response costs more to handle than the helper takes to
-write it (a slow log callback, for example), the queue grows during a flood:
-the cancel is still written on time
-(`real_reader_flood_writes_the_timeout_cancel_on_time`), and the
-action ends once the queued output before the command's `exited` has been
-handled. A pass of the loop polls the token and timeout before it takes a
-response, which costs more than handling an `out` line, so after the response
-it waited for, the response branch also handles up to `RESPONSE_BATCH` (64)
-responses already queued before it polls again. A cancel can
+write it (a slow log callback, for example), the queue grows during a flood.
+The cancel is then written once the task next polls the timeout, after at most
+one cooperative budget's worth of responses (128 on tokio) and the drain
+(`real_reader_flood_writes_the_timeout_cancel_on_time` checks it is within
+500 ms with a 20 µs cost per response); a slower log callback makes that
+proportionally later. The action ends once the queued output before the
+command's `exited` has been handled. A cancel can
 still reach an idle Windows helper when the command exits after the count is
 taken and before the helper reads the cancel, and through a late
 `cancel_action` / `SessionCancelHandle` (below).
@@ -836,8 +835,7 @@ async fn run_via_helper(
                 // action, else send_cancel_command(helper, ..)
             }
             resp = helper.async_reader().next_response() => {
-                // responses.handle(resp, ..), then up to RESPONSE_BATCH
-                // queued ones with responses.handle_ready(..) (see "Timeout"):
+                // responses.handle(resp, ..):
                 // process pid/out/exited/error, feed through ActionFilter;
                 // classify Timeout if the timeout fired, else Canceled when
                 // the watch channel fired, the token is cancelled, OR a

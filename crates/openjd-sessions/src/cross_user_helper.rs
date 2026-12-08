@@ -585,10 +585,6 @@ impl AsyncHelper for CrossUserHelperWin {
     }
 }
 
-/// How many already-queued responses [`run_via_helper`] handles after one
-/// it waited for, before it polls the cancel and timeout again.
-const RESPONSE_BATCH: usize = 64;
-
 /// Execute a subprocess via a CrossUserHelper, returning the result.
 ///
 /// This is async — the helper stdout is read via `AsyncHelperReader`, allowing
@@ -736,8 +732,8 @@ pub(crate) async fn run_via_helper(
                     .as_ref()
                     .is_some_and(|rx| rx.has_changed().unwrap_or(false));
                 if !cancel_delivered && !watch_fired {
-                    let stop = || crate::subprocess::stop_requested_state(timed_out, cancel_requested());
-                    if let Some(result) = responses.handle_queued(helper.async_reader(), &stop)? {
+                    let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                    if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
                         return Ok(result);
                     }
                     send_cancel_command(helper, &config.cancel_method, None, session_id);
@@ -751,23 +747,15 @@ pub(crate) async fn run_via_helper(
             _ = &mut timeout_fut, if !timed_out && !cancel_delivered => {
                 timed_out = true;
                 cancel_delivered = true;
-                let stop = || crate::subprocess::stop_requested_state(timed_out, cancel_requested());
-                if let Some(result) = responses.handle_queued(helper.async_reader(), &stop)? {
+                let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
                     return Ok(result);
                 }
                 send_cancel_command(helper, &config.cancel_method, None, session_id);
             }
             resp = helper.async_reader().next_response() => {
-                let stop = || crate::subprocess::stop_requested_state(timed_out, cancel_requested());
-                if let Some(result) = responses.handle(resp, &stop)? {
-                    return Ok(result);
-                }
-                // A pass of this loop polls the token and the timeout before
-                // it takes a response, which costs more than handling an
-                // `out` line. So handle the responses already queued too, up
-                // to a batch, before polling again, so the helper's output
-                // isn't held back by more than the handling costs.
-                if let Some(result) = responses.handle_ready(helper.async_reader(), &stop, RESPONSE_BATCH)? {
+                let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                if let Some(result) = responses.handle(resp, stop)? {
                     return Ok(result);
                 }
             }
@@ -789,15 +777,13 @@ struct HelperResponses<'a> {
 
 impl HelperResponses<'_> {
     /// Handles one response, or `None` for the helper's closed stdout.
-    /// Returns the action's result once the action has ended. `stop` gives
-    /// the state a timeout or cancel gives the action, if one has been asked
-    /// for ([`crate::subprocess::stop_requested_state`]); it is called when
-    /// the action ends, so it sees a cancel that arrived since the response
-    /// was queued.
+    /// Returns the action's result once the action has ended. `stop` is the
+    /// state a timeout or cancel gives it, if one was asked for
+    /// ([`crate::subprocess::stop_requested_state`]).
     fn handle(
         &mut self,
         resp: Option<Result<serde_json::Value, SessionError>>,
-        stop: &dyn Fn() -> Option<ActionState>,
+        stop: Option<ActionState>,
     ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
         let session_id = self.session_id;
         let resp = match resp {
@@ -809,7 +795,7 @@ impl HelperResponses<'_> {
             // specs/sessions/embedded-cross-user-helper.md § Helper
             // exit during an action.
             None => {
-                let Some(state) = stop() else {
+                let Some(state) = stop else {
                     return Err(SessionError::HelperCommunication(
                         "Helper process closed stdout unexpectedly".into(),
                     ));
@@ -874,7 +860,7 @@ impl HelperResponses<'_> {
                 exit_code
             );
 
-            let state = if let Some(state) = stop() {
+            let state = if let Some(state) = stop {
                 state
             } else if self.saw_fail {
                 ActionState::Failed
@@ -903,28 +889,6 @@ impl HelperResponses<'_> {
         )))
     }
 
-    /// Handles at most `max` responses the reader has already queued, and
-    /// the helper's closed stdout if it is reached. Returns the action's
-    /// result if they end the action.
-    fn handle_ready(
-        &mut self,
-        reader: &mut dyn AsyncHelperReader,
-        stop: &dyn Fn() -> Option<ActionState>,
-        max: usize,
-    ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
-        for _ in 0..max {
-            let resp = match reader.try_next_response() {
-                QueuedResponse::Ready(resp) => Some(resp),
-                QueuedResponse::Closed => None,
-                QueuedResponse::Empty => break,
-            };
-            if let Some(result) = self.handle(resp, stop)? {
-                return Ok(Some(result));
-            }
-        }
-        Ok(None)
-    }
-
     /// Handles the responses the reader has already queued: as many as are
     /// queued when it is called, plus one more, which is a response that
     /// arrived since or the helper's closed stdout. Returns the action's
@@ -941,7 +905,7 @@ impl HelperResponses<'_> {
     fn handle_queued(
         &mut self,
         reader: &mut dyn AsyncHelperReader,
-        stop: &dyn Fn() -> Option<ActionState>,
+        stop: Option<ActionState>,
     ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
         // One more than the count, so a closed stdout behind the queued
         // responses is seen too. Nothing is queued after a close, so the
@@ -950,7 +914,17 @@ impl HelperResponses<'_> {
             .queued_responses()
             .saturating_add(1)
             .min(PRE_CANCEL_RESPONSE_LIMIT);
-        self.handle_ready(reader, stop, max)
+        for _ in 0..max {
+            let resp = match reader.try_next_response() {
+                QueuedResponse::Ready(resp) => Some(resp),
+                QueuedResponse::Closed => None,
+                QueuedResponse::Empty => break,
+            };
+            if let Some(result) = self.handle(resp, stop)? {
+                return Ok(Some(result));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -1416,9 +1390,6 @@ mod run_via_helper_gate_tests {
         exit_after_cancel: Option<i64>,
         /// Set by [`FakeHelper::send_command`] when it sends a cancel.
         cancel_sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        /// Runs once, at the first `try_next_response` that finds a
-        /// response in `rx`.
-        before_first_queued: Option<Box<dyn FnOnce() + Send>>,
     }
 
     /// How a [`FakeReader`] answers before a cancel is sent.
@@ -1487,12 +1458,7 @@ mod run_via_helper_gate_tests {
                 return QueuedResponse::Ready(Ok(serde_json::json!({"out": "y"})));
             }
             match self.rx.try_recv() {
-                Ok(resp) => {
-                    if let Some(hook) = self.before_first_queued.take() {
-                        hook();
-                    }
-                    QueuedResponse::Ready(Ok(resp))
-                }
+                Ok(resp) => QueuedResponse::Ready(Ok(resp)),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => QueuedResponse::Empty,
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => QueuedResponse::Closed,
             }
@@ -1556,7 +1522,6 @@ mod run_via_helper_gate_tests {
                     mode: ReaderMode::Channel,
                     exit_after_cancel: None,
                     cancel_sent: Default::default(),
-                    before_first_queued: None,
                 },
                 pipe,
                 fail_after_run: false,
@@ -1891,24 +1856,6 @@ mod run_via_helper_gate_tests {
             );
             assert_eq!(r.state, ActionState::Canceled, "run {run_index}");
         }
-    }
-
-    /// A cancel that arrives while the response branch handles a batch of
-    /// queued responses classifies the exit the batch reaches: the stop
-    /// state is read when the action ends, not when the batch begins.
-    #[tokio::test]
-    async fn a_cancel_during_a_batch_classifies_its_exit() {
-        let mut s = setup(CancelMethod::Terminate, None);
-        let watch = s.cancel_tx.clone();
-        s.helper.reader.before_first_queued = Some(Box::new(move || {
-            watch.send(None).unwrap();
-        }));
-        s.responses.send(serde_json::json!({"out": "a"})).unwrap();
-        s.responses.send(serde_json::json!({"exited": 0})).unwrap();
-        let r = run(&mut s, Some(&HelperRunGate::new()), &Default::default()).await;
-        assert_eq!(pipe(&s), [run_line()]);
-        assert_eq!(r.state, ActionState::Canceled);
-        assert_eq!(r.exit_code, Some(0));
     }
 
     /// A bare token cancel disarms the timeout: one command, and the action
@@ -2465,8 +2412,9 @@ mod torn_line_after_cancel_tests {
 
     /// Over the real reader, with each response costing more to handle
     /// than the reader thread takes to queue it, the queue grows during a
-    /// flood, and the timeout's cancel is still written on time: the drain
-    /// before it handles at most [`PRE_CANCEL_RESPONSE_LIMIT`] responses.
+    /// flood, and the timeout's cancel is still written within 500 ms of
+    /// the timeout: the drain before it handles at most
+    /// [`PRE_CANCEL_RESPONSE_LIMIT`] responses.
     #[tokio::test]
     async fn real_reader_flood_writes_the_timeout_cancel_on_time() {
         let timeout = std::time::Duration::from_millis(500);
