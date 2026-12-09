@@ -268,8 +268,9 @@ pub(crate) fn validate_parameter_definitions<D>(
         let def_path = crate::error::path_index(path, i);
         let def_name = name(def);
         if !names.insert(def_name) {
-            // Job creation reports a duplicate in an edited template with
-            // the same message (`DeclaringEnvironment::check_definitions`).
+            // For a Job Environment's `envParameterDefinitions`, job creation
+            // reports a duplicate in an edited template with the same message
+            // (`DeclaringEnvironment::check_definitions`).
             errors.add(&def_path, format!("duplicate parameter name: '{def_name}'"));
         }
         check(def, &def_path, errors);

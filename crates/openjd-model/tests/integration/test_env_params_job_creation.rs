@@ -1644,8 +1644,8 @@ steps:
 /// A later `jobEnvironments` entry with an earlier one's name follows the
 /// first, so one that declares parameters is an error rather than having
 /// its definitions ignored: here the second `E` has a parameter without a
-/// `default` that no Step supplies, and one whose literal `default` does not
-/// convert.
+/// `default` that no Step supplies. Its definitions are checked as any
+/// other's.
 #[test]
 fn an_edited_template_with_a_duplicated_job_environment_that_declares_parameters_is_rejected() {
     let mut template = job_ok(&jt(r#"jobEnvironments:
@@ -1670,12 +1670,32 @@ steps:
     .job_environments
     .unwrap()
     .remove(0);
-    template.job_environments.as_mut().unwrap().push(second);
+    template
+        .job_environments
+        .as_mut()
+        .unwrap()
+        .push(second.clone());
     let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
     assert_errors(
         &err.to_string(),
         "JobTemplate",
         &["jobEnvironments[1]:\n\tduplicate environment name: 'E'"],
+    );
+    // Its definitions are still checked, as template validation checks
+    // them: here R's literal default, edited to one that does not convert.
+    let mut bad = second;
+    bad.env_parameter_definitions.as_mut().unwrap()[1].default = Some(
+        EnvironmentParameterValue::Literal(serde_json::json!("notint")),
+    );
+    template.job_environments.as_mut().unwrap()[1] = bad;
+    let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
+    assert_errors(
+        &err.to_string(),
+        "JobTemplate",
+        &[
+            "jobEnvironments[1]:\n\tduplicate environment name: 'E'",
+            "jobEnvironments[1] -> envParameterDefinitions[1] -> default:\n\tis not a valid INT value: Cannot parse 'notint' as integer",
+        ],
     );
 }
 
@@ -1705,14 +1725,29 @@ steps:
 "#,
     ));
     let params = job_params(&template, &[]);
-    // `[S, P, P, T]`: S's literal default and the second P's edited to ones
-    // that do not convert.
+    // `[S, P, P, T]`: the second P a FLOAT with `maxValue: 1`, S's literal
+    // default edited to one that does not convert, and the second P's to
+    // "1.5", which breaks its own maximum; checked against the first P, an
+    // INT, it would give a conversion error instead.
+    let other = job_ok(&jt(r#"jobEnvironments:
+- name: E
+  activation: ON_REQUEST
+  envParameterDefinitions: [{name: P, type: FLOAT, maxValue: 1}]
+  variables: {V: v}
+steps:
+- name: A
+  script: {actions: {onRun: {command: x}}}
+"#));
+    let mut duplicate = other.job_environments.unwrap()[0]
+        .env_parameter_definitions
+        .as_ref()
+        .unwrap()[0]
+        .clone();
+    duplicate.default = Some(EnvironmentParameterValue::Literal(serde_json::json!("1.5")));
     let defs = template.job_environments.as_mut().unwrap()[0]
         .env_parameter_definitions
         .as_mut()
         .unwrap();
-    let mut duplicate = defs[1].clone();
-    duplicate.default = Some(EnvironmentParameterValue::Literal(serde_json::json!("bad")));
     defs.insert(2, duplicate);
     defs[0].default = Some(EnvironmentParameterValue::Literal(serde_json::json!(
         "notint"
@@ -1724,7 +1759,7 @@ steps:
         &[
             "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tis not a valid INT value: Cannot parse 'notint' as integer",
             "jobEnvironments[0] -> envParameterDefinitions[2]:\n\tduplicate parameter name: 'P'",
-            "jobEnvironments[0] -> envParameterDefinitions[2] -> default:\n\tis not a valid INT value: Cannot parse 'bad' as integer",
+            "jobEnvironments[0] -> envParameterDefinitions[2] -> default:\n\tParameter 'P': value 1.5 exceeds maximum 1",
             "jobEnvironments[0] -> envParameterDefinitions[3] -> default:\n\tfor Step 'A', which does not supply this parameter: could not be resolved as a value of type INT: Cannot convert 'nope' to int: invalid digit found in string",
         ],
     );

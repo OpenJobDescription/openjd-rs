@@ -628,11 +628,12 @@ whatever the name lengths.
   2), after the Job Environments' carried-forward checks, so one that fails is an error even when
   every Step supplies the parameter, or no Step enters the Environment. A literal is checked with
   the template-validation function, so the message matches pass 11's. Template validation already
-  rejects such a literal, so only a template built or edited in code reaches this check. Of two
-  Job Environments with one name, only the first's are checked; the second is an error if it
-  declares parameters, and so is a second definition of one parameter name, in written order
-  with the literals; a second definition's literal `default` is still checked against its own
-  definition, as template validation checks it (see [Step 4](#step-4-the-steps-environment-set)).
+  rejects such a literal, so only a template built or edited in code reaches this check. A
+  second Job Environment of one name is an error if it declares parameters, and a second
+  definition of one parameter name is an error too, each in written order with the literals; the
+  second's definitions, and a second definition's literal `default`, are still checked, each
+  against its own definition, as template validation checks them (see
+  [Step 4](#step-4-the-steps-environment-set)).
 
 #### Step 2: entry enableIf
 

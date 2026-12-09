@@ -653,7 +653,8 @@ impl<'a> Environments<'a> {
 /// It follows the first (see [`Environments::reached_environment`]), so its
 /// own `envParameterDefinitions` would be ignored: one that declares any is
 /// reported here, at its path, with the message template validation gives
-/// it (`validate_v2023_09/structure.rs`).
+/// it (`validate_v2023_09/structure.rs`), and its definitions are checked
+/// as every other Environment's are, as template validation checks them.
 pub(crate) fn job_environments<'a>(
     sub: &Submission<'a>,
     errors: &mut ValidationErrors,
@@ -673,14 +674,13 @@ pub(crate) fn job_environments<'a>(
         names.entry(de.name).or_insert(c);
     }
     for (c, de) in job.iter().enumerate() {
-        if names.get(de.name) == Some(&c) {
-            de.check_definitions(&sub.default_symtab, sub.budgets, errors);
-        } else if de.declares_parameters() {
+        if names.get(de.name) != Some(&c) && de.declares_parameters() {
             errors.add(
                 &de.env_path,
                 format!("duplicate environment name: '{}'", de.name),
             );
         }
+        de.check_definitions(&sub.default_symtab, sub.budgets, errors);
     }
     Environments { job, names }
 }
