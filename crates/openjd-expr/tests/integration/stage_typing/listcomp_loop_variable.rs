@@ -149,7 +149,7 @@ fn states_with_scalar_task_params() -> [SymbolTable; 3] {
         (
             "Task.Param.P",
             "path",
-            ExprValue::new_path("/p", PathFormat::Posix),
+            ExprValue::new_path("/p", PathFormat::host()),
         ),
     ] {
         for st in [&mut p8, &mut g2] {
