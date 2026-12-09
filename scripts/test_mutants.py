@@ -70,6 +70,11 @@ if excl:
 if diff is not None:
     text = open(diff, encoding="utf-8").read()
     names = [n for n in names if ("+++ b/" + n.split(":")[0]) in text]
+if listing and diff is not None and cfg.get("diff_list_sleep"):
+    time.sleep(cfg["diff_list_sleep"])
+if listing and diff is not None and cfg.get("diff_list_fails"):
+    print("error: diff list")
+    sys.exit(1)
 if listing and cfg.get("list_fails"):
     print("error: package not found")
     sys.exit(1)
@@ -192,6 +197,36 @@ class NameTest(unittest.TestCase):
         sel = [mutants.parse_name(f"a.rs:{i}:1: replace f{i} with ()") for i in range(4)]
         outcomes = {"caught": [sel[0]], "missed": [sel[1]], "timeout": [], "unviable": []}
         self.assertEqual(mutants.unfinished(sel, outcomes), sel[2:])
+
+
+@unittest.skipIf(sys.platform == "win32", "POSIX process groups")
+class TreeTest(unittest.TestCase):
+    """The two ways _stop_tree finds a tree whose members have process groups of their own."""
+
+    def start_tree(self):
+        code = ("import os, subprocess, sys, time; "
+                "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], preexec_fn=os.setpgrp); "
+                "print(c.pid, flush=True); time.sleep(60)")
+        leader = subprocess.Popen([sys.executable, "-c", code], start_new_session=True, stdout=subprocess.PIPE, text=True)
+        child = int(leader.stdout.readline())
+        self.addCleanup(lambda: (os.kill(child, 9) if _alive(child) else None, leader.kill(), leader.wait()))
+        return leader, child
+
+    @unittest.skipUnless(Path("/proc/self/stat").exists(), "needs /proc")
+    def test_session_members_include_a_child_in_its_own_group(self):
+        leader, child = self.start_tree()
+        self.assertEqual(os.getpgid(child), child)
+        self.assertEqual(mutants._session_members(leader.pid), {leader.pid, child})
+
+    def test_descendants_include_a_child_in_its_own_group(self):
+        leader, child = self.start_tree()
+        self.assertIn(child, mutants._descendants(leader.pid))
+
+    def test_stop_tree_kills_a_child_in_its_own_group(self):
+        leader, child = self.start_tree()
+        mutants._stop_tree(leader)
+        time.sleep(0.5)
+        self.assertFalse(_alive(child))
 
 
 class SettleTest(unittest.TestCase):
@@ -343,8 +378,29 @@ class DiffModeTest(ScriptTestCase):
     def test_a_failing_list_is_an_error_not_an_empty_selection(self):
         self.configure(["b.rs:1:8: replace b with ()"], list_fails=True)
         r = self.run_script("run", "--out", str(self.out), "--since", self.audited)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("error: package not found", r.stderr)
+        self.assertEqual(r.returncode, 3, r.stderr + r.stdout)
+        summary = (self.run_dir() / "summary.md").read_text()
+        self.assertIn("--list failed", summary)
+        self.assertIn("error: package not found", summary)
+        self.assertIn("untested.txt is incomplete: the diff phase never listed its selection", summary)
+
+    def test_colour_settings_do_not_empty_the_staged_or_rebase_diff(self):
+        env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "color.diff", "GIT_CONFIG_VALUE_0": "always"}
+        (self.repo.root / "a.rs").write_text("fn a() { 5 }\n")
+        run_git(self.repo.root, "add", "a.rs")
+        r = self.run_script("run", "--out", str(self.out), "--staged", extra_env=env)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        diff = (self.run_dir() / "selection.diff").read_text()
+        self.assertIn("+++ b/a.rs\n", diff)
+        self.assertNotIn("\x1b", diff)
+        run_git(self.repo.root, "commit", "-q", "-m", "more")
+        shutil.rmtree(self.out)
+        r = self.run_script("run", "--out", str(self.out), "--rebase", "--old-base", self.base,
+                            "--new-base", self.base, "--previous-head", self.audited, extra_env=env)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        diff = (self.run_dir() / "selection.diff").read_text()
+        self.assertIn("+++ b/b.rs\n", diff)
+        self.assertNotIn("\x1b", diff)
 
     def test_timeouts_are_not_a_cargo_mutants_failure(self):
         self.configure(["b.rs:1:8: replace b with ()"], {"b.rs:1:8: replace b with ()": "timeout"})
@@ -618,6 +674,41 @@ class RerunAndBudgetTest(ScriptTestCase):
         for line in self.pids.read_text().splitlines():
             for pid in map(int, line.split()):
                 self.assertFalse(_alive(pid), pid)
+
+    def test_a_failing_diff_list_keeps_the_rerun_results(self):
+        self.configure(["a.rs:1:1: replace f with ()"], {"a.rs:1:1: replace f with ()": "missed"},
+                       diff_list_fails=True)
+        missed = self.tmp / "missed.txt"
+        missed.write_text("a.rs:1:1: replace f with ()\n")
+        r = self.run_script("run", "--out", str(self.out), "--since", self.audited, "--missed", str(missed))
+        self.assertEqual(r.returncode, 3, r.stderr + r.stdout)
+        self.assertEqual((self.run_dir() / "still-missed.txt").read_text(), "a.rs:1:1: replace f with ()\n")
+        self.assertIn("error: diff list", (self.run_dir() / "summary.md").read_text())
+
+    @unittest.skipIf(sys.platform == "win32", "sends SIGINT")
+    def test_ctrl_c_while_the_diff_is_listed_keeps_the_rerun_results(self):
+        import signal
+
+        self.configure(["a.rs:1:1: replace f with ()"], {"a.rs:1:1: replace f with ()": "missed"},
+                       diff_list_sleep=60)
+        missed = self.tmp / "missed.txt"
+        missed.write_text("a.rs:1:1: replace f with ()\n")
+        self.run_script("compare", os.devnull, os.devnull)  # sets self.argv and self.env
+        argv = self.argv[:3] + ["run", "--out", str(self.out), "--since", self.audited, "--missed", str(missed)]
+        proc = subprocess.Popen(argv, cwd=self.repo.root, env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            calls = self.call_log()
+            if any("--in-diff" in c["args"] and "--list" in c["args"] for c in calls):
+                break
+            time.sleep(0.2)
+        time.sleep(1)
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=90)
+        self.assertEqual(proc.returncode, 130, err + out)
+        self.assertEqual((self.run_dir() / "still-missed.txt").read_text(), "a.rs:1:1: replace f with ()\n")
+        self.assertIn("Interrupted while listing", (self.run_dir() / "summary.md").read_text())
 
     @unittest.skipIf(sys.platform == "win32", "sends SIGINT")
     def test_ctrl_c_during_the_reruns_says_untested_is_incomplete(self):

@@ -300,9 +300,11 @@ def _stop_tree(proc: subprocess.Popen) -> None:
     else:
         # cargo-mutants puts each cargo it runs in a process group of its own,
         # inside the session the child leads, so a signal to the child's group
-        # does not reach them. Note the tree now, while every process in it
-        # still has its parent.
-        tree = _session_members(proc.pid) or _descendants(proc.pid)
+        # does not reach them. Where /proc shows sessions, the session names the
+        # tree at any time. Elsewhere, note the tree now, while every process in
+        # it still has its parent.
+        linux = Path("/proc/self/stat").exists()
+        tree = set() if linux else _descendants(proc.pid)
         # SIGINT first, as Ctrl-C sends: cargo-mutants then stops its jobs itself.
         try:
             os.killpg(proc.pid, signal.SIGINT)
@@ -313,8 +315,10 @@ def _stop_tree(proc: subprocess.Popen) -> None:
         except subprocess.TimeoutExpired:
             pass
         # Then SIGKILL whatever is left: the leader's group, and every process
-        # that was in the tree or is in the session now.
-        tree |= _session_members(proc.pid)
+        # in the session now (Linux) or noted in the tree before the SIGINT.
+        # Reading the session at kill time keeps a reused PID out of it.
+        if linux:
+            tree = _session_members(proc.pid)
         tree.discard(os.getpid())
         for pid in sorted(tree):
             try:
@@ -694,6 +698,7 @@ class Runner:
         self.phases: List[Phase] = []
         self.notes: List[str] = []
         self.interrupted = False
+        self.list_failed = False
         self.scoped = any(a.split("=", 1)[0] in SCOPING_ARGS for a in extra)
 
     def remaining(self, reserve_minutes: float = 0) -> Optional[float]:
@@ -723,7 +728,18 @@ class Runner:
             phase.listed = False
             phase.note = "not started or listed: the run was interrupted, so untested.txt leaves out its selection"
             return phase
-        phase.selection = self.list_mutants(selection_args)
+        try:
+            phase.selection = self.list_mutants(selection_args)
+        except KeyboardInterrupt:
+            self.interrupted = True
+            phase.listed = False
+            phase.note = "interrupted while listing its selection, so untested.txt leaves out that selection"
+            return phase
+        except UsageError as e:
+            self.list_failed = True
+            phase.listed = False
+            phase.note = f"its --list failed, so untested.txt leaves out its selection: {e}"
+            return phase
         write_names(self.run_dir / f"{name}-selection.txt", phase.selection)
         if not phase.selection:
             phase.note = "selects no mutants"
@@ -806,7 +822,7 @@ class Runner:
         print("\n" + summary)
         if self.interrupted:
             return 130
-        if any(p.failed() for p in self.phases):
+        if self.list_failed or any(p.failed() for p in self.phases):
             return 3
         return 0
 

@@ -570,8 +570,8 @@ working tree:
 
   One `scripts/mutants.py run` call does steps 1 and 2 (`--missed`,
   `--untested`), with a budget of 30 minutes for `--since` and 20 for
-  `--rebase` unless `--budget` says otherwise, and keeps `--reserve` minutes
-  (10 by default) for step 3. A stopped run is a partial result. It is not discarded or rerun with a
+  `--rebase` unless `--budget` says otherwise, and ends the diff run
+  `--reserve` minutes (10 by default) before the budget does, for step 3. A stopped run is a partial result. It is not discarded or rerun with a
   longer limit. The round's untested items are the untested mutants and the
   hand mutations and stress probes not made or not run. The next round starts
   with them; if none follows, the final report and the PR description list
