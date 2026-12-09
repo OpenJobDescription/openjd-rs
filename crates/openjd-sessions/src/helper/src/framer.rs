@@ -355,6 +355,24 @@ mod tests {
     }
 
     #[test]
+    fn over_cap_line_keeps_its_first_max_line_bytes() {
+        // The kept part of an over-cap line is its first MAX_LINE_BYTES bytes,
+        // whatever the chunking; the rest up to the newline is dropped.
+        let mut data = vec![b'a'; MAX_LINE_BYTES - 1];
+        data.extend_from_slice(b"bcd\n");
+        let mut expected = "a".repeat(MAX_LINE_BYTES - 1);
+        expected.push('b');
+        for chunk in [1, 7, MAX_LINE_BYTES, data.len()] {
+            let chunks: Vec<&[u8]> = data.chunks(chunk).collect();
+            assert_eq!(
+                frame_chunks(&chunks),
+                vec![expected.clone()],
+                "chunk {chunk}"
+            );
+        }
+    }
+
+    #[test]
     fn over_cap_line_flushed_once_on_finish() {
         // Over-cap line ending at EOF emits exactly one truncated Out via finish().
         let data = vec![b'a'; 1024 * 1024];
