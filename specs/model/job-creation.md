@@ -630,9 +630,10 @@ whatever the name lengths.
   the template-validation function, so the message matches pass 11's. Template validation already
   rejects such a literal, so only a template built or edited in code reaches this check. A
   second Job Environment of one name is an error if it declares parameters, and a second
-  definition of one parameter name is an error too, each in written order with the literals; the
-  second's definitions, and a second definition's literal `default`, are still checked, each
-  against its own definition, as template validation checks them (see
+  definition of one parameter name is an error too, each in written order with the literals. The
+  second Job Environment's literal `default`s and duplicated parameter names are still checked,
+  as every other Job Environment's are, and a second definition's literal `default` against its
+  own definition, as template validation checks it (see
   [Step 4](#step-4-the-steps-environment-set)).
 
 #### Step 2: entry enableIf

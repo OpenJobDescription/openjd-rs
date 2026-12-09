@@ -653,8 +653,10 @@ impl<'a> Environments<'a> {
 /// It follows the first (see [`Environments::reached_environment`]), so its
 /// own `envParameterDefinitions` would be ignored: one that declares any is
 /// reported here, at its path, with the message template validation gives
-/// it (`validate_v2023_09/structure.rs`), and its definitions are checked
-/// as every other Environment's are, as template validation checks them.
+/// it (`validate_v2023_09/structure.rs`), and its literal `default`s and
+/// duplicated parameter names are checked as every other Job Environment's
+/// are ([`DeclaringEnvironment::check_definitions`]), in the Job's
+/// Environment order.
 pub(crate) fn job_environments<'a>(
     sub: &Submission<'a>,
     errors: &mut ValidationErrors,

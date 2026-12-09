@@ -1644,8 +1644,8 @@ steps:
 /// A later `jobEnvironments` entry with an earlier one's name follows the
 /// first, so one that declares parameters is an error rather than having
 /// its definitions ignored: here the second `E` has a parameter without a
-/// `default` that no Step supplies. Its definitions are checked as any
-/// other's.
+/// `default` that no Step supplies. Its literal defaults and duplicated
+/// parameter names are checked as every other Job Environment's are.
 #[test]
 fn an_edited_template_with_a_duplicated_job_environment_that_declares_parameters_is_rejected() {
     let mut template = job_ok(&jt(r#"jobEnvironments:
@@ -1681,13 +1681,23 @@ steps:
         "JobTemplate",
         &["jobEnvironments[1]:\n\tduplicate environment name: 'E'"],
     );
-    // Its definitions are still checked, as template validation checks
-    // them: here R's literal default, edited to one that does not convert.
+    // Its literal defaults are still checked, as every other Job
+    // Environment's are: here R's, edited to one that does not convert. And
+    // its errors keep its place in the Job's Environment order, before those
+    // of a third Environment F whose literal default fails too.
     let mut bad = second;
     bad.env_parameter_definitions.as_mut().unwrap()[1].default = Some(
         EnvironmentParameterValue::Literal(serde_json::json!("notint")),
     );
-    template.job_environments.as_mut().unwrap()[1] = bad;
+    let mut third = bad.clone();
+    third.name = "F".to_string();
+    // No Step requests F, so its parameter without a default is no error.
+    third.activation = Some(openjd_model::template::EnvironmentActivation::OnRequest);
+    third.env_parameter_definitions.as_mut().unwrap()[1].default =
+        Some(EnvironmentParameterValue::Literal(serde_json::json!("bad")));
+    let envs = template.job_environments.as_mut().unwrap();
+    envs[1] = bad;
+    envs.push(third);
     let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
     assert_errors(
         &err.to_string(),
@@ -1695,6 +1705,7 @@ steps:
         &[
             "jobEnvironments[1]:\n\tduplicate environment name: 'E'",
             "jobEnvironments[1] -> envParameterDefinitions[1] -> default:\n\tis not a valid INT value: Cannot parse 'notint' as integer",
+            "jobEnvironments[2] -> envParameterDefinitions[1] -> default:\n\tis not a valid INT value: Cannot parse 'bad' as integer",
         ],
     );
 }
