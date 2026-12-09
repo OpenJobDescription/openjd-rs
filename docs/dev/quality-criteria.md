@@ -474,7 +474,11 @@ working tree:
   run, never `--in-place` or `--no-config` (which drops
   `.cargo/mutants.toml`'s `gitignore = true`), and, where `/tmp` is
   RAM-backed, exports `TMPDIR` as an absolute directory on disk, since each
-  copy of the tree holds its build output. A `MISSED` mutant is
+  copy of the tree holds its build output, then removes it and unsets
+  `TMPDIR` when the run ends. Such a verifier lists a stopped run's untested
+  mutants as the lines of `cargo mutants --list`, run with the same
+  selection options, that none of `caught.txt`, `missed.txt`, `timeout.txt`
+  and `unviable.txt` in `<output>/mutants.out` holds. A `MISSED` mutant is
   the evidence for "this is untested". A verifier reports each run's command,
   diff, output directory, outcomes and every `MISSED` line (the script's
   `summary.md`), so that a later round can cite them. If

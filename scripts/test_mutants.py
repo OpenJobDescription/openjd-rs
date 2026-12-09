@@ -70,6 +70,9 @@ if excl:
 if diff is not None:
     text = open(diff, encoding="utf-8").read()
     names = [n for n in names if ("+++ b/" + n.split(":")[0]) in text]
+if listing and cfg.get("list_fails"):
+    print("error: package not found")
+    sys.exit(1)
 if listing:
     for n in names:
         print(n)
@@ -77,12 +80,19 @@ if listing:
 if cfg.get("baseline_fails"):
     print("baseline failed")
     sys.exit(4)
-child = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(600)"])
+# Like cargo-mutants on Unix, put the child in a process group of its own.
+child = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(600)"],
+                         preexec_fn=os.setpgrp if os.name == "posix" else None)
 if cfg.get("print"):
     sys.stdout.buffer.write(cfg["print"].encode("utf-8") * cfg.get("repeat", 1))
     sys.stdout.flush()
 with open(cfg["pids"], "a") as f:
     f.write(f"{os.getpid()} {child.pid}\n")
+if cfg.get("lock_tmp"):
+    locked = os.path.join(os.environ["TMPDIR"], "locked")
+    os.makedirs(locked)
+    open(os.path.join(locked, "f"), "w").close()
+    os.chmod(locked, 0o500)
 mo = os.path.join(out, "mutants.out")
 os.makedirs(mo)
 for o in ("caught", "missed", "timeout", "unviable"):
@@ -96,7 +106,7 @@ for n in names:
         f.write(n + "\n")
 child.kill()
 print(f"{len(names)} mutants tested in 1s: {counts.get('missed', 0)} missed, {counts.get('caught', 0)} caught")
-sys.exit(2 if counts.get("missed") else 0)
+sys.exit(2 if counts.get("missed") else 3 if counts.get("timeout") else 0)
 '''
 
 
@@ -165,9 +175,11 @@ class NameTest(unittest.TestCase):
                 [m.name for m in mutants.read_names(p)],
                 ["a.rs:1:2: replace f with ()", "b.rs:3:4: delete ! in g"],
             )
-            p.write_text("not a mutant\n")
-            with self.assertRaisesRegex(mutants.UsageError, "not a mutant name"):
-                mutants.read_names(p)
+            for bad in ("not a mutant\n", "MISSED   a.rs:1:1: replace f with () in 0.3s build\n",
+                        "- MISSED a.rs:1:1: replace f with ()\n"):
+                p.write_text(bad)
+                with self.assertRaisesRegex(mutants.UsageError, "not a mutant name"):
+                    mutants.read_names(p)
 
     def test_compare_matches_by_file_and_text_not_line(self):
         previous = [mutants.parse_name("a.rs:10:5: replace f with ()"), mutants.parse_name("a.rs:20:5: delete ! in g")]
@@ -265,9 +277,9 @@ class ScriptTestCase(unittest.TestCase):
         cfg.update(extra)
         self.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
 
-    def run_script(self, *args, timeout=120, console_encoding=None):
+    def run_script(self, *args, timeout=120, console_encoding=None, extra_env=None):
         env = dict(os.environ, FAKE_MUTANTS=str(self.cfg_path), CARGO=str(self.fake),
-                   CARGO_TARGET_DIR=str(self.tmp / "shared-target"))
+                   CARGO_TARGET_DIR=str(self.tmp / "shared-target"), **(extra_env or {}))
         # The fake is run through the interpreter, so it needs no shebang or exec bit.
         code = (
             ("import sys; sys.stdout.reconfigure(encoding=%r); " % console_encoding if console_encoding else "")
@@ -317,6 +329,39 @@ class DiffModeTest(ScriptTestCase):
         self.assertIn(f"whole change: git diff {self.base[:12]} HEAD", summary)
         self.assertIn("2 mutants tested", summary)
 
+    def test_the_diff_ignores_the_user_s_colour_and_external_diff_settings(self):
+        for key, value in (("color.diff", "always"), ("diff.external", "false"), ("diff.noprefix", "true")):
+            shutil.rmtree(self.out, ignore_errors=True)
+            env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": value}
+            r = self.run_script("run", "--out", str(self.out), "--since", self.audited, extra_env=env)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            diff = (self.run_dir() / "selection.diff").read_text()
+            self.assertIn("+++ b/b.rs\n", diff, key)
+            self.assertNotIn("\x1b", diff, key)
+            self.assertEqual((self.run_dir() / "diff-selection.txt").read_text(), "b.rs:1:8: replace b with ()\n", key)
+
+    def test_a_failing_list_is_an_error_not_an_empty_selection(self):
+        self.configure(["b.rs:1:8: replace b with ()"], list_fails=True)
+        r = self.run_script("run", "--out", str(self.out), "--since", self.audited)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("error: package not found", r.stderr)
+
+    def test_timeouts_are_not_a_cargo_mutants_failure(self):
+        self.configure(["b.rs:1:8: replace b with ()"], {"b.rs:1:8: replace b with ()": "timeout"})
+        r = self.run_script("run", "--out", str(self.out), "--since", self.audited)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertNotIn("cargo-mutants failed", (self.run_dir() / "summary.md").read_text())
+
+    @unittest.skipIf(sys.platform == "win32", "uses POSIX directory permissions")
+    def test_a_tmp_directory_that_cannot_be_removed_is_reported(self):
+        self.configure(["b.rs:1:8: replace b with ()"], lock_tmp=True)
+        r = self.run_script("run", "--out", str(self.out), "--since", self.audited)
+        locked = self.run_dir() / "tmp" / "locked"
+        self.addCleanup(lambda: locked.exists() and os.chmod(locked, 0o700))
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("could not remove", r.stderr)
+        self.assertIn("remove the directory by hand", r.stderr)
+
     def test_since_uses_only_the_fix_diff(self):
         r = self.run_script("run", "--out", str(self.out), "--since", self.audited)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
@@ -364,6 +409,12 @@ class DiffModeTest(ScriptTestCase):
             r = self.run_script("run", "--out", str(self.out), "--whole", "--", bad)
             self.assertEqual(r.returncode, 1, bad)
             self.assertIn("is not allowed", r.stderr)
+
+    def test_staged_refuses_untracked_files(self):
+        (self.repo.root / "scratch.txt").write_text("x")
+        r = self.run_script("run", "--out", str(self.out), "--staged")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("untracked: scratch.txt", r.stderr)
 
     def test_staged_refuses_unstaged_edits(self):
         (self.repo.root / "a.rs").write_text("fn a() { 4 }\n")
@@ -568,6 +619,29 @@ class RerunAndBudgetTest(ScriptTestCase):
             for pid in map(int, line.split()):
                 self.assertFalse(_alive(pid), pid)
 
+    @unittest.skipIf(sys.platform == "win32", "sends SIGINT")
+    def test_ctrl_c_during_the_reruns_says_untested_is_incomplete(self):
+        import signal
+
+        names = [f"a.rs:1:{i}: replace f{i} with ()" for i in range(1, 60)]
+        self.configure(names + ["b.rs:1:1: replace g with ()"], sleep=1.0)
+        missed = self.tmp / "missed.txt"
+        missed.write_text("".join(n + "\n" for n in names))
+        self.run_script("compare", os.devnull, os.devnull)  # sets self.argv and self.env
+        argv = self.argv[:3] + ["run", "--out", str(self.out), "--since", self.audited, "--missed", str(missed)]
+        proc = subprocess.Popen(argv, cwd=self.repo.root, env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        deadline = time.monotonic() + 60
+        while not (self.pids.exists() and self.pids.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        time.sleep(2)
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=90)
+        self.assertEqual(proc.returncode, 130, err + out)
+        summary = (self.run_dir() / "summary.md").read_text()
+        self.assertIn("untested.txt is incomplete: the diff phase never listed its selection", summary)
+        self.assertFalse((self.run_dir() / "diff-selection.txt").exists())
+
     def test_a_console_that_cannot_encode_the_output_does_not_stall_the_run(self):
         self.configure(["b.rs:1:1: replace g with ()"], outcomes={"b.rs:1:1: replace g with ()": "missed"},
                        print="MISSED \u2192 note " + "x" * 200 + "\n", repeat=5000)
@@ -589,15 +663,29 @@ class RerunAndBudgetTest(ScriptTestCase):
         self.assertIn("Earlier MISSED but not generated at this head: 1", (self.run_dir() / "summary.md").read_text())
 
     def test_a_mutant_that_leaks_through_the_regex_filters_keeps_its_outcome(self):
-        leak = "a.rs:2:1: delete field x from struct S expression in f"
-        self.configure(["a.rs:1:1: replace f with ()", leak], outcomes={leak: "missed"}, leak=[leak])
+        # In b.rs, which the fix diff touches, so the diff run selects the leak again.
+        leak = "b.rs:2:1: delete field x from struct S expression in g"
+        self.configure(["b.rs:1:1: replace g with ()", leak], outcomes={leak: "missed"}, leak=[leak])
         missed = self.tmp / "missed.txt"
-        missed.write_text("a.rs:1:1: replace f with ()\n")
+        missed.write_text("b.rs:1:1: replace g with ()\n")
         r = self.run_script("run", "--out", str(self.out), "--since", self.audited, "--missed", str(missed))
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertIn(f"selected although no requested name matches it, missed: {leak}",
                       (self.run_dir() / "summary.md").read_text())
         self.assertIn(leak, (self.run_dir() / "still-missed.txt").read_text())
+        lines = (self.run_dir() / "still-missed.txt").read_text().splitlines()
+        self.assertIn(f"- Still MISSED: {len(lines)} (still-missed.txt)", (self.run_dir() / "summary.md").read_text())
+
+    def test_an_unfinished_leaked_mutant_is_untested(self):
+        requested = [f"a.rs:1:{i}: replace f{i} with ()" for i in range(1, 60)]
+        leak = "a.rs:9:1: delete field x from struct S expression in f"
+        self.configure(requested + [leak], leak=[leak], sleep=1.0)
+        missed = self.tmp / "missed.txt"
+        missed.write_text("".join(n + "\n" for n in requested))
+        r = self.run_script("run", "--out", str(self.out), "--since", self.audited, "--missed", str(missed),
+                            "--budget", "0.3")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn(leak, (self.run_dir() / "untested.txt").read_text())
 
     def test_a_run_with_no_time_left_lists_its_whole_selection_as_untested(self):
         names = ["b.rs:1:1: replace g with ()", "b.rs:1:2: replace h with ()"]

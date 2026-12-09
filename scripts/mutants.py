@@ -82,11 +82,16 @@ FORBIDDEN_ARGS = {
     "--dir": "run the script from the worktree under test",
 }
 
+# `git diff` with the user's colour, external-diff, textconv and prefix settings
+# overridden: a coloured diff reads to cargo-mutants as an empty one.
+DIFF = ("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+
 # Arguments that narrow a run without a diff.
 SCOPING_ARGS = {"-f", "--file", "--re", "-F"}
 
 # A mutant name as `--list` prints it: `<file>:<line>:<col>: <mutation text>`.
-NAME_RE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+): (?P<text>.+)$")
+# The file part has no whitespace, so a line copied with its `MISSED` prefix is refused.
+NAME_RE = re.compile(r"^(?P<file>[^\s:]\S*?):(?P<line>\d+):(?P<col>\d+): (?P<text>.+)$")
 
 # Characters that are special in a Rust `regex` pattern, as `regex::escape` escapes them.
 RUST_REGEX_META = set("\\.+*?()|[]{}^$#&-~")
@@ -155,7 +160,10 @@ def read_names(path: Path) -> List[Mutant]:
                 continue
             mutant = parse_name(raw)
             if mutant is None:
-                raise UsageError(f"{path}: not a mutant name: {raw.rstrip()!r}")
+                raise UsageError(
+                    f"{path}: not a mutant name (`<file>:<line>:<col>: <mutation>`, "
+                    f"with no prefix such as MISSED): {raw.rstrip()!r}"
+                )
             out.append(mutant)
     return out
 
@@ -163,6 +171,11 @@ def read_names(path: Path) -> List[Mutant]:
 def parse_list_output(text: str) -> List[Mutant]:
     """The mutants in `cargo mutants --list` output, skipping other lines."""
     return [m for m in (parse_name(line) for line in text.splitlines()) if m is not None]
+
+
+def unique(mutants: Iterable[Mutant]) -> List[Mutant]:
+    """The mutants without repeats, sorted by name, as write_names writes them."""
+    return sorted({m.name: m for m in mutants}.values(), key=lambda m: m.name)
 
 
 def write_names(path: Path, mutants: Iterable[Mutant]) -> None:
@@ -218,8 +231,51 @@ class ProcResult:
     stdout: str = ""
 
 
+def _session_members(sid: int) -> Set[int]:
+    """The processes in session ``sid``, on Linux, from /proc; empty elsewhere."""
+    members: Set[int] = set()
+    proc_dir = Path("/proc")
+    if not (proc_dir / "self" / "stat").exists():
+        return members
+    for entry in proc_dir.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        # Fields after the parenthesised command: state ppid pgrp session ...
+        fields = stat[stat.rfind(")") + 2 :].split()
+        if len(fields) > 3 and fields[3] == str(sid):
+            members.add(int(entry.name))
+    return members
+
+
+def _descendants(pid: int) -> Set[int]:
+    """The processes under ``pid``, from `ps` (macOS and other POSIX systems without /proc)."""
+    try:
+        out = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=30, check=False
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    children: Dict[int, List[int]] = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found: Set[int] = set()
+    todo = [pid]
+    while todo:
+        for child in children.get(todo.pop(), []):
+            if child not in found:
+                found.add(child)
+                todo.append(child)
+    return found
+
+
 def _stop_tree(proc: subprocess.Popen) -> None:
-    """Stop a child started in its own process group, and every process under it."""
+    """Stop a child started in its own process group or session, and every process under it."""
     if proc.poll() is not None:
         return
     if sys.platform == "win32":
@@ -242,19 +298,32 @@ def _stop_tree(proc: subprocess.Popen) -> None:
             check=False,
         )
     else:
+        # cargo-mutants puts each cargo it runs in a process group of its own,
+        # inside the session the child leads, so a signal to the child's group
+        # does not reach them. Note the tree now, while every process in it
+        # still has its parent.
+        tree = _session_members(proc.pid) or _descendants(proc.pid)
         # SIGINT first, as Ctrl-C sends: cargo-mutants then stops its jobs itself.
         try:
             os.killpg(proc.pid, signal.SIGINT)
         except ProcessLookupError:
-            return
+            pass
         try:
             proc.wait(STOP_GRACE_SECONDS)
         except subprocess.TimeoutExpired:
             pass
-        # The leader may exit before its children do.
+        # Then SIGKILL whatever is left: the leader's group, and every process
+        # that was in the tree or is in the session now.
+        tree |= _session_members(proc.pid)
+        tree.discard(os.getpid())
+        for pid in sorted(tree):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
     proc.wait()
 
@@ -383,11 +452,11 @@ def write_diff(args: argparse.Namespace, tree: Path, run_dir: Path) -> Optional[
     target = args.target
     if args.whole:
         base = merge_base(tree, "HEAD", target)
-        git(tree, "diff", f"--output={path}", base, "HEAD")
+        git(tree, *DIFF, f"--output={path}", base, "HEAD")
         description = f"whole change: git diff {base[:12]} HEAD"
     elif args.staged:
         base = merge_base(tree, "HEAD", target)
-        git(tree, "diff", "--cached", f"--output={path}", base)
+        git(tree, *DIFF, "--cached", f"--output={path}", base)
         description = f"staged change: git diff --cached {base[:12]}"
     elif args.since:
         audited = rev(tree, args.since)
@@ -402,7 +471,7 @@ def write_diff(args: argparse.Namespace, tree: Path, run_dir: Path) -> Optional[
                 f"(merge base {base_then[:12]} then, {base_now[:12]} now); "
                 "§6 requires the whole change's diff: use --whole --budget 30"
             )
-        git(tree, "diff", f"--output={path}", audited, "HEAD")
+        git(tree, *DIFF, f"--output={path}", audited, "HEAD")
         description = f"fix diff: git diff {audited[:12]} HEAD"
     elif args.rebase:
         commits = {}
@@ -430,7 +499,7 @@ def write_diff(args: argparse.Namespace, tree: Path, run_dir: Path) -> Optional[
                 f"later): {merged.stderr.strip()}"
             )
         merged_tree = merged.stdout.splitlines()[0].strip()
-        git(tree, "diff", f"--output={path}", merged_tree, "HEAD")
+        git(tree, *DIFF, f"--output={path}", merged_tree, "HEAD")
         description = (
             f"conflict-resolution diff: git diff {merged_tree[:12]} HEAD, where "
             f"{merged_tree[:12]} is git merge-tree --write-tree --merge-base "
@@ -513,6 +582,7 @@ class Phase:
     outcomes: Dict[str, List[Mutant]] = field(default_factory=dict)
     summary_line: str = ""
     note: str = ""
+    listed: bool = True
 
     def unfinished(self) -> List[Mutant]:
         """The selection when the run never started, otherwise what it did not finish."""
@@ -650,8 +720,8 @@ class Runner:
         phase = Phase(name=name, command=cmd, selection=[], output_dir=output_dir)
         self.phases.append(phase)
         if self.interrupted:
-            phase.note = "not started: the run was interrupted"
-            # Without a --list there is no selection to report; say so.
+            phase.listed = False
+            phase.note = "not started or listed: the run was interrupted, so untested.txt leaves out its selection"
             return phase
         phase.selection = self.list_mutants(selection_args)
         write_names(self.run_dir / f"{name}-selection.txt", phase.selection)
@@ -721,6 +791,8 @@ class Runner:
         if diff_phase is not None:
             still_missed += diff_phase.outcomes.get("missed", [])
             untested += diff_phase.unfinished()
+        still_missed = unique(still_missed)
+        untested = unique(untested)
         write_names(self.run_dir / "still-missed.txt", still_missed)
         write_names(self.run_dir / "untested.txt", untested)
         write_names(self.run_dir / "not-generated.txt", not_generated)
@@ -763,7 +835,8 @@ class Runner:
         for phase in self.phases:
             counts = ", ".join(f"{len(phase.outcomes.get(o, []))} {o}" for o in OUTCOME_FILES)
             lines += ["", f"## {phase.name}", "", "```", " ".join(phase.command), "```", ""]
-            lines.append(f"- Selected: {len(phase.selection)} ({phase.name}-selection.txt)")
+            if phase.listed:
+                lines.append(f"- Selected: {len(phase.selection)} ({phase.name}-selection.txt)")
             if phase.note:
                 lines.append(f"- {phase.note[0].upper()}{phase.note[1:]}.")
             if phase.started:
@@ -790,6 +863,12 @@ class Runner:
         lines += [f"  - {m.name}" for m in sorted(untested, key=lambda m: m.name)[:50]]
         if len(untested) > 50:
             lines.append(f"  - ... and {len(untested) - 50} more")
+        unlisted = [p.name for p in self.phases if not p.listed]
+        if unlisted:
+            lines.append(
+                f"- untested.txt is incomplete: the {', '.join(unlisted)} phase never listed "
+                "its selection, all of which is untested"
+            )
         if not_generated:
             lines.append(
                 f"- Earlier MISSED but not generated at this head: {len(not_generated)} "
