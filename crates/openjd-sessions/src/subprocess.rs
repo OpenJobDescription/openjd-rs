@@ -2313,13 +2313,12 @@ mod tests {
     }
 
     /// Pin the helper's copy of `decode_backslashreplace` byte-for-byte to this
-    /// one so they cannot drift, and pin the mirrored line caps. Runs on every
-    /// platform, because `crate::helper_framer` is included under `#[cfg(test)]`
-    /// everywhere.
+    /// one so they cannot drift, and pin the helper's copy of the response line
+    /// cap to `cross_user_helper`'s. (The line cap itself is one constant,
+    /// `bounded_line::MAX_LINE_BYTES`.) Runs on every platform, because
+    /// `crate::helper_framer` is included under `#[cfg(test)]` everywhere.
     #[test]
     fn helper_framer_decode_matches_subprocess_decode() {
-        // Pin the mirrored line caps together.
-        assert_eq!(crate::helper_framer::MAX_LINE_BYTES, LOG_LINE_MAX_LENGTH);
         assert_eq!(
             crate::helper_framer::MAX_RESPONSE_LINE_LENGTH,
             crate::cross_user_helper::MAX_RESPONSE_LINE_LENGTH
