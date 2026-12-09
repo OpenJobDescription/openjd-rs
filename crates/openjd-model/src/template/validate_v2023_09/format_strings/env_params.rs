@@ -170,8 +170,9 @@ pub(crate) fn known_environment_template_enable_if(
 /// expression that a run may skip, reporting only a name that resolves
 /// nowhere and an exceeded budget
 /// ([`openjd_expr::ExpressionError::is_independent_of_values`]).
-/// The other failures are not reported (Template Schemas §7.4.2, as the
-/// RFC 0011 change to the specification proposes it).
+/// The other failures are not reported here (Template Schemas §7.4.2, as
+/// the RFC 0011 change to the specification proposes it); job creation
+/// reports them where it evaluates the value.
 fn validate_env_param_value_fs(
     fs: &FormatString,
     target: Option<&ExprType>,

@@ -13,8 +13,9 @@ use openjd_model::{create_job, decode_job_template, CallerLimits};
 
 use crate::env_params_common::{
     always_disabled, assert_errors, create_err, create_ok, entered_own, job_env_ref, job_ok,
-    job_params, limits, missing_entry, missing_parameters_message, table, template_ctx,
-    two_wrap_layers, yaml, Created, ValidationThenCreation, ALLOW, HEAD, RUN, STEP, WRAP,
+    job_params, limits, missing_entry, missing_parameters_message, rendered_values, table,
+    template_ctx, two_wrap_layers, yaml, Created, ValidationThenCreation, ALLOW, HEAD, RUN, STEP,
+    WRAP,
 };
 
 fn scopes() -> String {
@@ -173,6 +174,33 @@ fn the_steps_environments_serialize_only_when_they_are_not_every_one() {
     assert_eq!(back, job.steps[1]);
 }
 
+#[test]
+fn an_on_request_environments_values_exist_only_for_requesting_steps() {
+    let jt = [
+        HEAD,
+        r#"jobEnvironments:
+- name: Lic
+  activation: ON_REQUEST
+  envParameterDefinitions: [{name: Product, type: STRING}]
+  variables: {V: v}
+steps:
+- name: Render
+  dependencies: [{environment: Lic, parameters: {Product: maya}}]
+  script: {actions: {onRun: {command: x}}}
+- name: Encode
+  script: {actions: {onRun: {command: x}}}
+"#,
+    ]
+    .concat();
+    let job = create_ok(&jt, &[]);
+    assert_eq!(
+        rendered_values(&job.steps[0]),
+        ["JobTemplate/Lic: Product=string:maya"]
+    );
+    assert_eq!(job.steps[1].environment_parameters, None);
+    assert_eq!(job.steps[1].entered_job_environments, Some(vec![]));
+}
+
 // ── §3.2 item 3.2: an entry's enableIf at job creation ───────────────
 
 /// §3.2 item 3.2: what Step `S` enters and gets from its entry for the Job
@@ -181,24 +209,31 @@ fn the_steps_environments_serialize_only_when_they_are_not_every_one() {
 /// an `ON_REQUEST` one and declines a `BY_DEFAULT` one, so the Step enters
 /// neither and gets no values; a literal `false` entry requests nothing.
 #[test]
-fn what_a_step_enters_from_its_entry() {
+fn what_a_step_enters_and_gets_from_its_entry() {
+    /// The Step's values: none at all, or these rendered ones.
+    enum Gets {
+        Nothing,
+        Values(&'static [&'static str]),
+    }
     struct Case {
         src: String,
         params: &'static [(&'static str, &'static str)],
         entered_job_environments: Option<Vec<EnvironmentRef>>,
         /// Also check that the Step does not enter `Conda`.
         not_entered: bool,
+        gets: Gets,
     }
     let scope = |scope: &str| enable_if_src().replace("SCOPE", scope);
     table(
         &[
             (
-                "enabled: requests",
+                "enabled: requests and supplies",
                 Case {
                     src: scope("ON_REQUEST"),
                     params: &[],
                     entered_job_environments: None,
                     not_entered: false,
+                    gets: Gets::Values(&["JobTemplate/Conda: Packages=string:ffmpeg"]),
                 },
             ),
             (
@@ -208,6 +243,7 @@ fn what_a_step_enters_from_its_entry() {
                     params: &[("Mode", "off")],
                     entered_job_environments: Some(vec![]),
                     not_entered: false,
+                    gets: Gets::Nothing,
                 },
             ),
             (
@@ -217,6 +253,7 @@ fn what_a_step_enters_from_its_entry() {
                     params: &[("Mode", "off")],
                     entered_job_environments: Some(vec![]),
                     not_entered: false,
+                    gets: Gets::Nothing,
                 },
             ),
             (
@@ -226,6 +263,7 @@ fn what_a_step_enters_from_its_entry() {
                     params: &[],
                     entered_job_environments: Some(vec![]),
                     not_entered: true,
+                    gets: Gets::Nothing,
                 },
             ),
         ],
@@ -237,6 +275,10 @@ fn what_a_step_enters_from_its_entry() {
             );
             if case.not_entered {
                 assert!(!job.steps[0].enters_job_environment(&Document::JobTemplate, "Conda"));
+            }
+            match case.gets {
+                Gets::Nothing => assert_eq!(job.steps[0].environment_parameters, None),
+                Gets::Values(values) => assert_eq!(rendered_values(&job.steps[0]), values),
             }
         },
     );
@@ -250,7 +292,10 @@ fn a_disabled_entry_naming_no_environment_has_no_effect() {
         .replace("- name: Conda\n  activation: SCOPE\n", "- name: Other\n")
         .replace("environment: Conda", "environment: Missing");
     let job = create_ok(&src, &[("Mode", "off")]);
-    assert_eq!(job.steps[0].entered_job_environments, None);
+    assert_eq!(
+        rendered_values(&job.steps[0]),
+        ["JobTemplate/Other: Packages=string:numpy"]
+    );
     create_err(
         &src,
         &[],
@@ -321,6 +366,12 @@ fn an_entrys_enable_if_at_template_validation_and_job_creation() {
                          1\n  ~~~^~~~~~~~~~~~~~~~",
                     ]),
                 ),
+            ),
+            (
+                "unsupplied: on request",
+                ValidationThenCreation::of(on_request.clone())
+                    .creates(&[], Created::Err(&[&missing]))
+                    .creates(&[("Mode", "off")], Created::Ok),
             ),
             (
                 "unsupplied: by default, disabled",
@@ -468,7 +519,8 @@ fn job_env_names_lists_the_job_environments() {
 
 #[test]
 fn job_env_names_is_concrete_before_step_let_and_enable_if() {
-    // A `let` that reads it feeds an entry's `enableIf` (§7.4.1).
+    // A `let` that reads it feeds an `enableIf` and an entry's value
+    // (§7.4.1).
     let src = |docker: &str| {
         [
             HEAD,
@@ -483,7 +535,7 @@ fn job_env_names_is_concrete_before_step_let_and_enable_if() {
 - name: S
   let: ["docker = 'Docker' in Job.EnvNames"]
   dependencies:
-  - {environment: Conda, enableIf: "not docker"}
+  - {environment: Conda, enableIf: "not docker", parameters: {Note: "{{ Job.EnvNames.join('+') }}"}}
   - {environment: Docker, enableIf: "docker"}
   script: {actions: {onRun: {command: x}}}
 "#,
@@ -491,11 +543,16 @@ fn job_env_names_is_concrete_before_step_let_and_enable_if() {
         .concat()
     };
     let job = create_ok(&src(""), &[]);
+    assert_eq!(
+        rendered_values(&job.steps[0]),
+        ["JobTemplate/Conda: Note=string:Conda"]
+    );
     assert_eq!(job.steps[0].entered_job_environments, None);
     let job = create_ok(
         &src("- {name: Docker, activation: ON_REQUEST, variables: {V: v}}\n"),
         &[],
     );
+    assert_eq!(job.steps[0].environment_parameters, None);
     assert_eq!(
         job.steps[0].entered_job_environments,
         Some(vec![EnvironmentRef {

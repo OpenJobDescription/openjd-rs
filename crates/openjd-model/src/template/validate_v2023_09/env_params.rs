@@ -762,8 +762,8 @@ struct StepCtx<'a> {
 /// rules for entries as written ([`check_entry_as_written`], and the form
 /// of each key and literal value), then constraints 5 and 6 for an entry
 /// known to be enabled. A disabled entry's parameters are not checked (§3.2 item 3.2),
-/// and one whose `enableIf` is not known may be disabled, so it is not
-/// checked (§7.6 rule 6). An external Environment's definitions are known
+/// and one whose `enableIf` is not known may be disabled, so it is checked
+/// when the Job is created (§7.6 rule 6). An external Environment's definitions are known
 /// only when the Job is created.
 fn check_environment_entry<'a>(
     dep: &'a StepDependency,
@@ -928,8 +928,8 @@ fn check_key_as_written(
 /// and for an `ALWAYS` Environment is an error of its own (reported by
 /// [`check_entry_as_written`]), so its names are listed with the
 /// disabled-entry note. An entry whose `enableIf` is not known leaves a
-/// `BY_DEFAULT` or `ON_REQUEST` Environment unchecked, since a violation
-/// need not hold whatever it resolves to (§7.6 rule 6).
+/// `BY_DEFAULT` or `ON_REQUEST` Environment to job creation, since a
+/// violation need not hold whatever it resolves to (§7.6 rule 6).
 ///
 /// A Step costs O(its entries plus the required parameters). An
 /// Environment name or a parameter name that is duplicated (reported
@@ -1142,9 +1142,8 @@ fn check_no_object_or_null(
 /// literal's elements are literals: an element containing `{{` is an
 /// error. Returns the value in Job Parameter form, or `None` when it does
 /// not convert (reported), and whether it also met the definition's
-/// constraints (a violation is reported). Job creation needs the converted
-/// value either way, since it is known to an Environment's `enableIf`
-/// whether or not it meets its constraints (§3.2.2).
+/// constraints (a violation is reported). Job creation keeps a value only
+/// when every check passed.
 pub(crate) fn convert_and_check_literal_value(
     def: &EnvironmentParameterDefinition,
     lit: &serde_json::Value,

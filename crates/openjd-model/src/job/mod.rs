@@ -143,8 +143,17 @@ pub struct Step {
     /// runtime.
     #[serde(rename = "resolvedSymTab", skip_serializing_if = "Option::is_none")]
     pub resolved_symtab: Option<SerializedSymbolTable>,
+    /// The effective Environment parameter values of this Step
+    /// (`ENV_PARAMS`, Template Schemas §3.2.2): one entry for each
+    /// Environment the Step's Sessions enter that declares
+    /// `envParameterDefinitions`, in the order the Sessions enter them.
+    /// `None` when there is none, so a Job without Environment parameters
+    /// serializes exactly as before. Compare two Steps' values with
+    /// [`Step::environment_parameters_equal`], not with `==`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     /// The Job Environments this Step's Sessions enter (`ENV_PARAMS`,
-    /// Template Schemas §4 item 4), in the order of
+    /// Template Schemas §4 item 4, §3.2.2), in the order of
     /// [`Job::job_environments`]: every one with `activation: ALWAYS`,
     /// every one with `activation: BY_DEFAULT` that the Step does not decline
     /// with a disabled `environment:` entry (§3.2 item 3.2), and every one with
@@ -198,15 +207,96 @@ impl Step {
         })
     }
 
+    /// This Step's effective values for the Environment `name` declared by
+    /// `document` (Template Schemas §3.2.2): its entry of
+    /// [`environment_parameters`](Self::environment_parameters), or `None`
+    /// when it has none, because its Sessions do not enter that Environment
+    /// or the Environment declares no parameters.
+    #[must_use]
+    pub fn environment_parameters_for(
+        &self,
+        document: &Document,
+        name: &str,
+    ) -> Option<&EnvironmentParameterValues> {
+        self.environment_parameters
+            .iter()
+            .flatten()
+            .find(|v| &v.document == document && v.environment == name)
+    }
+
     /// Whether this Step's Sessions enter the same Job Environments as
     /// `other`'s (How Jobs Are Run, Environment Parameters): one Session
     /// may run Tasks of both Steps without exiting and entering Job
-    /// Environments between them only when this holds. (Each Step's own
-    /// `step_environments` are entered and exited around its Tasks.) Compares
+    /// Environments between them only when this holds and
+    /// [`environment_parameters_equal`](Self::environment_parameters_equal) does.
+    /// (Each Step's own `step_environments` are entered and exited around
+    /// its Tasks.) Compares
     /// [`entered_job_environments`](Self::entered_job_environments), whose `None` is the full list.
     #[must_use]
     pub fn enters_same_job_environments(&self, other: &Step) -> bool {
         self.entered_job_environments == other.entered_job_environments
+    }
+
+    /// Whether this Step's effective Environment parameter values equal
+    /// `other`'s (Template Schemas §3.2.2): for every Environment either
+    /// Step has values for, both have values for it, and each parameter has
+    /// the same type and the same string form, the text
+    /// `{{Env.RawParam.<name>}}` gives it.
+    ///
+    /// This is the comparison a scheduler uses to decide whether one Session
+    /// may run Tasks of both Steps without exiting and entering Environments
+    /// between them. A value compares by its transport form, which is its
+    /// string form, or for a list the string forms of its elements: a FLOAT
+    /// (or an element of a `LIST[FLOAT]`) keeps the text it was written with,
+    /// so `3.10` and `3.1` are not equal although they are the same number;
+    /// a STRING compares by code points, with no normalization; a PATH by
+    /// its unmapped string; an INT by its one string form, so `1` and `"1"`
+    /// are equal. For the Steps of a Job from
+    /// [`create_job`](crate::create_job()), it differs from `==` on the
+    /// [`environment_parameters`](Self::environment_parameters) field only
+    /// for a RANGE_EXPR, which compares by the integers it denotes (its
+    /// canonical form), so `1-3` and `1,2,3` are equal even in a
+    /// deserialized Job that holds another spelling; and in matching
+    /// Environments by `(document, environment)`, so the order of the list
+    /// does not matter.
+    ///
+    /// A FLOAT given as a YAML or JSON number has no text it was written
+    /// with, so `create_job` writes it as a computed float is written
+    /// (Template Schemas §3.2.2): the number `1.50` is `1.5`, equal to
+    /// `"1.5"` and not to `"1.50"`, and the number `2` is `2.0`.
+    ///
+    /// The comparison assumes values in the form `create_job` writes them. A
+    /// deserialized Job whose INT or BOOL values are spelled another way
+    /// (`"007"` for an INT, `"yes"` for a BOOL) compares them by that text,
+    /// so values a Session would render alike can compare unequal. (A
+    /// FLOAT's stored text is the text a Session renders, so for a FLOAT the
+    /// comparison is exact.) That can cost an exit and enter
+    /// that was not needed, but never shares an Environment between values
+    /// it can tell apart.
+    #[must_use]
+    pub fn environment_parameters_equal(&self, other: &Step) -> bool {
+        fn index(
+            values: &[EnvironmentParameterValues],
+        ) -> Option<HashMap<(&Document, &str), &EnvironmentParameterValues>> {
+            let index: HashMap<_, _> = values
+                .iter()
+                .map(|v| ((&v.document, v.environment.as_str()), v))
+                .collect();
+            // A list with a repeated key is not one `create_job` produces;
+            // it is unequal to anything, including itself, so a repeat
+            // cannot hide a difference, whichever side it is on.
+            (index.len() == values.len()).then_some(index)
+        }
+        let empty: &[EnvironmentParameterValues] = &[];
+        let a = self.environment_parameters.as_deref().unwrap_or(empty);
+        let b = other.environment_parameters.as_deref().unwrap_or(empty);
+        let (Some(ia), Some(ib)) = (index(a), index(b)) else {
+            return false;
+        };
+        ia.len() == ib.len()
+            && ia
+                .iter()
+                .all(|(key, va)| ib.get(key).is_some_and(|vb| va.values_equal(vb)))
     }
 }
 
@@ -217,8 +307,9 @@ impl Step {
 /// Environment names are unique within one document but not across
 /// documents: an attached Environment may share its `name` with a Job
 /// Environment (§3.2.1 item 4) or with another attachment's. A consumer
-/// therefore keys an Environment on `(document, name)`. Job creation
-/// attaches no Environment Templates, so it writes only `JobTemplate`.
+/// therefore keys an Environment, and its parameter values, on
+/// `(document, name)`. Job creation attaches no Environment Templates, so
+/// it writes only `JobTemplate`.
 ///
 /// `Display` names the document the way the submission-time error paths
 /// do: `JobTemplate`, the attachment's label when it has one (typically the
@@ -255,9 +346,90 @@ impl std::fmt::Display for Document {
     }
 }
 
+/// The effective parameter values of one Environment for one Step
+/// (`ENV_PARAMS`, Template Schemas §3.2.2).
+///
+/// `values` is a symbol table in transport form with one entry per
+/// parameter of the Environment, keyed by the bare parameter name. Each
+/// entry's `type` is the parameter's own expression type (`path` for PATH,
+/// `list[path]` for `LIST[PATH]`, `int` for INT, ...), so a Session can tell
+/// which values to path-map. PATH values are unmapped strings of any form,
+/// used as given (§4.5 item 3). A FLOAT value keeps the text it was
+/// written with, which is the text a Session renders, so `3.10` and `3.1`
+/// are different values (§3.2.2). A RANGE_EXPR value is its
+/// canonical form, so two values that denote the same integers have one
+/// transport form (§3.2.2); a Session parses it. A Session binds them as
+/// `Env.Param.<name>` (path-mapped) and `Env.RawParam.<name>` (unmapped).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentParameterValues {
+    /// The document that declares the Environment.
+    pub document: Document,
+    /// The Environment's `name`.
+    pub environment: String,
+    /// One entry per parameter, keyed by parameter name.
+    pub values: SerializedSymbolTable,
+}
+
+impl EnvironmentParameterValues {
+    /// Whether `self` and `other` hold equal values (Template Schemas
+    /// §3.2.2), ignoring `document` and `environment`. See
+    /// [`Step::environment_parameters_equal`] for the rule.
+    #[must_use]
+    pub fn values_equal(&self, other: &EnvironmentParameterValues) -> bool {
+        equality_key(self.values.as_value()) == equality_key(other.values.as_value())
+    }
+}
+
+/// The §3.2.2 equality key of a symbol table in transport form: two tables
+/// hold equal values exactly when their keys are equal. Equal values have
+/// the same names in the same (canonical) order, the same types, and the
+/// same string form for each value, which is its transport form (for a
+/// list, the transport forms of its elements), except that a `range_expr`
+/// compares by the integers it denotes, its canonical form.
+/// [`EnvironmentParameterValues::values_equal`] compares with it. A table
+/// that is not an array (not one `create_job` makes) is keyed by its JSON,
+/// and an entry by its `name`, `type` and `value` alone.
+fn equality_key(table: &serde_json::Value) -> String {
+    let Some(entries) = table.as_array() else {
+        return table.to_string();
+    };
+    let normalized: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|entry| {
+            let mut key = serde_json::Map::new();
+            for field in ["name", "type", "value"] {
+                if let Some(v) = entry.get(field) {
+                    key.insert(field.to_string(), v.clone());
+                }
+            }
+            let range_expr =
+                entry.get("type").and_then(serde_json::Value::as_str) == Some("range_expr");
+            if let (true, Some(v)) = (range_expr, key.get_mut("value")) {
+                if let Some(canonical) = canonical_range_expr(v) {
+                    *v = serde_json::Value::String(canonical);
+                }
+            }
+            serde_json::Value::Object(key)
+        })
+        .collect();
+    serde_json::Value::Array(normalized).to_string()
+}
+
+/// The canonical form of a `range_expr` transport value, the integers it
+/// denotes. `create_job` stores the canonical form, but a deserialized Job
+/// may hold another spelling. `None` for a value that does not parse (not
+/// one `create_job` makes), which then compares by its text.
+fn canonical_range_expr(v: &serde_json::Value) -> Option<String> {
+    v.as_str()
+        .and_then(|s| s.parse::<openjd_expr::RangeExpr>().ok())
+        .map(|r| r.to_string())
+}
+
 /// One Job Environment of a Job, named by the document that declares it
 /// and its `name` (`ENV_PARAMS`): the key of
-/// [`Step::entered_job_environments`]. Names are unique within one document
+/// [`Step::entered_job_environments`], as of [`EnvironmentParameterValues`].
+/// Names are unique within one document
 /// but not across documents (Template Schemas §3.2.1 item 4).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -792,7 +964,12 @@ pub struct StepDependency {
 
 #[cfg(test)]
 mod tests {
-    use super::Document;
+    use super::{equality_key, Document};
+    use serde_json::json;
+
+    fn transport_tables_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+        equality_key(a) == equality_key(b)
+    }
 
     /// `Display` and the internally tagged serde form of
     /// each `Document`.
@@ -820,5 +997,59 @@ mod tests {
             assert_eq!(serde_json::to_string(&doc).unwrap(), json);
             assert_eq!(serde_json::from_str::<Document>(json).unwrap(), doc);
         }
+    }
+
+    /// A table `create_job` never makes (not a list, or an entry without
+    /// a `value`) compares by its JSON, so it equals only an identical one.
+    #[test]
+    fn malformed_transport_tables_compare_by_their_json() {
+        assert!(transport_tables_equal(&json!("x"), &json!("x")));
+        assert!(!transport_tables_equal(&json!("x"), &json!("y")));
+        assert!(!transport_tables_equal(&json!("x"), &json!([])));
+        let no_value = json!([{"name": "N", "type": "int"}]);
+        let with_value = json!([{"name": "N", "type": "int", "value": "1"}]);
+        assert!(transport_tables_equal(&no_value, &no_value));
+        assert!(!transport_tables_equal(&no_value, &with_value));
+        assert!(!transport_tables_equal(&with_value, &no_value));
+    }
+
+    /// An entry is keyed by its `name`, `type` and `value` alone, a
+    /// missing field differs from a `null` one, and a `range_expr` is keyed
+    /// by its canonical form when it parses and by its text otherwise.
+    #[test]
+    fn the_equality_key_reads_name_type_and_value() {
+        let e = |v: serde_json::Value| equality_key(&json!([v]));
+        assert_eq!(
+            e(json!({"name": "N", "type": "int", "value": "1", "extra": 1})),
+            e(json!({"name": "N", "type": "int", "value": "1"}))
+        );
+        assert_ne!(
+            e(json!({"name": "N", "type": "int", "value": null})),
+            e(json!({"name": "N", "type": "int"}))
+        );
+        assert_ne!(
+            e(json!({"type": "int", "value": "1"})),
+            e(json!({"name": null, "type": "int", "value": "1"}))
+        );
+        let r = |v: &str| e(json!({"name": "R", "type": "range_expr", "value": v}));
+        assert_eq!(r("1,2,3"), r("1-3"));
+        assert_ne!(r("1-3"), r("1-4"));
+        assert_ne!(r("x"), r("1-3"));
+        assert_eq!(r("x"), r("x"));
+        // Only a `range_expr` is canonicalized.
+        let s = |v: &str| e(json!({"name": "R", "type": "string", "value": v}));
+        assert_ne!(s("1,2,3"), s("1-3"));
+        // An array never shares a key with a non-array.
+        assert_ne!(equality_key(&json!([])), equality_key(&json!("[]")));
+    }
+
+    /// A float string that does not parse (not one `create_job` makes)
+    /// compares by its text.
+    #[test]
+    fn unparsed_float_strings_compare_by_text() {
+        let t = |v: &str| json!([{"name": "F", "type": "float", "value": v}]);
+        assert!(transport_tables_equal(&t("x"), &t("x")));
+        assert!(!transport_tables_equal(&t("x"), &t("y")));
+        assert!(!transport_tables_equal(&t("x"), &t("1.0")));
     }
 }

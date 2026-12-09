@@ -64,8 +64,8 @@ src/
     │   ├── mod.rs            # create_job() entry point
     │   ├── parameters.rs     # Parameter merging, preprocessing, symbol table
     │   ├── instantiate.rs    # Template → job type conversion
-    │   ├── env_params.rs     # ENV_PARAMS: the §7.4.1 step functions
-    │   ├── statuses.rs       # Each Step's Environment statuses, the single-layer rule
+    │   ├── env_params.rs     # ENV_PARAMS: the §7.4.1 step functions, effective values
+    │   ├── statuses.rs       # Each Step's Environment statuses and values, the single-layer rule
     │   ├── host_requirements.rs # Host requirement resolution
     │   ├── staged.rs         # Job-creation errors filed by §7.4.1 step, Step and position
     │   └── ranges.rs         # Range expression evaluation

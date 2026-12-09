@@ -264,13 +264,22 @@ pub fn pipeline(
     }
 
     // A Job Template the targets decode does not list ENV_PARAMS, so it has
-    // no `environment:` entries, every Step enters every Job Environment,
-    // and job creation records no statuses.
+    // no `environment:` entries and no Environment parameters, every Step
+    // enters every Job Environment, and job creation records no statuses.
     for step in &job.steps {
         oracle!(
             step.environment_statuses.is_none(),
             "step {:?} without ENV_PARAMS has environment statuses",
             step.name
+        );
+        oracle!(
+            step.environment_parameters.is_none(),
+            "step {:?} without ENV_PARAMS has Environment parameter values",
+            step.name
+        );
+        oracle!(
+            step.environment_parameters_equal(&job.steps[0]),
+            "steps without ENV_PARAMS have different Environment parameter values"
         );
         oracle!(
             step.entered_job_environments.is_none(),
@@ -281,6 +290,13 @@ pub fn pipeline(
             oracle!(
                 step.enters_job_environment(&Document::JobTemplate, &env.name),
                 "step {:?} does not enter {:?}",
+                step.name,
+                env.name
+            );
+            oracle!(
+                step.environment_parameters_for(&Document::JobTemplate, &env.name)
+                    .is_none(),
+                "step {:?} has values for {:?} without ENV_PARAMS",
                 step.name,
                 env.name
             );
