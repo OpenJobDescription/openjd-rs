@@ -38,7 +38,7 @@ use env_params::{
 use eval::{validate_fs_with, validate_int_range_fs};
 use host_requirements::validate_host_requirements_fs;
 use lets::let_names;
-pub(crate) use scope::unresolve_template_paths;
+pub(crate) use scope::{add_params, env_param_names_and_types, unresolve_template_paths};
 use scope::{FsCtx, RetainedBindings, RETAINED_SCOPE_BUDGET};
 
 mod actions;

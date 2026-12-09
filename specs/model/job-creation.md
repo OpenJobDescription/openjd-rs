@@ -172,11 +172,13 @@ pub fn create_job(
 ) -> Result<job::Job, ModelError>
 ```
 
-Full template instantiation pipeline. Environment templates should
-already be merged into `job_parameter_values` via `preprocess_job_parameters` before
-calling this function. `ctx` carries the model profile and the
-`CallerLimits` that apply to this job instance. Its revision must
-match the template's and its extensions must cover every extension the
+Full template instantiation pipeline. It runs every stage below, including [the §7.4.1
+steps](#environments-and-their-values-env_params), and returns the Job
+([The result](#the-result)). Environment templates should already be
+merged into `job_parameter_values` via `preprocess_job_parameters` before calling this
+function. `ctx` carries the model profile and the `CallerLimits` that apply to this job
+instance (it has no path policy: every TEMPLATE-scope field evaluates with POSIX semantics,
+Expression Language §1.2.1). Its revision must match the template's and its extensions must cover every extension the
 template declares — enforced with a `Compatibility` error, since a
 context enabling fewer extensions would make every downstream
 evaluation ambiguous (template defect vs context artifact). Enabling
@@ -189,6 +191,12 @@ carried-forward checks below — runs under the caller's evaluation budgets
 (`CallerLimits::max_eval_memory_bytes` / `max_eval_operations`,
 defaults: the Expression Language spec's 100 MB / 10 M), the same
 budgets template validation and the session runtime apply.
+
+Before any Step, job creation checks the context and the Job Parameter values, resolves the
+Job name, builds the symbol tables, and runs the Job Environments' carried-forward checks. Then
+each Step in turn is instantiated, its Environments are decided by §7.4.1 steps 2–4 (see
+[Environments and their values](#environments-and-their-values-env_params)), and it is
+finished, which drops its template scope before the next Step's is built.
 
 1. Build symbol table from parameter values
 2. Resolve template-scope fields:
@@ -359,8 +367,15 @@ budgets template validation and the session runtime apply.
      typing of these elements (see [validation.md](validation.md)).
    - Step-level let bindings (template scope; a failure is reported at
      `steps[i] -> let[j]` — see the carried-forward checks below)
-3. With EXPR extension: inject `Job.Name` (before step instantiation)
-   and `Step.Name` (per step) into the symbol table
+3. With EXPR extension: inject `Job.Name` (before step instantiation) and `Step.Name` (per
+   step) into the symbol table, and with ENV_PARAMS `Job.EnvNames` (Template Schemas §7.3.1), a
+   `list[string]` of the names of the Job Environments, in written order, whatever their
+   `activation`; a shared name repeats, and Step Environments are not listed. It is concrete
+   before any TEMPLATE-scope expression, including a Step's `let`, but not in the scope of the
+   Job name. A Job Environment's carried-forward checks (item 5) are given it only when the
+   Environment's fields read it, so the checks of Environments that do not read it cost the
+   same however many Job Environments there are. Each Environment that reads it is checked
+   with, and keeps in its `resolved_symtab`, the whole list.
 4. Carry forward session/task-scope fields as FormatString (plus action
    `timeout`/`notifyPeriodInSeconds`, which validate in template scope but
    resolve on the worker). A SimpleAction step (§8) is desugared here via
@@ -370,10 +385,16 @@ budgets template validation and the session runtime apply.
 5. Run the resolved-value checks on the carried-forward fields
    (next section) — job environments first, then each step as it is
    instantiated — accumulating every failure into one collection that
-   is reported once, after all steps
+   is reported once, with the errors of the §7.4.1 steps (see [Error
+   order](#error-order))
 6. Convert environments from template to job types
 7. Build step dependency list
-8. Attach resolved symbol table to each step
+8. After the step's `let` bindings, take §7.4.1 steps 2–4 for the Step (see [Environments
+   and their values](#environments-and-their-values-env_params)). Errors are filed by §7.4.1 step (see
+   [Error order](#error-order))
+9. Attach the resolved symbol table to the step
+10. Once every Step is decided, check the single-layer rule of §7.4.1 step 7 and build the
+    result (see [The result](#the-result))
 
 #### Resolved-value checks on carried-forward fields
 
@@ -433,8 +454,10 @@ time, with everything only a session can know left `Unresolved`:
   them: a binding that fails with the real parameter values fails
   here, deterministically, rather than in every session).
 - **Session scope** (job and step environments): as above minus
-  `Task.*`, plus this environment's `Env.File.*` (`Unresolved`) and its
-  script-level `let` bindings evaluated in.
+  `Task.*`, plus this environment's `Env.File.*` and (ENV_PARAMS) its
+  `Env.Param.*` / `Env.RawParam.*` (all `Unresolved`, since a Session
+  binds them when it enters the environment), and its script-level `let`
+  bindings evaluated in.
   An environment `let` binding that fails to evaluate fails job
   creation, under the same error policy as every other evaluation this
   stage performs (see below): the bindings only evaluate when the
@@ -499,10 +522,11 @@ diagnostic from this stage names a synthesized node.
 
 **Aggregation.** Like pass 8, job creation reports every check failure
 in the template at once: one `ValidationErrors` collection is threaded
-through the job environments and every step (`instantiate_step` takes
-it as `&mut`) and converted to a single `ModelError::ModelValidation`
-once, after all steps are instantiated and before the caller-limit
-task-count and size checks. The order is pass 8's order — deterministic
+through the job environments and every step and converted to a single
+`ModelError::ModelValidation`
+once, together with the errors of the §7.4.1 steps and before them, as the
+Validation key of [Error order](#error-order) says; the caller-limit
+task-count and size checks come after them. The order is pass 8's order — deterministic
 except within one environment's `variables`, which is a `HashMap` and
 iterates in arbitrary order (shared with pass 8): `jobEnvironments` in template order, then each step in template
 order — its step-level `let`, its script (`let`, `onRun`
@@ -511,8 +535,9 @@ its `stepEnvironments` in order (`let`, `variables`, every action's
 `command`/`args`, every action's `timeout`/`cancelation`, embedded-file
 `data`). **Non-check failures are reported alone.** The job name and
 parameter constraints are checked before any check failure is
-collected, and the caller task-count / size caps after the collection
-is converted, so neither interacts with it. Resolving a step's host
+collected, and the caller task-count / size caps are reported only when
+no error at all was found, after every §7.4.1 step, so a cap is never
+reported together with a check failure. Resolving a step's host
 requirements or parameter space for real (a value that cannot coerce,
 a duplicate resolved capability name, an association length mismatch,
 …) aborts immediately, discarding any check failures collected from
@@ -563,6 +588,165 @@ are always reported.
 
 Cost note: the pass does work proportional to what a single worker would
 do anyway, once at submission rather than per task per worker.
+
+### Environments and their values (ENV_PARAMS)
+
+Job creation takes the steps of Template Schemas §7.4.1 over the Job Template, in one pass, for
+every Job Template, whether or not it lists `ENV_PARAMS` (see [Without
+ENV_PARAMS](#without-env_params)). The **Environments of the Job**, in the Job's Environment order
+(§1.1 item 7), are `jobEnvironments` in written order; a Step's `stepEnvironments` follow them.
+In a Job Template that does not list `ENV_PARAMS`, every Job Environment behaves as
+`activation: ALWAYS`, and a disabled entry has no effect on it (§4 item 4, §7.4.1 step 4), so
+every Session enters every Job Environment. Job creation decides each Step's set of Job
+Environments from their `activation` and the Step's entries. It reads `envParameterDefinitions`
+only to bind each parameter's `Env.Param.<name>` and `Env.RawParam.<name>` as unresolved for
+an Environment's carried-forward checks ([create_job](#create_job)); it does not compute
+Environment parameter values or read an Environment's own `enableIf`, `hostRequirements` or
+`exclusiveGroup`.
+
+The sections below follow §7.4.1: steps 2–4 for each Step in turn, after its `let` bindings,
+then step 7's single-layer rule once every Step is decided, then the result. A Step with an
+error from steps 1–4 is **stopped**: no later check is made for it, and it counts as entering no
+Environment ([Error order](#error-order)).
+
+Every list of names in these messages (Environments, Steps) is capped as template validation
+caps them ([validation.md](validation.md#name-lists)): at most 50 names and 512 bytes of text,
+the first name always listed, then "and N more".
+
+#### Step 2: entry enableIf
+
+Each `environment:` entry's `enableIf` (§3.2 item 3.2) is resolved as an expression field of
+type `bool` (see [template-types.md](template-types.md#expression-fields-76)) in the scope §7.3.2
+gives an entry, the Step's template scope, with the profile and library pass 8 checked it with,
+the caller's evaluation budgets, and POSIX paths (§7.6). Job creation evaluates the Step's `let`
+bindings once, with POSIX semantics, and the Step's script and its entries' `enableIf`s read the
+same values. A boolean scalar is its value. A `null` result
+("resolved to null, which does not fit type bool (Template Schemas §7.6)."), another type
+("resolved to a value of type T, which does not fit type bool …"), or an evaluation failure
+("could not be evaluated: <error>") is an error at `steps[i] -> dependencies[j] -> enableIf`,
+and the entry requests nothing. A scalar or `null` that template validation rejects is
+rejected here with its message too, for a template built in code, and so is a second entry of
+one Step for the same Environment (§3.2 constraint 3), so neither entry is silently dropped. A
+**disabled** entry requests nothing; step 4 decides what else it means.
+
+#### Step 3: resolving entries
+
+Every entry's name, enabled or disabled, is resolved against `jobEnvironments` (§3.2 item 3). A
+disabled entry is resolved to learn the `activation` that decides what it means (§3.2 item 3.2).
+
+- **A match:** the entry refers to the first `jobEnvironments` entry of that name, whatever
+  `required` says (§3.2 item 3).
+- **No match:** for an enabled entry with `required` true or absent, an error at `steps[i] ->
+  dependencies[j] -> environment`: "names Environment 'X', which is not a jobEnvironments entry
+  of the Job Template, and no Environment Template is attached. The entry is required; set
+  'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 item
+  2)." With `required: false`, the entry has no effect (§3.2.1 item 2); job creation reports no
+  warning, and records it in the Step's `environment_statuses` as an
+  `OptionalEntryNotFound { dependency_index: j, environment: "X" }`. A disabled entry that names
+  nothing has no effect and is not recorded, whatever `required` says.
+
+#### Step 4: the Step's Environment set
+
+Each Job Environment applies to the Step, or not, by its `activation` and the Step's entries
+(§4 item 4):
+
+| `activation` | Applies to the Step | A disabled entry naming it |
+|---|---|---|
+| `ALWAYS` | always | an error, below |
+| `BY_DEFAULT` (the default) | unless a disabled entry declines it | declines it (`Declined`) |
+| `ON_REQUEST` | when an enabled entry refers to it | no effect |
+
+A declined Environment is not entered, exactly as an `ON_REQUEST` one the Step does not request.
+A disabled entry naming an `ALWAYS` Environment is an error at `steps[i] ->
+dependencies[j] -> enableIf`, "is false, so Step 'S' would decline Environment 'E', whose
+activation is ALWAYS: no Step can leave out an ALWAYS Environment (Template Schemas §3.2 item
+3.2).", once for each such Environment it names. Template validation reports it for an entry
+known there to be disabled (§7.6 rule 5).
+
+The Environments that apply, then the Step's `stepEnvironments`, are the set its Sessions
+enter.
+
+A `jobEnvironments` entry named like an earlier one (a template-validation error, reachable only
+by editing a decoded template) is reached by no entry: it applies to a Step as the first does.
+
+#### Step 7: the single-layer rule
+
+Once every Step is decided, the `WRAP_ACTIONS` single-layer rule (RFC 0008) is checked over each
+Step's set: the Job Environments it enters, by name, and its Step Environments. More than one Environment that defines wrap hooks is
+an error at `steps[i]` naming them. Steps with the same list of layers get one error, at the
+first one's path and filed under it, naming them ("the Sessions of Steps 'A' and 'B' would enter
+…"), as template validation reports it. Template validation checks the layers that are certainly
+entered (§7.6 rule 5; see [validation.md](validation.md)); this check also covers an entry
+`enableIf` known only at job creation.
+
+#### The result
+
+`create_job` returns the Job, and reports no warnings. The Job's `extensions` are the Job
+Template's. Each Step records what steps 3 and 4 decided (see
+[job-types.md](job-types.md#environment-statuses-env_params)):
+
+- `entered_job_environments` lists the Job Environments it enters, or is `None` when it enters
+  every one (see [job-types.md](job-types.md#step)).
+- `environment_statuses`, when the Job Template lists `ENV_PARAMS` (else `None`), lists every
+  Environment the Step considered, in the Job's Environment order (`jobEnvironments`, then its
+  `stepEnvironments`), each with its document (`JobTemplate`), scope and status:
+
+  | Environment | Status |
+  | --- | --- |
+  | applies (step 4) | `Entered` |
+  | `BY_DEFAULT`, declined by a disabled entry (step 4) | `Declined` |
+  | `ON_REQUEST`, not requested | not listed |
+
+  Every Step Environment is `Entered`. It also lists in `optional_entries_not_found` each
+  enabled `required: false` entry that named no Environment (step 3), which has no effect.
+
+Both fields are built in one place from the same statuses, which the entered Environments step 7
+reads also come from, so they cannot disagree. A Step that is stopped fails job creation, so no
+status of it is returned.
+
+#### Error order
+
+Every error is filed under a key: the §7.4.1 step, then the Step's index, then a position within
+the Step. The errors are reported in key order, and in the order they were filed within a key,
+so the order across keys does not depend on the order the checks run in. Template Schemas
+§7.4.1 leaves the order of reported errors unspecified; this is openjd-rs's.
+
+| Key | Errors | Position |
+|-----|--------|----------|
+| Validation | the template-validation-style checks job creation makes: the Job Environments' carried-forward resolved-value checks, then each Step's carried-forward checks and their `let` bindings | the order they are made |
+| Step 2 | an entry's `enableIf` that fails; a duplicate entry | the entry's index |
+| Step 3 | an enabled, required entry that names no Environment | the entry's index |
+| Step 4 | a disabled entry for an `ALWAYS` Environment | the entry's index |
+| Step 7 | the single-layer rule | after the Step's other errors |
+
+An error that names several Steps (the single-layer rule for one list of layers) is filed under
+the first of them.
+
+A stopped Step gets no later check, so its single-layer error appears once its step 1–4 errors
+are fixed; the other Steps are checked in full. A Step-level `let`
+binding that fails leaves its Step uninstantiable. The other Steps are still instantiated, but
+only the Validation errors and step 2's are reported for them. These abort job creation at once
+and keep their own forms:
+
+- resolving a Step's own host requirements or parameter space (a value that cannot coerce, a
+  duplicate resolved capability name, an association length mismatch, …);
+- a caller limit (task count, script and Environment sizes), checked only when no other error
+  was found, so any other error is reported in its place; a limit's error is for `Template`.
+
+Every other error is in one `ModelValidation` error for `JobTemplate`, with paths relative to the
+Job Template.
+
+##### Without ENV_PARAMS
+
+A Job Template that does not list `ENV_PARAMS` follows the same rule. One that template
+validation accepts has no `environment:` entries, so steps 1–4 file nothing for it, and no Step
+is stopped. (A template built or edited in code can
+still carry entries; they are resolved and checked as with `ENV_PARAMS`, and a Step with a step
+1–4 error is stopped, except that a disabled entry has no effect, since every Job Environment
+behaves as `ALWAYS`.) What does apply is filed under the same keys: the template-validation-style
+re-checks (Validation) and the single-layer rule over each Step's set (Step 7). So a template that
+template validation accepts gets the errors of its own checks, for `JobTemplate`, in the order
+they were found, and a caller limit only when there are none.
 
 ### convert_environment
 

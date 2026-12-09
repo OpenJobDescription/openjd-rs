@@ -59,11 +59,15 @@ src/
 │       └── helpers.rs        # Shared regex patterns, constants, utilities
 └── job/                      # Instantiated job types (phase 2)
     ├── mod.rs                # Job, Step, StepScript, Environment, etc.
+    ├── environment_status.rs # Step::environment_statuses and its types (ENV_PARAMS)
     ├── create_job/           # Job creation pipeline
     │   ├── mod.rs            # create_job() entry point
     │   ├── parameters.rs     # Parameter merging, preprocessing, symbol table
     │   ├── instantiate.rs    # Template → job type conversion
+    │   ├── env_params.rs     # ENV_PARAMS: the §7.4.1 step functions
+    │   ├── statuses.rs       # Each Step's Environment statuses, the single-layer rule
     │   ├── host_requirements.rs # Host requirement resolution
+    │   ├── staged.rs         # Job-creation errors filed by §7.4.1 step, Step and position
     │   └── ranges.rs         # Range expression evaluation
     ├── step_param_space.rs   # Lazy parameter space iteration
     └── step_dependency_graph.rs # Step dependency graph
