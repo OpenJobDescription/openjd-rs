@@ -150,10 +150,14 @@ The Job Environments a Step's Sessions enter, in `Job::job_environments` order, 
 apply to the Step by their `activation` and the Step's entries (§4 item 4, §3.2 item 3.2). The
 Step's [`environment_statuses`](#environment-statuses-env_params) are the only record of them, and
 three methods read them. `Job::entered_job_environments(&self, step)` lists them as
-`EnvironmentRef`s: every Job Environment when the statuses are `None`, else the statuses'
-`Entered` rows whose scope is not `Step`, in order. It is on `Job` because only the Job knows its
-Job Environments. `Step::enters_job_environment(document, name)` answers for one Environment the
-same way, and `Step::environment_parameters_for(document, name)` gives its values.
+`EnvironmentRef`s: every Job Environment, in order, when the statuses are `None`, else the
+statuses' `Entered` rows whose scope is not `Step`, in the statuses' order (the Job's order for
+a Job from `create_job`), read as written: a decoded Step's rows are not checked against
+`job_environments`. It is on `Job` because only the Job knows its Job Environments.
+`Step::enters_job_environment(document, name)` answers whether the Step enters one Environment:
+when the statuses have an `Entered` row for it whose scope is not `Step`, or, when they are
+`None`, for any name, since a Step alone does not know the Job's Environments.
+`Step::environment_parameters_for(document, name)` gives the Step's values for one.
 `Step::enters_same_job_environments` compares two Steps' entered rows, in order; a Step with
 statuses and one without compare unequal, since a Step alone cannot tell whether its rows are
 every Job Environment. The Step's own `step_environments` are entered after the Job
@@ -227,8 +231,8 @@ enter every Job Environment and every Step Environment. The field is
 did before the field existed, and a Step's JSON round-trips `Some` of an empty list. It takes
 part in the derived `PartialEq` and `Hash` of `Step`. The serialized names of the variants and
 fields are a stored contract: a scheduler may persist them. `StepEnvironmentStatus` names the
-Environment `environment`, as `EnvironmentRef` does, so the two lists of one Step key it the same
-way. Both enums are `#[non_exhaustive]`, since attached Environment Templates will add a scope
+Environment `environment`, as `EnvironmentRef` and `EnvironmentParameterValues` do, so a
+Step's statuses and its values key it the same way. Both enums are `#[non_exhaustive]`, since attached Environment Templates will add a scope
 and statuses. `Entered` is the only status whose Environment a Session enters; every other
 status, including one a later version adds, means it is not entered. So a reader decodes a status
 it does not know as `EnvironmentStatus::Unrecognized` and treats it as not entered, and a reader
@@ -240,7 +244,8 @@ Job creation reports no warnings: `optional_entries_not_found` is where a consum
 optional entry that had no effect (§3.2.1 item 2).
 
 The Session runtime reads none of this: a caller that runs a Step enters the Job Environments
-`Step::enters_job_environment` names, then the Step's own Step Environments.
+`Job::entered_job_environments` lists for it (or those for which
+`Step::enters_job_environment` is true), then the Step's own Step Environments.
 
 ### StepScript, StepActions, Action
 

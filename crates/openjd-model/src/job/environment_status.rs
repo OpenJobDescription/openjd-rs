@@ -203,8 +203,15 @@ mod tests {
             serde_json::from_str::<StepEnvironmentStatus>(&row("JOB", status)).unwrap()
         });
         assert_eq!(a, b);
-        // A status that is not a string is not a status of any version.
+        // A number is not a status of any version. serde also reads a unit
+        // variant from a one-key map, so `{"SUPERSEDED": null}` is an
+        // unknown status too, and `{"ENTERED": 5}` is not one.
         assert!(serde_json::from_str::<EnvironmentStatus>("1").is_err());
+        assert_eq!(
+            serde_json::from_str::<EnvironmentStatus>(r#"{"SUPERSEDED":null}"#).unwrap(),
+            EnvironmentStatus::Unrecognized
+        );
+        assert!(serde_json::from_str::<EnvironmentStatus>(r#"{"ENTERED":5}"#).is_err());
         let err =
             serde_json::from_str::<StepEnvironmentStatus>(&row("ATTACHED", "ENTERED")).unwrap_err();
         assert!(

@@ -643,9 +643,11 @@ pub struct job::Job {
 // as one an environment template contributes) in byte-wise name order.
 
 impl job::Job {
-    /// The Job Environments `step` (one of `steps`) enters, in
-    /// `job_environments` order: every one when its `environment_statuses`
-    /// is `None`, else its `Entered` rows of a scope other than `Step`.
+    /// The Job Environments `step` (one of `steps`) enters: every one, in
+    /// `job_environments` order, when its `environment_statuses` is `None`,
+    /// else its `Entered` rows of a scope other than `Step`, in the
+    /// statuses' order (which is `job_environments` order for a created
+    /// Job), read as written.
     #[must_use] pub fn entered_job_environments(&self, step: &job::Step) -> Vec<EnvironmentRef>;
 }
 
@@ -731,7 +733,8 @@ pub struct job::StepEnvironmentStatuses {
     /// The Environments the Step considered, in the Job's Environment order.
     pub environments: Vec<StepEnvironmentStatus>,
     /// The Step's enabled `required: false` entries that named no
-    /// Environment, in `dependencies` order; each has no effect.
+    /// Environment, in the Step template's `dependencies` order; each has
+    /// no effect.
     /// Serde: default, skipped when empty.
     pub optional_entries_not_found: Vec<OptionalEntryNotFound>,
 }
