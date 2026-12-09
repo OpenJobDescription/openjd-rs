@@ -423,7 +423,9 @@ steps:
 
 #[test]
 fn environment_parameters_do_not_become_job_parameters() {
-    // §1.2.1 last paragraph: never merged with Job Parameters.
+    // §1.2.1 last paragraph: never merged with Job Parameters. This guards
+    // behavior the base already has (it never read the definitions), now
+    // that job creation computes their values.
     let job = create_ok(&jt(SEATS), &[]);
     let mut names: Vec<&str> = job.parameters.keys().map(String::as_str).collect();
     names.sort_unstable();
@@ -514,6 +516,11 @@ steps:
     )
     .unwrap_or_else(|e| panic!("create_job failed:\n{e}"));
     assert_eq!(job.job_environments.as_ref().unwrap()[0].name, "E");
+    // The Step's entry supplies N; P takes its default.
+    assert_eq!(
+        rendered_values(&job.steps[0]),
+        ["JobTemplate/E: N=int:3, P=path:/p"]
+    );
 }
 
 // ── §3.2 and §4.5 item 1: conversion and constraints ─────────────────
@@ -1636,27 +1643,81 @@ steps:
     );
 }
 
+/// A later `jobEnvironments` entry with an earlier one's name follows the
+/// first, so one that declares parameters is an error rather than having
+/// its definitions ignored: here the second `E` has a parameter without a
+/// `default` that no Step supplies, and one whose literal `default` does not
+/// convert.
 #[test]
-fn an_edited_template_with_a_duplicated_job_environment_uses_the_first() {
-    let mut jt = job_ok(&jt(r#"jobEnvironments:
+fn an_edited_template_with_a_duplicated_job_environment_that_declares_parameters_is_rejected() {
+    let mut template = job_ok(&jt(r#"jobEnvironments:
 - name: E
-  envParameterDefinitions: [{name: X, type: STRING, default: first}]
+  envParameterDefinitions: [{name: P, type: INT, default: 1}]
   variables: {V: v}
 steps:
-- name: S
+- name: A
+  dependencies: [{environment: E, parameters: {P: 1}}]
   script: {actions: {onRun: {command: x}}}
 "#));
-    let params = job_params(&jt, &[]);
-    let envs = jt.job_environments.as_mut().unwrap();
-    let mut second = envs[0].clone();
-    second.env_parameter_definitions.as_mut().unwrap()[0].default = Some(
-        openjd_model::template::EnvironmentParameterValue::Literal(serde_json::json!("second")),
+    let params = job_params(&template, &[]);
+    let second = job_ok(&jt(r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: Q, type: STRING}, {name: R, type: INT, default: 2}]
+  variables: {V: v}
+steps:
+- name: A
+  dependencies: [{environment: E, parameters: {Q: q}}]
+  script: {actions: {onRun: {command: x}}}
+"#))
+    .job_environments
+    .unwrap()
+    .remove(0);
+    template.job_environments.as_mut().unwrap().push(second);
+    let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
+    assert_errors(
+        &err.to_string(),
+        "JobTemplate",
+        &["jobEnvironments[1]:\n\tduplicate environment name: 'E'"],
     );
-    envs.push(second);
-    let job = create_job(&jt, &params, &template_ctx(&jt)).unwrap();
+}
+
+/// A duplicated parameter name in one Environment (a template-validation
+/// error, reachable by editing a decoded template) uses its first
+/// definition, as template validation types it.
+#[test]
+fn an_edited_template_with_a_duplicated_parameter_name_uses_the_first() {
+    let mut template = job_ok(&jt(r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: P, type: INT, default: 1}, {name: S, type: STRING, default: x}]
+  variables: {V: v}
+steps:
+- name: A
+  script: {actions: {onRun: {command: x}}}
+"#));
+    let params = job_params(&template, &[]);
+    let defs = template.job_environments.as_mut().unwrap()[0]
+        .env_parameter_definitions
+        .as_mut()
+        .unwrap();
+    let other = job_ok(&jt(r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: P, type: STRING, default: x}]
+  variables: {V: v}
+steps:
+- name: A
+  script: {actions: {onRun: {command: x}}}
+"#));
+    defs.push(
+        other.job_environments.unwrap()[0]
+            .env_parameter_definitions
+            .as_ref()
+            .unwrap()[0]
+            .clone(),
+    );
+    let job = create_job(&template, &params, &template_ctx(&template)).unwrap();
     assert_eq!(
         rendered_values(&job.steps[0]),
-        ["JobTemplate/E: X=string:first"]
+        ["JobTemplate/E: P=int:1, S=string:x"]
     );
 }
 
@@ -1744,4 +1805,45 @@ fn the_single_layer_check_is_linear_in_job_environments_per_step() {
         &many_job_environments(crate::env_params_common::WRAP_HEAD, env, 3_000, 50),
         std::time::Duration::from_secs(5),
     );
+}
+
+/// Constraint 5 looks each supplied key up in a set of the declared names,
+/// so an entry costs O(its keys): a Job Template built in code (template
+/// validation caps both at 50) with 32,000 definitions and an entry that
+/// supplies 32,000 keys, half undeclared, takes about 1.4 s for the whole
+/// test in a debug build, and more than 4 s with a scan of every definition
+/// per key.
+#[test]
+fn constraint_5_is_linear_in_the_keys_and_definitions() {
+    let n = 32_000;
+    let defs: Vec<serde_json::Value> = (0..n)
+        .map(|i| serde_json::json!({"name": format!("P{i}"), "type": "INT", "default": 1}))
+        .collect();
+    let keys: serde_json::Map<String, serde_json::Value> = (0..n)
+        .map(|i| {
+            let name = if i % 2 == 0 {
+                format!("P{i}")
+            } else {
+                format!("Q{i}")
+            };
+            (name, serde_json::json!(2))
+        })
+        .collect();
+    let jt: JobTemplate = serde_json::from_value(serde_json::json!({
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["ENV_PARAMS", "EXPR"],
+        "name": "J",
+        "jobEnvironments": [{"name": "E", "envParameterDefinitions": defs, "variables": {"V": "v"}}],
+        "steps": [{
+            "name": "S",
+            "dependencies": [{"environment": "E", "parameters": keys}],
+            "script": {"actions": {"onRun": {"command": "x"}}}
+        }]
+    }))
+    .unwrap();
+    let params = JobParameterValues::new();
+    within_deadline(std::time::Duration::from_secs(4), move || {
+        let err = create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+        assert!(err.to_string().contains("which declares no such parameter"));
+    });
 }

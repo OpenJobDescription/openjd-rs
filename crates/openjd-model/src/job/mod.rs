@@ -147,8 +147,9 @@ pub struct Step {
     /// (`ENV_PARAMS`, Template Schemas §3.2.2): one entry for each
     /// Environment the Step's Sessions enter that declares
     /// `envParameterDefinitions`, in the order the Sessions enter them.
-    /// `None` when there is none, so a Job without Environment parameters
-    /// serializes exactly as before. Compare two Steps' values with
+    /// `None` when there is none, and then not serialized, so a Job without
+    /// Environment parameters has no `environmentParameters` key. Compare
+    /// two Steps' values with
     /// [`Step::environment_parameters_equal`], not with `==`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,

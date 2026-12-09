@@ -67,13 +67,18 @@ pub(crate) struct DeclaringEnvironment<'a> {
     /// it has no effect (§4 item 4, §7.4.1 step 4); only a template built or
     /// edited in code has such an entry.
     lists_env_params: bool,
-    defs: &'a [EnvironmentParameterDefinition],
+    /// The definitions, each with its index in `envParameterDefinitions`,
+    /// less any whose name an earlier one has.
+    defs: Vec<(usize, &'a EnvironmentParameterDefinition)>,
     /// The full path of the Environment.
     env_path: Vec<PathElement>,
     /// Each definition's resolved `default`, resolved on first use.
     defaults: Vec<OnceCell<DefaultOutcome>>,
     /// The declared names in written order.
     names: Vec<&'a str>,
+    /// The same names, for constraint 5's lookup of each supplied key, so
+    /// an entry costs O(its keys), not O(keys times definitions).
+    declared: HashSet<&'a str>,
     /// The constraint 5 message's capped list of declared names, built on
     /// first use.
     declared_list: OnceCell<String>,
@@ -112,25 +117,31 @@ pub(crate) struct PendingValues<'a> {
 impl<'a> DeclaringEnvironment<'a> {
     /// Set up `env`, whose path is `env_path`, of a Job Template that lists
     /// `ENV_PARAMS` exactly when `lists_env_params`. A duplicated parameter
-    /// name is a template-validation error, so names are taken as unique.
+    /// name is a template-validation error, reachable only by editing a
+    /// decoded template; its first definition is used, as template
+    /// validation types it, and the later ones are ignored.
     pub(crate) fn new(
         env: &'a template::Environment,
         env_path: &[PathElement],
         lists_env_params: bool,
     ) -> Self {
-        let defs = env.env_parameter_definitions.as_deref().unwrap_or(&[]);
+        let all = env.env_parameter_definitions.as_deref().unwrap_or(&[]);
+        let mut declared = HashSet::with_capacity(all.len());
+        let defs: Vec<_> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, def)| declared.insert(def.name()))
+            .collect();
         Self {
             env,
             name: &env.name,
             label: format!("'{}'", env.name),
             lists_env_params,
+            defaults: (0..defs.len()).map(|_| OnceCell::new()).collect(),
+            names: defs.iter().map(|(_, def)| def.name()).collect(),
             defs,
             env_path: env_path.to_vec(),
-            defaults: (0..defs.len()).map(|_| OnceCell::new()).collect(),
-            names: defs
-                .iter()
-                .map(EnvironmentParameterDefinition::name)
-                .collect(),
+            declared,
             declared_list: OnceCell::new(),
         }
     }
@@ -163,7 +174,7 @@ impl<'a> DeclaringEnvironment<'a> {
         budgets: EvalBudgets,
         errors: &mut ValidationErrors,
     ) {
-        for (k, def) in self.defs.iter().enumerate() {
+        for (k, (_, def)) in self.defs.iter().enumerate() {
             if matches!(def.default, Some(EnvironmentParameterValue::Literal(_))) {
                 let outcome = self.default_outcome(k, default_symtab, budgets);
                 if !outcome.reported.replace(true) {
@@ -182,9 +193,12 @@ impl<'a> DeclaringEnvironment<'a> {
         budgets: EvalBudgets,
     ) -> &DefaultOutcome {
         self.defaults[k].get_or_init(|| {
-            let def = &self.defs[k];
+            let (index, def) = self.defs[k];
             let path = path_field(
-                &path_index(&path_field(&self.env_path, "envParameterDefinitions"), k),
+                &path_index(
+                    &path_field(&self.env_path, "envParameterDefinitions"),
+                    index,
+                ),
                 "default",
             );
             let mut scratch = ValidationErrors::default();
@@ -227,7 +241,7 @@ impl<'a> DeclaringEnvironment<'a> {
         if let Some(s) = supplied {
             self.check_supplied_keys(s, errors);
         }
-        for (k, def) in self.defs.iter().enumerate() {
+        for (k, &(_, def)) in self.defs.iter().enumerate() {
             let given = supplied.and_then(|s| s.params.get(def.name()).map(|v| (s, v)));
             // The value, and whether it met every check.
             let (value, ok) = match given {
@@ -330,7 +344,7 @@ impl<'a> DeclaringEnvironment<'a> {
             return;
         }
         for key in s.params.keys() {
-            if !self.names.contains(&key.as_str()) {
+            if !self.declared.contains(key.as_str()) {
                 keys.report_undeclared(key, errors);
             }
         }
@@ -453,7 +467,8 @@ fn resolve_format_string(
 
 /// A single `{{ }}` expression of type `pt`, as [`resolve_format_string`]
 /// returns it. It evaluates with the parameter's type as its target type
-/// (INT, FLOAT, BOOL, RANGE_EXPR, ... convert as before). For PATH and
+/// (INT, FLOAT, BOOL, RANGE_EXPR, ... convert as
+/// `coerce_to_job_parameter_type` converts the result). For PATH and
 /// LIST[PATH] a `string` result converts to a POSIX `path`, which keeps
 /// its text unchanged, so the value is the string as written:
 /// `{{RawParam.Dir}}` with `C:\x` stays `C:\x`, as the literal and any
@@ -482,6 +497,11 @@ fn resolve_single_expression(
     let text = match pt {
         JobParameterType::RangeExpr => match fs.resolve_with(symtab, opts) {
             Ok(ExprValue::String(s)) => Some(s),
+            // Any other result, a `range_expr` included, has no spelling
+            // to check. The expression already evaluated with the target
+            // type under the same budgets, so a failure here leaves the
+            // value checked in canonical form only; no input is known to
+            // make it fail.
             _ => None,
         },
         _ => None,
@@ -596,6 +616,12 @@ impl<'a> Environments<'a> {
 /// The Environments of `sub`, one [`DeclaringEnvironment`] per
 /// `jobEnvironments` entry, with every literal `default` checked into
 /// `errors` (§4.5 item 2).
+///
+/// A `jobEnvironments` entry whose name an earlier one has is a
+/// template-validation error, reachable only by editing a decoded template.
+/// It follows the first (see [`Environments::reached_environment`]), so its
+/// own `envParameterDefinitions` would be ignored: one that declares any is
+/// reported here with template validation's message, at its path.
 pub(crate) fn job_environments<'a>(
     sub: &Submission<'a>,
     errors: &mut ValidationErrors,
@@ -609,8 +635,7 @@ pub(crate) fn job_environments<'a>(
         .iter()
         .map(|c| DeclaringEnvironment::new(c.environment, &c.path, lists_env_params))
         .collect();
-    // A duplicated name (a template-validation error) keeps the first,
-    // and only its `default`s are checked.
+    // A duplicated name (a template-validation error) keeps the first.
     let mut names = HashMap::new();
     for (c, de) in job.iter().enumerate() {
         names.entry(de.name).or_insert(c);
@@ -618,6 +643,11 @@ pub(crate) fn job_environments<'a>(
     for (c, de) in job.iter().enumerate() {
         if names.get(de.name) == Some(&c) {
             de.check_literal_defaults(&sub.default_symtab, sub.budgets, errors);
+        } else if de.declares_parameters() {
+            errors.add(
+                &de.env_path,
+                format!("duplicate environment name: '{}'", de.name),
+            );
         }
     }
     Environments { job, names }
