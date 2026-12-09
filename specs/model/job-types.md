@@ -146,8 +146,9 @@ path-map. A PATH value is the unmapped string, of any form, as resolved (§4.5 i
 RANGE_EXPR value is its canonical form; a FLOAT keeps the text it was written with. A Session
 binds each value as `Env.Param.<name>` (path-mapped) and `Env.RawParam.<name>` (unmapped).
 
-The Job Environments a Step's Sessions enter, in `Job::job_environments` order, are those that
-apply to the Step by their `activation` and the Step's entries (§4 item 4, §3.2 item 3.2). The
+The Job Environments a Step's Sessions enter are those that apply to the Step by their
+`activation` and the Step's entries (§4 item 4, §3.2 item 3.2); job creation lists them in
+`Job::job_environments` order. The
 Step's [`environment_statuses`](#environment-statuses-env_params) are the only record of them, and
 three methods read them. `Job::entered_job_environments(&self, step)` lists them as
 `EnvironmentRef`s: every Job Environment, in order, when the statuses are `None`, else the
@@ -200,7 +201,7 @@ pub struct StepEnvironmentStatus {        // serde: {"document": {"kind": "JobTe
 #[non_exhaustive] pub enum EnvironmentScope { Job, Step }          // serde: "JOB", "STEP"
 #[non_exhaustive] pub enum EnvironmentStatus {                     // serde: "ENTERED", "DECLINED"
     Entered, Declined,
-    #[serde(other, skip_serializing)] Unrecognized,                // any other string; not written
+    #[serde(other, skip_serializing)] Unrecognized,                // any other variant name; not written
 }
 
 pub struct OptionalEntryNotFound {        // serde: {"templateDependencyIndex": 1, "environment": "Gpu"}
@@ -244,8 +245,8 @@ Job creation reports no warnings: `optional_entries_not_found` is where a consum
 optional entry that had no effect (§3.2.1 item 2).
 
 The Session runtime reads none of this: a caller that runs a Step enters the Job Environments
-`Job::entered_job_environments` lists for it (or those for which
-`Step::enters_job_environment` is true), then the Step's own Step Environments.
+`Job::entered_job_environments` lists for it, in that order, then the Step's own Step
+Environments.
 
 ### StepScript, StepActions, Action
 

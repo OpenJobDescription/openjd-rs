@@ -760,7 +760,7 @@ pub enum job::EnvironmentStatus {
     Entered,                                     // "ENTERED"
     Declined,                                    // "DECLINED"
     #[serde(other, skip_serializing)]
-    Unrecognized,                                // any other string; serializing fails
+    Unrecognized,                                // any other variant name; serializing fails
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
