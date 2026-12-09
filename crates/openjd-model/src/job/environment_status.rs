@@ -13,10 +13,12 @@ use super::Document;
 /// if not, which decision of Template Schemas §7.4.1 left it out.
 ///
 /// Serialized as `"ENTERED"` or `"DECLINED"`. `Entered` is the only status
-/// whose Environment a Session enters; every other status, including any a
-/// later version adds, means it is not entered. So a reader decodes a
-/// status it does not know as [`Unrecognized`](Self::Unrecognized) and
-/// treats it as not entered. Later versions will add statuses, so a
+/// whose Job Environment a Session enters: for a row of a scope other than
+/// [`EnvironmentScope::Step`], every other status, including any a later
+/// version adds, means it is not entered. So a reader decodes a status it
+/// does not know as [`Unrecognized`](Self::Unrecognized) and treats it as
+/// not entered. The Step Environments a Session enters are the Step's
+/// `step_environments`, which its `Step`-scope rows only record. Later versions will add statuses, so a
 /// `match` needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -58,7 +60,8 @@ pub enum EnvironmentScope {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepEnvironmentStatus {
-    /// The document that declares it: [`Document::JobTemplate`].
+    /// The document that declares it. Job creation writes
+    /// [`Document::JobTemplate`].
     pub document: Document,
     /// The Environment's `name`, as
     /// [`EnvironmentRef::environment`](super::EnvironmentRef::environment)
@@ -212,6 +215,10 @@ mod tests {
             EnvironmentStatus::Unrecognized
         );
         assert!(serde_json::from_str::<EnvironmentStatus>(r#"{"ENTERED":5}"#).is_err());
+        assert_eq!(
+            serde_json::from_str::<EnvironmentStatus>(r#"{"ENTERED":null}"#).unwrap(),
+            EnvironmentStatus::Entered
+        );
         let err =
             serde_json::from_str::<StepEnvironmentStatus>(&row("ATTACHED", "ENTERED")).unwrap_err();
         assert!(

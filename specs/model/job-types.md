@@ -233,11 +233,14 @@ did before the field existed, and a Step's JSON round-trips `Some` of an empty l
 part in the derived `PartialEq` and `Hash` of `Step`. The serialized names of the variants and
 fields are a stored contract: a scheduler may persist them. `StepEnvironmentStatus` names the
 Environment `environment`, as `EnvironmentRef` and `EnvironmentParameterValues` do, so a
-Step's statuses and its values key it the same way. Both enums are `#[non_exhaustive]`, since attached Environment Templates will add a scope
-and statuses. `Entered` is the only status whose Environment a Session enters; every other
-status, including one a later version adds, means it is not entered. So a reader decodes a status
-it does not know as `EnvironmentStatus::Unrecognized` and treats it as not entered, and a reader
-built before a status was added still runs the Step correctly. Job creation never writes
+Step's statuses and its values key it the same way. Both enums are `#[non_exhaustive]`, since
+attached Environment Templates will add a scope and statuses. `Entered` is the only status whose
+Job Environment a Session enters: for a row of a scope other than `Step`, every other status,
+including one a later version adds, means it is not entered. So a reader decodes a status it does
+not know as `EnvironmentStatus::Unrecognized` and treats it as not entered, and a reader built
+before a status was added still enters the right Job Environments. The Step Environments a
+Session enters are the Step's `step_environments`; its `Step`-scope rows only record them, and
+for a Job from `create_job` each of those rows is `Entered`. Job creation never writes
 `Unrecognized`, and serializing it is an error, so a reader cannot write back a status it lost.
 An unknown `scope` or `document` kind names an Environment the reader cannot identify, so it
 rejects the whole Step.

@@ -479,7 +479,9 @@ fn canonical_range_expr(v: &serde_json::Value) -> Option<String> {
 /// One Job Environment of a Job, named by the document that declares it
 /// and its `name` (`ENV_PARAMS`): an element of
 /// [`Job::entered_job_environments`], and the key of
-/// [`EnvironmentParameterValues`].
+/// [`EnvironmentParameterValues`]. Built from a decoded Step's statuses, it
+/// names what the row names, which need not be a Job Environment of the
+/// Job.
 /// Names are unique within one document
 /// but not across documents (Template Schemas §3.2.1 item 4).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

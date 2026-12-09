@@ -783,10 +783,11 @@ Environments. `StepEnvironmentStatuses::environments` lists them with `scope`
 | `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
 | `Unrecognized` | A status this version does not know, read from JSON a later version wrote; not entered. Job creation never writes it. |
 
-`Entered` is the only status whose Environment is entered. The `Entered` items
-of a scope other than `Step` are the Job Environments
-`job::Job::entered_job_environments` lists; every Step Environment is
-`Entered`. An unknown `scope` or `document` kind rejects the Step. A Job
+`Entered` is the only status whose Job Environment is entered. The `Entered`
+items of a scope other than `Step` are the Job Environments
+`job::Job::entered_job_environments` lists. The Step Environments a Session
+enters are `job::Step::step_environments`; job creation gives each a `Step`
+row that is `Entered`. An unknown `scope` or `document` kind rejects the Step. A Job
 Template that does not list `ENV_PARAMS` gets `None`: every Job Environment
 behaves as `ALWAYS`, and a disabled entry in a template built in code has no
 effect (§4 item 4).
