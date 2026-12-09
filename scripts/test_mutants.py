@@ -245,7 +245,20 @@ class ScriptTestCase(unittest.TestCase):
         self.cfg_path = self.tmp / "fake.json"
         self.calls = self.tmp / "calls.jsonl"
         self.pids = self.tmp / "pids.txt"
+        self.addCleanup(self.kill_recorded)
         self.configure([])
+
+    def kill_recorded(self):
+        """Kill what the fake started, by recorded PID, if a test left it running."""
+        if not self.pids.exists():
+            return
+        for line in self.pids.read_text().splitlines():
+            for pid in map(int, line.split()):
+                if _alive(pid):
+                    try:
+                        os.kill(pid, 9 if sys.platform != "win32" else 1)
+                    except OSError:
+                        pass
 
     def configure(self, names, outcomes=None, **extra):
         cfg = {"mutants": names, "outcomes": outcomes or {}, "calls": str(self.calls), "pids": str(self.pids)}
