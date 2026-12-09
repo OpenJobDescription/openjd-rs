@@ -51,7 +51,7 @@ Every `job::StepDependency` is a Step edge. `create_job` writes a template `depe
 and its ENV_PARAMS synonym `step:` (§3.2 item 2) as a `job::StepDependency`. It leaves an
 `environment:` entry (ENV_PARAMS) out of `job::Step::dependencies`, since it does not delay
 scheduling (§3.2 item 3), so the graph never sees one; a list left empty is `None`. The entry's
-effect is in the Step's `entered_job_environments` and `environment_parameters` instead.
+effect is in the Step's `environment_statuses` and `environment_parameters` instead.
 
 ## Topological Sort
 

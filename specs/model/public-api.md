@@ -254,8 +254,8 @@ evaluation it performs runs under the caller's evaluation budgets
 
 It takes the Template Schemas §7.4.1 steps for every Job Template, whether
 or not it lists `ENV_PARAMS`, and records on each Step what they decided
-about its Environments: `job::Step::entered_job_environments`, and, with
-`ENV_PARAMS`, `job::Step::environment_statuses` (see
+about its Environments: with `ENV_PARAMS`, `job::Step::environment_statuses`,
+which `job::Job::entered_job_environments` reads (see
 [job-types.md](job-types.md#environment-statuses-env_params)). Every check
 failure is reported in one `ModelError::ModelValidation` for `JobTemplate`,
 in §7.4.1 order; a caller limit, checked only when there is no other error,
@@ -642,6 +642,13 @@ pub struct job::Job {
 // template's parameters, in definition order, then any other entry (such
 // as one an environment template contributes) in byte-wise name order.
 
+impl job::Job {
+    /// The Job Environments `step` (one of `steps`) enters, in
+    /// `job_environments` order: every one when its `environment_statuses`
+    /// is `None`, else its `Entered` rows of a scope other than `Step`.
+    #[must_use] pub fn entered_job_environments(&self, step: &job::Step) -> Vec<EnvironmentRef>;
+}
+
 pub struct job::JobParameter {
     pub name: String,
     pub param_type: JobParameterType,
@@ -667,23 +674,23 @@ pub struct job::Step {
     /// Environment that declares parameters. Serde: default, skipped when
     /// `None`.
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
-    /// The Job Environments the Step's Sessions enter, in
-    /// `Job::job_environments` order; `None` means every one. Serde:
-    /// default, skipped when `None`.
-    pub entered_job_environments: Option<Vec<EnvironmentRef>>,
     /// What job creation decided about each Environment the Step
     /// considered; `Some` exactly when the Job Template lists `ENV_PARAMS`.
-    /// Serde: `environmentStatuses`, default, skipped when `None`.
+    /// The only record of the Job Environments the Step enters. Serde:
+    /// `environmentStatuses`, default, skipped when `None`.
     pub environment_statuses: Option<StepEnvironmentStatuses>,
 }
 
 impl job::Step {
-    /// Whether the Step's Sessions enter the Job Environment `name` of `document`.
+    /// Whether the Step's Sessions enter the Job Environment `name` of
+    /// `document`: always when `environment_statuses` is `None`, else when
+    /// it has an `Entered` row for it of a scope other than `Step`.
     #[must_use] pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool;
     /// The Step's `environment_parameters` entry for that Environment, if any.
     #[must_use] pub fn environment_parameters_for(&self, document: &Document, name: &str)
         -> Option<&EnvironmentParameterValues>;
-    /// `self.entered_job_environments == other.entered_job_environments`.
+    /// Both Steps' `environment_statuses` are `None`, or both are `Some`
+    /// with equal `Entered` rows of a scope other than `Step`, in order.
     #[must_use] pub fn enters_same_job_environments(&self, other: &job::Step) -> bool;
     /// §3.2.2 equality of the two Steps' effective values, matched by
     /// (document, environment).
@@ -746,13 +753,18 @@ pub enum job::EnvironmentScope { Job, Step }          // "JOB", "STEP"
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[non_exhaustive]
-pub enum job::EnvironmentStatus { Entered, Declined } // "ENTERED", "DECLINED"
+pub enum job::EnvironmentStatus {
+    Entered,                                     // "ENTERED"
+    Declined,                                    // "DECLINED"
+    #[serde(other, skip_serializing)]
+    Unrecognized,                                // any other string; serializing fails
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct job::OptionalEntryNotFound {
-    pub dependency_index: usize, // 0-based, in the Step's `dependencies`
-    pub environment: String,     // the name the entry gives
+    pub template_dependency_index: usize, // 0-based, in the Step template's `dependencies`
+    pub environment: String,              // the name the entry gives
 }
 
 ```
@@ -766,10 +778,12 @@ Environments. `StepEnvironmentStatuses::environments` lists them with `scope`
 |---|---|
 | `Entered` | The Step's Sessions enter it. |
 | `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
+| `Unrecognized` | A status this version does not know, read from JSON a later version wrote; not entered. Job creation never writes it. |
 
-The `Entered` items of scope `Job` are the Job Environments
-`job::Step::entered_job_environments` lists; every Step Environment is
-`Entered`. A Job Template that does not list `ENV_PARAMS` gets `None`: every
+`Entered` is the only status whose Environment is entered. The `Entered` items
+of a scope other than `Step` are the Job Environments
+`job::Job::entered_job_environments` lists; every Step Environment is
+`Entered`. An unknown `scope` or `document` kind rejects the Step. A Job Template that does not list `ENV_PARAMS` gets `None`: every
 Job Environment behaves as `ALWAYS`, and a disabled entry in a template built
 in code has no effect (§4 item 4).
 

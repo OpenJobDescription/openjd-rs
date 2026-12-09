@@ -21,9 +21,13 @@
 //!   sessions enter, by `activation` and its `environment:` entries, plus
 //!   its step environments, less any whose `enableIf` is `false`) may
 //!   define any wrap hook. With `ENV_PARAMS`, template validation counts
-//!   only the Environments certainly entered, and job creation checks the
-//!   final set. Both stages report it with [`report_wrap_layers`], once
-//!   for Steps with the same layers.
+//!   only the Environments certainly entered, and job creation checks each
+//!   Step's set as it decides it. Job creation does not yet apply an
+//!   Environment's own `enableIf` or `exclusiveGroup`
+//!   (`specs/model/job-creation.md`, "Environments and their values
+//!   (ENV_PARAMS)"), so it can reject a Job whose template validation
+//!   passed. Both stages report it with [`report_wrap_layers`], once for
+//!   Steps with the same layers.
 //! - **EXPR prerequisite.** A template that lists `WRAP_ACTIONS` in
 //!   `extensions:` must also list `EXPR`.
 
@@ -125,9 +129,13 @@ pub(crate) fn validate_wrap_actions_job_template(
     // Job Environments by `activation`, own `enableIf` and the Step's entry
     // for each, as far as each is known (§7.6 rule 5), and its
     // `stepEnvironments` whose `enableIf` is known to be `true`. Anything
-    // not known is decided at job creation, which checks the Step's final
-    // set, so only a violation that holds whatever the expressions resolve
-    // to is reported here.
+    // not known is decided at job creation, which checks each Step's set as
+    // it decides it, so only a violation that holds whatever the
+    // expressions resolve to is reported here. Job creation does not yet
+    // apply an Environment's own `enableIf` or `exclusiveGroup`
+    // (`specs/model/job-creation.md`, "Environments and their values
+    // (ENV_PARAMS)"), so it can reject a Job whose template validation
+    // passed.
     let env_params = ctx.profile.has_extension(ModelExtension::EnvParams);
     let job_layers: Vec<String> = if env_params {
         Vec::new()

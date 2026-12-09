@@ -667,8 +667,9 @@ disabled entry is resolved to learn the `activation` that decides what it means 
   'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 item
   2)." With `required: false`, the entry has no effect (§3.2.1 item 2); job creation reports no
   warning, and records it in the Step's `environment_statuses` as an
-  `OptionalEntryNotFound { dependency_index: j, environment: "X" }`. A disabled entry that names
-  nothing has no effect and is not recorded, whatever `required` says.
+  `OptionalEntryNotFound { template_dependency_index: j, environment: "X" }`, where `j` indexes
+  the Step template's `dependencies`. A disabled entry that names nothing has no effect and is
+  not recorded, whatever `required` says.
 
 #### Step 4: the Step's Environment set
 
@@ -772,7 +773,10 @@ an error at `steps[i]` naming them. Steps with the same list of layers get one e
 first one's path and filed under it, naming them ("the Sessions of Steps 'A' and 'B' would enter
 …"), as template validation reports it. Template validation checks the layers that are certainly
 entered (§7.6 rule 5; see [validation.md](validation.md)); this check also covers an entry
-`enableIf` known only at job creation.
+`enableIf` known only at job creation. It does not yet apply an Environment's own `enableIf` or
+`exclusiveGroup` (see [Environments and their values](#environments-and-their-values-env_params)):
+every Step Environment that defines wrap hooks counts, and so does every Job Environment step 4
+enters, so it can reject a Job whose template validation passed.
 
 #### The result
 
@@ -783,8 +787,6 @@ Template's. Each Step records what steps 3 to 5 decided (see
 - `environment_parameters` are its values, one entry for each Job Environment it enters that
   declares parameters, in the Job's Environment order, or `None` when there are none (see
   [job-types.md](job-types.md#step)).
-- `entered_job_environments` lists the Job Environments it enters, or is `None` when it enters
-  every one (see [job-types.md](job-types.md#step)).
 - `environment_statuses`, when the Job Template lists `ENV_PARAMS` (else `None`), lists every
   Environment the Step considered, in the Job's Environment order (`jobEnvironments`, then its
   `stepEnvironments`), each with its document (`JobTemplate`), scope and status:
@@ -797,6 +799,11 @@ Template's. Each Step records what steps 3 to 5 decided (see
 
   Every Step Environment is `Entered`. It also lists in `optional_entries_not_found` each
   enabled `required: false` entry that named no Environment (step 3), which has no effect.
+
+  The statuses are the only record of the Job Environments a Step enters:
+  `Job::entered_job_environments(step)` lists them, `Step::enters_job_environment` answers for one
+  and `Step::enters_same_job_environments` compares two Steps (see
+  [job-types.md](job-types.md#step)).
 
 Both fields are built in one place from the same statuses, which the entered Environments step 7
 reads also come from, so they cannot disagree. A Step that is stopped fails job creation, so no

@@ -315,6 +315,7 @@ pub fn openjd_model::job::EnvironmentScope::deserialize<__D>(__D) -> core::resul
 #[non_exhaustive] pub enum openjd_model::job::EnvironmentStatus
 pub openjd_model::job::EnvironmentStatus::Declined
 pub openjd_model::job::EnvironmentStatus::Entered
+pub openjd_model::job::EnvironmentStatus::Unrecognized
 impl core::clone::Clone for openjd_model::job::EnvironmentStatus
 pub fn openjd_model::job::EnvironmentStatus::clone(&self) -> openjd_model::job::EnvironmentStatus
 impl core::cmp::Eq for openjd_model::job::EnvironmentStatus
@@ -572,6 +573,8 @@ pub openjd_model::job::Job::job_environments: core::option::Option<alloc::vec::V
 pub openjd_model::job::Job::name: alloc::string::String
 pub openjd_model::job::Job::parameters: indexmap::map::IndexMap<alloc::string::String, openjd_model::job::JobParameter>
 pub openjd_model::job::Job::steps: alloc::vec::Vec<openjd_model::job::Step>
+impl openjd_model::job::Job
+pub fn openjd_model::job::Job::entered_job_environments(&self, &openjd_model::job::Step) -> alloc::vec::Vec<openjd_model::job::EnvironmentRef>
 impl core::clone::Clone for openjd_model::job::Job
 pub fn openjd_model::job::Job::clone(&self) -> openjd_model::job::Job
 impl core::cmp::PartialEq for openjd_model::job::Job
@@ -600,8 +603,8 @@ impl core::marker::StructuralPartialEq for openjd_model::job::JobParameter
 impl serde_core::ser::Serialize for openjd_model::job::JobParameter
 pub fn openjd_model::job::JobParameter::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 pub struct openjd_model::job::OptionalEntryNotFound
-pub openjd_model::job::OptionalEntryNotFound::dependency_index: usize
 pub openjd_model::job::OptionalEntryNotFound::environment: alloc::string::String
+pub openjd_model::job::OptionalEntryNotFound::template_dependency_index: usize
 impl core::clone::Clone for openjd_model::job::OptionalEntryNotFound
 pub fn openjd_model::job::OptionalEntryNotFound::clone(&self) -> openjd_model::job::OptionalEntryNotFound
 impl core::cmp::Eq for openjd_model::job::OptionalEntryNotFound
@@ -637,7 +640,6 @@ pub fn openjd_model::job::ResolvedChunks::deserialize<__D>(__D) -> core::result:
 pub struct openjd_model::job::Step
 pub openjd_model::job::Step::dependencies: core::option::Option<alloc::vec::Vec<openjd_model::job::StepDependency>>
 pub openjd_model::job::Step::description: core::option::Option<alloc::string::String>
-pub openjd_model::job::Step::entered_job_environments: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentRef>>
 pub openjd_model::job::Step::environment_parameters: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentParameterValues>>
 pub openjd_model::job::Step::environment_statuses: core::option::Option<openjd_model::job::StepEnvironmentStatuses>
 pub openjd_model::job::Step::host_requirements: core::option::Option<openjd_model::job::HostRequirements>

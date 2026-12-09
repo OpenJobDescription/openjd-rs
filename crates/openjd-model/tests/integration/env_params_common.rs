@@ -424,11 +424,12 @@ impl Submission {
 
 /// That each Step of `job`, created from `jt`, records its Environments
 /// consistently: `environment_statuses` is `Some` exactly when `jt` lists
-/// `ENV_PARAMS`; its `Entered` Job-scope entries, in order, are
-/// `entered_job_environments` (`None` standing for every Job Environment);
-/// its Step-scope entries are the Step's `step_environments`, all
-/// `Entered`; and every document is the Job Template. Without statuses,
-/// every Job Environment is entered.
+/// `ENV_PARAMS`; its `Entered` Job-scope entries, in order, are what
+/// `Job::entered_job_environments` lists and what
+/// `Step::enters_job_environment` answers for each Job Environment; its
+/// Step-scope entries are the Step's `step_environments`, all `Entered`;
+/// and every document is the Job Template. Without statuses, every Job
+/// Environment is entered.
 pub fn assert_statuses_agree(jt: &JobTemplate, job: &Job) {
     use openjd_model::job::{EnvironmentScope, EnvironmentStatus};
     let lists_env_params = jt
@@ -448,7 +449,13 @@ pub fn assert_statuses_agree(jt: &JobTemplate, job: &Job) {
     for step in &job.steps {
         let Some(statuses) = &step.environment_statuses else {
             assert!(!lists_env_params, "Step {} has no statuses", step.name);
-            assert_eq!(step.entered_job_environments, None, "Step {}", step.name);
+            assert_eq!(
+                job.entered_job_environments(step),
+                every_job_environment,
+                "Step {}",
+                step.name
+            );
+            assert_enters(job, step, &every_job_environment);
             continue;
         };
         assert!(lists_env_params, "Step {} has statuses", step.name);
@@ -461,11 +468,13 @@ pub fn assert_statuses_agree(jt: &JobTemplate, job: &Job) {
                 environment: s.environment.clone(),
             })
             .collect();
-        let entered = step
-            .entered_job_environments
-            .as_ref()
-            .unwrap_or(&every_job_environment);
-        assert_eq!(*entered, entered_by_status, "Step {}", step.name);
+        assert_eq!(
+            job.entered_job_environments(step),
+            entered_by_status,
+            "Step {}",
+            step.name
+        );
+        assert_enters(job, step, &entered_by_status);
         let step_envs: Vec<(&str, EnvironmentStatus)> = statuses
             .environments
             .iter()
@@ -485,6 +494,23 @@ pub fn assert_statuses_agree(jt: &JobTemplate, job: &Job) {
                 .iter()
                 .all(|s| s.document == Document::JobTemplate),
             "{statuses:?}"
+        );
+    }
+}
+
+/// That `step.enters_job_environment` is true for each Job Environment of
+/// `job` in `entered` and false for each other one.
+fn assert_enters(job: &Job, step: &openjd_model::job::Step, entered: &[EnvironmentRef]) {
+    for env in job.job_environments.iter().flatten() {
+        let listed = entered
+            .iter()
+            .any(|r| r.document == Document::JobTemplate && r.environment == env.name);
+        assert_eq!(
+            step.enters_job_environment(&Document::JobTemplate, &env.name),
+            listed,
+            "Step {}, Job Environment {}",
+            step.name,
+            env.name
         );
     }
 }
@@ -509,7 +535,8 @@ pub fn create_err(jt_src: &str, params: &[(&str, &str)], expected: &[&str]) {
 pub enum Created<'a> {
     /// It succeeds.
     Ok,
-    /// It succeeds, and Step 0's `entered_job_environments` is empty.
+    /// It succeeds, the Job has Job Environments, and Step 0 enters none of
+    /// them.
     NothingEntered,
     /// It fails with exactly these errors.
     Err(&'a [&'a str]),
@@ -566,7 +593,8 @@ impl<'a> ValidationThenCreation<'a> {
             }
             let created = create_ok(&self.jt, params);
             if let Created::NothingEntered = outcome {
-                assert_eq!(created.steps[0].entered_job_environments, Some(vec![]))
+                assert!(created.job_environments.iter().flatten().next().is_some());
+                assert_eq!(created.entered_job_environments(&created.steps[0]), vec![])
             }
         }
     }

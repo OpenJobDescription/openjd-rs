@@ -12,9 +12,12 @@ use super::Document;
 /// Whether one Step's Sessions enter an Environment they considered, and
 /// if not, which decision of Template Schemas §7.4.1 left it out.
 ///
-/// Serialized as `"ENTERED"` or `"DECLINED"`. Attached Environment
-/// Templates will add statuses, so a `match` needs a wildcard arm; a
-/// reader of the JSON from before a status was added rejects it.
+/// Serialized as `"ENTERED"` or `"DECLINED"`. `Entered` is the only status
+/// whose Environment a Session enters; every other status, including any a
+/// later version adds, means it is not entered. So a reader decodes a
+/// status it does not know as [`Unrecognized`](Self::Unrecognized) and
+/// treats it as not entered. Later versions will add statuses, so a
+/// `match` needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[non_exhaustive]
@@ -24,14 +27,21 @@ pub enum EnvironmentStatus {
     /// A `BY_DEFAULT` Environment that a disabled `environment:` entry of
     /// the Step declines (§3.2 item 3.2, §7.4.1 step 4).
     Declined,
+    /// A status this version does not know, decoded from JSON that a later
+    /// version wrote: the Environment is not entered, for the reason the
+    /// lost status gave. Job creation never writes it, and serializing it
+    /// is an error, so a reader cannot write back a status it lost.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// Where an Environment of a Job comes from, the parts of the Job's
 /// Environment order (Template Schemas §1.1 item 7).
 ///
 /// Serialized as `"JOB"` or `"STEP"`. Attached Environment Templates will
-/// add a scope, so a `match` needs a wildcard arm; a reader of the JSON
-/// from before a scope was added rejects it.
+/// add a scope, so a `match` needs a wildcard arm. A reader rejects a scope
+/// it does not know, and with it the whole Step, since it cannot tell
+/// which Environment the row names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[non_exhaustive]
@@ -66,8 +76,11 @@ pub struct StepEnvironmentStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionalEntryNotFound {
-    /// The entry's 0-based position in the Step's `dependencies` list.
-    pub dependency_index: usize,
+    /// The entry's 0-based index in the Step template's `dependencies`
+    /// (the Job Template path `steps[i] -> dependencies[j]`).
+    /// [`Step::dependencies`](super::Step::dependencies) keeps only the
+    /// Step's `step:` entries, so this is not an index into that list.
+    pub template_dependency_index: usize,
     /// The Environment name the entry gives.
     pub environment: String,
 }
@@ -88,15 +101,32 @@ pub struct OptionalEntryNotFound {
 pub struct StepEnvironmentStatuses {
     /// The considered Environments in the Job's Environment order: the Job
     /// Template's `jobEnvironments`, then the Step's `stepEnvironments`,
-    /// each in written order. The `Entered` ones of scope
-    /// [`EnvironmentScope::Job`], in this order, are the Job Environments
+    /// each in written order. The `Entered` ones of a scope other than
+    /// [`EnvironmentScope::Step`], in this order, are the Job Environments
     /// the Step's Sessions enter
-    /// ([`Step::entered_job_environments`](super::Step::entered_job_environments)).
+    /// ([`Job::entered_job_environments`](super::Job::entered_job_environments)),
+    /// and a Job Environment with no row is not entered.
     pub environments: Vec<StepEnvironmentStatus>,
     /// The Step's enabled `required: false` entries that named no
-    /// Environment, in `dependencies` order. Not serialized when empty.
+    /// Environment, in the Step template's `dependencies` order. Not
+    /// serialized when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub optional_entries_not_found: Vec<OptionalEntryNotFound>,
+}
+
+impl StepEnvironmentStatuses {
+    /// The rows of the Job Environments the Step's Sessions enter, in
+    /// order: the [`EnvironmentStatus::Entered`] rows whose scope is not
+    /// [`EnvironmentScope::Step`]. The one home of that rule, which
+    /// [`Job::entered_job_environments`](super::Job::entered_job_environments)
+    /// and the two `Step` methods that read the statuses share.
+    pub(super) fn entered_job_environment_rows(
+        &self,
+    ) -> impl Iterator<Item = &StepEnvironmentStatus> {
+        self.environments
+            .iter()
+            .filter(|s| s.scope != EnvironmentScope::Step && s.status == EnvironmentStatus::Entered)
+    }
 }
 
 #[cfg(test)]
@@ -122,7 +152,7 @@ mod tests {
                 },
             ],
             optional_entries_not_found: vec![OptionalEntryNotFound {
-                dependency_index: 2,
+                template_dependency_index: 2,
                 environment: "Missing".to_string(),
             }],
         };
@@ -130,7 +160,7 @@ mod tests {
             r#"{"environments":["#,
             r#"{"document":{"kind":"JobTemplate"},"environment":"A","scope":"JOB","status":"DECLINED"},"#,
             r#"{"document":{"kind":"JobTemplate"},"environment":"L","scope":"STEP","status":"ENTERED"}],"#,
-            r#""optionalEntriesNotFound":[{"dependencyIndex":2,"environment":"Missing"}]}"#
+            r#""optionalEntriesNotFound":[{"templateDependencyIndex":2,"environment":"Missing"}]}"#
         );
         let empty = StepEnvironmentStatuses::default();
         for (statuses, json) in [(full, full_json), (empty, r#"{"environments":[]}"#)] {
@@ -140,5 +170,40 @@ mod tests {
                 statuses
             );
         }
+    }
+
+    /// A status that a later version wrote decodes as `Unrecognized`, and
+    /// `Unrecognized` cannot be written back; an unknown scope still fails.
+    #[test]
+    fn an_unknown_status_decodes_as_unrecognized_and_cannot_be_written() {
+        let row = |scope: &str, status: &str| {
+            format!(
+                r#"{{"document":{{"kind":"JobTemplate"}},"environment":"A","scope":"{scope}","status":"{status}"}}"#
+            )
+        };
+        for status in ["SUPERSEDED", "", "entered", "Entered"] {
+            let decoded: StepEnvironmentStatus = serde_json::from_str(&row("JOB", status)).unwrap();
+            assert_eq!(
+                decoded.status,
+                EnvironmentStatus::Unrecognized,
+                "{status:?}"
+            );
+            let err = serde_json::to_string(&decoded).unwrap_err();
+            assert!(err.to_string().contains("Unrecognized"), "{err}");
+        }
+        assert_eq!(
+            serde_json::to_string(&EnvironmentStatus::Unrecognized)
+                .unwrap_err()
+                .to_string(),
+            "the enum variant EnvironmentStatus::Unrecognized cannot be serialized"
+        );
+        // A status that is not a string is not a status of any version.
+        assert!(serde_json::from_str::<EnvironmentStatus>("1").is_err());
+        let err =
+            serde_json::from_str::<StepEnvironmentStatus>(&row("ATTACHED", "ENTERED")).unwrap_err();
+        assert!(
+            err.to_string().contains("unknown variant `ATTACHED`"),
+            "{err}"
+        );
     }
 }

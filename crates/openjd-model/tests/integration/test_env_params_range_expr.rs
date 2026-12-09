@@ -7,7 +7,9 @@
 //! form, is the canonical form wherever it is read, and two values are equal
 //! when they denote the same integers (§3.2.2).
 
-use crate::env_params_common::{create_err, create_ok, job_err, job_ok, jt, rendered_values, HEAD};
+use crate::env_params_common::{
+    create_err, create_ok, entered_own, job_err, job_ok, jt, rendered_values, HEAD,
+};
 
 /// The text after [`HEAD`] of a Job Template whose Job Environment `Cache`
 /// has the RANGE_EXPR parameter `Frames`, supplied by Steps A, B and C.
@@ -275,8 +277,8 @@ fn an_expression_valued_range_expr_is_its_canonical_form() {
     let [x, l] = [0, 1].map(|n| &created.steps[n]);
     assert_eq!(rendered_values(x), ["JobTemplate/E: R=range_expr:13-19"]);
     assert!(x.environment_parameters_equal(l));
-    for step in [x, l] {
-        assert_eq!(step.entered_job_environments, None, "{}", step.name);
+    for n in [0, 1] {
+        assert_eq!(entered_own(&created, n), ["E"], "Step {n}");
     }
 }
 
