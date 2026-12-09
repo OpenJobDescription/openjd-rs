@@ -631,7 +631,8 @@ whatever the name lengths.
   rejects such a literal, so only a template built or edited in code reaches this check. Of two
   Job Environments with one name, only the first's are checked; the second is an error if it
   declares parameters, and so is a second definition of one parameter name, in written order
-  with the literals (see [Step 4](#step-4-the-steps-environment-set)).
+  with the literals; a second definition's literal `default` is still checked against its own
+  definition, as template validation checks it (see [Step 4](#step-4-the-steps-environment-set)).
 
 #### Step 2: entry enableIf
 

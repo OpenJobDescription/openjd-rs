@@ -1681,10 +1681,12 @@ steps:
 
 /// A duplicated parameter name in one Environment (a template-validation
 /// error, reachable by editing a decoded template) is an error at the later
-/// definition, with template validation's message; the first is used, so a
-/// Step's value is typed by it, and the definitions after it keep their
-/// paths: here a literal `default` and, for Step `A`, which takes it, a
-/// non-literal one.
+/// definition, with template validation's message, and its literal
+/// `default` is checked against its own definition, as there. The first
+/// definition is used, so a Step's value is typed by it. The definitions'
+/// errors are in written order, and each keeps its path: here a literal
+/// `default` before the duplicate, the duplicate's, and, for Step `A`,
+/// which takes it, a non-literal one after it.
 #[test]
 fn an_edited_template_with_a_duplicated_parameter_name_is_rejected() {
     let mut template = job_ok(&jt(
@@ -1692,8 +1694,8 @@ fn an_edited_template_with_a_duplicated_parameter_name_is_rejected() {
 jobEnvironments:
 - name: E
   envParameterDefinitions:
-  - {name: P, type: INT, default: 1}
   - {name: S, type: INT, default: 2}
+  - {name: P, type: INT, default: 1}
   - {name: T, type: INT, default: "{{ Param.W }}"}
   variables: {V: v}
 steps:
@@ -1703,27 +1705,16 @@ steps:
 "#,
     ));
     let params = job_params(&template, &[]);
-    // `[P, P, S, T]`, the second P a STRING whose literal default does not
-    // matter, and S's literal default edited to one that does not convert.
-    let other = job_ok(&jt(r#"jobEnvironments:
-- name: E
-  envParameterDefinitions: [{name: P, type: STRING, default: x}]
-  variables: {V: v}
-steps:
-- name: A
-  script: {actions: {onRun: {command: x}}}
-"#));
-    let duplicate = other.job_environments.unwrap()[0]
-        .env_parameter_definitions
-        .as_ref()
-        .unwrap()[0]
-        .clone();
+    // `[S, P, P, T]`: S's literal default and the second P's edited to ones
+    // that do not convert.
     let defs = template.job_environments.as_mut().unwrap()[0]
         .env_parameter_definitions
         .as_mut()
         .unwrap();
-    defs.insert(1, duplicate);
-    defs[2].default = Some(EnvironmentParameterValue::Literal(serde_json::json!(
+    let mut duplicate = defs[1].clone();
+    duplicate.default = Some(EnvironmentParameterValue::Literal(serde_json::json!("bad")));
+    defs.insert(2, duplicate);
+    defs[0].default = Some(EnvironmentParameterValue::Literal(serde_json::json!(
         "notint"
     )));
     let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
@@ -1731,8 +1722,9 @@ steps:
         &err.to_string(),
         "JobTemplate",
         &[
-            "jobEnvironments[0] -> envParameterDefinitions[1]:\n\tduplicate parameter name: 'P'",
-            "jobEnvironments[0] -> envParameterDefinitions[2] -> default:\n\tis not a valid INT value: Cannot parse 'notint' as integer",
+            "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tis not a valid INT value: Cannot parse 'notint' as integer",
+            "jobEnvironments[0] -> envParameterDefinitions[2]:\n\tduplicate parameter name: 'P'",
+            "jobEnvironments[0] -> envParameterDefinitions[2] -> default:\n\tis not a valid INT value: Cannot parse 'bad' as integer",
             "jobEnvironments[0] -> envParameterDefinitions[3] -> default:\n\tfor Step 'A', which does not supply this parameter: could not be resolved as a value of type INT: Cannot convert 'nope' to int: invalid digit found in string",
         ],
     );

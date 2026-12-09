@@ -171,8 +171,10 @@ impl<'a> DeclaringEnvironment<'a> {
     /// no Step enters the Environment (the check is of the definition, not
     /// of a Step's effective value); and a definition whose name an earlier
     /// one has (§4.5, reachable only by editing a decoded template), which
-    /// would otherwise be ignored, at its path with template validation's
-    /// message.
+    /// would otherwise be ignored, at its path with the message template
+    /// validation gives it (`validate_parameter_definitions` in
+    /// `validate_v2023_09/helpers.rs`), its literal `default` still checked
+    /// against its own definition, as there.
     pub(crate) fn check_definitions(
         &self,
         default_symtab: &SymbolTable,
@@ -189,10 +191,19 @@ impl<'a> DeclaringEnvironment<'a> {
         let defs_path = path_field(&self.env_path, "envParameterDefinitions");
         for (index, def) in all.iter().enumerate() {
             let Some((k, _)) = kept.next_if(|(_, i)| *i == index) else {
+                let def_path = path_index(&defs_path, index);
                 errors.add(
-                    &path_index(&defs_path, index),
+                    &def_path,
                     format!("duplicate parameter name: '{}'", def.name()),
                 );
+                if let Some(EnvironmentParameterValue::Literal(lit)) = &def.default {
+                    tv::convert_and_check_literal_value(
+                        def,
+                        lit,
+                        &path_field(&def_path, "default"),
+                        errors,
+                    );
+                }
                 continue;
             };
             if matches!(def.default, Some(EnvironmentParameterValue::Literal(_))) {
@@ -641,7 +652,8 @@ impl<'a> Environments<'a> {
 /// template-validation error, reachable only by editing a decoded template.
 /// It follows the first (see [`Environments::reached_environment`]), so its
 /// own `envParameterDefinitions` would be ignored: one that declares any is
-/// reported here with template validation's message, at its path.
+/// reported here, at its path, with the message template validation gives
+/// it (`validate_v2023_09/structure.rs`).
 pub(crate) fn job_environments<'a>(
     sub: &Submission<'a>,
     errors: &mut ValidationErrors,
