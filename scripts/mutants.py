@@ -146,9 +146,10 @@ def parse_name(line: str) -> Optional[Mutant]:
 
 
 def read_names(path: Path) -> List[Mutant]:
-    """Read a list of mutant names, ignoring blank lines, comments and CRLF endings."""
+    """Read a list of mutant names, ignoring blank lines, comments, CRLF endings and a BOM."""
     out = []
-    with open(path, encoding="utf-8", errors="replace") as f:
+    # utf-8-sig drops the BOM that PowerShell 5.1's `Out-File -Encoding utf8` writes.
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
         for raw in f:
             if not raw.strip() or raw.lstrip().startswith("#"):
                 continue
@@ -226,6 +227,9 @@ def _stop_tree(proc: subprocess.Popen) -> None:
             os.kill(proc.pid, signal.CTRL_BREAK_EVENT)  # type: ignore[attr-defined]
         except OSError:
             pass
+        # Every process in the group gets the CTRL_BREAK_EVENT, so when the
+        # leader exits in time its children have had the same signal. When it
+        # does not, kill the tree while the leader still names it.
         try:
             proc.wait(STOP_GRACE_SECONDS)
             return
@@ -253,6 +257,23 @@ def _stop_tree(proc: subprocess.Popen) -> None:
         except ProcessLookupError:
             pass
     proc.wait()
+
+
+def echo(text: str) -> None:
+    """Print to the console, replacing what its encoding (cp1252 on many Windows hosts) cannot hold."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    data = text.encode(encoding, errors="replace")
+    buffer = getattr(sys.stdout, "buffer", None)
+    try:
+        if buffer is not None:
+            sys.stdout.flush()
+            buffer.write(data)
+            buffer.flush()
+        else:
+            sys.stdout.write(data.decode(encoding, errors="replace"))
+            sys.stdout.flush()
+    except (OSError, ValueError):
+        pass  # A closed or broken console must not stop the run; the log has the text.
 
 
 def run_tree(
@@ -283,17 +304,18 @@ def run_tree(
     log_file = open(log, "w", encoding="utf-8", newline="\n") if log else None
 
     def pump() -> None:
+        # Keep reading whatever happens: a reader that stops lets the pipe fill,
+        # and then the child blocks on its next write.
         assert proc.stdout is not None
         for raw in iter(proc.stdout.readline, b""):
             text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
-            if capture:
-                chunks.append(text)
-            else:
-                sys.stdout.write(text)
-                sys.stdout.flush()
             if log_file:
                 log_file.write(text)
                 log_file.flush()
+            if capture:
+                chunks.append(text)
+            else:
+                echo(text)
 
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
@@ -335,7 +357,7 @@ def git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProces
 
 def rev(cwd: Path, ref: str) -> str:
     """The commit ID of ``ref``."""
-    return git(cwd, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").stdout.strip()
+    return git(cwd, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False).stdout.strip()
 
 
 def merge_base(cwd: Path, a: str, b: str) -> str:
@@ -378,7 +400,7 @@ def write_diff(args: argparse.Namespace, tree: Path, run_dir: Path) -> Optional[
             raise UsageError(
                 f"commits from {target} entered the branch after {audited[:12]} "
                 f"(merge base {base_then[:12]} then, {base_now[:12]} now); "
-                "§6 requires the whole change's diff: use --whole"
+                "§6 requires the whole change's diff: use --whole --budget 30"
             )
         git(tree, "diff", f"--output={path}", audited, "HEAD")
         description = f"fix diff: git diff {audited[:12]} HEAD"
@@ -511,6 +533,10 @@ class RerunResult:
     still_missed: List[Tuple[Mutant, str]] = field(default_factory=list)
     untested: List[Mutant] = field(default_factory=list)
     gone: List[Mutant] = field(default_factory=list)
+    # Mutants the rerun selected that no requested name matches, with their outcome
+    # (None when unfinished). cargo-mutants 27.1.0 applies neither --re nor
+    # --exclude-re to "delete field ... from struct ... expression" mutants.
+    extra: List[Tuple[Mutant, Optional[str]]] = field(default_factory=list)
 
 
 def settle_reruns(
@@ -519,9 +545,10 @@ def settle_reruns(
     """Apply §6's rules to the outcomes of the reruns by name.
 
     An earlier ``MISSED`` mutant is settled only when every current mutant with
-    its file and text was caught (or no longer builds); one whose rerun did not
-    finish stays ``MISSED``. An earlier untested mutant that finishes takes its
-    new outcome, and one that does not stays untested.
+    its file and text was caught or is unviable (no longer builds); one whose
+    rerun did not finish stays ``MISSED``. An earlier untested mutant that
+    finishes takes its new outcome, and one that does not stays untested. Any
+    other mutant the rerun selected is reported in ``extra``.
     """
     result = RerunResult()
     finished: Dict[str, str] = {}
@@ -531,6 +558,11 @@ def settle_reruns(
             finished = {m.name: o for o, ms in phase.outcomes.items() for m in ms}
         for m in phase.selection:
             by_key.setdefault(m.key, []).append(m)
+    requested = {m.key for m in list(missed) + list(untested)}
+    if phase is not None:
+        for m in phase.selection:
+            if m.key not in requested:
+                result.extra.append((m, finished.get(m.name)))
     seen: Set[Tuple[str, str]] = set()
     for earlier, was_missed in [(m, True) for m in missed] + [(m, False) for m in untested]:
         if earlier.key in seen:
@@ -681,18 +713,23 @@ class Runner:
             diff_phase = self.run_phase(name, selection_args, self.remaining(reserve))
 
         still_missed = [m for m, _ in reruns.still_missed]
+        still_missed += [m for m, o in reruns.extra if o == "missed"]
         untested = list(reruns.untested)
+        if rerun_phase is not None and rerun_phase.started:
+            untested += [m for m, o in reruns.extra if o is None]
+        not_generated = [m for m in rerun_missed if m in reruns.gone]
         if diff_phase is not None:
             still_missed += diff_phase.outcomes.get("missed", [])
             untested += diff_phase.unfinished()
         write_names(self.run_dir / "still-missed.txt", still_missed)
         write_names(self.run_dir / "untested.txt", untested)
+        write_names(self.run_dir / "not-generated.txt", not_generated)
         comparison = compare(previous, still_missed) if previous is not None else None
         if comparison is not None:
             with open(self.run_dir / "compare.txt", "w", encoding="utf-8", newline="\n") as f:
                 f.write(format_comparison(comparison, Path(args.compare)))
 
-        summary = self.summary(diff, reruns, still_missed, untested, comparison)
+        summary = self.summary(diff, reruns, still_missed, untested, not_generated, comparison)
         (self.run_dir / "summary.md").write_text(summary, encoding="utf-8")
         print("\n" + summary)
         if self.interrupted:
@@ -707,6 +744,7 @@ class Runner:
         reruns: RerunResult,
         still_missed: List[Mutant],
         untested: List[Mutant],
+        not_generated: List[Mutant],
         comparison: Optional[Comparison],
     ) -> str:
         head = rev(self.tree, "HEAD")
@@ -738,6 +776,10 @@ class Runner:
             lines += [f"- {why}: {m.name}" for m, why in reruns.still_missed]
             lines += [f"- untested: {m.name}" for m in reruns.untested]
             lines += [f"- not generated at this head: {m.name}" for m in reruns.gone]
+            lines += [
+                f"- selected although no requested name matches it, {o or 'unfinished'}: {m.name}"
+                for m, o in reruns.extra
+            ]
         lines += [
             "",
             "## Results",
@@ -748,6 +790,12 @@ class Runner:
         lines += [f"  - {m.name}" for m in sorted(untested, key=lambda m: m.name)[:50]]
         if len(untested) > 50:
             lines.append(f"  - ... and {len(untested) - 50} more")
+        if not_generated:
+            lines.append(
+                f"- Earlier MISSED but not generated at this head: {len(not_generated)} "
+                "(not-generated.txt). Check each by hand: deleted code settles it, but a "
+                "renamed file or a mistyped name does not."
+            )
         if comparison is not None:
             lines.append(
                 f"- Against {self.args.compare}: {len(comparison.carried)} also missed there, "
@@ -756,15 +804,23 @@ class Runner:
         return "\n".join(lines) + "\n"
 
     def cleanup(self) -> None:
+        failed: List[str] = []
+
         def on_error(func, path, _exc):  # read-only files on Windows
             try:
                 os.chmod(path, 0o700)
                 func(path)
             except OSError:
-                pass
+                failed.append(path)
 
         if self.tmp_dir.is_dir() and _is_within(self.tmp_dir, self.run_dir):
             shutil.rmtree(self.tmp_dir, onerror=on_error)
+        if failed:
+            print(
+                f"mutants.py: could not remove {len(failed)} files under {self.tmp_dir} "
+                f"(the first is {failed[0]}); remove the directory by hand",
+                file=sys.stderr,
+            )
 
 
 def format_comparison(comparison: Comparison, previous: Path) -> str:
