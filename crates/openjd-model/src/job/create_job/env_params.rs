@@ -119,7 +119,8 @@ impl<'a> DeclaringEnvironment<'a> {
     /// `ENV_PARAMS` exactly when `lists_env_params`. A duplicated parameter
     /// name is a template-validation error, reachable only by editing a
     /// decoded template; its first definition is used, as template
-    /// validation types it, and the later ones are ignored.
+    /// validation types it, and [`check_definitions`](Self::check_definitions)
+    /// reports each later one.
     pub(crate) fn new(
         env: &'a template::Environment,
         env_path: &[PathElement],
@@ -164,17 +165,36 @@ impl<'a> DeclaringEnvironment<'a> {
         !self.defs.is_empty()
     }
 
-    /// §4.5 item 2: check every literal `default` now, so a literal that
-    /// fails a check is an error even when every Step supplies the
-    /// parameter, or no Step enters the Environment: the check is of the
-    /// definition, not of a Step's effective value.
-    pub(crate) fn check_literal_defaults(
+    /// The checks of the definitions themselves, in written order: §4.5
+    /// item 2, every literal `default` checked now, so a literal that fails
+    /// a check is an error even when every Step supplies the parameter, or
+    /// no Step enters the Environment (the check is of the definition, not
+    /// of a Step's effective value); and a definition whose name an earlier
+    /// one has (§4.5, reachable only by editing a decoded template), which
+    /// would otherwise be ignored, at its path with template validation's
+    /// message.
+    pub(crate) fn check_definitions(
         &self,
         default_symtab: &SymbolTable,
         budgets: EvalBudgets,
         errors: &mut ValidationErrors,
     ) {
-        for (k, (_, def)) in self.defs.iter().enumerate() {
+        let all = self.env.env_parameter_definitions.as_deref().unwrap_or(&[]);
+        let mut kept = self
+            .defs
+            .iter()
+            .map(|(index, _)| *index)
+            .enumerate()
+            .peekable();
+        let defs_path = path_field(&self.env_path, "envParameterDefinitions");
+        for (index, def) in all.iter().enumerate() {
+            let Some((k, _)) = kept.next_if(|(_, i)| *i == index) else {
+                errors.add(
+                    &path_index(&defs_path, index),
+                    format!("duplicate parameter name: '{}'", def.name()),
+                );
+                continue;
+            };
             if matches!(def.default, Some(EnvironmentParameterValue::Literal(_))) {
                 let outcome = self.default_outcome(k, default_symtab, budgets);
                 if !outcome.reported.replace(true) {
@@ -614,8 +634,8 @@ impl<'a> Environments<'a> {
 }
 
 /// The Environments of `sub`, one [`DeclaringEnvironment`] per
-/// `jobEnvironments` entry, with every literal `default` checked into
-/// `errors` (§4.5 item 2).
+/// `jobEnvironments` entry, with their definitions checked into `errors`
+/// ([`DeclaringEnvironment::check_definitions`]).
 ///
 /// A `jobEnvironments` entry whose name an earlier one has is a
 /// template-validation error, reachable only by editing a decoded template.
@@ -642,7 +662,7 @@ pub(crate) fn job_environments<'a>(
     }
     for (c, de) in job.iter().enumerate() {
         if names.get(de.name) == Some(&c) {
-            de.check_literal_defaults(&sub.default_symtab, sub.budgets, errors);
+            de.check_definitions(&sub.default_symtab, sub.budgets, errors);
         } else if de.declares_parameters() {
             errors.add(
                 &de.env_path,

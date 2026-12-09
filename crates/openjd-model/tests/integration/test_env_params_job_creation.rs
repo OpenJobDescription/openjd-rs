@@ -423,9 +423,7 @@ steps:
 
 #[test]
 fn environment_parameters_do_not_become_job_parameters() {
-    // §1.2.1 last paragraph: never merged with Job Parameters. This guards
-    // behavior the base already has (it never read the definitions), now
-    // that job creation computes their values.
+    // §1.2.1 last paragraph: never merged with Job Parameters.
     let job = create_ok(&jt(SEATS), &[]);
     let mut names: Vec<&str> = job.parameters.keys().map(String::as_str).collect();
     names.sort_unstable();
@@ -433,7 +431,7 @@ fn environment_parameters_do_not_become_job_parameters() {
 }
 
 #[test]
-fn a_job_without_environment_parameters_serializes_as_before() {
+fn a_job_without_environment_parameters_has_no_environment_parameters_key() {
     let job = create_ok(
         r#"
 specificationVersion: jobtemplate-2023-09
@@ -1682,23 +1680,31 @@ steps:
 }
 
 /// A duplicated parameter name in one Environment (a template-validation
-/// error, reachable by editing a decoded template) uses its first
-/// definition, as template validation types it.
+/// error, reachable by editing a decoded template) is an error at the later
+/// definition, with template validation's message; the first is used, so a
+/// Step's value is typed by it, and the definitions after it keep their
+/// paths: here a literal `default` and, for Step `A`, which takes it, a
+/// non-literal one.
 #[test]
-fn an_edited_template_with_a_duplicated_parameter_name_uses_the_first() {
-    let mut template = job_ok(&jt(r#"jobEnvironments:
+fn an_edited_template_with_a_duplicated_parameter_name_is_rejected() {
+    let mut template = job_ok(&jt(
+        r#"parameterDefinitions: [{name: W, type: STRING, default: nope}]
+jobEnvironments:
 - name: E
-  envParameterDefinitions: [{name: P, type: INT, default: 1}, {name: S, type: STRING, default: x}]
+  envParameterDefinitions:
+  - {name: P, type: INT, default: 1}
+  - {name: S, type: INT, default: 2}
+  - {name: T, type: INT, default: "{{ Param.W }}"}
   variables: {V: v}
 steps:
 - name: A
+  dependencies: [{environment: E, parameters: {P: 3, S: 4}}]
   script: {actions: {onRun: {command: x}}}
-"#));
+"#,
+    ));
     let params = job_params(&template, &[]);
-    let defs = template.job_environments.as_mut().unwrap()[0]
-        .env_parameter_definitions
-        .as_mut()
-        .unwrap();
+    // `[P, P, S, T]`, the second P a STRING whose literal default does not
+    // matter, and S's literal default edited to one that does not convert.
     let other = job_ok(&jt(r#"jobEnvironments:
 - name: E
   envParameterDefinitions: [{name: P, type: STRING, default: x}]
@@ -1707,17 +1713,28 @@ steps:
 - name: A
   script: {actions: {onRun: {command: x}}}
 "#));
-    defs.push(
-        other.job_environments.unwrap()[0]
-            .env_parameter_definitions
-            .as_ref()
-            .unwrap()[0]
-            .clone(),
-    );
-    let job = create_job(&template, &params, &template_ctx(&template)).unwrap();
-    assert_eq!(
-        rendered_values(&job.steps[0]),
-        ["JobTemplate/E: P=int:1, S=string:x"]
+    let duplicate = other.job_environments.unwrap()[0]
+        .env_parameter_definitions
+        .as_ref()
+        .unwrap()[0]
+        .clone();
+    let defs = template.job_environments.as_mut().unwrap()[0]
+        .env_parameter_definitions
+        .as_mut()
+        .unwrap();
+    defs.insert(1, duplicate);
+    defs[2].default = Some(EnvironmentParameterValue::Literal(serde_json::json!(
+        "notint"
+    )));
+    let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
+    assert_errors(
+        &err.to_string(),
+        "JobTemplate",
+        &[
+            "jobEnvironments[0] -> envParameterDefinitions[1]:\n\tduplicate parameter name: 'P'",
+            "jobEnvironments[0] -> envParameterDefinitions[2] -> default:\n\tis not a valid INT value: Cannot parse 'notint' as integer",
+            "jobEnvironments[0] -> envParameterDefinitions[3] -> default:\n\tfor Step 'A', which does not supply this parameter: could not be resolved as a value of type INT: Cannot convert 'nope' to int: invalid digit found in string",
+        ],
     );
 }
 

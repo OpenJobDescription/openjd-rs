@@ -630,7 +630,8 @@ whatever the name lengths.
   the template-validation function, so the message matches pass 11's. Template validation already
   rejects such a literal, so only a template built or edited in code reaches this check. Of two
   Job Environments with one name, only the first's are checked; the second is an error if it
-  declares parameters (see [Step 4](#step-4-the-steps-environment-set)).
+  declares parameters, and so is a second definition of one parameter name, in written order
+  with the literals (see [Step 4](#step-4-the-steps-environment-set)).
 
 #### Step 2: entry enableIf
 
@@ -690,11 +691,12 @@ enter.
 
 A `jobEnvironments` entry named like an earlier one (a template-validation error, reachable only
 by editing a decoded template) is reached by no entry: it applies to a Step as the first does,
-and gets no values of its own. One that declares `envParameterDefinitions` is an error at
+and gets no values of its own. One that declares parameters is an error at
 `jobEnvironments[k]`, "duplicate environment name: 'E'" (template validation's message), filed
-with the literal `default`s, since its definitions would otherwise be ignored. A parameter name
-that an earlier definition of the same Environment has is used by its first definition, as
-template validation types it.
+with the literal `default`s, since its definitions would otherwise be ignored. Likewise a
+parameter definition whose name an earlier one of the same Environment has is an error at
+`jobEnvironments[k] -> envParameterDefinitions[m]`, "duplicate parameter name: 'P'"; the first
+definition is the one used, as template validation types it.
 
 #### Step 5: effective values
 
@@ -806,7 +808,7 @@ so the order across keys does not depend on the order the checks run in. Templat
 
 | Key | Errors | Position |
 |-----|--------|----------|
-| Validation | the template-validation-style checks job creation makes: the Job Environments' carried-forward resolved-value checks, then their literal `default`s and duplicated names that declare parameters, in the Job's Environment order, then each Step's carried-forward checks and their `let` bindings | the order they are made |
+| Validation | the template-validation-style checks job creation makes: the Job Environments' carried-forward resolved-value checks, then their literal `default`s and duplicated Environment and parameter names, in the Job's Environment order and written order, then each Step's carried-forward checks and their `let` bindings | the order they are made |
 | Step 2 | an entry's `enableIf` that fails; a duplicate entry | the entry's index |
 | Step 3 | an enabled, required entry that names no Environment | the entry's index |
 | Step 4 | a disabled entry for an `ALWAYS` Environment | the entry's index |
