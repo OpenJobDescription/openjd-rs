@@ -515,7 +515,8 @@ working tree:
   verified.
 - The implementer's run before the implement commit
   (`implement-change` step 4) and the first audit round use the whole change's
-  diff, as above. From the second round on, the mutation verifier uses that
+  diff, as above, except in a rebase audit (next bullet). From the second
+  round on, the mutation verifier uses that
   round's fix diff only, `git diff --output=../fix-<id>.diff <audited> HEAD`,
   where `<audited>` is the commit the previous round audited. The earlier diff
   is the whole change up to `<audited>`,
@@ -558,6 +559,36 @@ working tree:
     function inside the earlier hunks does not trigger a full run, and its
     callers' outcomes carry forward as they are; otherwise almost every fix
     would rerun the whole change.
+- A rebase audit audits only the move of an audited branch onto a newer base:
+  a rebase or a merge onto its target, or onto the branch below it in a
+  stack, with the conflict resolutions it needed and any reconciliation
+  commits, which are commits added to make the change build or pass on the
+  new base. The previous head is the branch head before the move, whose own
+  loop audited the change. Round 1 of a rebase audit runs cargo-mutants on the
+  conflict-resolution diff only, with `<new base>` the commit the branch now
+  sits on:
+
+  ```bash
+  tree=$(git merge-tree --write-tree <new base> <previous head> | head -n 1)
+  git diff --output=../rebase-<id>.diff "$tree" HEAD
+  cargo mutants --in-diff ../rebase-<id>.diff ...
+  ```
+
+  `git merge-tree --write-tree` prints the merged tree on its first line
+  whether or not the merge conflicts, and a conflicted file holds conflict
+  markers in that tree. So the diff holds each resolution and every
+  reconciliation commit, and nothing the merge produced by itself. The round
+  does not mutate the whole change or whole conflicted files: their surviving
+  mutants already exist on the previous head, and its runs' outcomes carry
+  forward, cited and quoted as above. The conditions above that require the
+  whole change's diff do not apply to this round. Its mutation checks have
+  20 minutes of wall-clock time, under `timeout`, and a run that stops is read
+  as the next bullet says. Compare its `MISSED` lines with those of the
+  previous head's runs, matched by file, function and mutation text, not line
+  number: a mutant they also missed carries forward with the run it comes
+  from, and one they did not is new evidence from this round. Later rounds of
+  a rebase audit follow the bullet above, with `<audited>` the commit the
+  previous round audited.
 - From the second round on, each auditor's mutation and stress checks
   together have 30 minutes of wall-clock time: its cargo-mutants runs, its
   hand mutations, and its probes that generate many inputs or large ones.
@@ -595,7 +626,8 @@ working tree:
   still untested. When the run that stopped was a whole-change rerun that a
   condition above required, its untested mutants are untested: the earlier
   outcomes that the condition made unreliable do not stand in for them. The
-  implementer's run and the first round are not time-boxed.
+  implementer's run and the first round are not time-boxed, except the first
+  round of a rebase audit (above).
 - cargo-mutants' `--iterate` is not used for the fix-diff runs. It skips every
   mutant that an earlier run in the same output directory caught, matched by
   file, line, column and text, without checking that the tests that caught it
