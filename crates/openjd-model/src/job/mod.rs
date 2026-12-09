@@ -178,7 +178,8 @@ pub struct Step {
 impl Job {
     /// The Job Environments that `step`, one of this Job's
     /// [`steps`](Self::steps), enters (`ENV_PARAMS`, Template Schemas §4
-    /// item 4, §3.2.2), in the order of
+    /// item 4, §3.2.2). For a Job from [`create_job`](crate::create_job())
+    /// they are, in the order of
     /// [`job_environments`](Self::job_environments): every one with
     /// `activation: ALWAYS`, every one with `activation: BY_DEFAULT` that
     /// the Step does not decline with a disabled `environment:` entry
@@ -189,8 +190,10 @@ impl Job {
     /// `ENV_PARAMS`), that is every entry of `job_environments`, named by
     /// [`Document::JobTemplate`]. Otherwise it is the statuses'
     /// [`EnvironmentStatus::Entered`] rows whose scope is not
-    /// [`EnvironmentScope::Step`], in their order, so a Job Environment
-    /// with no row, or with any other status, is not entered. The Step's
+    /// [`EnvironmentScope::Step`], in the statuses' order, so a Job
+    /// Environment with no row, or with any other status, is not entered.
+    /// The rows are read as written: a decoded Step's rows are not checked
+    /// against `job_environments`, for order, repeats or names. The Step's
     /// own `step_environments` are entered after these and are not
     /// listed.
     #[must_use]
@@ -218,9 +221,11 @@ impl Job {
 
 impl Step {
     /// Whether this Step's Sessions enter the Job Environment `name`
-    /// declared by `document` (Template Schemas §4 item 4): true for every
-    /// Job Environment when [`environment_statuses`](Self::environment_statuses)
-    /// is `None` (a Job Template without `ENV_PARAMS`), else when the
+    /// declared by `document` (Template Schemas §4 item 4): true when
+    /// [`environment_statuses`](Self::environment_statuses) is `None` (a Job
+    /// Template without `ENV_PARAMS`, whose Steps enter every Job
+    /// Environment), whatever `name` is, since a Step does not know the
+    /// Job's Environments; else when the
     /// statuses have an [`EnvironmentStatus::Entered`] row for `(document,
     /// name)` whose scope is not [`EnvironmentScope::Step`]. A Job
     /// Environment with no row, or with any other status, is not entered.
@@ -472,8 +477,9 @@ fn canonical_range_expr(v: &serde_json::Value) -> Option<String> {
 }
 
 /// One Job Environment of a Job, named by the document that declares it
-/// and its `name` (`ENV_PARAMS`): the key of
-/// [`Job::entered_job_environments`], as of [`EnvironmentParameterValues`].
+/// and its `name` (`ENV_PARAMS`): an element of
+/// [`Job::entered_job_environments`], and the key of
+/// [`EnvironmentParameterValues`].
 /// Names are unique within one document
 /// but not across documents (Template Schemas §3.2.1 item 4).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

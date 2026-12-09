@@ -805,9 +805,9 @@ Template's. Each Step records what steps 3 to 5 decided (see
   and `Step::enters_same_job_environments` compares two Steps (see
   [job-types.md](job-types.md#step)).
 
-Both fields are built in one place from the same statuses, which the entered Environments step 7
-reads also come from, so they cannot disagree. A Step that is stopped fails job creation, so no
-status of it is returned.
+The statuses are built from the same decisions the single-layer rule of step 7 reads, so the
+Environments they mark `Entered` are the ones it counts. A Step that is stopped fails job
+creation, so no status of it is returned.
 
 #### Error order
 

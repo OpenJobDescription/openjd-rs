@@ -28,9 +28,10 @@ pub enum EnvironmentStatus {
     /// the Step declines (§3.2 item 3.2, §7.4.1 step 4).
     Declined,
     /// A status this version does not know, decoded from JSON that a later
-    /// version wrote: the Environment is not entered, for the reason the
-    /// lost status gave. Job creation never writes it, and serializing it
-    /// is an error, so a reader cannot write back a status it lost.
+    /// version wrote: the Environment is not entered. The status itself is
+    /// lost, so any two unknown statuses decode equal. Job creation never
+    /// writes it, and serializing it is an error, so a reader cannot write
+    /// back a status it lost.
     #[serde(other, skip_serializing)]
     Unrecognized,
 }
@@ -197,6 +198,11 @@ mod tests {
                 .to_string(),
             "the enum variant EnvironmentStatus::Unrecognized cannot be serialized"
         );
+        // The status itself is lost: two unknown statuses decode equal.
+        let [a, b] = ["SUPERSEDED", "DISABLED"].map(|status| {
+            serde_json::from_str::<StepEnvironmentStatus>(&row("JOB", status)).unwrap()
+        });
+        assert_eq!(a, b);
         // A status that is not a string is not a status of any version.
         assert!(serde_json::from_str::<EnvironmentStatus>("1").is_err());
         let err =

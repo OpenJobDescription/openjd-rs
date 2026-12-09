@@ -515,6 +515,11 @@ fn what_a_step_enters_comes_from_its_statuses_alone() {
                     "{name}"
                 );
             }
+            // Without statuses a Step cannot tell a Job Environment from any
+            // other name, so it answers true for every name.
+            if case.rows.is_none() {
+                assert!(step.enters_job_environment(&Document::JobTemplate, "NotInTheJob"));
+            }
             // A hand-built Step with the same statuses agrees.
             let mut built = decoded_step(None);
             built.environment_statuses = step.environment_statuses.clone();
