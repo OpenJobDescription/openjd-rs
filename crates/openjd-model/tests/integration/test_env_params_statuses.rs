@@ -287,6 +287,17 @@ fn a_duplicated_job_environment_name_gets_no_decision_of_its_own() {
     s.jt.job_environments.as_mut().unwrap().push(second);
     let created = s.create().unwrap();
     assert_eq!(statuses(&created, 0), ["job A@JobTemplate: entered"]);
+    // The single-layer rule counts what the statuses say is entered: a
+    // second wrapping one the Step does not consider is no layer.
+    let mut s = submission(
+        &wrapping_disabled.replace("enableIf: \"Param.U == 'yes'\", ", ""),
+        &[],
+    );
+    let mut second = s.jt.job_environments.as_ref().unwrap()[0].clone();
+    second.activation = Some(openjd_model::template::EnvironmentActivation::OnRequest);
+    s.jt.job_environments.as_mut().unwrap().push(second);
+    let created = s.create().unwrap();
+    assert_eq!(statuses(&created, 0), ["job JG@JobTemplate: entered"]);
     let wrapping = format!("{WRAP_HEAD}jobEnvironments:\n- {{name: JG, {WRAP}}}\n{STEP}");
     let err = duplicated(&wrapping).unwrap_err();
     assert_errors(

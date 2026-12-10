@@ -90,6 +90,8 @@ pub(crate) struct DeclaringEnvironment<'a> {
     /// The names of the parameters its own `enableIf` reads
     /// ([`tv::enable_if_reads`]), found on first use.
     reads: OnceCell<HashSet<&'a str>>,
+    /// Whether its own `enableIf` reads `Job.EnvNames`, found on first use.
+    reads_env_names: OnceCell<bool>,
     /// The `enableIf` results so far, one per distinct set of the values
     /// it reads (§3.2.2), each `true`, `false` or the error, with the
     /// names of the Steps it was evaluated for, in Step order.
@@ -193,6 +195,7 @@ impl<'a> DeclaringEnvironment<'a> {
             declared,
             declared_list: OnceCell::new(),
             reads: OnceCell::new(),
+            reads_env_names: OnceCell::new(),
             decisions: RefCell::new(ByValues::default()),
             always_disabled: RefCell::new(Vec::new()),
         }
@@ -466,6 +469,37 @@ impl<'a> DeclaringEnvironment<'a> {
             }
             EnableIf::NotEvaluated => EnableIf::Enabled,
             EnableIf::Enabled | EnableIf::Failed => decision,
+        }
+    }
+
+    /// The table this Environment's own `enableIf` resolves in for a Step,
+    /// before its `Env.*` symbols: `with_env_names`, the Job Template's
+    /// TEMPLATE scope, when the `enableIf` reads `Job.EnvNames`, else
+    /// `without`, the same without it. Each evaluation copies the table, so
+    /// leaving out the list of every Job Environment's name keeps the cost
+    /// of deciding every Environment for a Step linear in their number.
+    pub(crate) fn enable_if_base<'s>(
+        &self,
+        with_env_names: &'s SymbolTable,
+        without: &'s SymbolTable,
+        ctx: &ValidationContext,
+    ) -> &'s SymbolTable {
+        let reads = *self.reads_env_names.get_or_init(|| {
+            self.env.enable_if.as_ref().is_some_and(|field| {
+                // An expression that does not parse reads nothing; its
+                // evaluation reports the error.
+                expr_field::accessed_symbols(field, &ExprFieldEval::for_template_scope(ctx))
+                    .is_some_and(|symbols| {
+                        symbols
+                            .iter()
+                            .any(|s| s == "Job.EnvNames" || s.starts_with("Job.EnvNames."))
+                    })
+            })
+        });
+        if reads {
+            with_env_names
+        } else {
+            without
         }
     }
 
@@ -1227,7 +1261,7 @@ pub(crate) fn step5_effective_values<'a>(
 /// its status is decided again with the result
 /// ([`DeclaringEnvironment::step_status`]), so one whose `enableIf` is
 /// `false` is `Disabled`. A Job Environment whose name an earlier one has
-/// gets no decision of its own: it takes the first's.
+/// gets no decision of its own: one that step 4 enters takes the first's.
 pub(crate) fn step6_enable_ifs(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
@@ -1270,14 +1304,15 @@ pub(crate) fn step6_enable_ifs(
             unreachable!("step 5 gives every entered Environment values")
         };
         let de = envs.get(c);
-        let enabled =
-            de.decide_enable_if(pending, &st.name, &sub.symtab, sub.ctx) != EnableIf::Disabled;
+        let base = de.enable_if_base(&sub.symtab, &sub.env_check_symtab, sub.ctx);
+        let enabled = de.decide_enable_if(pending, &st.name, base, sub.ctx) != EnableIf::Disabled;
         if let KnownStatus::Known(status) = de.step_status(env.entry, enabled) {
             state.envs[c].status = Some(status);
         }
     }
-    // A Job Environment whose name an earlier one has applies to the Step
-    // as the first does (step 4), so it follows the first's decision too.
+    // A Job Environment whose name an earlier one has, which step 4 enters,
+    // follows the first's decision: no entry reaches it, so it has no values
+    // of its own for an `enableIf` to read.
     for c in 0..envs.len() {
         let first = envs.reached_environment(c);
         if first != c && state.envs[c].status == Some(EnvironmentStatus::Entered) {

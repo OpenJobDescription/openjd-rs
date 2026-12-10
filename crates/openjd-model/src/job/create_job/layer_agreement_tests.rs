@@ -57,8 +57,15 @@ fn agrees(known: KnownStatus, created: KnownStatus) -> bool {
 
 /// Check that job creation of `jt`, with each of `inputs`, agrees with
 /// what template validation knows of every Step's Environments and layers.
-/// Returns the number of job creations that succeeded and were compared.
-fn check_agreement(name: &str, jt: &JobTemplate, inputs: &[JobParameterInputValues]) -> usize {
+/// Returns the number of job creations that succeeded and were compared, and
+/// adds each Job Environment status template validation knew, by status, to
+/// `known_counts`.
+fn check_agreement(
+    name: &str,
+    jt: &JobTemplate,
+    inputs: &[JobParameterInputValues],
+    known_counts: &mut std::collections::HashMap<String, usize>,
+) -> usize {
     let ctx = jt.default_validation_context();
     let known = known_enable_ifs(jt, &ctx);
     let reads = job_environment_reads(jt, &ctx);
@@ -84,6 +91,9 @@ fn check_agreement(name: &str, jt: &JobTemplate, inputs: &[JobParameterInputValu
                 .iter()
                 .map(|e| created_status(step, EnvironmentScope::Step, &e.name))
                 .collect();
+            for want in &job_known {
+                *known_counts.entry(format!("{want:?}")).or_default() += 1;
+            }
             for (k, (want, got)) in job_known.iter().zip(&job_created).enumerate() {
                 assert!(
                     agrees(*want, *got),
@@ -177,6 +187,7 @@ fn the_stages_agree_on_every_status_and_layer() {
     ];
     let inputs = [input(true), input(false)];
     let (mut decoded, mut compared) = (0, 0);
+    let mut known_counts = std::collections::HashMap::new();
     for activation in ["ALWAYS", "BY_DEFAULT", "ON_REQUEST"] {
         for own in enable_ifs {
             for entry in entries {
@@ -198,7 +209,7 @@ fn the_stages_agree_on_every_status_and_layer() {
                         continue;
                     };
                     decoded += 1;
-                    compared += check_agreement(&src, &jt, &inputs);
+                    compared += check_agreement(&src, &jt, &inputs, &mut known_counts);
                 }
             }
         }
@@ -207,6 +218,20 @@ fn the_stages_agree_on_every_status_and_layer() {
     // input, so the comparison is not vacuous.
     assert!(decoded > 150, "{decoded} decoded");
     assert!(compared > 150, "{compared} compared");
+    // Template validation knows each status somewhere, so every kind of
+    // agreement is checked, not only `NotKnown`'s.
+    for status in [
+        "Known(Entered)",
+        "Known(Declined)",
+        "Known(Disabled)",
+        "NotConsidered",
+        "NotKnown",
+    ] {
+        assert!(
+            known_counts.get(status).is_some_and(|n| *n > 10),
+            "{status}: {known_counts:?}"
+        );
+    }
 }
 
 /// The same agreement over every `ENV_PARAMS` `job_templates` conformance
@@ -237,6 +262,7 @@ fn the_stages_agree_over_the_conformance_job_templates() {
             &path.display().to_string(),
             &jt,
             &[JobParameterInputValues::new()],
+            &mut std::collections::HashMap::new(),
         );
     }
     eprintln!(

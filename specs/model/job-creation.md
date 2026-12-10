@@ -808,7 +808,8 @@ considered here, so its `enableIf` is not evaluated for the Step.
   is not disabled, so their other mistakes for it (a value that breaks a constraint, a
   `default` that does not convert, a second wrapping layer) are reported in the same run. A Job
   Environment named like an earlier one (a template-validation error) gets no decision of its
-  own: it takes the first's, as it applies to a Step as the first does (step 4).
+  own: one that step 4 enters takes the first's decision, since no entry reaches it, so it has
+  no values of its own for an `enableIf` to read.
 - **An `ALWAYS` Environment** cannot be disabled (§4 item 4, §3.2.2 item 6). The Steps its
   `enableIf` is `false` for are treated as entering it, so it is checked as entered for them,
   and one error at `jobEnvironments[k] -> enableIf` names them all: "Environment 'Lic' has
@@ -825,7 +826,7 @@ Environment's `exclusiveGroup` (§4 item 7).
 For each Environment the Step enters after step 6, the checks step 5 kept are reported, by the
 Environment's place in the Job's Environment order. Once every Step is decided, the
 `WRAP_ACTIONS` single-layer rule (RFC 0008) is checked over each Step's set: the Job
-Environments it enters, by name, and its Step Environments that step 6 did not disable. More than
+Environments it enters and its Step Environments that step 6 did not disable. More than
 one Environment that defines wrap hooks is an error at `steps[i]` naming them. Steps with the same
 list of layers get one error, at the first one's path and filed under it, naming them ("the
 Sessions of Steps 'A' and 'B' would enter …"), as template validation reports it. Both stages

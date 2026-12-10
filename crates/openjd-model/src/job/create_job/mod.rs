@@ -195,8 +195,9 @@ pub(super) struct Submission<'a> {
     /// [`symtab`](Self::symtab) without `Job.EnvNames`: the base of a Job
     /// Environment's carried-forward checks when its fields do not read it,
     /// so the cost of those checks does not grow with the number of Job
-    /// Environments times the length of the list.
-    env_check_symtab: SymbolTable,
+    /// Environments times the length of the list; likewise the base of an
+    /// Environment's own `enableIf` that does not read it.
+    pub(super) env_check_symtab: SymbolTable,
     /// The table `default`s resolve in: the Job Parameters and `Job.Name`,
     /// without `Job.EnvNames` (§4.5 item 1, §7.3.2).
     pub(super) default_symtab: SymbolTable,

@@ -311,12 +311,13 @@ fn value_checks_follow_what_is_known() {
                 Stages::of(lic("true", "{Seats: \"{{ 'x' }}\"}"))
                     .rejects(&[&x_not_int("Seats"), &lic_missing]),
             ),
-            // Reading only the missing Product, it may still be decided at
-            // job creation, so the value is not checked.
+            // Reading the missing Product, it is never evaluated (§3.2.2
+            // item 2), so Lic is certainly not disabled and the value is
+            // checked too.
             (
                 "certain: reads only the missing value",
                 Stages::of(lic("Env.Param.Product != ''", "{Seats: \"{{ 'x' }}\"}"))
-                    .rejects(&[&lic_missing]),
+                    .rejects(&[&x_not_int("Seats"), &lic_missing]),
             ),
             // Template validation evaluates an enableIf with every value
             // unknown, Env.Param included: the constant `true` is known, an
@@ -1209,10 +1210,16 @@ fn a_failed_enable_if_is_reported_once_and_the_environment_is_still_checked() {
     };
     table(
         &[
+            // Without P the enableIf, which reads it, is never evaluated,
+            // so E is certainly not disabled and Q is checked too.
             (
                 "Job Environment without a value",
-                ValidationThenCreation::of(once_jt(""))
-                    .rejects(&[&once_missing(0), &once_missing(1)]),
+                ValidationThenCreation::of(once_jt("")).rejects(&[
+                    &q_low(0),
+                    &q_low(1),
+                    &once_missing(0),
+                    &once_missing(1),
+                ]),
             ),
             (
                 "Job Environment, the Steps' own mistakes",
@@ -1331,6 +1338,44 @@ fn an_enable_if_that_is_not_evaluated_counts_its_environment_as_a_layer() {
         .valid()
         .creates(&[], vec![Expect::EnteredOwn(0, &["B"])])
         .run();
+    // A missing value it reads is not evaluated either, so A is a layer.
+    Stages::of(
+        src.replace("{name: N, type: INT, default: 1}", "{name: N, type: INT}")
+            .replace(", parameters: {N: NVALUE}", ""),
+    )
+    .rejects(&[
+        &two_wrap_layers("steps[0]", &["'A'", "'B'"]),
+        &at(
+            "steps[0]",
+            &missing_parameters_message("S", "'N' of Environment 'A'"),
+        ),
+    ])
+    .run();
+    // A format string it reads may fail to resolve, so whether A is a
+    // layer is left to job creation: entered when it fails, and disabled
+    // when it resolves.
+    let fs = src
+        .replacen(
+            WRAP_HEAD,
+            &format!(
+                "{WRAP_HEAD}parameterDefinitions: [{{name: N, type: STRING, default: '2'}}]\n"
+            ),
+            1,
+        )
+        .replace("NVALUE", "\"{{Param.N}}\"");
+    Stages::of(fs)
+        .valid()
+        .creates(&[], vec![Expect::EnteredOwn(0, &["B"])])
+        .fails(
+            &[("N", "many")],
+            &[
+                "steps[0] -> dependencies[0] -> parameters -> N:\n\tcould not be resolved as a \
+                 value of type INT: Cannot convert 'many' to int: invalid digit found in string\n  \
+                 Param.N\n  ~~~~~~^",
+                &two_wrap_layers("steps[0]", &["'A'", "'B'"]),
+            ],
+        )
+        .run();
 }
 
 /// In a Job Template that does not list `ENV_PARAMS`, neither a Job
@@ -1360,4 +1405,38 @@ fn without_env_params_an_environments_enable_if_is_not_read() {
         );
         assert_eq!(entered_unless_every(&job, &job.steps[0]), None, "{field:?}");
     }
+}
+
+/// An Environment's own `enableIf` may read `Job.EnvNames` (§7.3.2), which
+/// job creation binds for it only then, and an `enableIf` known to be `true`
+/// stays known when it reads a format-string value that may fail to
+/// resolve, since a failed one leaves the Environment entered too.
+#[test]
+fn an_enable_if_reads_job_env_names_and_stays_known_true() {
+    let names = format!(
+        "{HEAD}jobEnvironments:\n- {{name: E, enableIf: \"len(Job.EnvNames) == 2\", variables: \
+         {{V: x}}}}\n- {{name: F, enableIf: \"'G' in Job.EnvNames\", variables: {{V: x}}}}\n{STEP}"
+    );
+    Stages::of(names)
+        .valid()
+        .creates(
+            &[],
+            vec![
+                Expect::EnteredOwn(0, &["E"]),
+                Expect::Statuses(0, vec![Entered, Disabled]),
+            ],
+        )
+        .run();
+    let known_true = format!(
+        "{WRAP_HEAD}parameterDefinitions: [{{name: N, type: STRING, default: '2'}}]\n\
+         jobEnvironments:\n\
+         - name: A\n  envParameterDefinitions: [{{name: N, type: INT, default: 1}}]\n  \
+         enableIf: \"Env.Param.N > 0 or true\"\n  {WRAP}\n\
+         - name: B\n  {WRAP}\n\
+         steps:\n- name: S\n  dependencies: [{{environment: A, parameters: {{N: \"{{{{Param.N}}}}\"}}}}]\n  \
+         {RUN}\n"
+    );
+    Stages::of(known_true)
+        .rejects(&[&two_wrap_layers("steps[0]", &["'A'", "'B'"])])
+        .run();
 }

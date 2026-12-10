@@ -442,7 +442,8 @@ impl EnvironmentParameterValues {
 /// Step's effective values should use it too, so the two read the values
 /// alike. A `path` value, or a `list[path]` one, is the unmapped value of a
 /// PATH or LIST\[PATH\] parameter: its raw value is its string (a
-/// `list[string]`), and its `Env.Param` maps each path with `map_path`, or is
+/// `list[string]`), and its `Env.Param` maps each path with `map_path`, which
+/// must return a `path` value, or is
 /// absent when `map_path` is `None`, before a host is known. Any other value
 /// is bound unchanged under both names. These are the types template
 /// validation gives the names

@@ -423,8 +423,8 @@ the parse errors that decode reports for every format string. That is:
 - an entry value, unless job creation certainly resolves it: the entry names a Job
   Environment that the Step certainly enters with the entry's values (the entry is absent or
   known to be enabled, the Environment applies to the Step and has no `exclusiveGroup`, and it
-  is `ALWAYS` or its `enableIf` is known to be `true`, or that `enableIf` reads a literal of the
-  Step's that does not convert, so it is not evaluated), or the Environment's own `enableIf`
+  is `ALWAYS` or its `enableIf` is known not to disable it for the Step, see [Known enableIf
+  values](#known-enableif-values-env_params)), or the Environment's own `enableIf`
   reads the parameter, the entry is known to be enabled, the Environment applies to the Step, and it has
   no `exclusiveGroup`, since that `enableIf` is then evaluated for the Step with the value
   (§3.2.2 item 2). So an
@@ -464,6 +464,15 @@ enableIf is false for every Step (Template Schemas §4 item 4)." An `enableIf` t
 known is not reported. Every check that depends on
 whether a Step enters an `ALWAYS` Environment treats it as entered (§4 item 4;
 `EnvironmentActivation::applies`, `Environment::step_status`).
+
+What a Job Environment's own `enableIf` is known to be for one Step is what job creation would
+decide (`known_enable_if_for_step`). Job creation does not evaluate an `enableIf` that reads a
+value of the Step's that is missing, fails to resolve or does not convert, and the Environment is
+then not disabled (§3.2.2 item 2). So for a Step whose value it reads, supplied or the `default`,
+is missing (a constraint 7 error) or a literal that does not convert, it is known not to disable
+the Environment; for a Step whose value it reads is a format string, which may fail to resolve,
+a known `false` is not known; otherwise it is the known value above. The value checks of the
+Step's entry and the single-layer rule both read this.
 
 ### Step Scripts and SimpleActions
 
@@ -856,9 +865,8 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
   - a Job Environment whose `activation` is `ALWAYS`;
   - a `BY_DEFAULT` one for which the step has no entry or an entry known to be enabled, and an
     `ON_REQUEST` one that the step requests with an entry known to be enabled, each only when
-    its own `enableIf` is known to be `true` or reads a literal of the step's that does not
-    convert, which job creation does not evaluate (§3.2.2 item 2), so it does not disable the
-    environment;
+    its own `enableIf` is known not to disable it for the step (see [Known enableIf
+    values](#known-enableif-values-env_params));
   - but no Job Environment with an `exclusiveGroup`, which an attached Environment of its
     group may supersede (§4 item 7);
   - and each `stepEnvironments` entry whose `enableIf` is known to be `true`.
@@ -966,10 +974,10 @@ For each Step's `environment:` entries (§3.2), with constraint 1 checked in pas
     format-string value for a list type is a single `{{ }}` expression, for every value of an
     entry for which the Environment is certainly not disabled for the Step
     (`IndexedJobEnvironment::checks_values`, §3.2.2): it has no `exclusiveGroup`, and it is
-    certainly entered (`Environment::step_status`: `ALWAYS`, or its `enableIf` known to be
-    `true`), or its own `enableIf` reads a literal of the Step's, supplied or the `default`, that
-    does not convert, so job creation does not evaluate it (§3.2.2 item 2). An `enableIf` reads
-    every `Env.Param.*` or `Env.RawParam.*` it references, reached or not. So a literal that
+    certainly entered (`Environment::step_status`: `ALWAYS`, or its `enableIf` known not to
+    disable it for the Step, see [Known enableIf values](#known-enableif-values-env_params)).
+    An `enableIf` reads every `Env.Param.*` or `Env.RawParam.*` it references, reached or not.
+    So a literal that
     converts but breaks a constraint, read by an `enableIf` that may be `false`, is left to job
     creation, which checks it only for a Step the Environment is not disabled for. Pass 8 checks
     an entry's format-string values in full where job creation certainly resolves them

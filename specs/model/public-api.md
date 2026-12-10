@@ -727,7 +727,7 @@ impl job::EnvironmentParameterValues {
 /// `enableIf` values with it, and a Session that binds a Step's effective
 /// values should use it too. A `path` or `list[path]` value is bound raw as
 /// its unmapped string (or list of strings) and, when `map_path` is given,
-/// as `Env.Param` with each path mapped; with `map_path` `None` no
+/// as `Env.Param` with each path mapped (`map_path` must return a `path`); with `map_path` `None` no
 /// `Env.Param` is bound. Any other value is bound unchanged under both
 /// names, with the types template validation gives them. A symbol that
 /// cannot be set is reported through `error` as `cannot bind '<key>': ...`;

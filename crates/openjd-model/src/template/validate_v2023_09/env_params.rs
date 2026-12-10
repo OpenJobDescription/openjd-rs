@@ -1078,53 +1078,44 @@ pub(crate) fn enable_if_reads<'a>(
 
 /// What an Environment's own `enableIf`, known to be `known` (§7.6 rule 5),
 /// is known to be for a Step that supplies `supplied` (its enabled
-/// `environment:` entry's `parameters`, if any), as job creation decides it:
-/// `Some(true)` when it reads (`reads`, [`enable_if_reads`]) a literal of the
-/// Step's that does not convert, since job creation does not evaluate it then
-/// and it does not disable the Environment ([`reads_unconvertible_literal`],
-/// §3.2.2 item 2), else `known`. Template validation's checks of the Step's
-/// values ([`IndexedJobEnvironment::checks_values`]) and its single-layer rule
+/// `environment:` entry's `parameters`, if any), as job creation decides it.
+/// Job creation does not evaluate an `enableIf` that reads (`reads`,
+/// [`enable_if_reads`]) a value of the Step's that is missing, fails to
+/// resolve or does not convert, and the Environment is then not disabled
+/// (§3.2.2 item 2). So it is `Some(true)` when it reads a value of the
+/// Step's, supplied or the `default`, that is missing (a constraint 7 error
+/// already) or a literal that does not convert; it is not known when it reads
+/// a format-string value, which may fail to resolve, and `known` is `false`;
+/// and `known` otherwise. Template validation's checks of the Step's values
+/// ([`IndexedJobEnvironment::checks_values`]) and its single-layer rule
 /// (`wrap_actions::known_step_statuses`) both read it.
 pub(crate) fn known_enable_if_for_step(
     known: Option<bool>,
     reads: &[&EnvironmentParameterDefinition],
     supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
 ) -> Option<bool> {
-    if reads_unconvertible_literal(reads, supplied) {
-        Some(true)
-    } else {
-        known
-    }
-}
-
-/// Whether an `enableIf` that reads `reads` ([`enable_if_reads`]) is not
-/// evaluated for a Step that supplies `supplied` (its enabled
-/// `environment:` entry's `parameters`, if any), so that the Environment is
-/// certainly not disabled for it (§3.2.2 item 2): one of them has a value
-/// for the Step, supplied or the `default`, that is a literal that does not
-/// convert to its type. Job creation does not evaluate such an `enableIf`,
-/// whatever the Job Parameters are.
-///
-/// A missing value is not counted: it is a constraint 7 error already. A
-/// format-string value or `default` is not known here, so it is not
-/// counted either.
-pub(crate) fn reads_unconvertible_literal(
-    reads: &[&EnvironmentParameterDefinition],
-    supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
-) -> bool {
-    reads.iter().any(|def| {
+    let mut may_fail = false;
+    for def in reads {
         match supplied
             .and_then(|p| p.get(def.name()))
             .or(def.default.as_ref())
         {
+            None => return Some(true),
+            Some(EnvironmentParameterValue::FormatString(_)) => may_fail = true,
             Some(EnvironmentParameterValue::Literal(lit)) => {
-                convert_and_check_literal_value(def, lit, &[], &mut ValidationErrors::default())
-                    .0
-                    .is_none()
+                let converted = convert_and_check_literal_value(
+                    def,
+                    lit,
+                    &[],
+                    &mut ValidationErrors::default(),
+                );
+                if converted.0.is_none() {
+                    return Some(true);
+                }
             }
-            _ => false,
         }
-    })
+    }
+    known.filter(|k| *k || !may_fail)
 }
 
 /// §3.2 `<EnvironmentParameterValue>`, last sentence, and §4.5 item 1: a

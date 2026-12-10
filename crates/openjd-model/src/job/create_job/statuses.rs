@@ -112,18 +112,11 @@ fn check_wrap_layers(
     // A stopped Step enters no Environment for the rule, so it neither
     // joins nor heads a group.
     let steps = states.iter().filter(|state| !state.stopped).map(|state| {
-        // By name, as the Step's `Entered` statuses name them, so a
-        // `jobEnvironments` entry whose name an earlier one has (a
-        // template-validation error) counts when either is entered.
-        let entered: std::collections::HashSet<&str> = sub
-            .candidates
-            .iter()
-            .enumerate()
-            .filter(|(c, _)| state.enters(*c))
-            .map(|(_, cand)| cand.environment.name.as_str())
-            .collect();
-        let job = sub.candidates.iter().map(|cand| {
-            let status = if entered.contains(cand.environment.name.as_str()) {
+        // Step 6 gives a `jobEnvironments` entry whose name an earlier one
+        // has (a template-validation error) the first's decision, so each
+        // counts exactly when the Step's statuses mark it `Entered`.
+        let job = sub.candidates.iter().enumerate().map(|(c, cand)| {
+            let status = if state.enters(c) {
                 KnownStatus::Known(Entered)
             } else {
                 KnownStatus::NotConsidered
