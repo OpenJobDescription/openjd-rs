@@ -546,7 +546,8 @@ impl<'a> DeclaringEnvironment<'a> {
     /// missing, or, unless `superseded`, one that fails to resolve or does
     /// not convert (§3.2.2 item 2). For a `superseded` Environment such a
     /// value is `unresolved[T]` of its parameter's type (§4 item 7), and an
-    /// error is one that holds whatever it is.
+    /// error is one that holds whatever it is, except a budget error
+    /// ([`expr_field::resolve_partially`]).
     ///
     /// Steps with equal values of the parameters it reads, and the same
     /// ones unresolved, share one evaluation. The result is `Ok` with its
@@ -622,8 +623,9 @@ impl<'a> DeclaringEnvironment<'a> {
     /// once for the Job, in `base` with every `Env.Param.*` and
     /// `Env.RawParam.*` as `unresolved[T]` of its parameter's type, its
     /// `default` unused. An error is reported, at `<environment> ->
-    /// enableIf`, only where it holds whatever those values are; the
-    /// result is discarded.
+    /// enableIf`, only where it holds whatever those values are, except a
+    /// budget error ([`expr_field::resolve_partially`]); the result is
+    /// discarded.
     pub(crate) fn evaluate_enable_if_for_job(
         &self,
         base: &SymbolTable,
@@ -1522,8 +1524,9 @@ fn bindings_unresolved(sub: &Submission<'_>, state: &StepState<'_>) -> Option<Sy
 /// template scope with `Step.Name` concrete and every `let` binding as
 /// `unresolved[T]` of the type template validation gives it
 /// ([`bindings_unresolved`]); none is evaluated when a binding's type is not
-/// known. An error is reported only
-/// where it holds whatever those values are, filed after every Step's
+/// known. An error is reported only where it holds whatever those values
+/// are, except a budget error ([`expr_field::resolve_partially`]), filed
+/// after every Step's
 /// errors of step 6 and the Job Environments evaluated for the Job, by Step
 /// and then entry, and the result is discarded. In a Job Template that does
 /// not list `ENV_PARAMS` a Step Environment has no `enableIf` (§4 item 4).

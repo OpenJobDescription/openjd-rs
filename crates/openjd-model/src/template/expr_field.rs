@@ -372,11 +372,16 @@ fn evaluate_expression(
 /// As [`resolve`], with `symtab` binding some values as `unresolved[T]`
 /// (Template Schemas §4 items 6 and 7, `ENV_PARAMS`): `Ok(None)` when the
 /// value is unresolved and its type fits `target`. So an error is returned
-/// only where it holds whatever the unresolved values are: a failed
+/// only where it holds whatever the unresolved values are (a failed
 /// evaluation, a `null` or a concrete value that does not fit, or an
-/// unresolved value whose type does not fit. With a value unresolved the
-/// evaluator takes both branches of a conditional, and both count against
-/// the caller's budgets, so an exceeded budget is a failed evaluation too.
+/// unresolved value whose type does not fit), with one exception: an
+/// exceeded budget. With a value unresolved the evaluator also evaluates
+/// what a concrete value would skip (both branches of a conditional, `and`
+/// and `or` operands, a comprehension's body over an unresolved list, the
+/// later links of a chained comparison); their operations add to the count
+/// and their values to peak memory, and a budget exceeded that way is
+/// returned as a failed evaluation, though some concrete value would fit
+/// (`specs/model/job-creation.md`, "Budgets on these evaluations").
 pub(crate) fn resolve_partially(
     field: &ExprField,
     target: &ExprType,

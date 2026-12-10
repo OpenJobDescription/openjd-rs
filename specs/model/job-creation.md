@@ -583,9 +583,10 @@ evaluated, as at run time; see IfExp and BoolOp in
 `specs/expr/evaluator.md`). One coarseness caveat:
 for an unresolved-test conditional the evaluator charges both branches
 against the budget, while a run-time evaluation with the test resolved
-charges one, so a budget within a branch-cost of the limit can fail
-here and pass there. Callers lowering the budgets accept that
-granularity. Resolved-value constraint violations (the table above)
+charges one, so an evaluation can fail here and pass there, under the
+default budgets too (the same rule as for an Environment's `enableIf`;
+see "Budgets on these evaluations" below). Resolved-value constraint
+violations (the table above)
 are always reported.
 
 Cost note: the pass does work proportional to what a single worker would
@@ -839,7 +840,8 @@ considered here, so its `enableIf` is not evaluated for the Step.
   values, only so that its error is reported (§4 item 7); its result does not change the Step's
   set. Its values are not checked, so one it reads that fails to resolve or does not convert is
   bound as `unresolved[T]` of its parameter's type, and an error is reported only where it holds
-  whatever that value is (a division by zero of Job Parameters, not `10 // Env.Param.N`). One that
+  whatever that value is (a division by zero of Job Parameters, not `10 // Env.Param.N`), except
+  a budget error (below). One that
   reads a missing value is not evaluated, as for any Environment. Steps with equal values of the
   parameters it reads, and the same ones unresolved, share one evaluation with the Steps that
   evaluate it as not superseded, and a failure is reported as above. A literal `enableIf` has
@@ -850,7 +852,7 @@ considered here, so its `enableIf` is not evaluated for the Step.
   Step, one named like an earlier one, or one whose every Step is stopped), is evaluated once for
   the Job, in the scope above with every `Env.Param.<name>` and `Env.RawParam.<name>` bound as
   `unresolved[T]` of its parameter's type, its `default` unused. An error is reported only where
-  it holds whatever those values are, at `jobEnvironments[k] -> enableIf` with "Evaluated once
+  it holds whatever those values are (except a budget error, below), at `jobEnvironments[k] -> enableIf` with "Evaluated once
   for the Job, since no Step evaluated it, with every Env.Param.* and Env.RawParam.* unresolved."
   after its first line; the result is discarded. Likewise each Step Environment's `enableIf`
   expression of a stopped Step, which step 6 does not take, is evaluated once for the Job in the
@@ -871,13 +873,17 @@ considered here, so its `enableIf` is not evaluated for the Step.
   `ENV_PARAMS` neither is evaluated.
 - **Budgets on these evaluations:** each evaluation for the Job, a superseded Environment's, and
   a stopped Step's Step Environment's, runs under the caller's evaluation budgets. With a value
-  unresolved the evaluator takes both branches of a conditional, and evaluates operands of `and`
-  and `or` that a concrete value would skip; all of it counts against the operations and memory
-  budgets. A total that exceeds a budget is a budget error, reported as any other error is, even
-  where every concrete value would fit (Mark, 2026-12-10). Template validation counts its
-  evaluations the same way, with its values unresolved. A Job's actual Job Parameter values can
-  make an evaluation dearer than at template validation, where they are unresolved too, so job
-  creation can reject on budget a template that `openjd check` accepted.
+  unresolved the evaluator also evaluates what a concrete value would skip: both branches of a
+  conditional, `and` and `or` operands, a comprehension's body over an unresolved list, and the
+  later links of a chained comparison. Their operations add to the count and their values to
+  peak memory, and a budget exceeded that way is a budget error, reported as any other error
+  is, even where every concrete value would fit. This departs from §4 items 6 and 7 and §7.6
+  rule 6, which report only an error that holds whatever the unresolved values are; it is one
+  rule that is simple and bounds the work (Mark, 2026-12-10). Template validation counts its
+  evaluations the same way, with its values unresolved (and its Job Parameters too, which then
+  cost nothing), so a Job's actual Job Parameter values can make an evaluation dearer than at
+  template validation, and job creation can reject on budget a template that `openjd check`
+  accepted.
 
 #### Step 7: value checks and the single-layer rule
 

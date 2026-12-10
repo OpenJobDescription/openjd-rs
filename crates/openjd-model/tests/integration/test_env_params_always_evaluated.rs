@@ -13,7 +13,9 @@
 //!   evaluated once for the Job, with every `Env.Param.*` and
 //!   `Env.RawParam.*` unresolved (defaults unused), and for a Step
 //!   Environment its Step's `let` bindings too. An error is reported only
-//!   where it holds whatever those values are.
+//!   where it holds whatever those values are, except a budget error: the
+//!   operations of every branch the evaluator takes with a value
+//!   unresolved count against the caller's budget.
 
 use openjd_model::CallerLimits;
 
@@ -501,6 +503,28 @@ fn both_branches_of_an_evaluation_with_values_unresolved_count_against_the_budge
             ],
         ),
         (
+            "superseded, a memory budget",
+            superseded(&format!("Env.Param.B and {costly}"), "'{{Param.S}}'"),
+            budget(None, Some(600)),
+            vec![format!(
+                "jobEnvironments[1] -> enableIf:\n\tcould not be evaluated: Expression memory \
+                 usage (640 bytes) exceeded limit (600 bytes). {step_note}"
+            )],
+        ),
+        (
+            "stopped, a memory budget",
+            stopped("x = Param.S == 'y'", &format!("x and {costly}")),
+            budget(None, Some(600)),
+            vec![
+                missing_entry(0),
+                format!(
+                    "steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: \
+                     Expression memory usage (640 bytes) exceeded limit (600 bytes). \
+                     {STEP_ENABLE_IF_NOTE}"
+                ),
+            ],
+        ),
+        (
             "for the Job, a memory budget",
             for_the_job(&format!("Env.Param.B and {costly}")),
             budget(None, Some(600)),
@@ -523,14 +547,10 @@ fn both_branches_of_an_evaluation_with_values_unresolved_count_against_the_budge
             }
             errors => {
                 let err = result.expect_err(name).to_string();
-                // Each expected error is the start of one reported error
-                // (its source and caret lines follow).
-                for e in errors {
-                    assert!(err.contains(e.as_str()), "{name}: missing {e:?} in\n{err}");
-                }
-                assert!(
-                    err.contains(&format!("{} validation error", errors.len())),
-                    "{name}: {err}"
+                assert_errors(
+                    &err,
+                    "JobTemplate",
+                    &errors.iter().map(String::as_str).collect::<Vec<_>>(),
                 );
             }
         }
@@ -549,19 +569,31 @@ fn both_branches_of_an_evaluation_with_values_unresolved_count_against_the_budge
             .with_caller_limits(ops(OPERATIONS));
         sub.create_with(&ctx).unwrap();
     }
+    // Template validation accepts the template under the same budget: its
+    // Job Parameters are unresolved too, so `range(Param.N)` costs nothing
+    // there, and job creation rejects on budget what it accepted.
+    let decode = |src: &str| {
+        openjd_model::decode_job_template(
+            crate::env_params_common::yaml(src),
+            Some(crate::env_params_common::ALLOW),
+            &ops(OPERATIONS),
+        )
+    };
+    decode(&for_the_job(&both)).unwrap();
     // Template validation counts both branches too, with its values
     // unresolved: with the Job Parameter written as the literal it defaults
     // to, so that the branches cost there what they cost here, it rejects
     // the template under the same budget.
     let literal = for_the_job(&both).replace("Param.N", "100");
-    let err = openjd_model::decode_job_template(
-        crate::env_params_common::yaml(&literal),
-        Some(crate::env_params_common::ALLOW),
-        &ops(OPERATIONS),
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("exceeded limit (700)"), "{err}");
+    let err = decode(&literal).unwrap_err().to_string();
+    assert_errors(
+        &err,
+        "JobTemplate",
+        &[
+            "jobEnvironments[0] -> enableIf:\n\tInvalid expression: Expression operation count \
+           (701) exceeded limit (700)",
+        ],
+    );
 }
 
 /// Under the default budgets: each side of the conditional costs about 8M
@@ -577,9 +609,14 @@ fn both_branches_count_against_the_default_budget() {
          [{{name: B, type: BOOL}}], enableIf: \"{q} > 0 if Env.Param.B else {q} > 1\", \
          variables: {{V: l}}}}\n{STEP}"
     );
+    job_ok(&src);
     let err = create(&src, &[]).unwrap_err().to_string();
-    assert!(
-        err.contains("exceeded limit (10000000). Evaluated once for the Job"),
-        "{err}"
+    assert_errors(
+        &err,
+        "JobTemplate",
+        &[&format!(
+            "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Expression operation \
+             count (10000001) exceeded limit (10000000). {ENABLE_IF_NOTE}"
+        )],
     );
 }
