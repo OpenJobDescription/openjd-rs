@@ -112,7 +112,8 @@ fn x_not_int(name: &str) -> String {
 
 /// §3.2.2 and §7.6 rule 5: template validation checks a value only for an
 /// Environment known not to be disabled (its `enableIf` absent, known
-/// `true`, or reading a literal that does not convert), and job creation
+/// `true`, or reading a value that is missing or a literal that does not
+/// convert; validation.md, "Known enableIf values"), and job creation
 /// only where the `enableIf` does not disable it; constraint 5, the value
 /// forms and constraint 7 apply whatever the `enableIf`. A PATH value is
 /// checked only against its constraints (§4.5 items 2-3), so a relative

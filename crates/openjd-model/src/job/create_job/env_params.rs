@@ -477,7 +477,9 @@ impl<'a> DeclaringEnvironment<'a> {
     /// TEMPLATE scope, when the `enableIf` reads `Job.EnvNames`, else
     /// `without`, the same without it. Each evaluation copies the table, so
     /// leaving out the list of every Job Environment's name keeps the cost
-    /// of deciding every Environment for a Step linear in their number.
+    /// of deciding every Environment for a Step linear in their number when
+    /// their `enableIf`s do not read it; one that reads it costs the length
+    /// of the list, as reading the list does.
     pub(crate) fn enable_if_base<'s>(
         &self,
         with_env_names: &'s SymbolTable,
@@ -489,11 +491,9 @@ impl<'a> DeclaringEnvironment<'a> {
                 // An expression that does not parse reads nothing; its
                 // evaluation reports the error.
                 expr_field::accessed_symbols(field, &ExprFieldEval::for_template_scope(ctx))
-                    .is_some_and(|symbols| {
-                        symbols
-                            .iter()
-                            .any(|s| s == "Job.EnvNames" || s.starts_with("Job.EnvNames."))
-                    })
+                    // As `instantiate::reads_symbol` tests the carried-forward
+                    // fields: a list has no attributes, so no symbol below it.
+                    .is_some_and(|symbols| symbols.contains("Job.EnvNames"))
             })
         });
         if reads {

@@ -1354,6 +1354,55 @@ pub(crate) fn decode_literal_form(
 mod tests {
     use super::*;
 
+    /// `known_enable_if_for_step` over each kind of value the `enableIf`
+    /// reads: a missing value and an unconvertible literal make it known
+    /// not to disable the Environment, a format string makes a known
+    /// `false` not known (it may fail to resolve, and is then not
+    /// evaluated) but keeps a known `true`, and a converting literal keeps
+    /// what is known.
+    #[test]
+    fn known_enable_if_for_step_follows_what_job_creation_evaluates() {
+        let def: EnvironmentParameterDefinition =
+            serde_json::from_value(serde_json::json!({"name": "N", "type": "INT"})).unwrap();
+        let value = |v: serde_json::Value| -> EnvironmentParameterValue {
+            serde_json::from_value(v).unwrap()
+        };
+        let supplied =
+            |v: Option<serde_json::Value>| v.map(|v| BTreeMap::from([("N".to_string(), value(v))]));
+        for (what, given, want) in [
+            ("missing", None, [Some(true), Some(true), Some(true)]),
+            (
+                "unconvertible literal",
+                Some(serde_json::json!("many")),
+                [Some(true); 3],
+            ),
+            (
+                "format string",
+                Some(serde_json::json!("{{Param.N}}")),
+                [Some(true), None, None],
+            ),
+            (
+                "literal",
+                Some(serde_json::json!(2)),
+                [Some(true), Some(false), None],
+            ),
+        ] {
+            let params = supplied(given);
+            for (known, want) in [Some(true), Some(false), None].into_iter().zip(want) {
+                assert_eq!(
+                    known_enable_if_for_step(known, &[&def], params.as_ref()),
+                    want,
+                    "{what}, known {known:?}"
+                );
+            }
+        }
+        // An `enableIf` that reads nothing is what is known.
+        assert_eq!(
+            known_enable_if_for_step(Some(false), &[], None),
+            Some(false)
+        );
+    }
+
     /// `decode_literal_form` accepts a literal exactly when the `default` of
     /// a `<JobParameterDefinition>` of the same type does (§4.5 item 1).
     #[test]
