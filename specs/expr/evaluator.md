@@ -108,7 +108,7 @@ Every function call increments the operation counter:
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
 | Regex search, by a built-in function | max(1, its slot copies) per search; a pattern without a capture group has no slot copies (see [Capture Search](regex.md#capture-search)) |
-| Regex lookup (cache hit or miss; the compile on a miss) | +64 + max(min(program units, 65,536), compiled pattern length) + k² / 128 for k named groups + the translation (see [Translation Cost](regex.md#translation-cost)) + the literal extraction and prefilters (see [Literal Prefilters](regex.md#literal-prefilters)), + the program units again for a built-in function's pattern with a capture group (see [Capture Search](regex.md#capture-search)) |
+| Regex compile (a cache miss; a hit is charged nothing) | +64 + max(min(program units, 65,536), compiled pattern length) + k² / 128 for k named groups + the translation (see [Translation Cost](regex.md#translation-cost)) + the literal extraction and prefilters (see [Literal Prefilters](regex.md#literal-prefilters)), + the program units again for a built-in function's pattern with a capture group (see [Capture Search](regex.md#capture-search)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.
@@ -116,9 +116,11 @@ comprehension costs 1M operations even if each iteration is trivial.
 Each regex cache miss charges the compile's estimated cost before compiling,
 including compiles that are not retained (past the entry cap, when every entry is
 leased or lent);
-each cache hit is charged the same operations, though nothing is compiled, so the
-operation count doesn't depend on what is cached: a pattern used in a comprehension pays
-its compile's operations on every call. The estimate counts the program the
+a cache hit is charged nothing, so a pattern used in a comprehension pays its
+compile's operations once while it stays cached. Which lookups hit is the same on every
+run at one memory limit, so the operation count is reproducible there, but a memory
+limit that evicts an entry makes its next lookup a miss, so the count can differ between
+limits (see [Regex Cache](regex.md#regex-cache)). The estimate counts the program the
 pattern compiles to, so counted repetition is charged for every copy it compiles:
 `(?:a{100}){100}` is 15 characters and charges 64 + 10,101 operations, and 8 for
 its translation's nesting. See [Compile Cost](regex.md#compile-cost).

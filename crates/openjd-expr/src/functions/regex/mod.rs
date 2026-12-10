@@ -149,9 +149,9 @@ pub(crate) fn compile_regex<C: EvalContext + ?Sized>(
     Ok((build_regex(pattern)?, cost, charges))
 }
 
-/// What a compile charged: the operations, and the largest memory check.
-/// A cache lookup makes the same charges, so they don't depend on what is
-/// cached.
+/// What a compile charged: the operations, and the largest memory check,
+/// which a cache hit makes again, so whether a lookup fits doesn't depend
+/// on what is cached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CompileCharges {
     pub(crate) ops: usize,
@@ -159,8 +159,7 @@ pub(crate) struct CompileCharges {
 }
 
 /// An `EvalContext` that forwards to `ctx`, sums the operations it is
-/// charged and records its largest memory check: a compile's charges,
-/// which a cache lookup makes again.
+/// charged and records its largest memory check: a compile's charges.
 struct OpTally<'a, C: EvalContext + ?Sized> {
     ctx: &'a mut C,
     ops: usize,
@@ -224,8 +223,8 @@ fn compiled_hir(
 /// rest of [`regex_compile_cost`]'s estimate and [`charge_prefilters`], then the search cost's
 /// automaton ([`regex_search_cost`]), then the compile. The evaluator's
 /// `get_or_compile_portable_regex` compiles through here only on a cache
-/// miss, so a hit is neither validated nor compiled again (it is charged
-/// the miss's operations, as each lookup is); the public
+/// miss, so a hit is neither validated, compiled nor charged again; the
+/// public
 /// [`crate::function_library::PortableRegex::compile`] is this.
 ///
 /// Returns the regex for [`compiled_pattern`]`(pattern, anchored)`, its

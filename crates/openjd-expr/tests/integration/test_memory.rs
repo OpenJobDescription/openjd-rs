@@ -2609,12 +2609,15 @@ fn capture_search_default_budget_boundary() {
     }
 }
 
-/// Past the 32-entry cap, a new pattern evicts the releasable entry cached
-/// first, and every lookup is charged its compile's operations, so the
-/// operation count is the same at every memory limit and whatever was
-/// cached or evicted.
+/// Only a cache miss is charged its compile, so the operation count
+/// depends on which lookups hit. That is the same on every run of one
+/// expression at one memory limit: the cache evicts the releasable entry
+/// cached first when it is full, and every releasable entry when a memory
+/// check would otherwise fail, and both are deterministic. A memory limit
+/// that evicts an entry makes its next lookup a miss, so the count can
+/// differ between limits.
 #[test]
-fn regex_operation_counts_do_not_depend_on_the_cache() {
+fn regex_operation_counts_are_the_same_on_every_run() {
     for (expr, limits) in [
         (
             "[len([re_search('x', 'y' + string(i)) == null for i in range(32)]), \
@@ -2630,12 +2633,45 @@ fn regex_operation_counts_do_not_depend_on_the_cache() {
             vec![1_500_000, 2_500_000, 3_500_000, 100_000_000],
         ),
     ] {
-        let ops: Vec<usize> = limits
-            .iter()
-            .map(|&mem| eval_bounded(expr, mem).unwrap().operation_count)
-            .collect();
-        assert!(ops.windows(2).all(|w| w[0] == w[1]), "{expr}: {ops:?}");
+        for mem in limits {
+            let ops: Vec<usize> = (0..3)
+                .map(|_| eval_bounded(expr, mem).unwrap().operation_count)
+                .collect();
+            assert!(
+                ops.windows(2).all(|w| w[0] == w[1]),
+                "{expr} at {mem}: {ops:?}"
+            );
+        }
     }
+    // At 3,400,000 bytes, a memory check evicts `y0` before its second
+    // lookup, which compiles it, and is charged, again.
+    let expr = "[re_search('x', p) == null for p in ['y3', 'y2', 'y0', 'y1', 'y0']]";
+    let tight = eval_bounded(expr, 3_400_000).unwrap().operation_count;
+    let ample = eval_bounded(expr, 100_000_000).unwrap().operation_count;
+    let y0 = eval_bounded("re_search('x', 'y0') == null", 100_000_000)
+        .unwrap()
+        .operation_count;
+    // y0's compile: its standalone count less the call (2), the search (1)
+    // and the comparison (2).
+    assert_eq!(tight - ample, y0 - 5);
+}
+
+/// Past the 32-entry cap, a new pattern evicts the releasable entry cached
+/// first, so that pattern's next lookup compiles, and is charged, again,
+/// while a later entry's is a hit, charged nothing.
+#[test]
+fn a_regex_evicted_by_the_entry_cap_is_charged_its_compile_again() {
+    let fill = "[re_search('x', 'y' + string(i)) == null for i in range(33)]";
+    let run = |expr: &str| eval_bounded(expr, 100_000_000).unwrap().operation_count;
+    let hit = run(&format!("{fill} + [re_search('x', 'y1') == null]"));
+    let miss = run(&format!("{fill} + [re_search('x', 'y0') == null]"));
+    let y0 = run("re_search('x', 'y0') == null");
+    assert_eq!(miss - hit, y0 - 5);
+    // The same on every run.
+    assert_eq!(
+        run(&format!("{fill} + [re_search('x', 'y0') == null]")),
+        miss
+    );
 }
 
 /// Each match's slot in the result list is charged with its string, so many

@@ -186,8 +186,8 @@ pub(crate) struct PortableEntry {
     /// The memory a cache holding the entry is charged for it
     /// ([`RegexCompileCost::entry_bytes`]).
     pub(crate) entry_bytes: usize,
-    /// What its compile charged, which each lookup that returns it charges
-    /// again.
+    /// What its compile charged. A cache hit that returns it makes its
+    /// largest memory check again, and charges nothing.
     pub(crate) charges: CompileCharges,
 }
 

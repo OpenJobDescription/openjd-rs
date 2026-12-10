@@ -1087,7 +1087,9 @@ impl EvalContext for CachingCtx {
         let key = (pattern.to_string(), anchored);
         self.asked.push(key.clone());
         if let Some(re) = self.cache.get(&key).cloned() {
-            // Each lookup is charged the compile's operations.
+            // This cache charges each hit its compile's operations, which
+            // the contract allows, so its count doesn't depend on what it
+            // caches.
             self.count_ops(re.compile_ops())?;
             return Ok(re);
         }
@@ -1110,7 +1112,7 @@ impl EvalContext for CachingCtx {
 }
 
 /// A cache that follows the contract charges a miss exactly what the
-/// default charges every call, and a hit the same, though each pattern,
+/// default charges every call, and this one a hit the same, though each pattern,
 /// with the capture search's automaton for `(a)(b)`, is compiled once. The built-in
 /// functions use the cache through the portable hook, and never call the
 /// host hook.

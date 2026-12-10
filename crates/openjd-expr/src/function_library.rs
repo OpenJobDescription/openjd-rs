@@ -87,12 +87,9 @@ pub trait EvalContext {
     ///
     /// An implementer may override this to cache compiled regexes. To keep
     /// the operation charges, an override compiles each cache miss through
-    /// [`compile_regex`]. The evaluator also charges each hit the compile's
-    /// operations, so its operation count doesn't depend on what it caches;
-    /// no count is public for a host regex, so a custom host cache can't,
-    /// and its counts depend on its cache. The entries it keeps
-    /// are its own memory, outside the expression's memory budget: no
-    /// estimate of a host regex's size is public. The built-in regex
+    /// [`compile_regex`]; the evaluator charges a hit no operations. The
+    /// entries it keeps are its own memory, outside the expression's memory
+    /// budget: no estimate of a host regex's size is public. The built-in regex
     /// functions don't call this: their hook is
     /// [`Self::get_or_compile_portable_regex`].
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
@@ -105,20 +102,23 @@ pub trait EvalContext {
     /// The default is [`PortableRegex::compile`], which charges every call.
     /// The evaluator overrides this to cache the result under the pattern
     /// and `anchored`, charging a miss as the default does; a hit isn't
-    /// validated or compiled again, but is charged the compile's operations,
-    /// a conservative lookup charge that keeps the operation count the same
-    /// whatever is cached.
+    /// validated, compiled or charged again. Its cache holds at most 32
+    /// entries: when it is full, a miss evicts the releasable entry cached
+    /// first, and when a memory check would otherwise fail, it evicts every
+    /// releasable entry. So which lookups hit, and the operation count, are
+    /// the same on every run of one expression with the same inputs and
+    /// limits.
     ///
     /// This is the hook for caching the built-in functions' regexes;
     /// [`Self::get_or_compile_regex`] is the one for host functions', and
     /// neither calls the other. An override that caches keys its entries by
     /// both `pattern` and `anchored`, which compile different regexes,
     /// compiles each miss through [`PortableRegex::compile`], and returns a
-    /// clone of the cached [`PortableRegex`] on a hit, charging
-    /// [`EvalContext::count_ops`] its [`PortableRegex::compile_ops`] and
-    /// checking [`PortableRegex::compile_memory`] as that method says, so
-    /// every lookup is charged the same, hit or miss, and a miss once. It
-    /// owns its entries' memory: to keep them within a memory limit, it
+    /// clone of the cached [`PortableRegex`] on a hit, checking
+    /// [`PortableRegex::compile_memory`] as that method says, so a hit fits
+    /// exactly when a miss would. It charges a hit no operations, as the
+    /// evaluator does, or, to keep its operation count independent of what
+    /// it caches, [`PortableRegex::compile_ops`]. It owns its entries' memory: to keep them within a memory limit, it
     /// charges each entry's [`PortableRegex::estimated_entry_bytes`] while
     /// it keeps the entry, admits an entry only when that fits, and
     /// releases the charge when it drops one. [`PortableRegex::compile`]
@@ -236,12 +236,11 @@ impl PortableRegex {
         self.entry.entry_bytes
     }
 
-    /// The operations [`Self::compile`] charged for this regex. Every lookup
-    /// that returns it is charged this many: [`Self::compile`] charges them
-    /// on a miss, and a cache in
-    /// [`EvalContext::get_or_compile_portable_regex`] charges them with
-    /// [`EvalContext::count_ops`] on a hit, so the operation count doesn't
-    /// depend on what is cached. A miss is not charged twice.
+    /// The operations [`Self::compile`] charged for this regex. The
+    /// evaluator's cache charges a hit none. A cache in
+    /// [`EvalContext::get_or_compile_portable_regex`] whose operation count
+    /// must not depend on what it caches charges a hit this many with
+    /// [`EvalContext::count_ops`].
     pub fn compile_ops(&self) -> usize {
         self.entry.charges.ops
     }

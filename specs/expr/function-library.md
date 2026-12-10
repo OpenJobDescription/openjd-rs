@@ -108,8 +108,9 @@ literal extraction and prefilters the regex crate builds for it (see
 plus the compiler's working state) with `check_memory`. After building it, it holds the
 regex's size with `hold_call_memory` for the rest of the running
 function. The
-evaluator overrides it with a caching version that charges a miss's operations on every
-lookup, hit or miss, charges every live compiled regex's estimated size (at least 1 MiB) to the
+evaluator overrides it with a caching version that charges a miss as the default does
+and a hit no operations, checks a hit against its miss's largest memory check, charges
+every live compiled regex's estimated size (at least 1 MiB) to the
 memory budget, cached or not, evicts what it can release under pressure, and caps the cache at 32 entries — see [regex.md](regex.md) for the full bounding design
 and the cost estimate.
 
@@ -123,23 +124,25 @@ estimate, and for a pattern with a capture group the automaton its search cost i
 from (see [Capture Search](regex.md#capture-search)). The default,
 `PortableRegex::compile`, does all of this on every call; it does not call
 `get_or_compile_regex`, which is for host functions and does not validate. The evaluator
-caches the result; a hit isn't validated or compiled again but is charged the compile's
-operations, as every lookup is. The errors are "Empty
+caches the result; a hit isn't validated, compiled or charged operations again, and is
+checked against its miss's largest memory check, so it fits exactly when a miss would.
+The errors are "Empty
 regex pattern is not allowed", the dialect's "Unsupported regex feature" and "Invalid
 regex pattern" errors, an "Invalid regex" error from the compile, or a budget error.
 
 The two hooks cache different things. An implementer that caches host functions'
 regexes overrides `get_or_compile_regex`, compiles each miss with `compile_regex`, and
-charges nothing on a hit (the evaluator charges its own host hits the compile's
-operations, but no count is public for a host regex); its entries are its own memory,
+charges nothing on a hit, as the evaluator charges its own host hits no operations; its
+entries are its own memory,
 outside the expression's
 memory budget, since no estimate of a host regex's size is public. One that caches the
 built-in functions' regexes overrides `get_or_compile_portable_regex`, keys its entries
 by both the pattern and `anchored` (which compile different regexes), compiles each miss
 with `PortableRegex::compile`, and returns a clone of the cached `PortableRegex` on a
-hit, charging its `PortableRegex::compile_ops` with `count_ops` and checking
-`compile_memory() - estimated_entry_bytes()` with `check_memory`, so every lookup is
-charged the same, hit or miss, and a miss once. To keep its entries within the memory limit, it charges each entry's
+hit, checking `compile_memory() - estimated_entry_bytes()` with `check_memory`, so a hit
+fits exactly when a miss would. It charges a hit no operations, as the evaluator does,
+or, to keep its operation count independent of what it caches,
+`PortableRegex::compile_ops` with `count_ops`. To keep its entries within the memory limit, it charges each entry's
 `PortableRegex::estimated_entry_bytes` while it keeps the entry, admits an entry only
 when that fits, and releases the charge when it drops one, only between function
 calls, since a built-in holds the regex and makes further memory checks for the rest of

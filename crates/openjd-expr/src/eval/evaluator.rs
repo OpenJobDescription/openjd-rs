@@ -293,8 +293,8 @@ impl<'a> std::borrow::Borrow<dyn RegexKeyView + 'a> for RegexKey {
 /// A compiled regex the evaluator's cache keeps.
 #[derive(Debug)]
 enum CachedRegex {
-    /// From `get_or_compile_regex`, with what its compile charged, which
-    /// each hit charges again. Each hit returns a clone of
+    /// From `get_or_compile_regex`, with what its compile charged, whose
+    /// largest memory check each hit makes again. Each hit returns a clone of
     /// the regex, which shares its compiled program, and the cache cannot
     /// tell when a host function drops a clone.
     Host(regex::Regex, crate::functions::regex::CompileCharges),
@@ -351,19 +351,11 @@ impl RegexCache {
     }
 
     /// The host entry under `key`: a clone of its regex, its compile's
-    /// charges, its charge and its insertion order.
-    fn get_host(
-        &self,
-        key: &RegexKeyRef<'_>,
-    ) -> Option<(
-        regex::Regex,
-        crate::functions::regex::CompileCharges,
-        usize,
-        u64,
-    )> {
+    /// largest memory check, its charge and its insertion order.
+    fn get_host(&self, key: &RegexKeyRef<'_>) -> Option<(regex::Regex, usize, usize, u64)> {
         match self.lock().get(key as &dyn RegexKeyView) {
             Some((CachedRegex::Host(re, charges), bytes, order)) => {
-                Some((re.clone(), *charges, *bytes, *order))
+                Some((re.clone(), charges.peak_bytes, *bytes, *order))
             }
             _ => None,
         }
@@ -2832,18 +2824,16 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
     }
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
         let key = RegexKeyRef::host(pattern);
-        // Each lookup, hit or miss, makes the compile's charges: its
-        // operations, and its largest memory check beside the regex's own
-        // charge, so neither the operation count nor whether the lookup
-        // fits depends on what is cached.
-        // The memory check comes first. It can't evict this entry, which
-        // is lent to the running function first, so the second lookup
-        // finds it.
-        if let Some((_, charges, bytes, order)) = self.regex_cache.get_host(&key) {
+        // A hit is charged nothing, but is checked against its compile's
+        // largest memory check beside the regex's own charge, as the miss
+        // was, so whether the lookup fits doesn't depend on what is cached
+        // (see `get_or_compile_portable_regex`).
+        // The check can't evict this entry, which is lent to the running
+        // function first, so the second lookup finds it.
+        if let Some((_, peak_bytes, bytes, order)) = self.regex_cache.get_host(&key) {
             self.regex_lent.insert(order);
-            self.check_memory(charges.peak_bytes.saturating_sub(bytes))?;
-            if let Some((re, charges, _, _)) = self.regex_cache.get_host(&key) {
-                self.count_ops(charges.ops)?;
+            self.check_memory(peak_bytes.saturating_sub(bytes))?;
+            if let Some((re, _, _, _)) = self.regex_cache.get_host(&key) {
                 return Ok(re);
             }
         }
@@ -2863,11 +2853,19 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         anchored: bool,
     ) -> Result<crate::function_library::PortableRegex, ExpressionError> {
         let key = RegexKeyRef::portable(pattern, anchored);
-        // A hit was validated when it was compiled, and isn't validated
-        // again, but is charged the compile's operations, as each lookup
-        // is, so the operation count doesn't depend on what is cached.
-        // The memory check, made without a lease, comes first, and may
-        // evict the entry, which makes this lookup a miss.
+        // A hit was validated and compiled when it missed, and isn't
+        // validated, compiled or charged again: only a miss is charged the
+        // compile's operations and memory. A hit is checked against the
+        // miss's largest memory check, less the entry's own charge, which
+        // the cache holds, so whether a lookup fits the memory limit
+        // doesn't depend on what is cached. The check, made without a
+        // lease, may evict the entry, which makes this lookup a miss.
+        //
+        // Which lookups hit is the same on every run of one expression
+        // with the same inputs and limits: the cache keeps at most
+        // `MAX_REGEX_CACHE_ENTRIES`, evicts the releasable entry cached
+        // first when it is full, and otherwise evicts only when a memory
+        // check, itself deterministic, would fail.
         let check = self.regex_cache.get_portable(&key).map(|re| {
             re.compile_memory()
                 .saturating_sub(re.estimated_entry_bytes())
@@ -2875,7 +2873,6 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         if let Some(check) = check {
             self.check_memory(check)?;
             if let Some(re) = self.regex_cache.get_portable(&key) {
-                self.count_ops(re.compile_ops())?;
                 return Ok(re);
             }
         }
@@ -3264,7 +3261,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_hits_are_charged_their_compile_ops() {
+    fn cache_hits_are_charged_no_operations() {
         use crate::function_library::EvalContext;
         static TABLES: std::sync::LazyLock<Vec<&'static SymbolTable>> =
             std::sync::LazyLock::new(|| vec![Box::leak(Box::new(SymbolTable::new()))]);
@@ -3275,8 +3272,8 @@ mod tests {
         assert_eq!(ev.get_or_compile_regex("cd").unwrap().as_str(), "cd");
         let hit = ev.get_or_compile_portable_regex("(a)b", false).unwrap();
         assert_eq!(hit.as_str(), "(a)b");
-        // Each hit is charged what its miss was, and nothing is compiled.
-        assert_eq!(ev.operation_count, 2 * misses);
+        // A hit is charged no operations, and nothing is compiled.
+        assert_eq!(ev.operation_count, misses);
         assert_eq!(ev.regex_cache.len(), 2);
     }
 

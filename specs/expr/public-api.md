@@ -451,8 +451,9 @@ impl PortableRegex {
     /// keeps the entry takes that hold over as the entry's charge, rather
     /// than charging the entry beside it.
     pub fn estimated_entry_bytes(&self) -> usize;
-    /// The operations `compile` charged; every lookup that returns this
-    /// regex is charged them, so a custom cache charges them on a hit.
+    /// The operations `compile` charged. The evaluator's cache charges a
+    /// hit none; a custom cache whose count must not depend on what it
+    /// caches charges them on a hit.
     pub fn compile_ops(&self) -> usize;
     /// The largest memory check `compile` made; a custom cache checks
     /// `compile_memory() - estimated_entry_bytes()` on a hit, beside its

@@ -15,8 +15,8 @@ with the memory charged for its entries) that caches compiled regex patterns acr
 function calls within a single evaluation. The built-in regex functions (`re_match`,
 `re_search`, `re_findall`, `re_sub`, `re_split`) call
 `EvalContext::get_or_compile_portable_regex`, which checks the cache before validating
-or compiling: a hit is neither validated nor compiled again, but is charged the
-compile's operations (see item 4). It returns a
+or compiling: a hit is neither validated nor compiled again, and is charged no
+operations (see item 4). It returns a
 `PortableRegex`, which holds the compiled `regex_automata::meta::Regex` and its search
 cost (see [Capture Search](#capture-search)) behind an `Arc` the cache shares. Its entries are keyed
 `Portable { pattern, anchored }`, by the pattern as given and whether it is compiled as
@@ -93,17 +93,25 @@ estimate below, they bound the cache and its compiles in four ways:
    can be freed is released, whether an evaluation fits its memory limit does not
    depend on what it cached, and raising the limit never turns a success into a memory
    failure (`regex_cache_admission_keeps_success_monotonic_in_the_memory_limit`,
-   `host_regexes_keep_success_monotonic_in_the_memory_limit`). A cache hit makes the
-   compile's charges again: its operations, and its largest memory check less the
-   entry's own charge, which the cache already holds (`regex_cache_hits_are_checked_like_misses`).
+   `host_regexes_keep_success_monotonic_in_the_memory_limit`). A cache hit makes its
+   compile's largest memory check again, less the entry's own charge, which the cache
+   already holds, so it fits exactly when a miss would
+   (`regex_cache_hits_are_checked_like_misses`). The check holds nothing, and a hit is
+   charged no operations.
 
-4. **Operation charging** — every lookup, hit or miss, is charged the operations its
-   compile was charged: a miss as it compiles, a hit from the entry, which records
-   them. The charge is conservative and keeps the operation count the same whatever is
-   cached or evicted, so it doesn't depend on the memory limit; a pattern used in a
-   comprehension pays its compile's operations on every call. Every compile charges the compile's estimated `ops` before compiling, so the operation
-   budget bounds the number of compiles: each charges at least 65 operations, so at
-   most 153,846 run under the default limit of 10,000,000.
+4. **Operation charging** — a miss is charged its compile's estimated `ops` before
+   compiling, and a hit is charged nothing beyond its function's own charges (the call
+   and its string's length), so a pattern used in a comprehension pays its compile's
+   operations once while it stays cached. Which lookups hit is the same on every run of
+   one expression with the same inputs and limits: the cache evicts the releasable entry
+   cached first when it is full, and every releasable entry when a memory check would
+   otherwise fail, and both are deterministic. So the operation count is reproducible at
+   a given memory limit, but can differ between limits: a limit that evicts an entry
+   makes its next lookup a miss, which is charged its compile again
+   (`regex_operation_counts_are_the_same_on_every_run`,
+   `a_regex_evicted_by_the_entry_cap_is_charged_its_compile_again`). Every compile is
+   charged, so the operation budget bounds the number of compiles: each charges at least
+   65 operations, so at most 153,846 run under the default limit of 10,000,000.
 
 ### Compile Cost
 
@@ -292,11 +300,11 @@ charge's own estimate, in up to about 0.9. The bound
 overcharges where the meta regex's choices skip work it counts: a case-insensitive word
 is charged for every reverse-inner candidate though none is fast, so
 `re_search('', '(?i)kkkkkkkkkk') == null` is charged 36,166 operations for a 171 µs
-compile, and a comprehension of 277 such searches is refused under the default operation
-budget.
+compile. A comprehension that searches with one such pattern pays it once, while the
+pattern stays cached.
 
-Each lookup, hit or miss, is charged the miss's operations (see [Regex Cache](#regex-cache)),
-so the overcharge applies to every element of a comprehension that uses one pattern. Over
+Only a cache miss is charged them (see [Regex Cache](#regex-cache)), so the overcharge
+applies to each compile, not to each element of a comprehension that uses one pattern. Over
 400 random unanchored patterns whose literals can branch (one to four elements: words,
 small classes and their repetitions, alternations of words, digit runs, optional words
 and captured words, a third of the patterns under `(?i)`), the charge was a median 11
@@ -305,18 +313,21 @@ ratios are short patterns that compile in tens of microseconds. The times-its-co
 column below divides each charge by the pattern's `regex_automata` compile time. Alternations
 crossed inside a repetition are bounded as 250 literals of their summed length, though
 the extractor gives up on them sooner: `win(?:(((?:linux|windows|macos)))(?:linux|windows|macos)(?:abc){2}){7}`
-is charged 496,596 operations for a 0.25 ms compile. Some common patterns,
-with their charge for `re_search('a', P)` and the length of a list `[re_search(s, P) == null for s in
-L]` refused under the default operation limit:
+is charged 496,596 operations for a 0.25 ms compile. Some common patterns, with their
+charge for `re_search('a', P)`:
 
-| Pattern | Operations | Times its compile | List refused at |
-|---|---|---|---|
-| `(?i)linux\|windows\|macos` | 15,807 | 27.5 | about 630 |
-| `(?i)beauty` | 4,807 | 18.6 | about 2,080 |
-| `_[0-9]{3,4}\.` | 5,924 | 16.8 | about 1,690 |
-| `(?i)\.(?:exr\|png\|jpg\|jpeg\|tif\|tiff\|dpx)$` | 7,368 | 15.3 | about 1,360 |
-| `[0-9]{4}` | 2,147 | 7.1 | about 4,650 |
-| `cam[0-9]` | 786 | 6.9 | about 12,700 |
+| Pattern | Operations | Times its compile |
+|---|---|---|
+| `(?i)linux\|windows\|macos` | 15,807 | 27.5 |
+| `(?i)beauty` | 4,807 | 18.6 |
+| `_[0-9]{3,4}\.` | 5,924 | 16.8 |
+| `(?i)\.(?:exr\|png\|jpg\|jpeg\|tif\|tiff\|dpx)$` | 7,368 | 15.3 |
+| `[0-9]{4}` | 2,147 | 7.1 |
+| `cam[0-9]` | 786 | 6.9 |
+
+A comprehension over one of them pays that once: `[re_search(h, '(?i)linux|windows|macos')
+for h in hosts]` over 1,000 host names is charged 19,804 operations
+(`comprehensions_over_one_pattern_pay_its_compile_once`).
 
 Anchoring such a pattern at the start removes its literal charge, as `re_match` does:
 `(?i)^(?:linux|windows|macos)` or `^(?i:linux|windows|macos)` is charged about 210
@@ -517,8 +528,8 @@ built-in function's compile (validation, and the regex builder's own):
   `len` bytes. For `re_match`, whose builder translates `^(?:pattern)`, `len` is that
   wrapped pattern's length and the depth one more. So `'^' * 1000` is charged 250, and
   inside 64 groups (1,256 bytes) 20,410. 25,000 `^` inside 64 groups is charged 410,410
-  operations for its nesting at each lookup, and 460,474 in all, so 21 such lookups fit
-  the default budget. The constant comes from release-build measurements: one
+  operations for its nesting at each compile, and 460,474 in all, so 21 such distinct
+  patterns fit the default budget. The constant comes from release-build measurements: one
   translation took 35 to 43 ns per pattern byte per level, and a whole `re_search` of
   the 64-deep pattern is charged 0.26 to 0.29 µs of work per 0.25 µs operation, or
   about 0.35 µs with `a^` in place of `^` (literals between looks, which each level

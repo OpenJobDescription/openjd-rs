@@ -371,12 +371,12 @@ fn exact_regex_cache_hit_charges_no_compile() {
     .unwrap();
     // The extra iteration adds its range element (1), its comprehension
     // element (1), the call (dispatch 1 + count_string_ops(1) 1), the
-    // comparison with null (2), and the cache hit's lookup charge, the
-    // compile's 66 operations, though nothing is compiled.
-    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 66 + 1);
+    // comparison with null (2) and the search (1); the cache hit is charged
+    // nothing.
+    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 1);
     // range(10): dispatch(1) + 10 elements; the comprehension: 10 elements;
-    // each body: re_search 2 + == 2 + the lookup's 66 + the search 1.
-    assert_eq!(ten.operation_count, 11 + 10 + 40 + 10 * 67);
+    // each body: re_search 2 + == 2 + the search 1; and the one compile's 66.
+    assert_eq!(ten.operation_count, 11 + 10 + 10 * 5 + 66);
 }
 #[test]
 fn exact_regex_compile_ops_are_capped() {
@@ -998,9 +998,8 @@ fn exact_regex_translation_ops() {
 #[test]
 fn exact_regex_cache_hit_skips_validation() {
     // One more iteration of a cached `\W` adds only its range element (1),
-    // comprehension element (1), call (2) and comparison (2), and the
-    // lookup's charge, the miss's validation and compile operations, though
-    // neither runs again.
+    // comprehension element (1), call (2), comparison (2) and search (1):
+    // the hit is neither validated nor compiled again, nor charged.
     let ten = eval_bounded(
         r"[re_search('a', r'\W') == null for i in range(10)]",
         100_000_000,
@@ -1013,7 +1012,7 @@ fn exact_regex_cache_hit_skips_validation() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 3286 + 1);
+    assert_eq!(eleven.operation_count - ten.operation_count, 6 + 1);
 }
 #[test]
 fn regex_case_fold_refused_by_operation_budget() {
@@ -1446,10 +1445,10 @@ fn exact_regex_match_nesting_ops_count_the_wrapper() {
 #[test]
 fn regex_deep_nesting_refused_by_operation_budget() {
     // 25,000 `^` in 64 groups is 25,256 bytes, charged 410,410 operations
-    // for its nesting at each lookup, hit or miss, so 30 lookups don't fit
-    // the default budget.
+    // for its nesting at each compile, so 30 such distinct patterns, each a
+    // cache miss, don't fit the default budget. Only a miss is charged.
     let e = eval_bounded(
-        "[re_search('', p) == null for p in ['(?:' * 64 + '^' * 25000 + ')' * 64] * 30]",
+        "[re_search('', p) == null for p in ['(?:' * 64 + '^' * (25000 + i) + ')' * 64 for i in range(30)]]",
         100_000_000,
         10_000_000,
     )
@@ -1457,7 +1456,7 @@ fn regex_deep_nesting_refused_by_operation_budget() {
     .to_string();
     assert_eq!(
         e.lines().next().unwrap(),
-        "Expression operation count (10130870) exceeded limit (10000000)"
+        "Expression operation count (10119176) exceeded limit (10000000)"
     );
 }
 #[test]
@@ -1632,4 +1631,63 @@ fn regex_chains_of_unbranching_elements_are_charged_linearly() {
     )
     .unwrap();
     assert_eq!(r.operation_count, 47_542);
+}
+
+/// `name` bound to `items` as a list of strings.
+fn string_list_symbols(name: &str, items: impl Iterator<Item = String>) -> SymbolTable {
+    let list = openjd_expr::ExprValue::make_list(
+        items.map(openjd_expr::ExprValue::from).collect(),
+        openjd_expr::ExprType::STRING,
+    )
+    .unwrap();
+    let mut st = SymbolTable::new();
+    st.set(name, list).unwrap();
+    st
+}
+
+/// A comprehension that searches every element with one pattern compiles
+/// it once: the cache hits are charged nothing beyond each call's own
+/// charges, so these fit the default limits with room to spare.
+#[test]
+fn comprehensions_over_one_pattern_pay_its_compile_once() {
+    let exts = ["exr", "png", "jpg", "tif", "txt", "json", "EXR"];
+    let oses = ["Linux", "windows", "MacOS"];
+    for (expr, st, ops) in [
+        (
+            r"[f for f in files if re_search(f, '(?i)\.(exr|png|jpg|tif)$') != None]",
+            string_list_symbols(
+                "files",
+                (0..3500).map(|i| {
+                    format!(
+                        "/proj/shots/sh{:03}/render/v{:02}/beauty.{i:04}.{}",
+                        i % 97,
+                        i % 13,
+                        exts[i % exts.len()]
+                    )
+                }),
+            ),
+            30_857usize,
+        ),
+        (
+            "[re_search(h, '(?i)linux|windows|macos') for h in hosts]",
+            string_list_symbols(
+                "hosts",
+                (0..1000).map(|i| format!("render-node-{i:04}.farm.example.com-{}", oses[i % 3])),
+            ),
+            19_804,
+        ),
+        (
+            "[re_search(f, '[0-9]{4}') for f in names]",
+            string_list_symbols(
+                "names",
+                (0..5000).map(|i| format!("shot_{}_frame{i:04}.exr", i % 50)),
+            ),
+            22_144,
+        ),
+    ] {
+        let r = ParsedExpression::new(expr)
+            .and_then(|p| p.evaluate_with_metrics(&[&st]))
+            .unwrap_or_else(|e| panic!("{expr}: {e}"));
+        assert_eq!(r.operation_count, ops, "{expr}");
+    }
 }
