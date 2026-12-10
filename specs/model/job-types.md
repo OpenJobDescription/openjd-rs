@@ -199,8 +199,8 @@ pub struct StepEnvironmentStatus {        // serde: {"document": {"kind": "JobTe
 }
 
 #[non_exhaustive] pub enum EnvironmentScope { Job, Step }          // serde: "JOB", "STEP"
-#[non_exhaustive] pub enum EnvironmentStatus {                     // serde: "ENTERED", "DECLINED"
-    Entered, Declined,
+#[non_exhaustive] pub enum EnvironmentStatus {                     // serde: "ENTERED", "DECLINED", "DISABLED"
+    Entered, Declined, Disabled,
     #[serde(other, skip_serializing)] Unrecognized,                // any other variant name; not written
 }
 
@@ -211,17 +211,18 @@ pub struct OptionalEntryNotFound {        // serde: {"stepTemplateDependencyInde
 ```
 
 `Step::environment_statuses` records what job creation decided about the Step's Environments
-(Template Schemas §7.4.1 steps 3 and 4), so a consumer of the Job, such as a scheduler that
+(Template Schemas §7.4.1 steps 3, 4 and 6), so a consumer of the Job, such as a scheduler that
 reports each Step's Environments, has it after the call that created the Job. `environments`
 lists every Environment the Step considered, in the Job's Environment order (`jobEnvironments`,
 then the Step's `stepEnvironments`), with `scope` saying which, and `status` whether its
-Sessions enter it (`Entered`) or a disabled `environment:` entry declines it (`Declined`, a
-`BY_DEFAULT` Environment). An `ON_REQUEST` Environment the Step does not request is not
-listed, and every Step Environment is `Entered`. `optional_entries_not_found` lists the Step's
-enabled `required: false` entries that named no Environment. `step_template_dependency_index` is the
-entry's 0-based index in the Step template's `dependencies` (the path `steps[i] ->
-dependencies[j]`); `job::Step::dependencies` keeps only the `step:` entries, so it is not an index
-into that list.
+Sessions enter it (`Entered`), a disabled `environment:` entry declines it (`Declined`, a
+`BY_DEFAULT` Environment), or its own `enableIf` is `false` for the Step (`Disabled`). An
+`ON_REQUEST` Environment the Step does not request is not listed. A Step Environment is
+`Entered` or `Disabled`, and only the `Entered` ones are in the Step's `step_environments`.
+`optional_entries_not_found` lists the Step's enabled `required: false` entries that named no
+Environment. `step_template_dependency_index` is the entry's 0-based index in the Step
+template's `dependencies` (the path `steps[i] -> dependencies[j]`); `job::Step::dependencies`
+keeps only the `step:` entries, so it is not an index into that list.
 [job-creation.md](job-creation.md#the-result) gives how each status is decided.
 
 Job creation writes `Some` exactly when the Job Template lists `ENV_PARAMS`, even for a Step
@@ -240,7 +241,8 @@ including one a later version adds, means it is not entered. So a reader decodes
 not know as `EnvironmentStatus::Unrecognized` and treats it as not entered, and a reader built
 before a status was added still enters the right Job Environments. The Step Environments a
 Session enters are the Step's `step_environments`; its `Step`-scope rows only record them, and
-for a Job from `create_job` each of those rows is `Entered`. Job creation never writes
+for a Job from `create_job` the `Entered` ones are exactly those, and a `Disabled` one is not in
+`step_environments`. Job creation never writes
 `Unrecognized`, and serializing it is an error, so a reader cannot write back a status it lost.
 An unknown `scope` or `document` kind names an Environment the reader cannot identify, so it
 rejects the whole Step.

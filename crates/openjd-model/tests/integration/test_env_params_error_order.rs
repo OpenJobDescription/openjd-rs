@@ -44,10 +44,13 @@ fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<Job, ModelError> {
     // ENV_PARAMS: the one-pass order applies to every Job Template, so with
     // ENV_PARAMS removed in code the template's errors are the same.
     // A disabled entry for an ALWAYS Environment is a step 4 error only with
-    // ENV_PARAMS: without it the entry has no effect (§4 item 4). So for a
-    // template with one, the twin reports every other error, in the same
-    // order, and no step 4 error; the Step the entry is in may then report
-    // later checks that its step 4 error stopped.
+    // ENV_PARAMS: without it the entry has no effect (§4 item 4). Likewise
+    // an Environment's own enableIf is read only with ENV_PARAMS: without it
+    // every Job Environment behaves as ALWAYS with no enableIf (§4 item 4),
+    // so it gives no step 6 error. So for a template with either, the twin
+    // reports every other error, in the same order, and neither; the Step
+    // the entry is in may then report later checks that its step 4 error
+    // stopped.
     if let Err(e) = &result {
         if lists_env_params(&sub.jt) {
             let mut plain = sub.jt.clone();
@@ -63,12 +66,15 @@ fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<Job, ModelError> {
             .create()
             .err()
             .map(|e| e.to_string());
-            let declines = |b: &String| b.contains("would decline Environment");
-            if e.to_string().contains("would decline Environment") {
+            let declines = |b: &String| {
+                b.contains("would decline Environment")
+                    || (b.starts_with("jobEnvironments[") && b.contains("] -> enableIf:"))
+            };
+            if blocks(&e.to_string()).iter().any(declines) {
                 let twin = blocks(twin.as_deref().unwrap_or(""));
                 assert!(
                     !twin.iter().any(declines),
-                    "the same Job Template without ENV_PARAMS reports a step 4 error: {twin:?}"
+                    "the same Job Template without ENV_PARAMS reports a step 4 or 6 error: {twin:?}"
                 );
                 let others: Vec<String> = blocks(&e.to_string())
                     .into_iter()
@@ -324,19 +330,20 @@ fn errors_are_reported_by_step_then_by_step() {
     }
     {
         // In one Step: a carried-forward check of its script (template-
-        // validation style), then an undeclared key and a missing value (both
-        // step 5, at J's place, the key found first).
+        // validation style), an undeclared key and a missing value (both step
+        // 5, at J's place, the key found first), and a failed enableIf (step
+        // 6). J's enableIf does not read the missing P, so it is evaluated.
         let jt = format!(
             "{HEAD}parameterDefinitions: [{{name: L, type: 'LIST[INT]', default: [1]}}, {{name: B, \
              type: BOOL, default: true}}]\n\
              jobEnvironments:\n\
-             - {{name: J, envParameterDefinitions: [{{name: P, type: STRING}}], variables: {{V: \
-             j}}}}\nsteps:\n\
+             - {{name: J, envParameterDefinitions: [{{name: P, type: STRING}}], enableIf: \
+             \"Param.L[4] == 1\", variables: {{V: j}}}}\nsteps:\n\
              - name: S\n  dependencies: [{{environment: J, enableIf: \"Param.B\", parameters: \
              {{Z: 1}}}}]\n  script: {{actions: {{onRun: {{command: x, args: \
              ['{{{{Param.L[4]}}}}']}}}}}}\n"
         );
-        rows.push(("stages within one Step", case(&jt, "Model validation error: 3 validation errors for JobTemplate\nsteps[0] -> script -> actions -> onRun -> args[0]:\n\tFailed to parse interpolation expression at [0, 14]. Index 4 out of bounds for list of length 1\n  Param.L[4]\n  ~~~~~~~^~~\nsteps[0] -> dependencies[0] -> parameters -> Z:\n\tStep 'S' supplies parameter 'Z' to Environment 'J', which declares no such parameter. Declared: P.\nsteps[0]:\n\tStep 'S' does not supply required parameter 'P' of Environment 'J'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.")));
+        rows.push(("stages within one Step", case(&jt, "Model validation error: 4 validation errors for JobTemplate\nsteps[0] -> script -> actions -> onRun -> args[0]:\n\tFailed to parse interpolation expression at [0, 14]. Index 4 out of bounds for list of length 1\n  Param.L[4]\n  ~~~~~~~^~~\nsteps[0] -> dependencies[0] -> parameters -> Z:\n\tStep 'S' supplies parameter 'Z' to Environment 'J', which declares no such parameter. Declared: P.\nsteps[0]:\n\tStep 'S' does not supply required parameter 'P' of Environment 'J'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.\njobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1. Evaluated for Step 'S'.\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
     }
     create_errs(&rows);
 }

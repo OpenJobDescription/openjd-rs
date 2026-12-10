@@ -195,7 +195,7 @@ budgets template validation and the session runtime apply.
 Before any Step, job creation checks the context and the Job Parameter values, resolves the
 Job name, builds the symbol tables, and runs the Job Environments' carried-forward checks. Then
 each Step in turn is instantiated, its Environments and their values are decided by §7.4.1
-steps 2–5 and 7 (see [Environments and their values](#environments-and-their-values-env_params)),
+steps 2–7 (see [Environments and their values](#environments-and-their-values-env_params)),
 and it is finished, which drops its template scope before the next Step's is built.
 
 1. Build symbol table from parameter values
@@ -390,11 +390,11 @@ and it is finished, which drops its template scope before the next Step's is bui
    order](#error-order))
 6. Convert environments from template to job types
 7. Build step dependency list
-8. After the step's `let` bindings, take §7.4.1 steps 2–5 and 7 for the Step (step 7 without
+8. After the step's `let` bindings, take §7.4.1 steps 2–7 for the Step (step 7 without
    its single-layer rule; see [Environments and their
    values](#environments-and-their-values-env_params)). Errors are filed by §7.4.1 step (see
    [Error order](#error-order))
-9. Attach the resolved symbol table to the step
+9. Drop the Step Environments step 6 disabled, and attach the resolved symbol table to the step
 10. Once every Step is decided, check the single-layer rule of §7.4.1 step 7 and build the
     result (see [The result](#the-result))
 
@@ -601,17 +601,22 @@ In a Job Template that does not list `ENV_PARAMS`, every Job Environment behaves
 `activation: ALWAYS`, and a disabled entry has no effect on it (§4 item 4, §7.4.1 step 4), so
 every Session enters every Job Environment. Job creation decides each Step's set of Job
 Environments from their `activation` and the Step's entries, and computes and checks the Step's
-effective values for those that declare `envParameterDefinitions`. It also binds each
-parameter's `Env.Param.<name>` and `Env.RawParam.<name>` as unresolved for an Environment's
-carried-forward checks ([create_job](#create_job)). It does not read an Environment's own
-`enableIf`, `hostRequirements` or `exclusiveGroup`.
+effective values for those that declare `envParameterDefinitions`, then each Environment's own
+`enableIf`, which may disable it for the Step. It also binds each parameter's
+`Env.Param.<name>` and `Env.RawParam.<name>` as unresolved for an Environment's carried-forward
+checks ([create_job](#create_job)). It does not read an Environment's `hostRequirements` or
+`exclusiveGroup`.
 
-The sections below follow §7.4.1: what is done before any Step, then steps 2–5 and 7 for each
-Step in turn, after its `let` bindings (except step 7's single-layer rule, checked once every
-Step is decided), then the result. Step 6 decides an Environment's own `enableIf` and its
-`exclusiveGroup`, which job creation does not read, so it is not taken. A Step with an error
-from steps 1–4 is **stopped**: steps 5 and 7 are not taken for it, and it counts as entering no
-Environment ([Error order](#error-order)).
+Steps 4 and 6 decide each Job Environment's status for a Step with one rule,
+`Environment::step_status`, which template validation also decides with, from what it knows
+before the Job is created (§7.6 rule 5; see [validation.md](validation.md)): applies or not by
+`activation` and the Step's entry, then entered or disabled by its own `enableIf`.
+
+The sections below follow §7.4.1: what is done before any Step, then steps 2–7 for each Step
+in turn, after its `let` bindings (except step 7's single-layer rule, checked once every Step is
+decided, and step 6's errors that name several Steps, reported once every Step is decided), then
+the result. A Step with an error from steps 1–4 is **stopped**: steps 5–7 are not taken for it,
+and it counts as entering no Environment ([Error order](#error-order)).
 
 Every list of names in these messages (parameters, Environments, Steps) is capped as template
 validation caps them ([validation.md](validation.md#name-lists)): at most 50 names and 512 bytes
@@ -763,25 +768,78 @@ A supplied value that fails is reported at `steps[i] -> dependencies[j] -> param
 <name>`. Each value's conversion and checks, and a `default` that fails, are kept for step 7,
 which reports them; a Step with a value that fails has no values for that Environment.
 
+#### Step 6: Environment enableIf
+
+An Environment's own `enableIf` (§4 item 6) is an expression field of type `bool`. It is decided
+for each Step, the Step Environments first, then the Job Environments that remain in the Step's
+set after step 4, in the Job's Environment order. `false` **disables** the Environment for the
+Step (`Disabled`); `true`, absent, not evaluated, or failed leaves it entered. In a Job Template
+that does not list `ENV_PARAMS` it is not read (§4 item 4); only a template built or edited in
+code can carry one.
+
+A disabled Environment is not entered by the Step's Sessions: it is not entered or exited, sets
+no `variables` and gets no values. Its values for the Step are not checked (§3.2.2 item 3), the
+single-layer rule does not count it, and `Job::entered_job_environments` and
+`environment_parameters` leave it out. It still applies to the Step, so constraint 7 holds for
+it (step 5), and so does constraint 5 for the Step's entry for it. A failed resolved `default`
+is reported for the first Step for which the Environment is not disabled. `Job.EnvNames` lists
+every Job Environment whatever its `enableIf` (§7.3.1). A declined Environment (step 4) is not
+considered here, so its `enableIf` is not evaluated for the Step.
+
+- **A Step Environment** reads no effective values (§7.3.2). Its `enableIf` resolves in step 2's
+  scope and policy. A disabled one is dropped from `job::Step::step_environments` (`None` when
+  none remain), and its statuses row is `Disabled`. A failure (the step 2 messages) is an error
+  at `steps[i] -> stepEnvironments[j] -> enableIf`, filed after the Step's Job Environments, and
+  the Step Environment is kept.
+- **A Job Environment** reads its own effective values. Its `enableIf` is evaluated with
+  concrete values only (§3.2.2 item 2): one that reads (references, whether or not evaluation
+  reaches the reference) an `Env.Param.<name>` or `Env.RawParam.<name>` whose value is missing,
+  fails to resolve or does not convert (step 5) is not evaluated, the Environment is not
+  disabled, and that value's error is reported. Any other is evaluated under the Job Template's
+  template-scope profile, the caller's budgets and POSIX paths, in its `hostRequirements` scope:
+  the Job Parameters, `Job.Name`, `Job.EnvNames`, and each `Env.RawParam.<name>` (a path as its
+  unmapped string) and non-PATH `Env.Param.<name>` it reads, bound to its value with
+  `job::bind_environment_parameter`; a value it does not read is not bound and need not convert.
+  Steps with equal values (§3.2.2) of the parameters it reads share one evaluation, a RANGE_EXPR
+  compared by its canonical form. A failure (or a `null`, or a value that does not fit `bool`) is
+  reported once for those Steps, at `jobEnvironments[k] -> enableIf` with "Evaluated for Step
+  'A'." (or "Steps 'A' and 'B'") after its first line, and filed under the first Step it names.
+  Job creation fails either way; openjd-rs then checks the Environment for those Steps as if it
+  is not disabled, so their other mistakes for it (a value that breaks a constraint, a
+  `default` that does not convert, a second wrapping layer) are reported in the same run. A Job
+  Environment named like an earlier one (a template-validation error) gets no decision of its
+  own.
+- **An `ALWAYS` Environment** cannot be disabled (§4 item 4, §3.2.2 item 6). The Steps its
+  `enableIf` is `false` for are treated as entering it, so it is checked as entered for them,
+  and one error at `jobEnvironments[k] -> enableIf` names them all: "Environment 'Lic' has
+  activation ALWAYS, so it cannot be disabled, but its enableIf is false for Step 'B' (Template
+  Schemas §4 item 4)." (or "for Steps 'B' and 'C'"), filed under the first. A `false` known at
+  template validation, a constant expression such as `"false"` included (§7.6 rule 5), is
+  rejected there.
+
+An `enableIf` that no Step evaluates is not evaluated. Job creation does not apply an
+Environment's `exclusiveGroup` (§4 item 7).
+
 #### Step 7: value checks and the single-layer rule
 
-For each Environment the Step enters, the checks step 5 kept are reported, by the Environment's
-place in the Job's Environment order. Once every Step is decided, the `WRAP_ACTIONS` single-layer
-rule (RFC 0008) is checked over each Step's set: the Job Environments it enters, by name, and its
-Step Environments. More than one Environment that defines wrap hooks is
-an error at `steps[i]` naming them. Steps with the same list of layers get one error, at the
-first one's path and filed under it, naming them ("the Sessions of Steps 'A' and 'B' would enter
-…"), as template validation reports it. Template validation checks the layers that are certainly
-entered (§7.6 rule 5; see [validation.md](validation.md)); this check also covers an entry
-`enableIf` known only at job creation. It does not yet apply an Environment's own `enableIf` or
-`exclusiveGroup` (see [Environments and their values](#environments-and-their-values-env_params)):
-every Step Environment that defines wrap hooks counts, and so does every Job Environment step 4
-enters, so it can reject a Job whose template validation passed.
+For each Environment the Step enters after step 6, the checks step 5 kept are reported, by the
+Environment's place in the Job's Environment order. Once every Step is decided, the
+`WRAP_ACTIONS` single-layer rule (RFC 0008) is checked over each Step's set: the Job
+Environments it enters, by name, and its Step Environments that step 6 did not disable. More than
+one Environment that defines wrap hooks is an error at `steps[i]` naming them. Steps with the same
+list of layers get one error, at the first one's path and filed under it, naming them ("the
+Sessions of Steps 'A' and 'B' would enter …"), as template validation reports it. Both stages
+build a Step's layers with one function, `wrap_layers`, from the statuses they decided: template
+validation from what is certain (§7.6 rule 5; see [validation.md](validation.md)), job creation
+from steps 4 and 6, so this check also covers an `enableIf` known only at job creation, on an
+entry or an Environment. It does not yet apply an Environment's `exclusiveGroup` (see
+[Environments and their values](#environments-and-their-values-env_params)): every Job
+Environment the Step enters counts, so it can reject a Job whose template validation passed.
 
 #### The result
 
 `create_job` returns the Job, and reports no warnings. The Job's `extensions` are the Job
-Template's. Each Step records what steps 3 to 5 decided (see
+Template's. Each Step records what steps 3 to 6 decided (see
 [job-types.md](job-types.md#environment-statuses-env_params)):
 
 - `environment_parameters` are its values, one entry for each Job Environment it enters that
@@ -793,11 +851,13 @@ Template's. Each Step records what steps 3 to 5 decided (see
 
   | Environment | Status |
   | --- | --- |
-  | applies (step 4) | `Entered` |
+  | applies (step 4) and its own `enableIf` is not `false` (step 6) | `Entered` |
   | `BY_DEFAULT`, declined by a disabled entry (step 4) | `Declined` |
   | `ON_REQUEST`, not requested | not listed |
+  | applies, and its own `enableIf` is `false` (step 6) | `Disabled` |
 
-  Every Step Environment is `Entered`. It also lists in `optional_entries_not_found` each
+  A Step Environment is `Entered`, or `Disabled` when its own `enableIf` is `false`, and only
+  the `Entered` ones are in the Step's `step_environments`. It also lists in `optional_entries_not_found` each
   enabled `required: false` entry that named no Environment (step 3), which has no effect.
 
   The statuses are the only record of the Job Environments a Step enters:
@@ -822,13 +882,15 @@ so the order across keys does not depend on the order the checks run in. Templat
 | Step 2 | an entry's `enableIf` that fails; a duplicate entry | the entry's index |
 | Step 3 | an enabled, required entry that names no Environment | the entry's index |
 | Step 4 | a disabled entry for an `ALWAYS` Environment | the entry's index |
-| Step 5 | an entry's undeclared key (constraint 5); constraint 7, for every Environment that applies to the Step (by the first Environment the message names) | the Environment's place in the Job's Environment order (from step 5 on, an error is about an Environment, so it is ordered by the Environment, not by the entry that names it) |
+| Step 5 | an entry's undeclared key (constraint 5); constraint 7, for every Environment that applies to the Step, disabled included (by the first Environment the message names) | the Environment's place in the Job's Environment order (from step 5 on, an error is about an Environment, so it is ordered by the Environment, not by the entry that names it) |
+| Step 6 | a Job Environment's own `enableIf` that fails, or an `ALWAYS` one's that is `false` (by the first Step it names); a Step Environment's `enableIf` that fails | as for step 5, Step Environments after every Job Environment |
 | Step 7 | the value checks (constraint 6); the single-layer rule | as for step 5; the single-layer rule after the Step's Environments |
 
-An error that names several Steps (the single-layer rule for one list of layers) is filed under
-the first of them.
+An error that names several Steps (a failed `enableIf`, shared by Steps with equal values; an
+`ALWAYS` Environment's `enableIf` that is `false`; the single-layer rule for one list of layers)
+is filed under the first of them.
 
-A stopped Step's errors under steps 5 and 7 are dropped, so its value, constraint 7 and
+A stopped Step's errors under steps 5–7 are dropped, so its value, constraint 7 and
 single-layer errors appear once its step 1–4 errors are fixed; the other Steps are checked in
 full. A Step-level `let`
 binding that fails leaves its Step uninstantiable. The other Steps are still instantiated, but
@@ -865,11 +927,11 @@ constraint 7.)
 ##### Without ENV_PARAMS
 
 A Job Template that does not list `ENV_PARAMS` follows the same rule. One that template
-validation accepts has no `environment:` entries and no Environment parameters, so steps 1–5
-file nothing for it, and no Step is stopped. (A template built or edited in code can
+validation accepts has no `environment:` entries, no Environment parameters and no `enableIf`,
+so steps 1–6 file nothing for it, and no Step is stopped. (A template built or edited in code can
 still carry entries; they are resolved and checked as with `ENV_PARAMS`, and a Step with a step
 1–4 error is stopped, except that a disabled entry has no effect, since every Job Environment
-behaves as `ALWAYS`.) What does apply is filed under the same keys: the template-validation-style
+behaves as `ALWAYS`. An Environment's own `enableIf` is not read, step 6.) What does apply is filed under the same keys: the template-validation-style
 re-checks (Validation) and the single-layer rule over each Step's set (Step 7). So a template that
 template validation accepts gets the errors of its own checks, for `JobTemplate`, in the order
 they were found, and a caller limit only when there are none.

@@ -423,7 +423,8 @@ the parse errors that decode reports for every format string. That is:
 - an entry value, unless job creation certainly resolves it: the entry names a Job
   Environment that the Step certainly enters with the entry's values (the entry is absent or
   known to be enabled, the Environment applies to the Step and has no `exclusiveGroup`, and it
-  is `ALWAYS` or its `enableIf` is known to be `true`), or the Environment's own `enableIf`
+  is `ALWAYS` or its `enableIf` is known to be `true`, or that `enableIf` reads a literal of the
+  Step's that does not convert, so it is not evaluated), or the Environment's own `enableIf`
   reads the parameter, the entry is known to be enabled, the Environment applies to the Step, and it has
   no `exclusiveGroup`, since that `enableIf` is then evaluated for the Step with the value
   (§3.2.2 item 2). So an
@@ -462,7 +463,7 @@ at its `enableIf`: "Environment 'Lic' has activation ALWAYS, so it cannot be dis
 enableIf is false for every Step (Template Schemas §4 item 4)." An `enableIf` that is not
 known is not reported. Every check that depends on
 whether a Step enters an `ALWAYS` Environment treats it as entered (§4 item 4;
-`EnvironmentActivation::applies`, `Environment::certainly_entered`).
+`EnvironmentActivation::applies`, `Environment::step_status`).
 
 ### Step Scripts and SimpleActions
 
@@ -862,7 +863,14 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
 
   Those layers depend on the step, so none are named once for every step. An environment
   whose entry or `enableIf` is not known here is not counted. Two `ON_REQUEST`
-  wrapping environments requested by different steps are valid.
+  wrapping environments requested by different steps are valid. Pass 10 decides each
+  environment's status for the step with `Environment::step_status`, the rule job creation's
+  §7.4.1 steps 4 and 6 decide with, and builds the step's layers from those statuses with
+  `wrap_layers`, the function job creation's single-layer check builds them with, so wherever a
+  status is known here job creation decides the same one
+  ([job-creation.md](job-creation.md#step-7-value-checks-and-the-single-layer-rule)). Job
+  creation does not yet apply the `exclusiveGroup` rule, so it counts a grouped environment
+  the step enters, which pass 10 leaves not known.
 
 The single-layer rule runs only in the job-template path. An environment template defines
 one environment, so the rule is trivially satisfied for an isolated env template; if
@@ -953,13 +961,18 @@ For each Step's `environment:` entries (§3.2), with constraint 1 checked in pas
     'S' supplies parameter 'K' to Environment 'E', which declares no such parameter.", and the
     entry's first one adds " Declared: P, Q.".
   - Constraint 6 against literal values, as a literal value above, and the rule that a
-    format-string value for a list type is a single `{{ }}` expression, for each value job
-    creation certainly resolves (`IndexedJobEnvironment::certainly_resolved`): every value where the
-    Environment is known not to be disabled for the Step (§3.2.2: it has no `exclusiveGroup`,
-    and it is `ALWAYS` or its `enableIf` is known to be `true`), and otherwise each value its
-    own `enableIf` reads, which evaluating it needs (§3.2.2 item 2). An `enableIf` reads every
-    `Env.Param.*` or `Env.RawParam.*` it references, reached or not. Pass 8 checks an entry's
-    format-string values in full under the same condition (see
+    format-string value for a list type is a single `{{ }}` expression, for every value of an
+    entry for which the Environment is certainly not disabled for the Step
+    (`IndexedJobEnvironment::checks_values`, §3.2.2): it has no `exclusiveGroup`, and it is
+    certainly entered (`Environment::step_status`: `ALWAYS`, or its `enableIf` known to be
+    `true`), or its own `enableIf` reads a literal of the Step's, supplied or the `default`, that
+    does not convert, so job creation does not evaluate it (§3.2.2 item 2). An `enableIf` reads
+    every `Env.Param.*` or `Env.RawParam.*` it references, reached or not. So a literal that
+    converts but breaks a constraint, read by an `enableIf` that may be `false`, is left to job
+    creation, which checks it only for a Step the Environment is not disabled for. Pass 8 checks
+    an entry's format-string values in full where job creation certainly resolves them
+    (`IndexedJobEnvironment::certainly_resolved`): every value under the same condition, and
+    otherwise each value the Environment's own `enableIf` reads, which evaluating it needs (see
     [Environment parameter scopes](#environment-parameter-scopes-env_params)).
 
 The other checks of an entry depend on values known only when the Job is created.

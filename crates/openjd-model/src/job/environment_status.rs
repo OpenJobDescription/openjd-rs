@@ -13,7 +13,7 @@ use super::Document;
 /// whether the Step's Sessions enter it, and if not, which decision of
 /// Template Schemas §7.4.1 left it out.
 ///
-/// Serialized as `"ENTERED"` or `"DECLINED"`. `Entered` is the only status
+/// Serialized as `"ENTERED"`, `"DECLINED"` or `"DISABLED"`. `Entered` is the only status
 /// whose Job Environment a Session enters: for a row of a scope other than
 /// [`EnvironmentScope::Step`], every other status, including any a later
 /// version adds, means it is not entered. So a reader decodes a status it
@@ -30,8 +30,13 @@ pub enum EnvironmentStatus {
     /// Job Environment is entered.
     Entered,
     /// A `BY_DEFAULT` Environment that a disabled `environment:` entry of
-    /// the Step declines (§3.2 item 3.2, §7.4.1 step 4).
+    /// the Step declines (§3.2 item 3.2, §7.4.1 step 4). Its own `enableIf`
+    /// is not evaluated for the Step.
     Declined,
+    /// Its own `enableIf` (§4 item 6) is `false` for the Step (§7.4.1 step
+    /// 6). A Step Environment with this status is not in the Step's
+    /// `step_environments`.
+    Disabled,
     /// A status this version does not know, decoded from JSON that a later
     /// version wrote: for a row of a scope other than
     /// [`EnvironmentScope::Step`], the Job Environment is not entered. The
@@ -156,6 +161,12 @@ mod tests {
                 },
                 StepEnvironmentStatus {
                     document: Document::JobTemplate,
+                    environment: "B".to_string(),
+                    scope: EnvironmentScope::Job,
+                    status: EnvironmentStatus::Disabled,
+                },
+                StepEnvironmentStatus {
+                    document: Document::JobTemplate,
                     environment: "L".to_string(),
                     scope: EnvironmentScope::Step,
                     status: EnvironmentStatus::Entered,
@@ -169,6 +180,7 @@ mod tests {
         let full_json = concat!(
             r#"{"environments":["#,
             r#"{"document":{"kind":"JobTemplate"},"environment":"A","scope":"JOB","status":"DECLINED"},"#,
+            r#"{"document":{"kind":"JobTemplate"},"environment":"B","scope":"JOB","status":"DISABLED"},"#,
             r#"{"document":{"kind":"JobTemplate"},"environment":"L","scope":"STEP","status":"ENTERED"}],"#,
             r#""optionalEntriesNotFound":[{"stepTemplateDependencyIndex":2,"#,
             r#""environment":"Missing"}]}"#
@@ -209,7 +221,7 @@ mod tests {
             "the enum variant EnvironmentStatus::Unrecognized cannot be serialized"
         );
         // The status itself is lost: two unknown statuses decode equal.
-        let [a, b] = ["SUPERSEDED", "DISABLED"].map(|status| {
+        let [a, b] = ["SUPERSEDED", "NOT_KNOWN"].map(|status| {
             serde_json::from_str::<StepEnvironmentStatus>(&row("JOB", status)).unwrap()
         });
         assert_eq!(a, b);

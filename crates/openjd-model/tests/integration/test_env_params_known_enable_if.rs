@@ -122,7 +122,8 @@ fn a_missing_parameter_is_an_error_whatever_the_enable_if() {
 /// nothing and declines a `BY_DEFAULT` one, and a `let` binding computed
 /// only from literals is known too. An Environment's own `enableIf` is
 /// known in its `hostRequirements` scope (§7.3.2), in a Job and an
-/// Environment Template. One not known is not checked here (§7.6 rule 6).
+/// Environment Template. One not known is not checked here (§7.6 rule 6),
+/// but when the Job is created.
 #[test]
 fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operands() {
     let audit_false = always_false("jobEnvironments[0]", "Audit", "every Step");
@@ -191,6 +192,14 @@ fn an_enable_if_is_known_at_template_validation_by_the_rules_for_unknown_operand
                 not_known("true if Param.F else true"),
             ),
             ("true", not_known("true")),
+            // Not known at template validation, false at job creation.
+            (
+                "Param.F and true, false at job creation",
+                Stages::of(always("Param.F and true")).fails(
+                    &[("F", "false")],
+                    &[&always_false("jobEnvironments[0]", "Audit", "Step 'A'")],
+                ),
+            ),
             (
                 "own enableIf in the hostRequirements scope",
                 Stages::of(format!(

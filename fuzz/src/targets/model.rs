@@ -308,6 +308,7 @@ pub fn pipeline(
         );
     }
     surface(template, &job, &ctx);
+    bind_job_parameters_as_environment_parameters(&values);
     check_dependencies(&job);
     for step in &job.steps {
         let tasks = check_param_space(step);
@@ -482,6 +483,57 @@ fn surface(template: &JobTemplate, job: &Job, ctx: &openjd_model::ValidationCont
             oracle!(
                 back == *p,
                 "TaskParameter {p:?} reads back from its serde form as {back:?}"
+            );
+        }
+    }
+}
+
+/// Each Job Parameter value bound as an Environment parameter of its name
+/// (`bind_environment_parameter`): its raw value is the value, a path's or
+/// a list of paths' as its unmapped strings; without a path mapping a path
+/// type has no `Env.Param`, and with the identity mapping it is the value.
+fn bind_job_parameters_as_environment_parameters(values: &JobParameterValues) {
+    use openjd_model::job::bind_environment_parameter;
+    for (name, v) in values {
+        // A Job Parameter name is an identifier, so it binds.
+        let mut unmapped = SymbolTable::new();
+        let bound = bind_environment_parameter(&mut unmapped, name, &v.value, None, |e| e);
+        oracle!(bound.is_ok(), "binding {name:?} failed: {bound:?}");
+        let raw = unmapped.get_value(&format!("Env.RawParam.{name}"));
+        let param = unmapped.get_value(&format!("Env.Param.{name}"));
+        let is_path = matches!(v.value, ExprValue::Path { .. } | ExprValue::ListPath(..));
+        if is_path {
+            oracle!(
+                param.is_none(),
+                "{name:?} has an Env.Param without a mapping"
+            );
+            oracle!(
+                raw.map(path_strings) == Some(path_strings(&v.value)),
+                "{name:?} binds its raw path as {raw:?}"
+            );
+        } else {
+            oracle!(
+                raw == Some(&v.value),
+                "{name:?} binds its raw value as {raw:?}"
+            );
+            oracle!(
+                param == Some(&v.value),
+                "{name:?} binds its value as {param:?}"
+            );
+        }
+        let mut identity = |s: &str| Ok::<_, String>(ExprValue::new_path(s, PathFormat::Posix));
+        let mut mapped = SymbolTable::new();
+        let bound =
+            bind_environment_parameter(&mut mapped, name, &v.value, Some(&mut identity), |e| e);
+        oracle!(
+            bound.is_ok(),
+            "binding {name:?} with a mapping failed: {bound:?}"
+        );
+        if is_path {
+            let param = mapped.get_value(&format!("Env.Param.{name}"));
+            oracle!(
+                param.map(path_strings) == Some(path_strings(&v.value)),
+                "{name:?} maps its path as {param:?}"
             );
         }
     }

@@ -426,7 +426,7 @@ fn job_with_environments(names: &[&str]) -> Job {
 /// Every source of a Step's statuses (job creation, a decoded Step, a
 /// hand-built one) × every kind of row a reader can meet: the statuses
 /// alone decide what the Step enters. `None` statuses enter every Job
-/// Environment, even with none; a `DECLINED`, unknown or Step-scope row,
+/// Environment, even with none; a `DECLINED`, `DISABLED`, unknown or Step-scope row,
 /// or no row at all, is not entered; and a Step whose `ON_REQUEST`
 /// Environments are all requested lists every one.
 #[test]
@@ -464,10 +464,13 @@ fn what_a_step_enters_comes_from_its_statuses_alone() {
                 },
             ),
             (
-                "declined and missing rows are not entered",
+                "declined, disabled and missing rows are not entered",
                 Case {
                     job_environments: two,
-                    rows: Some(vec![row("A", "JOB", "DECLINED")]),
+                    rows: Some(vec![
+                        row("A", "JOB", "DECLINED"),
+                        row("A", "JOB", "DISABLED"),
+                    ]),
                     entered: &[],
                 },
             ),
@@ -578,7 +581,7 @@ fn steps_enter_the_same_job_environments_by_their_entered_rows() {
 #[test]
 fn a_stored_step_with_a_later_status_decodes_and_cannot_be_written_back() {
     let job = job_with_environments(&["A"]);
-    let step = decoded_step(Some(vec![row("A", "JOB", "DISABLED")]));
+    let step = decoded_step(Some(vec![row("A", "JOB", "LATER")]));
     assert_eq!(
         step.environment_statuses.as_ref().unwrap().environments[0].status,
         EnvironmentStatus::Unrecognized

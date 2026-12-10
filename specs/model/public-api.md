@@ -661,6 +661,8 @@ pub struct job::Step {
     pub name: String,
     pub description: Option<String>,
     pub script: StepScript,
+    /// The Step Environments its Sessions enter: one whose own `enableIf` is
+    /// `false` for the Step is left out, and `None` when none remain.
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
     pub host_requirements: Option<HostRequirements>,
@@ -720,6 +722,24 @@ impl job::EnvironmentParameterValues {
     #[must_use] pub fn values_equal(&self, other: &job::EnvironmentParameterValues) -> bool;
 }
 
+/// Bind one Environment parameter's value as `Env.RawParam.<name>` and
+/// `Env.Param.<name>` (§7.3.1), the rule job creation (an Environment's own
+/// `enableIf`) and a Session share. A `path` or `list[path]` value is bound
+/// raw as its unmapped string (or list of strings) and, when `map_path` is
+/// given, as `Env.Param` with each path mapped; with `map_path` `None` no
+/// `Env.Param` is bound. Any other value is bound unchanged under both
+/// names. A symbol that cannot be set is reported through `error` as
+/// `cannot bind '<key>': ...`.
+pub fn job::bind_environment_parameter<E>(
+    symtab: &mut SymbolTable,
+    name: &str,
+    value: &ExprValue,
+    map_path: Option<job::MapPath<'_, E>>,
+    error: impl Fn(String) -> E,
+) -> Result<(), E>;
+/// Maps one unmapped path string to its mapped `path` value.
+pub type job::MapPath<'a, E> = &'a mut dyn FnMut(&str) -> Result<ExprValue, E>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct job::EnvironmentRef {
@@ -760,6 +780,7 @@ pub enum job::EnvironmentScope { Job, Step }          // "JOB", "STEP"
 pub enum job::EnvironmentStatus {
     Entered,                                     // "ENTERED"
     Declined,                                    // "DECLINED"
+    Disabled,                                    // "DISABLED"
     #[serde(other, skip_serializing)]
     Unrecognized,                                // any other variant name; serializing fails
 }
@@ -782,13 +803,14 @@ with `scope` `Job`, then `Step`, each with one status:
 |---|---|
 | `Entered` | Job creation decided the Step's Sessions enter it. For a row of a scope other than `Step`, the only status whose Job Environment is entered. |
 | `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
+| `Disabled` | Its own `enableIf` is `false` for the Step (§4 item 6). A Step Environment with it is not in `job::Step::step_environments`. |
 | `Unrecognized` | A status this version does not know, read from JSON a later version wrote; for a row of a scope other than `Step`, the Job Environment is not entered. Job creation never writes it. |
 
 `Entered` is the only status whose Job Environment is entered. The `Entered`
 items of a scope other than `Step` are the Job Environments
 `job::Job::entered_job_environments` lists. The Step Environments a Session
 enters are `job::Step::step_environments`; job creation gives each a `Step`
-row that is `Entered`. An unknown `scope` or `document` kind rejects the
+row that is `Entered`, and a Step Environment it disabled a `Disabled` row. An unknown `scope` or `document` kind rejects the
 Step. A Job Template that does not list `ENV_PARAMS` gets `None`: every Job
 Environment behaves as `ALWAYS`, and a disabled entry in a template built in
 code has no effect (§4 item 4).
