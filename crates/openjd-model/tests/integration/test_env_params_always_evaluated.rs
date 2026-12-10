@@ -194,6 +194,74 @@ fn a_stopped_steps_step_environment_enable_if_is_evaluated_for_the_job() {
     }
 }
 
+/// A stopped Step's Step Environment `enableIf`, evaluated for the Job,
+/// over each kind of `let` binding a Job Parameter can shape (bool, int,
+/// string, list, a list whose length depends on a Job Parameter, a value
+/// that may be null, and a constant), read in each way an expression can
+/// read it (bare, negated, compared, indexed, combined): wherever template
+/// validation accepts the template, job creation reports only the Step's
+/// own error, so the evaluation for the Job reports nothing that depends on
+/// a binding's value, and an error that holds whatever the bindings are is
+/// still reported.
+#[test]
+fn a_stopped_steps_bindings_are_unresolved_of_their_types() {
+    let jt = |binding: &str, enable_if: &str| {
+        format!(
+            "{HEAD}parameterDefinitions:\n- {{name: F, type: BOOL, default: false}}\n\
+             - {{name: N, type: INT, default: 0}}\n- {{name: S, type: STRING, default: s}}\n\
+             steps:\n- name: S\n  let: [\"{binding}\"]\n  dependencies: [{{environment: Missing}}]\n  \
+             stepEnvironments:\n  - {{name: SE, enableIf: \"{enable_if}\", variables: {{V: s}}}}\n  \
+             {RUN}\n"
+        )
+    };
+    let rows: &[(&str, &[&str])] = &[
+        (
+            "x = Param.F",
+            &[
+                "x",
+                "not x",
+                "x or false",
+                "x and true",
+                "[x][0]",
+                "x if true else false",
+            ],
+        ),
+        ("x = true", &["x", "not x", "x == true"]),
+        ("x = Param.N", &["x > 3", "x == 0", "10 // (x + 1) > 0"]),
+        (
+            "x = Param.S",
+            &["x == 's'", "len(x) > 0", "x + 'b' == 'sb'"],
+        ),
+        ("x = [1] if Param.F else []", &["x[0] == 1", "len(x) == 0"]),
+        (
+            "x = 'a' if Param.F else null",
+            &["x + 'b' == 'ab'", "x == null"],
+        ),
+        ("x = [Param.N, 2]", &["x[1] == 2", "x[0] > 0"]),
+    ];
+    for (binding, enable_ifs) in rows {
+        for enable_if in *enable_ifs {
+            let src = jt(binding, enable_if);
+            job_ok(&src);
+            let err = create(&src, &[]).expect_err("the Step is stopped");
+            crate::env_params_common::assert_errors(
+                &err.to_string(),
+                "JobTemplate",
+                &[&missing_entry(0)],
+            );
+        }
+    }
+    // An error that holds whatever the binding is, is reported.
+    let src = jt("x = Param.N", "x > 10 // Param.N");
+    job_ok(&src);
+    let err = create(&src, &[]).expect_err("the Step is stopped");
+    assert!(
+        err.to_string()
+            .contains("Division by zero. Evaluated once for the Job, since the Step"),
+        "{err}"
+    );
+}
+
 /// Two stopped Steps' Step Environment `enableIf` errors evaluated for the
 /// Job are reported in template order: every error of the first Step, in
 /// its entries' order, then the second's.

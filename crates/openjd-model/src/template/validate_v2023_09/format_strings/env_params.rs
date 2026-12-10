@@ -79,6 +79,24 @@ impl KnownEnableIfs {
 /// scope (§7.3.2): a Job Environment's, the `hostRequirements` scope; an
 /// entry's and a Step Environment's, the Step's template scope with its
 /// `let` bindings evaluated (a failed binding is `unresolved`).
+/// `step`'s template scope as template validation builds it (pass 8,
+/// §7.3.2), with every Job Parameter, `Job.*` and `Step.Name` value as
+/// `unresolved[T]` of its type and each `let` binding evaluated there, so
+/// bound to a value whose type is the binding's static type. Job creation
+/// reads a stopped Step's binding types from it to evaluate its Step
+/// Environments' `enableIf`s once for the Job (§4 item 6: the bindings are
+/// `unresolved[T]` of their types).
+pub(crate) fn step_template_scope(
+    jt: &JobTemplate,
+    ctx: &ValidationContext,
+    step: &crate::template::StepTemplate,
+) -> openjd_expr::SymbolTable {
+    let f = FsCtx::new(ctx, jt.parameter_definitions.as_deref());
+    // Pass 8 reports the bindings' errors.
+    f.step_let_scope(step, &[], &mut ValidationErrors::default())
+        .symtab
+}
+
 pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> KnownEnableIfs {
     let f = FsCtx::new(ctx, jt.parameter_definitions.as_deref());
     let job_environments = jt

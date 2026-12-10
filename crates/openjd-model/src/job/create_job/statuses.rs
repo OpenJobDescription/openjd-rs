@@ -59,6 +59,15 @@ fn step_statuses(
     sub: &super::Submission<'_>,
     state: StepState<'_>,
 ) -> job::StepEnvironmentStatuses {
+    // A `jobEnvironments` entry whose name an earlier one has (a
+    // template-validation error) takes the first's decision, its group's
+    // included, so its row records the first's group.
+    let mut first_of_name = std::collections::HashMap::new();
+    for c in &sub.candidates {
+        first_of_name
+            .entry(c.environment.name.as_str())
+            .or_insert(c.environment);
+    }
     let job_envs = sub
         .candidates
         .iter()
@@ -74,8 +83,7 @@ fn step_statuses(
                 environment: c.environment.name.clone(),
                 scope: job::EnvironmentScope::Job,
                 status,
-                exclusive_group: c
-                    .environment
+                exclusive_group: first_of_name[c.environment.name.as_str()]
                     .effective_exclusive_group()
                     .map(str::to_string),
                 superseded_by: decided.superseded_by.map(|w| job::SupersedingEnvironment {

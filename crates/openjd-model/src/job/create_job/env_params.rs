@@ -1497,7 +1497,9 @@ pub(crate) fn report_enable_if_errors(
 /// `state`, a Step that is [`stopped`](StepState::stopped), so that step 6
 /// evaluates none of them, evaluated once for the Job: in the Step's
 /// template scope with `Step.Name` concrete and every `let` binding as
-/// `unresolved[any]`. An error is reported only
+/// `unresolved[T]` of the type template validation gives it
+/// ([`tvfs::step_template_scope`]). An error
+/// is reported only
 /// where it holds whatever those values are, filed after every Step's
 /// errors of step 6 and the Job Environments evaluated for the Job, by Step
 /// and then entry, and the result is discarded. In a Job Template that does
@@ -1528,6 +1530,11 @@ pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
             continue;
         };
         let symtab = symtab.get_or_insert_with(|| {
+            // Each binding unresolved, of the type template validation gives
+            // it: its static type, not the type of the value job creation
+            // computed, which for `[1] if Param.F else []` is narrower
+            // (§4 item 6).
+            let typed = tvfs::step_template_scope(sub.job_template, sub.ctx, state.template);
             let mut symtab = state.symtab.clone();
             for name in state
                 .template
@@ -1536,15 +1543,13 @@ pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
                 .flatten()
                 .filter_map(|b| b.split_once('=').map(|(name, _)| name.trim()))
             {
-                // Of any type, not the type of the value it computed: a
-                // binding whose type depends on a Job Parameter, such as
-                // `[1] if Param.F else []`, must not report an error that
-                // holds only for the value computed (§4 item 6). Template
-                // validation checks the bindings' static types.
-                if symtab.get_value(name).is_some() {
-                    // The name is already bound, so `set` cannot fail.
-                    let _ = symtab.set(name, ExprValue::unresolved(ExprType::ANY));
-                }
+                let t = typed
+                    .get_value(name)
+                    .map_or(ExprType::ANY, ExprValue::expr_type);
+                let value = ExprValue::unresolved(t);
+                // Every name was bound when the Step was instantiated, so
+                // `set` cannot fail.
+                let _ = symtab.set(name, value);
             }
             symtab
         });

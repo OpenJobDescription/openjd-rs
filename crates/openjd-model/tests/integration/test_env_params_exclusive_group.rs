@@ -596,7 +596,8 @@ fn a_group_on_an_always_environment_has_no_effect() {
 
 /// A `jobEnvironments` entry whose name an earlier one has (a
 /// template-validation error, reachable by editing a decoded template)
-/// follows the first's decision, including its group's.
+/// follows the first's decision, including its group's, and its row
+/// records the first's group, not its own.
 #[test]
 fn a_duplicate_named_job_environment_follows_the_first() {
     let src = format!(
@@ -605,7 +606,7 @@ fn a_duplicate_named_job_environment_follows_the_first() {
     );
     let mut jt = job_ok(&src);
     let mut dup = jt.job_environments.as_ref().unwrap()[1].clone();
-    dup.exclusive_group = None;
+    dup.exclusive_group = Some("H".to_string());
     jt.job_environments.as_mut().unwrap().push(dup);
     let sub = crate::env_params_common::Submission::of(jt, &[]);
     let job = sub.create().unwrap();
@@ -614,7 +615,7 @@ fn a_duplicate_named_job_environment_follows_the_first() {
         [
             "A ENTERED group=G",
             "B SUPERSEDED group=G by=A",
-            "B SUPERSEDED by=A",
+            "B SUPERSEDED group=G by=A",
         ]
     );
     assert_eq!(entered_own(&job, 0), ["A"]);

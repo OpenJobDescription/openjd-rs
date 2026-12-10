@@ -92,8 +92,9 @@ pub struct StepEnvironmentStatus {
     /// whatever its `status`; `None` for one without, which includes every
     /// Step Environment (the field is not permitted there), and for one
     /// whose group has no effect (an `activation: ALWAYS` one, which
-    /// template validation rejects with a group). Not serialized when
-    /// `None`.
+    /// template validation rejects with a group). A `jobEnvironments` entry
+    /// whose name an earlier one has (a template-validation error) records
+    /// the first's, whose decision it takes. Not serialized when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive_group: Option<String>,
     /// For a [`Superseded`](EnvironmentStatus::Superseded) one, the member

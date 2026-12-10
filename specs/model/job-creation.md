@@ -855,10 +855,9 @@ considered here, so its `enableIf` is not evaluated for the Step.
   after its first line; the result is discarded. Likewise each Step Environment's `enableIf`
   expression of a stopped Step, which step 6 does not take, is evaluated once for the Job in the
   Step's template scope with `Step.Name` concrete and each of the Step's `let` bindings as
-  `unresolved[any]` (§4 item 6 says "of their types"; `any` is used because a binding's type can
-  depend on a Job Parameter, as `[1] if Param.F else []` does, and pass 8 already checks the
-  bindings' static types, so an error is never one that holds only for the value computed), at `steps[i] -> stepEnvironments[j] -> enableIf` with
-  "Evaluated once for the Job, since the Step has an earlier error, with the Step's let bindings
+  `unresolved[T]` of the type pass 8 gives it, not of the value job creation computed (for
+  `[1] if Param.F else []`, `list[int] | list[nulltype]`, not `list[nulltype]`), at `steps[i]
+  -> stepEnvironments[j] -> enableIf` with "Evaluated once for the Job, since the Step has an earlier error, with the Step's let bindings
   unresolved.". In a Job Template that does not list `ENV_PARAMS` neither is evaluated.
 
 #### Step 7: value checks and the single-layer rule
@@ -898,9 +897,10 @@ Template's. Each Step records what steps 3 to 6 decided (see
   | applies, and an earlier member of its `exclusiveGroup` remains in the set (step 6) | `Superseded` |
 
   Each Job Environment's row carries its `exclusiveGroup` (`exclusive_group`, `None` without
-  one, or for an `ALWAYS` one, whose group has no effect), whatever its status, and a `Superseded` one names the member of its group the Step
-  enters (`superseded_by`, the winner's `document`, `environment` and `scope`; `None` for any
-  other status).
+  one, or for an `ALWAYS` one, whose group has no effect; a Job Environment named like an
+  earlier one records the first's), whatever its status, and a `Superseded` one names the
+  member of its group the Step enters (`superseded_by`, the winner's `document`, `environment`
+  and `scope`; `None` for any other status).
 
   A Step Environment is `Entered`, or `Disabled` when its own `enableIf` is `false`, and only
   the `Entered` ones are in the Step's `step_environments`. It also lists in `optional_entries_not_found` each

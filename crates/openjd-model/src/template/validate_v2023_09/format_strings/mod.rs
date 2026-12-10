@@ -29,7 +29,7 @@ pub(crate) use carried_forward::{
 };
 use constraints::ResolvedConstraint;
 pub(crate) use env_params::{
-    known_enable_ifs, known_environment_template_enable_if, KnownEnableIfs,
+    known_enable_ifs, known_environment_template_enable_if, step_template_scope, KnownEnableIfs,
 };
 use env_params::{
     validate_enable_if, validate_env_enable_if, validate_env_entry_values,
