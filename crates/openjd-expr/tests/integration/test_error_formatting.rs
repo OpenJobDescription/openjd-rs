@@ -1691,3 +1691,64 @@ fn unary_minus_overflow_points_at_the_operation() {
         ],
     );
 }
+
+// === Which errors are independent of values (reported from a skippable part) ===
+
+#[test]
+fn a_name_budget_or_type_depth_error_is_independent_of_values_at_any_depth() {
+    use openjd_expr::error::ExpressionErrorKind as K;
+    let reported = [
+        K::UndefinedVariable {
+            name: "Param.X".into(),
+            suggestion: String::new(),
+        },
+        K::UnknownFunction { name: "f".into() },
+        K::UnknownMember {
+            message: "m".into(),
+        },
+        K::MemoryLimitExceeded { used: 2, limit: 1 },
+        K::OperationLimitExceeded { count: 2, limit: 1 },
+        K::TypeTooDeep { limit: 64 },
+    ];
+    let absorbed = [
+        ExpressionError::type_error("t"),
+        ExpressionError::division_by_zero("Division"),
+        ExpressionError::integer_overflow(),
+        ExpressionError::index_out_of_bounds("i"),
+        ExpressionError::expression_too_deep(2, 1),
+        ExpressionError::explicit_fail("x"),
+        ExpressionError::parse_error("p"),
+        ExpressionError::new("other"),
+    ];
+    for kind in reported {
+        let e = ExpressionError::from_kind(kind);
+        let in_compound = ExpressionError::new("both").with_sub_errors(vec![
+            ExpressionError::type_error("t"),
+            ExpressionError::new("inner").with_sub_errors(vec![e.clone()]),
+        ]);
+        assert!(e.is_independent_of_values(), "{e}");
+        assert!(in_compound.is_independent_of_values(), "{e} in a sub-error");
+    }
+    for e in absorbed {
+        let in_compound = ExpressionError::new("both").with_sub_errors(vec![e.clone()]);
+        assert!(!e.is_independent_of_values(), "{e}");
+        assert!(
+            !in_compound.is_independent_of_values(),
+            "{e} in a sub-error"
+        );
+    }
+}
+
+/// An attribute path whose root is undefined is reported as the whole
+/// dotted path, not as its root.
+#[test]
+fn an_undefined_dotted_path_is_reported_whole() {
+    let err = openjd_expr::ParsedExpression::new("Nope.attr")
+        .unwrap()
+        .evaluate(&openjd_expr::SymbolTable::new())
+        .unwrap_err();
+    assert!(
+        matches!(err.kind(), openjd_expr::ExpressionErrorKind::UndefinedVariable { name, .. } if name == "Nope.attr"),
+        "{err}"
+    );
+}

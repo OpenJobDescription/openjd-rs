@@ -35,7 +35,7 @@ use openjd_expr::{
     ExprValue, ExpressionError, FormatString, FormatStringOptions, FunctionLibrary, HostContext,
     PathFormat, SymbolTable,
 };
-use openjd_model::job::{Job, Step};
+use openjd_model::job::{Document, Job, Step};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
     capabilities, create_job, decode_environment_template, decode_job_template, decode_template,
@@ -263,6 +263,50 @@ pub fn pipeline(
         Err(e) => oracle!(false, "create_job succeeded once then failed: {e}"),
     }
 
+    // A Job Template the targets decode does not list ENV_PARAMS, so it has
+    // no `environment:` entries and no Environment parameters, every Step
+    // enters every Job Environment, and job creation records no statuses.
+    for step in &job.steps {
+        oracle!(
+            step.environment_statuses.is_none(),
+            "step {:?} without ENV_PARAMS has environment statuses",
+            step.name
+        );
+        oracle!(
+            step.environment_parameters.is_none(),
+            "step {:?} without ENV_PARAMS has Environment parameter values",
+            step.name
+        );
+        oracle!(
+            step.environment_parameters_equal(&job.steps[0]),
+            "steps without ENV_PARAMS have different Environment parameter values"
+        );
+        oracle!(
+            job.entered_job_environments(step).len()
+                == job.job_environments.as_ref().map_or(0, Vec::len),
+            "step {:?} without ENV_PARAMS leaves out a Job Environment",
+            step.name
+        );
+        for env in job.job_environments.iter().flatten() {
+            oracle!(
+                step.enters_job_environment(&Document::JobTemplate, &env.name),
+                "step {:?} does not enter {:?}",
+                step.name,
+                env.name
+            );
+            oracle!(
+                step.environment_parameters_for(&Document::JobTemplate, &env.name)
+                    .is_none(),
+                "step {:?} has values for {:?} without ENV_PARAMS",
+                step.name,
+                env.name
+            );
+        }
+        oracle!(
+            step.enters_same_job_environments(&job.steps[0]),
+            "steps without ENV_PARAMS enter different Job Environments"
+        );
+    }
     surface(template, &job, &ctx);
     check_dependencies(&job);
     for step in &job.steps {
@@ -881,6 +925,16 @@ pub fn env_gen(data: &[u8]) {
     let Ok(t) = decode_environment_template(g.doc, Some(&exts), &lim) else {
         return;
     };
+    // The default context is the template's own profile.
+    let (ctx, own) = (t.default_validation_context().profile, t.profile());
+    oracle!(
+        ctx.revision() == own.revision()
+            && ModelExtension::ALL
+                .iter()
+                .chain([&ModelExtension::EnvParams])
+                .all(|e| ctx.has_extension(*e) == own.has_extension(*e)),
+        "EnvironmentTemplate::default_validation_context differs from its profile"
+    );
     let mut st = SymbolTable::new();
     for p in &g.params {
         let v = crate::gen::value::value_of(&mut u, &p.ty, PathFormat::Posix);

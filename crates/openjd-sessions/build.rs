@@ -10,6 +10,16 @@
 
 use std::path::{Path, PathBuf};
 
+// These build-dependencies exist only so that `cargo fetch` downloads the
+// helper's dependencies (see `[build-dependencies]` in Cargo.toml). Naming
+// them here keeps Cargo's `unused_dependencies` lint quiet. Cargo builds every
+// build-dependency before running this script either way, so this adds no
+// build work.
+#[cfg(unix)]
+use nix as _;
+#[cfg(windows)]
+use windows as _;
+
 fn copy_dir_recursive(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap();
     for entry in std::fs::read_dir(src).unwrap() {
@@ -31,6 +41,7 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let target = std::env::var("TARGET").unwrap();
+    let host = std::env::var("HOST").unwrap();
 
     let helper_dir = manifest_dir.join("src/helper");
     let helper_out = out_dir.join("openjd_helper");
@@ -98,6 +109,17 @@ fn main() {
                 .expect("Failed to rename Cargo.bundled.toml to Cargo.toml");
         }
 
+        // The nested build's target tree sits under OUT_DIR, which is itself
+        // deep in the caller's target tree, and on Windows a path in it can
+        // pass the 260-character MAX_PATH, so link.exe fails with LNK1104. A
+        // one-letter target directory keeps those paths shorter, and so does
+        // leaving out `--target` for a Windows build whose target is the
+        // host, which drops the target triple from every path in the nested
+        // tree. Other builds keep `--target`, so the caller's rustflags reach
+        // only the helper and not its build scripts and proc macros: a Linux
+        // `-C target-feature=+crt-static` cannot build a proc macro.
+        let helper_target_dir = out_dir.join("h");
+        let untargeted_build = target == host && target.contains("windows");
         let mut cmd = std::process::Command::new("cargo");
         cmd.args([
             "build",
@@ -105,10 +127,15 @@ fn main() {
             "--manifest-path",
             &manifest_in_build.to_string_lossy(),
             "--target-dir",
-            &out_dir.join("helper_build").to_string_lossy(),
-            "--target",
-            &target,
+            &helper_target_dir.to_string_lossy(),
         ]);
+        if !untargeted_build {
+            cmd.args(["--target", &target]);
+        } else {
+            // An inherited CARGO_BUILD_TARGET would put the binary under
+            // `<target>/release/` after all.
+            cmd.env_remove("CARGO_BUILD_TARGET");
+        }
         // In offline build environments, network access is disabled after
         // dependencies are fetched. The helper's deps are in CARGO_HOME
         // because openjd-sessions declares them as [build-dependencies].
@@ -127,19 +154,30 @@ fn main() {
             cmd.env_remove("CARGO_ENCODED_RUSTFLAGS")
                 .env_remove("RUSTFLAGS");
         }
-        let status = cmd.status().expect("Failed to run cargo for helper binary");
-        assert!(status.success(), "Helper binary compilation failed");
-
         let binary_name = if is_windows {
             "openjd_helper.exe"
         } else {
             "openjd_helper"
         };
-        let built = out_dir
-            .join("helper_build")
+        // Without `--target`, Cargo writes to `release/`, unless a
+        // `build.target` in the Cargo configuration names the host, which
+        // writes to `<target>/release/`. Remove both before building, so that
+        // the one found afterwards is from this build.
+        let untargeted = helper_target_dir.join("release").join(binary_name);
+        let targeted = helper_target_dir
             .join(&target)
             .join("release")
             .join(binary_name);
+        let _ = std::fs::remove_file(&untargeted);
+        let _ = std::fs::remove_file(&targeted);
+        let status = cmd.status().expect("Failed to run cargo for helper binary");
+        assert!(status.success(), "Helper binary compilation failed");
+
+        let built = if untargeted_build && untargeted.exists() {
+            untargeted
+        } else {
+            targeted
+        };
         std::fs::copy(&built, &helper_out).expect("Failed to copy helper binary");
 
         println!(

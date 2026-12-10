@@ -9,6 +9,12 @@ and the [Expression Language](https://github.com/OpenJobDescription/openjd-speci
 The workspace also holds a job attachments snapshots library and WebAssembly bindings,
 both experimental (see [Crate Status](#crate-status)).
 
+Section citations in the specs, code and tests use one form. In openjd-expr, `2026-02 §N`
+is a section of the 2026-02 Expression Language. Elsewhere, a bare `§N` is a section of the
+2023-09 Template Schemas, and an Expression Language section is written
+`Expression Language §N`. The numbers are those of the Template Schemas with RFC 0010
+(`ENV_PARAMS`) applied, which renumbers no section that existed before it.
+
 ## Project Structure
 
 The tree shows each crate's source directories. Comments say what a directory holds

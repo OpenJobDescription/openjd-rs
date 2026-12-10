@@ -50,11 +50,11 @@ cargo fmt --all                          # Apply formatting
 cargo doc --no-deps --workspace          # Build docs
 bash scripts/check_public_api.sh         # Check public API listings (--update to regenerate)
 python3 scripts/public_api_diff.py origin/main HEAD  # Summarize public API changes, as the PR comment does
-cargo mutants -p openjd-expr -f <file>   # Mutation testing, scoped (see quality-criteria §6)
+python3 scripts/mutants.py run --out ../mutants-runs -- -p openjd-expr -f <file>  # Mutation testing (see quality-criteria §6)
 scripts/coverage.sh                      # Code coverage (see COVERAGE_REPORT.md)
 ```
 
-MSRV: **1.97.0** (enforced in CI).
+MSRV: **1.98.0** (enforced in CI).
 
 ## Crate Map
 
@@ -298,6 +298,10 @@ fn empty_command() {
   and explicit is best), and name both sides of a conversion when its types
   do not
   ([quality-criteria Q16](docs/dev/quality-criteria.md)).
+- Every platform: behavior that differs by platform has a test on each
+  platform that has it, and a test does not depend on the host's path format,
+  separators, or line endings
+  ([quality-criteria Q17](docs/dev/quality-criteria.md)).
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for more.
 
 ## CI Pipeline
@@ -312,7 +316,7 @@ PRs run these checks (all must pass):
 | **Build** | Release build on all three platforms |
 | **Test** | `cargo test --workspace` + helper tests on all three platforms |
 | **Conformance** | Full OpenJD conformance suite (1,038 tests) on all three platforms |
-| **MSRV** | `cargo check --workspace` with Rust 1.97.0 |
+| **MSRV** | `cargo check --workspace` with Rust 1.98.0 |
 | **Documentation** | `cargo doc --no-deps --workspace` with `-D warnings` |
 | **Compliance** | Copyright header check |
 | **Public API** | `scripts/check_public_api.sh` on Linux and Windows: the committed `specs/<crate>/public-api*.txt` listings match the code |

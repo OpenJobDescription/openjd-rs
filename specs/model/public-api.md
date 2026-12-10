@@ -21,7 +21,8 @@ worker-host-agnostic way. An `openjd-model` caller's typical flow is:
    merged parameter definitions.
 5. Call [`create_job`] with the preprocessed values and the
    [`ValidationContext`]. The result is an owned [`job::Job`] ready for
-   the session runtime.
+   the session runtime, with each Step's Environment statuses on it
+   (ENV_PARAMS).
 
 Beyond that core flow, the crate exposes low-level building blocks —
 symbol-table construction, step dependency graphs, lazy parameter-space
@@ -61,7 +62,10 @@ The structural template types — `template::JobTemplate`,
 `template::EmbeddedFile`, `template::StepScript`,
 `template::StepActions`, `template::CancelationMode`,
 `template::HostRequirements`, `template::AmountRequirement`,
-`template::AttributeRequirement`, `template::StepDependency`,
+`template::AttributeRequirement`, `template::AttributeValues` (an
+attribute's `anyOf` or `allOf`: `List` of format strings, or, with
+ENV_PARAMS, one `Expression`; see [template-types.md](template-types.md)),
+`template::StepDependency`,
 `template::SimpleAction`, `template::SimpleActionKind`, `template::Description`,
 `template::ExtensionName`, `template::TaskParameterDefinition`
 and its 5 per-variant inner struct types
@@ -236,7 +240,7 @@ checks on the carried-forward session/task-scope fields
 [job-creation.md](job-creation.md); every such failure across the
 template is reported together in one `ModelError::ModelValidation`),
 runs the final task-count
-limit from [`CallerLimits`], and returns the complete [`job::Job`]. The
+limit from [`CallerLimits`], and returns the complete [`job::Job`]. It reports no warnings. The
 `ctx` it takes is a full [`ValidationContext`] — i.e. revision +
 extensions + caller limits — and callers commonly get one from
 [`JobTemplate::default_validation_context`]. The context's revision
@@ -247,6 +251,20 @@ that does not support an extension rejects such templates at decode
 via `supported_extensions` instead. Every expression
 evaluation it performs runs under the caller's evaluation budgets
 (`CallerLimits::max_eval_memory_bytes` / `max_eval_operations`).
+
+It takes the Template Schemas §7.4.1 steps for every Job Template, whether
+or not it lists `ENV_PARAMS`, and records on each Step what they decided
+about its Environments: with `ENV_PARAMS`, `job::Step::environment_statuses`,
+which `job::Job::entered_job_environments` reads (see
+[job-types.md](job-types.md#environment-statuses-env_params)). Every check
+failure is reported in one `ModelError::ModelValidation` for `JobTemplate`,
+in §7.4.1 order; a caller limit, checked only when there is no other error,
+and a failure to resolve a Step's own host requirements or parameter space
+keep their own error forms. An enabled `environment:` entry that names no
+Job Environment is an error unless it has `required: false`, when it has
+no effect and the Step's statuses record it. The steps,
+their checks and the error order are in
+[job-creation.md](job-creation.md#environments-and-their-values-env_params).
 
 [`preprocess_job_parameters`] implements the parameter coercion and
 default-value pipeline from spec §2: type coercion, constraint checks,
@@ -323,6 +341,7 @@ impl JobTemplate {
 ```rust
 pub struct EnvironmentTemplate {
     pub specification_version: String,
+    pub schema: Option<String>,                 // "$schema", accepted and ignored
     pub extensions: Option<Vec<ExtensionName>>,
     pub parameter_definitions: Option<Vec<JobParameterDefinition>>,
     pub environment: template::Environment,
@@ -333,6 +352,8 @@ impl EnvironmentTemplate {
     /// The template's revision and the extensions it lists, as
     /// `JobTemplate::profile` gives a Job Template's.
     pub fn profile(&self) -> ModelProfile;
+    /// `ValidationContext::from_profile(self.profile())`.
+    pub fn default_validation_context(&self) -> ValidationContext;
 }
 ```
 
@@ -621,6 +642,15 @@ pub struct job::Job {
 // template's parameters, in definition order, then any other entry (such
 // as one an environment template contributes) in byte-wise name order.
 
+impl job::Job {
+    /// The Job Environments `step` (one of `steps`) enters: every one, in
+    /// `job_environments` order, when its `environment_statuses` is `None`,
+    /// else its `Entered` rows of a scope other than `Step`, in the
+    /// statuses' order (which is `job_environments` order for a created
+    /// Job), read as written.
+    #[must_use] pub fn entered_job_environments(&self, step: &job::Step) -> Vec<EnvironmentRef>;
+}
+
 pub struct job::JobParameter {
     pub name: String,
     pub param_type: JobParameterType,
@@ -635,13 +665,141 @@ pub struct job::Step {
     pub parameter_space: Option<StepParameterSpace>,
     pub host_requirements: Option<HostRequirements>,
     pub dependencies: Option<Vec<StepDependency>>,
-    /// Complete symbol table at step scope in JSON transport format.
-    /// Contains Param.*, RawParam.*, Job.Name, Step.Name, and step-level
-    /// let bindings. The session deserializes this with `PathFormat::host()`
-    /// and layers Session.* and Task.* values on top at runtime.
+    /// The step-scope symbols (non-PATH `Param.*`, `RawParam.*`, `Job.Name`,
+    /// `Job.EnvNames`, `Step.Name`, step-level `let` bindings) that the `let` bindings and
+    /// host-side format strings of the Step, its script and its Step Environments reference,
+    /// plus `RawParam.X` for each referenced PATH `Param.X`, in JSON transport format. The
+    /// session deserializes this with `PathFormat::host()` and layers Session.* and Task.*
+    /// values on top at runtime.
     pub resolved_symtab: Option<SerializedSymbolTable>,
+    /// The Step's effective values (§3.2.2), one entry per entered Job
+    /// Environment that declares parameters. Serde: default, skipped when
+    /// `None`.
+    pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
+    /// What job creation decided about each Environment the Step
+    /// considered; `Some` exactly when the Job Template lists `ENV_PARAMS`.
+    /// The only record of the Job Environments the Step enters. Serde:
+    /// `environmentStatuses`, default, skipped when `None`.
+    pub environment_statuses: Option<StepEnvironmentStatuses>,
 }
 
+impl job::Step {
+    /// Whether the Step's Sessions enter the Job Environment `name` of
+    /// `document`: always when `environment_statuses` is `None`, else when
+    /// it has an `Entered` row for it of a scope other than `Step`.
+    #[must_use] pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool;
+    /// The Step's `environment_parameters` entry for that Environment, if any.
+    #[must_use] pub fn environment_parameters_for(&self, document: &Document, name: &str)
+        -> Option<&EnvironmentParameterValues>;
+    /// Both Steps' `environment_statuses` are `None`, or both are `Some`
+    /// with equal `Entered` rows of a scope other than `Step`, in order.
+    #[must_use] pub fn enters_same_job_environments(&self, other: &job::Step) -> bool;
+    /// §3.2.2 equality of the two Steps' effective values, matched by
+    /// (document, environment).
+    #[must_use] pub fn environment_parameters_equal(&self, other: &job::Step) -> bool;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all_fields = "camelCase")]
+pub enum job::Document {
+    #[default]
+    JobTemplate,
+    EnvironmentTemplate { index: usize, label: Option<String> }, // label skipped when None
+}
+impl std::fmt::Display for job::Document; // JobTemplate | <label> | EnvironmentTemplate[i]
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct job::EnvironmentParameterValues {
+    pub document: Document,
+    pub environment: String,
+    pub values: SerializedSymbolTable, // one entry per parameter, keyed by name
+}
+impl job::EnvironmentParameterValues {
+    /// §3.2.2 equality of `values`, ignoring `document` and `environment`.
+    #[must_use] pub fn values_equal(&self, other: &job::EnvironmentParameterValues) -> bool;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct job::EnvironmentRef {
+    pub document: Document,
+    pub environment: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct job::StepEnvironmentStatuses {
+    /// The Environments the Step considered; job creation lists them in the
+    /// Job's Environment order, and a decoded Step's are read as written.
+    pub environments: Vec<StepEnvironmentStatus>,
+    /// The Step's enabled `required: false` entries that named no
+    /// Environment, in the Step template's `dependencies` order; each has
+    /// no effect.
+    /// Serde: default, skipped when empty.
+    pub optional_entries_not_found: Vec<OptionalEntryNotFound>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct job::StepEnvironmentStatus {
+    pub document: Document,
+    pub environment: String,
+    pub scope: EnvironmentScope,
+    pub status: EnvironmentStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
+pub enum job::EnvironmentScope { Job, Step }          // "JOB", "STEP"
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
+pub enum job::EnvironmentStatus {
+    Entered,                                     // "ENTERED"
+    Declined,                                    // "DECLINED"
+    #[serde(other, skip_serializing)]
+    Unrecognized,                                // any other variant name; serializing fails
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct job::OptionalEntryNotFound {
+    pub step_template_dependency_index: usize, // 0-based, in the Step template's `dependencies`
+    pub environment: String,                   // the name the entry gives
+}
+
+```
+
+A Step *considers* every `ALWAYS` and `BY_DEFAULT` Job Environment, every
+`ON_REQUEST` one an enabled entry of the Step requests, and each of its Step
+Environments. Job creation lists them in `StepEnvironmentStatuses::environments`
+with `scope` `Job`, then `Step`, each with one status:
+
+| `EnvironmentStatus` | Meaning |
+|---|---|
+| `Entered` | Job creation decided the Step's Sessions enter it. For a row of a scope other than `Step`, the only status whose Job Environment is entered. |
+| `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
+| `Unrecognized` | A status this version does not know, read from JSON a later version wrote; for a row of a scope other than `Step`, the Job Environment is not entered. Job creation never writes it. |
+
+`Entered` is the only status whose Job Environment is entered. The `Entered`
+items of a scope other than `Step` are the Job Environments
+`job::Job::entered_job_environments` lists. The Step Environments a Session
+enters are `job::Step::step_environments`; job creation gives each a `Step`
+row that is `Entered`. An unknown `scope` or `document` kind rejects the
+Step. A Job Template that does not list `ENV_PARAMS` gets `None`: every Job
+Environment behaves as `ALWAYS`, and a disabled entry in a template built in
+code has no effect (§4 item 4).
+
+The ENV_PARAMS fields of `job::Step`, `job::Document`, the value transport
+form, and §3.2.2 equality are described in
+[job-types.md](job-types.md#environment-parameter-values-env_params) and
+[job-types.md](job-types.md#environment-statuses-env_params), and how job
+creation decides them in [job-creation.md](job-creation.md#the-result).
+
+```rust
 pub struct job::StepScript {
     pub let_bindings: Option<Vec<String>>,
     pub actions: StepActions,
@@ -665,6 +823,8 @@ pub struct job::Environment {
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
     /// Filtered symbol table with only the symbols this environment references.
+    /// `None` for a step environment, whose symbols are carried in the
+    /// step's `Step::resolved_symtab`.
     pub resolved_symtab: Option<SerializedSymbolTable>,
 }
 
@@ -1031,9 +1191,10 @@ pub mod parse {
     /// Document format.
     pub enum DocumentType { Json, Yaml }
 
-    /// Maximum structural nesting depth for template documents.
-    /// Matches serde_json's hardcoded recursion limit so YAML and JSON
-    /// behave identically on deeply nested input.
+    /// Maximum structural nesting depth for YAML template documents: a
+    /// YAML document parses up to 128 containers deep, counting the
+    /// top-level mapping. A JSON document parses up to 127 deep, the
+    /// limit of serde_json's own recursion check (parsing.md § Pass 1).
     pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
     /// Parse a document string into a generic JSON value, enforcing the
@@ -1184,7 +1345,12 @@ pub struct PathParameterOptions<'a> {
 
     /// If false, PATH defaults (and `LIST[PATH]` default elements)
     /// must be relative and within `job_template_dir`. If true,
-    /// absolute defaults and `..` walk-up are permitted.
+    /// absolute defaults and `..` walk-up are permitted, and
+    /// `job_template_dir` may be relative (a relative default is then
+    /// left as written). Template validation of a document that lists
+    /// `ENV_PARAMS` already rejects absolute and escaping defaults
+    /// (§2.2), so for such a document the option decides only whether a
+    /// relative `job_template_dir` is accepted.
     pub allow_template_dir_walk_up: bool,
 
     /// If true, URI values (`scheme://...`) in PATH parameters are

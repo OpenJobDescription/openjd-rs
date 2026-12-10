@@ -94,6 +94,104 @@ type NextResponseFuture<'a> = std::pin::Pin<
 pub(crate) trait AsyncHelperReader: Send {
     /// Receive the next JSON response. Returns None when the helper exits.
     fn next_response(&mut self) -> NextResponseFuture<'_>;
+    /// How many responses the reader thread has queued, ready without
+    /// waiting.
+    fn queued_responses(&self) -> usize;
+    /// The next queued response, without waiting.
+    fn try_next_response(&mut self) -> QueuedResponse;
+}
+
+/// What [`AsyncHelperReader::try_next_response`] found.
+pub(crate) enum QueuedResponse {
+    /// A response the reader thread had queued.
+    Ready(Result<serde_json::Value, SessionError>),
+    /// Nothing is queued, and the helper's stdout is still open.
+    Empty,
+    /// Nothing is queued, and the helper's stdout has closed: what
+    /// [`AsyncHelperReader::next_response`] reports as `None`.
+    Closed,
+}
+
+/// The reader thread's channel, shared by both platforms.
+type ResponseReceiver =
+    tokio::sync::mpsc::UnboundedReceiver<Result<serde_json::Value, SessionError>>;
+/// The sending side of [`ResponseReceiver`].
+type ResponseSender = tokio::sync::mpsc::UnboundedSender<Result<serde_json::Value, SessionError>>;
+
+/// A reader thread's channel.
+fn response_channel() -> (ResponseSender, ResponseReceiver) {
+    tokio::sync::mpsc::unbounded_channel()
+}
+
+/// The most responses [`HelperResponses::handle_queued`] handles before
+/// [`run_via_helper`] writes a timeout or token cancel.
+const PRE_CANCEL_RESPONSE_LIMIT: usize = 1024;
+
+/// [`AsyncHelperReader::queued_responses`] for the reader thread's channel,
+/// shared by both platforms.
+fn queued_response_count(rx: &ResponseReceiver) -> usize {
+    rx.len()
+}
+
+/// [`AsyncHelperReader::try_next_response`] for the reader thread's channel,
+/// shared by both platforms.
+fn try_recv_response(rx: &mut ResponseReceiver) -> QueuedResponse {
+    match rx.try_recv() {
+        Ok(resp) => QueuedResponse::Ready(resp),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => QueuedResponse::Empty,
+        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => QueuedResponse::Closed,
+    }
+}
+
+/// The reader thread's body on both platforms: parse each line of the
+/// helper's stdout as one JSON response and send it to `tx`, until EOF, a
+/// read error, or `tx` closing.
+///
+/// A line of [`MAX_RESPONSE_LINE_LENGTH`] bytes or more, not counting its
+/// newline, is sent as an error and skipped. A final line with no newline is
+/// a helper that exited while it wrote a response (the helper's
+/// `protocol::send` writes the JSON, then the newline). It is sent if it
+/// parses as a whole response. Otherwise it is dropped and the stream ends
+/// as at EOF, so [`run_via_helper`] classifies the exit from its cancel and
+/// timeout state rather than from a parse error.
+fn relay_helper_responses<R: Read>(stdout: R, tx: &ResponseSender) {
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::new(stdout);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match Read::take(&mut reader, MAX_RESPONSE_LINE_LENGTH as u64).read_line(&mut line) {
+            Ok(0) => break,
+            Ok(n) => {
+                if !line.ends_with('\n') {
+                    if n < MAX_RESPONSE_LINE_LENGTH {
+                        if let Ok(resp) = serde_json::from_str(&line) {
+                            // The stream ends next either way, so a closed
+                            // receiver changes nothing.
+                            let _ = tx.send(Ok(resp));
+                        }
+                        break;
+                    }
+                    // Line exceeded limit — discard remainder and report error
+                    let mut discard = Vec::new();
+                    let _ = reader.read_until(b'\n', &mut discard);
+                    let result = Err(SessionError::HelperCommunication(format!(
+                        "response line exceeds {MAX_RESPONSE_LINE_LENGTH} byte limit"
+                    )));
+                    if tx.send(result).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                let result = serde_json::from_str(line.trim_end())
+                    .map_err(|e| SessionError::HelperCommunication(format!("parse error: {e}")));
+                if tx.send(result).is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
 }
 
 /// Unix: async reads using a reader thread + channel (same pattern as Windows).
@@ -102,47 +200,15 @@ pub(crate) trait AsyncHelperReader: Send {
 /// simple, uniform across platforms, and has negligible overhead.
 #[cfg(unix)]
 pub(crate) struct UnixAsyncHelperReader {
-    rx: tokio::sync::mpsc::UnboundedReceiver<Result<serde_json::Value, SessionError>>,
+    rx: ResponseReceiver,
     _thread: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(unix)]
 impl UnixAsyncHelperReader {
     pub fn new(stdout: std::process::ChildStdout) -> Result<Self, SessionError> {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let thread = std::thread::spawn(move || {
-            use std::io::BufRead;
-            let mut reader = std::io::BufReader::new(stdout);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match Read::take(&mut reader, MAX_RESPONSE_LINE_LENGTH as u64).read_line(&mut line)
-                {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if n == MAX_RESPONSE_LINE_LENGTH && !line.ends_with('\n') {
-                            // Line exceeded limit — discard remainder and report error
-                            let mut discard = Vec::new();
-                            let _ = reader.read_until(b'\n', &mut discard);
-                            let result = Err(SessionError::HelperCommunication(format!(
-                                "response line exceeds {MAX_RESPONSE_LINE_LENGTH} byte limit"
-                            )));
-                            if tx.send(result).is_err() {
-                                break;
-                            }
-                            continue;
-                        }
-                        let result = serde_json::from_str(line.trim_end()).map_err(|e| {
-                            SessionError::HelperCommunication(format!("parse error: {e}"))
-                        });
-                        if tx.send(result).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
+        let (tx, rx) = response_channel();
+        let thread = std::thread::spawn(move || relay_helper_responses(stdout, &tx));
         Ok(Self {
             rx,
             _thread: Some(thread),
@@ -155,52 +221,26 @@ impl AsyncHelperReader for UnixAsyncHelperReader {
     fn next_response(&mut self) -> NextResponseFuture<'_> {
         Box::pin(async { self.rx.recv().await })
     }
+    fn queued_responses(&self) -> usize {
+        queued_response_count(&self.rx)
+    }
+    fn try_next_response(&mut self) -> QueuedResponse {
+        try_recv_response(&mut self.rx)
+    }
 }
 
 /// Windows: reader thread relays lines from the sync pipe to an async channel.
 #[cfg(windows)]
 pub(crate) struct WindowsAsyncHelperReader {
-    rx: tokio::sync::mpsc::UnboundedReceiver<Result<serde_json::Value, SessionError>>,
+    rx: ResponseReceiver,
     _thread: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(windows)]
 impl WindowsAsyncHelperReader {
     pub fn new(stdout: std::fs::File) -> Self {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let thread = std::thread::spawn(move || {
-            use std::io::BufRead;
-            let mut reader = std::io::BufReader::new(stdout);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match Read::take(&mut reader, MAX_RESPONSE_LINE_LENGTH as u64).read_line(&mut line)
-                {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if n == MAX_RESPONSE_LINE_LENGTH && !line.ends_with('\n') {
-                            // Line exceeded limit — discard remainder and report error
-                            let mut discard = Vec::new();
-                            let _ = reader.read_until(b'\n', &mut discard);
-                            let result = Err(SessionError::HelperCommunication(format!(
-                                "response line exceeds {MAX_RESPONSE_LINE_LENGTH} byte limit"
-                            )));
-                            if tx.send(result).is_err() {
-                                break;
-                            }
-                            continue;
-                        }
-                        let result = serde_json::from_str(line.trim_end()).map_err(|e| {
-                            SessionError::HelperCommunication(format!("parse error: {e}"))
-                        });
-                        if tx.send(result).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
+        let (tx, rx) = response_channel();
+        let thread = std::thread::spawn(move || relay_helper_responses(stdout, &tx));
         Self {
             rx,
             _thread: Some(thread),
@@ -212,6 +252,12 @@ impl WindowsAsyncHelperReader {
 impl AsyncHelperReader for WindowsAsyncHelperReader {
     fn next_response(&mut self) -> NextResponseFuture<'_> {
         Box::pin(async { self.rx.recv().await })
+    }
+    fn queued_responses(&self) -> usize {
+        queued_response_count(&self.rx)
+    }
+    fn try_next_response(&mut self) -> QueuedResponse {
+        try_recv_response(&mut self.rx)
     }
 }
 
@@ -638,109 +684,40 @@ pub(crate) async fn run_via_helper(
     // possibly conflicting, cancel command.
     let mut cancel_delivered = pending_cancel_sent;
 
-    let mut stdout_collected = String::new();
-    let mut saw_fail = false;
+    let mut responses = HelperResponses {
+        command: &args[0],
+        config,
+        filter,
+        session_id,
+        message_tx: &message_tx,
+        stdout_collected: String::new(),
+        saw_fail: false,
+    };
+
+    // A cancel reaches a cross-user action over either the watch channel
+    // (`cancel_action` / `SessionCancelHandle`) or the session-wide/per-action
+    // `CancellationToken` (an external `SessionConfig.cancel_token.cancel()`).
+    // Mirror the same-user loop and count either. `pending_cancel_sent` makes
+    // a held cancel count on its own. The canceller sends the watch value
+    // before its gate call, so this is a guard for a canceller that doesn't,
+    // not a case the session's cancellers produce.
+    let cancel_requested = || {
+        pending_cancel_sent
+            || config
+                .cancel_request_rx
+                .as_ref()
+                .is_some_and(|rx| rx.has_changed().unwrap_or(false))
+            || cancel_token.is_cancelled()
+    };
 
     loop {
         tokio::select! {
+            // Cancel and timeout come before the helper's responses, as in
+            // the same-user loop. While the command writes output faster
+            // than this loop handles it, a response is ready on every poll
+            // (`timeout_fires_while_output_floods`), and a branch polled
+            // after the responses would not run until the output stopped.
             biased;
-            resp = helper.async_reader().next_response() => {
-                let resp = match resp {
-                    None => return Err(SessionError::HelperCommunication(
-                        "Helper process closed stdout unexpectedly".into(),
-                    )),
-                    Some(r) => r?,
-                };
-
-                if let Some(pid) = resp.get("pid").and_then(|v| v.as_i64()) {
-                    session_log!(
-                        info,
-                        session_id,
-                        LogContent::PROCESS_CONTROL,
-                        "Command started as pid: {}",
-                        pid
-                    );
-                    continue;
-                }
-
-                if let Some(line) = resp.get("out").and_then(|v| v.as_str()) {
-                    let line = crate::subprocess::truncate_line(line);
-                    let (display, pass_through) = crate::subprocess::process_line(
-                        line,
-                        filter,
-                        session_id,
-                        &message_tx,
-                        &mut saw_fail,
-                    );
-                    if pass_through && filter.min_log_level() <= 20 {
-                        session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
-                    }
-                    if config.debug_collect_stdout {
-                        stdout_collected.push_str(&display);
-                        stdout_collected.push('\n');
-                    }
-                    continue;
-                }
-
-                if let Some(code) = resp.get("exited").and_then(|v| v.as_i64()) {
-                    let exit_code = code as i32;
-                    session_log!(
-                        info,
-                        session_id,
-                        LogContent::PROCESS_CONTROL,
-                        "Process exit code: {}",
-                        exit_code
-                    );
-
-                    // A cancel reaches a cross-user action over either the
-                    // watch channel (`cancel_action` / `SessionCancelHandle`)
-                    // or the session-wide/per-action `CancellationToken` (an
-                    // external `SessionConfig.cancel_token.cancel()`). Mirror
-                    // the same-user loop and classify Canceled on either.
-                    // `pending_cancel_sent` makes a held cancel count on its
-                    // own. The canceller sends the watch value before its
-                    // gate call, so this is a guard for a canceller that
-                    // doesn't, not a case the session's cancellers produce.
-                    let canceled = pending_cancel_sent
-                        || config
-                            .cancel_request_rx
-                            .as_ref()
-                            .is_some_and(|rx| rx.has_changed().unwrap_or(false))
-                        || cancel_token.is_cancelled();
-
-                    // Timeout before Canceled, matching the same-user loop
-                    // (`subprocess.rs`): a cancel that lands while a
-                    // timed-out action is still exiting doesn't relabel it.
-                    let state = if timed_out {
-                        ActionState::Timeout
-                    } else if canceled {
-                        ActionState::Canceled
-                    } else if saw_fail {
-                        ActionState::Failed
-                    } else if exit_code == 0 {
-                        ActionState::Success
-                    } else {
-                        ActionState::Failed
-                    };
-                    return Ok(crate::subprocess::SubprocessResult {
-                        state,
-                        exit_code: Some(exit_code),
-                        stdout: stdout_collected,
-                    });
-                }
-
-                if let Some(msg) = resp.get("error").and_then(|v| v.as_str()) {
-                    return Err(SessionError::SubprocessStart {
-                        command: args[0].clone(),
-                        source: std::io::Error::other(msg.to_string()),
-                    });
-                }
-
-                return Err(SessionError::HelperCommunication(format!(
-                    "Unexpected helper response: {}",
-                    resp
-                )));
-            }
             _ = cancel_token.cancelled(), if !token_seen => {
                 token_seen = true;
                 // `cancel_action` / `SessionCancelHandle` fire the watch
@@ -755,6 +732,10 @@ pub(crate) async fn run_via_helper(
                     .as_ref()
                     .is_some_and(|rx| rx.has_changed().unwrap_or(false));
                 if !cancel_delivered && !watch_fired {
+                    let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                    if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
+                        return Ok(result);
+                    }
                     send_cancel_command(helper, &config.cancel_method, None, session_id);
                 }
                 cancel_delivered = true;
@@ -766,9 +747,184 @@ pub(crate) async fn run_via_helper(
             _ = &mut timeout_fut, if !timed_out && !cancel_delivered => {
                 timed_out = true;
                 cancel_delivered = true;
+                let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                if let Some(result) = responses.handle_queued(helper.async_reader(), stop)? {
+                    return Ok(result);
+                }
                 send_cancel_command(helper, &config.cancel_method, None, session_id);
             }
+            resp = helper.async_reader().next_response() => {
+                let stop = crate::subprocess::stop_requested_state(timed_out, cancel_requested());
+                if let Some(result) = responses.handle(resp, stop)? {
+                    return Ok(result);
+                }
+            }
         }
+    }
+}
+
+/// The part of [`run_via_helper`] that handles the helper's responses.
+struct HelperResponses<'a> {
+    /// The command the helper runs, for a start error.
+    command: &'a str,
+    config: &'a crate::subprocess::SubprocessConfig,
+    filter: &'a mut crate::action_filter::ActionFilter,
+    session_id: &'a str,
+    message_tx: &'a tokio::sync::mpsc::UnboundedSender<ActionMessage>,
+    stdout_collected: String,
+    saw_fail: bool,
+}
+
+impl HelperResponses<'_> {
+    /// Handles one response, or `None` for the helper's closed stdout.
+    /// Returns the action's result once the action has ended. `stop` is the
+    /// state a timeout or cancel gives it, if one was asked for
+    /// ([`crate::subprocess::stop_requested_state`]).
+    fn handle(
+        &mut self,
+        resp: Option<Result<serde_json::Value, SessionError>>,
+        stop: Option<ActionState>,
+    ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
+        let session_id = self.session_id;
+        let resp = match resp {
+            // The helper exited without reporting the command's exit.
+            // After a timeout or a cancel, that is classified as an
+            // `exited` response would be, since the stop was asked
+            // for. Otherwise the helper failed. Whether the command
+            // itself has exited differs by platform; see
+            // specs/sessions/embedded-cross-user-helper.md § Helper
+            // exit during an action.
+            None => {
+                let Some(state) = stop else {
+                    return Err(SessionError::HelperCommunication(
+                        "Helper process closed stdout unexpectedly".into(),
+                    ));
+                };
+                session_log!(
+                    warn,
+                    session_id,
+                    LogContent::PROCESS_CONTROL,
+                    "Cross-user helper exited during the {} without reporting the command's exit code",
+                    if state == ActionState::Timeout {
+                        "timeout"
+                    } else {
+                        "cancel"
+                    }
+                );
+                return Ok(Some(crate::subprocess::SubprocessResult {
+                    state,
+                    exit_code: None,
+                    stdout: std::mem::take(&mut self.stdout_collected),
+                }));
+            }
+            Some(r) => r?,
+        };
+
+        if let Some(pid) = resp.get("pid").and_then(|v| v.as_i64()) {
+            session_log!(
+                info,
+                session_id,
+                LogContent::PROCESS_CONTROL,
+                "Command started as pid: {}",
+                pid
+            );
+            return Ok(None);
+        }
+
+        if let Some(line) = resp.get("out").and_then(|v| v.as_str()) {
+            let line = crate::subprocess::truncate_line(line);
+            let (display, pass_through) = crate::subprocess::process_line(
+                line,
+                self.filter,
+                session_id,
+                self.message_tx,
+                &mut self.saw_fail,
+            );
+            if pass_through && self.filter.min_log_level() <= 20 {
+                session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
+            }
+            if self.config.debug_collect_stdout {
+                self.stdout_collected.push_str(&display);
+                self.stdout_collected.push('\n');
+            }
+            return Ok(None);
+        }
+
+        if let Some(code) = resp.get("exited").and_then(|v| v.as_i64()) {
+            let exit_code = code as i32;
+            session_log!(
+                info,
+                session_id,
+                LogContent::PROCESS_CONTROL,
+                "Process exit code: {}",
+                exit_code
+            );
+
+            let state = if let Some(state) = stop {
+                state
+            } else if self.saw_fail {
+                ActionState::Failed
+            } else if exit_code == 0 {
+                ActionState::Success
+            } else {
+                ActionState::Failed
+            };
+            return Ok(Some(crate::subprocess::SubprocessResult {
+                state,
+                exit_code: Some(exit_code),
+                stdout: std::mem::take(&mut self.stdout_collected),
+            }));
+        }
+
+        if let Some(msg) = resp.get("error").and_then(|v| v.as_str()) {
+            return Err(SessionError::SubprocessStart {
+                command: self.command.to_string(),
+                source: std::io::Error::other(msg.to_string()),
+            });
+        }
+
+        Err(SessionError::HelperCommunication(format!(
+            "Unexpected helper response: {}",
+            resp
+        )))
+    }
+
+    /// Handles the responses the reader has already queued: as many as are
+    /// queued when it is called, plus one more, which is a response that
+    /// arrived since or the helper's closed stdout. Returns the action's
+    /// result if they end the action.
+    ///
+    /// [`run_via_helper`] calls this before it writes a timeout or bare
+    /// token cancel. After a queued `exited` the helper runs no command, so
+    /// a cancel written now would reach an idle helper, which the Windows
+    /// helper applies to its next Run. After a closed stdout the helper has
+    /// exited and can't take a cancel. It handles at most
+    /// [`PRE_CANCEL_RESPONSE_LIMIT`] responses, so a cancel is delayed by at
+    /// most that much output however long the queue has grown; an `exited`
+    /// behind more than that is not seen, and the cancel is written.
+    fn handle_queued(
+        &mut self,
+        reader: &mut dyn AsyncHelperReader,
+        stop: Option<ActionState>,
+    ) -> Result<Option<crate::subprocess::SubprocessResult>, SessionError> {
+        // One more than the count, so a closed stdout behind the queued
+        // responses is seen too. Nothing is queued after a close, so the
+        // extra pass can also take only a response that arrived since.
+        let max = reader
+            .queued_responses()
+            .saturating_add(1)
+            .min(PRE_CANCEL_RESPONSE_LIMIT);
+        for _ in 0..max {
+            let resp = match reader.try_next_response() {
+                QueuedResponse::Ready(resp) => Some(resp),
+                QueuedResponse::Closed => None,
+                QueuedResponse::Empty => break,
+            };
+            if let Some(result) = self.handle(resp, stop)? {
+                return Ok(Some(result));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -836,7 +992,9 @@ pub(crate) fn helper_cancel_line(
 ///
 /// A failed write is logged and doesn't fail the action: Run is already
 /// written, so the run loop goes on reading the helper's responses, and a
-/// helper that has gone away shows there as closed stdout.
+/// helper that has gone away shows there as closed stdout, which
+/// [`run_via_helper`] classifies from its timeout and cancel state (see
+/// [`crate::subprocess::stop_requested_state`]).
 ///
 /// A bare token cancel and a timeout carry no `time_limit` (the same-user
 /// loop reads `None` from the watch channel too), so they get the action's
@@ -1224,11 +1382,86 @@ mod run_via_helper_gate_tests {
 
     const TOKEN: &str = "AbCdEfGhIjKlMnOpQrStUv";
 
-    struct FakeReader(tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>);
+    struct FakeReader {
+        rx: tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+        mode: ReaderMode,
+        /// `Some(code)`: once a cancel is sent, the next response is the
+        /// command's exit with `code`.
+        exit_after_cancel: Option<i64>,
+        /// Set by [`FakeHelper::send_command`] when it sends a cancel.
+        cancel_sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    /// How a [`FakeReader`] answers before a cancel is sent.
+    enum ReaderMode {
+        /// Responses come from `rx`.
+        Channel,
+        /// Until a cancel is sent, `next_response` never answers, so the
+        /// loop sees what is queued in `rx` only through
+        /// `try_next_response`; then responses come from `rx`.
+        Hold,
+        /// Every response is an `out` line that is ready at once, and
+        /// [`FLOOD_QUEUED`] are always queued.
+        Flood,
+        /// The first `next_response` cancels the token and moves the paused
+        /// clock on by the duration, so the token and the timeout are both
+        /// ready on the next poll; then it never answers.
+        CancelTokenAndAdvance(tokio_util::sync::CancellationToken, Duration),
+    }
+
+    /// How many `out` responses a [`ReaderMode::Flood`] reader has queued.
+    const FLOOD_QUEUED: usize = 1000;
+
+    impl FakeReader {
+        fn cancel_sent(&self) -> bool {
+            self.cancel_sent.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
 
     impl AsyncHelperReader for FakeReader {
         fn next_response(&mut self) -> NextResponseFuture<'_> {
-            Box::pin(async move { self.0.recv().await.map(Ok) })
+            Box::pin(async move {
+                if self.cancel_sent() {
+                    if let Some(code) = self.exit_after_cancel.take() {
+                        return Some(Ok(serde_json::json!({"exited": code})));
+                    }
+                }
+                match &self.mode {
+                    ReaderMode::Channel => self.rx.recv().await.map(Ok),
+                    ReaderMode::Hold if self.cancel_sent() => self.rx.recv().await.map(Ok),
+                    ReaderMode::Hold => std::future::pending().await,
+                    ReaderMode::Flood => {
+                        // A ready response charges the task's cooperative
+                        // budget, as a receive from the real readers'
+                        // channel does.
+                        tokio::task::consume_budget().await;
+                        Some(Ok(serde_json::json!({"out": "y"})))
+                    }
+                    ReaderMode::CancelTokenAndAdvance(token, by) => {
+                        let (token, by) = (token.clone(), *by);
+                        self.mode = ReaderMode::Hold;
+                        token.cancel();
+                        tokio::time::advance(by).await;
+                        std::future::pending().await
+                    }
+                }
+            })
+        }
+        fn queued_responses(&self) -> usize {
+            match self.mode {
+                ReaderMode::Flood if !self.cancel_sent() => FLOOD_QUEUED,
+                _ => self.rx.len(),
+            }
+        }
+        fn try_next_response(&mut self) -> QueuedResponse {
+            if matches!(self.mode, ReaderMode::Flood) && !self.cancel_sent() {
+                return QueuedResponse::Ready(Ok(serde_json::json!({"out": "y"})));
+            }
+            match self.rx.try_recv() {
+                Ok(resp) => QueuedResponse::Ready(Ok(resp)),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => QueuedResponse::Empty,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => QueuedResponse::Closed,
+            }
         }
     }
 
@@ -1247,6 +1480,11 @@ mod run_via_helper_gate_tests {
         /// cancel) as its JSON with the token added, as the real
         /// `send_command` sends it.
         fn send_command(&mut self, cmd: &serde_json::Value) -> Result<(), SessionError> {
+            if cmd.get("command").is_none() {
+                self.reader
+                    .cancel_sent
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             if self.fail_after_run && cmd.get("command").is_none() {
                 return Err(SessionError::HelperCommunication("broken pipe".into()));
             }
@@ -1279,7 +1517,12 @@ mod run_via_helper_gate_tests {
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(None);
         Setup {
             helper: FakeHelper {
-                reader: FakeReader(rx),
+                reader: FakeReader {
+                    rx,
+                    mode: ReaderMode::Channel,
+                    exit_after_cancel: None,
+                    cancel_sent: Default::default(),
+                },
                 pipe,
                 fail_after_run: false,
             },
@@ -1448,6 +1691,173 @@ mod run_via_helper_gate_tests {
         assert_eq!(r.state, ActionState::Timeout);
     }
 
+    /// The bound on how long a flood test waits for `run_via_helper`: much
+    /// longer than its timeout or cancel delay, so reaching it means the
+    /// timeout or cancel never fired.
+    const FLOOD_TEST_LIMIT: Duration = Duration::from_secs(20);
+
+    /// A timeout fires while the helper's responses never stop arriving:
+    /// one cancel command, and the action is Timeout.
+    #[tokio::test]
+    async fn timeout_fires_while_output_floods() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(200)));
+        s.helper.reader.mode = ReaderMode::Flood;
+        s.helper.reader.exit_after_cancel = Some(137);
+        let token = tokio_util::sync::CancellationToken::new();
+        let r = tokio::time::timeout(
+            FLOOD_TEST_LIMIT,
+            run(&mut s, Some(&HelperRunGate::new()), &token),
+        )
+        .await
+        .expect("the 200 ms timeout must fire while the output floods");
+        assert_eq!(
+            pipe(&s),
+            [run_line(), cancel(&CancelMethod::Terminate, None)]
+        );
+        assert_eq!(r.state, ActionState::Timeout);
+    }
+
+    /// A bare token cancel fires while the helper's responses never stop
+    /// arriving: one cancel command, and the action is Canceled.
+    #[tokio::test]
+    async fn bare_token_cancel_fires_while_output_floods() {
+        let mut s = setup(ntt(8), None);
+        s.helper.reader.mode = ReaderMode::Flood;
+        s.helper.reader.exit_after_cancel = Some(143);
+        let token = tokio_util::sync::CancellationToken::new();
+        let late_token = token.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            late_token.cancel();
+        });
+        let r = tokio::time::timeout(
+            FLOOD_TEST_LIMIT,
+            run(&mut s, Some(&HelperRunGate::new()), &token),
+        )
+        .await
+        .expect("the token cancel must reach the helper while the output floods");
+        canceller.join().unwrap();
+        assert_eq!(pipe(&s), [run_line(), cancel(&ntt(8), None)]);
+        assert_eq!(r.state, ActionState::Canceled);
+    }
+
+    /// A timeout that fires when the command's exit is already queued
+    /// writes no cancel, since no command is running for it to stop: the
+    /// queued output is handled, and the action is Timeout with the
+    /// command's exit code, as in the same-user loop.
+    #[tokio::test]
+    async fn timeout_with_a_queued_exit_writes_no_cancel() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(50)));
+        s.helper.reader.mode = ReaderMode::Hold;
+        s.config.debug_collect_stdout = true;
+        s.responses
+            .send(serde_json::json!({"out": "last"}))
+            .unwrap();
+        s.responses.send(serde_json::json!({"exited": 0})).unwrap();
+        let r = run(&mut s, Some(&HelperRunGate::new()), &Default::default()).await;
+        assert_eq!(pipe(&s), [run_line()]);
+        assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(r.exit_code, Some(0));
+        assert_eq!(r.stdout, "last\n");
+    }
+
+    /// A bare token cancel that fires when the command's exit is already
+    /// queued writes no cancel, and the action is Canceled.
+    #[tokio::test]
+    async fn bare_token_cancel_with_a_queued_exit_writes_no_cancel() {
+        let mut s = setup(ntt(8), None);
+        s.helper.reader.mode = ReaderMode::Hold;
+        s.responses.send(serde_json::json!({"exited": 1})).unwrap();
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let r = run(&mut s, Some(&HelperRunGate::new()), &token).await;
+        assert_eq!(pipe(&s), [run_line()]);
+        assert_eq!(r.state, ActionState::Canceled);
+        assert_eq!(r.exit_code, Some(1));
+    }
+
+    /// A timeout that fires when the helper's stdout has closed behind its
+    /// queued responses writes no cancel, and the action is Timeout with no
+    /// exit code, as for a helper that exits during a timeout.
+    #[tokio::test]
+    async fn timeout_with_a_queued_close_writes_no_cancel() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(50)));
+        s.helper.reader.mode = ReaderMode::Hold;
+        s.responses.send(serde_json::json!({"pid": 7})).unwrap();
+        drop(std::mem::replace(
+            &mut s.responses,
+            tokio::sync::mpsc::unbounded_channel().0,
+        ));
+        let r = run(&mut s, Some(&HelperRunGate::new()), &Default::default()).await;
+        assert_eq!(pipe(&s), [run_line()]);
+        assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(r.exit_code, None);
+    }
+
+    /// The drain before a cancel stops at [`PRE_CANCEL_RESPONSE_LIMIT`]
+    /// responses: an `exited` queued behind more output than that is not
+    /// reached, and the cancel is written.
+    #[tokio::test]
+    async fn the_pre_cancel_drain_stops_at_its_limit() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(50)));
+        s.helper.reader.mode = ReaderMode::Hold;
+        for _ in 0..PRE_CANCEL_RESPONSE_LIMIT {
+            s.responses.send(serde_json::json!({"out": "y"})).unwrap();
+        }
+        s.responses.send(serde_json::json!({"exited": 0})).unwrap();
+        let r = run(&mut s, Some(&HelperRunGate::new()), &Default::default()).await;
+        assert_eq!(
+            pipe(&s),
+            [run_line(), cancel(&CancelMethod::Terminate, None)]
+        );
+        assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(r.exit_code, Some(0));
+    }
+
+    /// A timeout that fires with output queued but no exit writes its
+    /// cancel after that output.
+    #[tokio::test]
+    async fn timeout_with_queued_output_and_no_exit_writes_a_cancel() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(50)));
+        s.helper.reader.mode = ReaderMode::Hold;
+        s.helper.reader.exit_after_cancel = Some(137);
+        s.config.debug_collect_stdout = true;
+        s.responses.send(serde_json::json!({"out": "a"})).unwrap();
+        s.responses.send(serde_json::json!({"out": "b"})).unwrap();
+        let r = run(&mut s, Some(&HelperRunGate::new()), &Default::default()).await;
+        assert_eq!(
+            pipe(&s),
+            [run_line(), cancel(&CancelMethod::Terminate, None)]
+        );
+        assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(r.exit_code, Some(137));
+        assert_eq!(r.stdout, "a\nb\n");
+    }
+
+    /// When a bare token cancel and the timeout are ready on the same poll,
+    /// the token cancel is handled first: its command is written and the
+    /// action is Canceled.
+    ///
+    /// Run 100 times, because without `biased` the `select!` picks its first
+    /// branch at random and the token still wins in some runs.
+    #[tokio::test(start_paused = true)]
+    async fn token_cancel_comes_before_a_timeout_due_at_the_same_poll() {
+        for run_index in 0..100 {
+            let mut s = setup(ntt(8), Some(Duration::from_millis(50)));
+            let token = tokio_util::sync::CancellationToken::new();
+            s.helper.reader.mode =
+                ReaderMode::CancelTokenAndAdvance(token.clone(), Duration::from_millis(60));
+            s.helper.reader.exit_after_cancel = Some(143);
+            let r = run(&mut s, Some(&HelperRunGate::new()), &token).await;
+            assert_eq!(
+                pipe(&s),
+                [run_line(), cancel(&ntt(8), None)],
+                "run {run_index}"
+            );
+            assert_eq!(r.state, ActionState::Canceled, "run {run_index}");
+        }
+    }
+
     /// A bare token cancel disarms the timeout: one command, and the action
     /// stays Canceled.
     #[tokio::test]
@@ -1544,6 +1954,588 @@ mod run_via_helper_gate_tests {
         let mut written = false;
         gate.deliver_cancel(None, || written = true);
         assert!(written, "after Run the canceller writes the command itself");
+    }
+
+    /// Send `responses`, then close the fake helper's stdout after `delay`,
+    /// as a helper process that exits without an `exited` response does.
+    fn helper_exits_after(s: &mut Setup, responses: &[serde_json::Value], delay: Duration) {
+        for resp in responses {
+            s.responses.send(resp.clone()).unwrap();
+        }
+        // Swap in a sender of another channel, so the task below holds the
+        // reader's last sender and dropping it closes the stream.
+        let (other, _) = tokio::sync::mpsc::unbounded_channel();
+        let last_sender = std::mem::replace(&mut s.responses, other);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            drop(last_sender);
+        });
+    }
+
+    async fn try_run(
+        s: &mut Setup,
+        gate: Option<&HelperRunGate>,
+        token: &tokio_util::sync::CancellationToken,
+    ) -> Result<crate::subprocess::SubprocessResult, SessionError> {
+        let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        run_via_helper(&mut s.helper, &s.config, &mut filter, "s", tx, gate, token).await
+    }
+
+    /// The warnings `testing_logger` captured on this thread since
+    /// `testing_logger::setup()`. A `#[tokio::test]` runs `run_via_helper`
+    /// on the test's own thread, so these are that test's warnings alone.
+    fn captured_warnings() -> Vec<String> {
+        let warnings = std::cell::RefCell::new(Vec::new());
+        testing_logger::validate(|logs| {
+            *warnings.borrow_mut() = logs
+                .iter()
+                .filter(|l| l.level == log::Level::Warn)
+                .map(|l| l.body.clone())
+                .collect();
+        });
+        warnings.into_inner()
+    }
+
+    /// A helper that exits after `cancel_action` / `SessionCancelHandle`
+    /// fired the watch channel ends the action Canceled, with no exit code
+    /// and the output read before it exited, and logs one warning.
+    #[tokio::test]
+    async fn helper_exit_after_a_cancel_request_is_canceled() {
+        let mut s = setup(ntt(8), None);
+        s.config.debug_collect_stdout = true;
+        s.cancel_tx.send(Some(Duration::from_secs(2))).unwrap();
+        helper_exits_after(
+            &mut s,
+            &[
+                serde_json::json!({"pid": 7}),
+                serde_json::json!({"out": "partial"}),
+            ],
+            Duration::from_millis(50),
+        );
+        testing_logger::setup();
+        let r = try_run(&mut s, Some(&HelperRunGate::new()), &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(r.state, ActionState::Canceled);
+        assert_eq!(r.exit_code, None);
+        assert_eq!(r.stdout, "partial\n");
+        assert_eq!(
+            captured_warnings(),
+            ["Cross-user helper exited during the cancel without reporting the command's exit code"]
+        );
+    }
+
+    /// A helper that exits after a bare token cancel ends the action
+    /// Canceled; the token branch has sent its one command.
+    #[tokio::test]
+    async fn helper_exit_after_a_bare_token_cancel_is_canceled() {
+        let mut s = setup(ntt(8), None);
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        helper_exits_after(&mut s, &[], Duration::from_millis(100));
+        let r = try_run(&mut s, Some(&HelperRunGate::new()), &token)
+            .await
+            .unwrap();
+        assert_eq!(pipe(&s), [run_line(), cancel(&ntt(8), None)]);
+        assert_eq!(r.state, ActionState::Canceled);
+        assert_eq!(r.exit_code, None);
+    }
+
+    /// A helper that exits after a cancel held before Run ends the action
+    /// Canceled from the held cancel alone.
+    #[tokio::test]
+    async fn helper_exit_after_a_held_cancel_is_canceled() {
+        let mut s = setup(CancelMethod::Terminate, None);
+        let gate = HelperRunGate::new();
+        gate.deliver_cancel(None, || panic!("before Run"));
+        helper_exits_after(&mut s, &[], Duration::from_millis(50));
+        let r = try_run(&mut s, Some(&gate), &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            pipe(&s),
+            [run_line(), cancel(&CancelMethod::Terminate, None)]
+        );
+        assert_eq!(r.state, ActionState::Canceled);
+    }
+
+    /// A helper that exits after the action's timeout fired ends the action
+    /// Timeout, as an `exited` response would, and logs one warning.
+    #[tokio::test]
+    async fn helper_exit_after_a_timeout_is_timeout() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(10)));
+        helper_exits_after(&mut s, &[], Duration::from_millis(100));
+        testing_logger::setup();
+        let r = try_run(&mut s, Some(&HelperRunGate::new()), &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            pipe(&s),
+            [run_line(), cancel(&CancelMethod::Terminate, None)]
+        );
+        assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(r.exit_code, None);
+        assert_eq!(
+            captured_warnings(),
+            ["Cross-user helper exited during the timeout without reporting the command's exit code"]
+        );
+    }
+
+    /// A helper that exits after both the timeout and a cancel ends the
+    /// action Timeout: Timeout comes first, as for an `exited` response.
+    #[tokio::test]
+    async fn helper_exit_after_a_timeout_and_a_cancel_is_timeout() {
+        let mut s = setup(CancelMethod::Terminate, Some(Duration::from_millis(10)));
+        let cancel_tx = s.cancel_tx.clone();
+        helper_exits_after(&mut s, &[], Duration::from_millis(150));
+        tokio::spawn(async move {
+            // After the timeout has fired, as a cancel during its grace.
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            cancel_tx.send(None).unwrap();
+        });
+        testing_logger::setup();
+        let r = try_run(&mut s, Some(&HelperRunGate::new()), &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            pipe(&s),
+            [run_line(), cancel(&CancelMethod::Terminate, None)]
+        );
+        assert_eq!(r.state, ActionState::Timeout);
+        assert_eq!(
+            captured_warnings(),
+            ["Cross-user helper exited during the timeout without reporting the command's exit code"]
+        );
+    }
+
+    /// A cancel held before Run counts only once it is written: if that
+    /// write fails and the helper then exits, with no other cancel source,
+    /// closed stdout is a helper failure.
+    #[tokio::test]
+    async fn helper_exit_after_a_failed_held_cancel_write_is_a_helper_error() {
+        let mut s = setup(CancelMethod::Terminate, None);
+        s.helper.fail_after_run = true;
+        let gate = HelperRunGate::new();
+        gate.deliver_cancel(None, || panic!("before Run"));
+        helper_exits_after(&mut s, &[], Duration::from_millis(50));
+        let err = try_run(&mut s, Some(&gate), &Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(pipe(&s), [run_line()]);
+        assert_eq!(
+            err.to_string(),
+            "Cross-user helper error: Helper process closed stdout unexpectedly"
+        );
+    }
+
+    /// A helper that exits with no cancel requested is a helper failure, and
+    /// logs no warning of its own: the error goes to the caller.
+    #[tokio::test]
+    async fn helper_exit_without_a_cancel_is_a_helper_error() {
+        let mut s = setup(CancelMethod::Terminate, None);
+        helper_exits_after(
+            &mut s,
+            &[serde_json::json!({"pid": 7})],
+            Duration::from_millis(10),
+        );
+        testing_logger::setup();
+        let err = try_run(&mut s, Some(&HelperRunGate::new()), &Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Cross-user helper error: Helper process closed stdout unexpectedly"
+        );
+        assert_eq!(captured_warnings(), Vec::<String>::new());
+    }
+}
+
+#[cfg(test)]
+mod relay_helper_responses_tests {
+    //! [`relay_helper_responses`], the reader thread's body on both
+    //! platforms, over in-memory helper output.
+    use super::*;
+
+    /// What the reader sends for `output`, until the stream ends.
+    fn relay(output: &[u8]) -> Vec<Result<serde_json::Value, String>> {
+        let (tx, mut rx) = response_channel();
+        relay_helper_responses(output, &tx);
+        drop(tx);
+        let mut sent = Vec::new();
+        while let Ok(r) = rx.try_recv() {
+            sent.push(r.map_err(|e| e.to_string()));
+        }
+        sent
+    }
+
+    #[test]
+    fn whole_lines_are_parsed_responses() {
+        assert_eq!(
+            relay(b"{\"pid\":7}\n{\"exited\":0}\n"),
+            [
+                Ok(serde_json::json!({"pid": 7})),
+                Ok(serde_json::json!({"exited": 0}))
+            ]
+        );
+    }
+
+    /// A helper that exits partway through a line ends the stream there, as
+    /// EOF does, instead of sending a parse error.
+    #[test]
+    fn a_final_line_with_no_newline_ends_the_stream() {
+        assert_eq!(
+            relay(b"{\"pid\":7}\n{\"out\":\"par"),
+            [Ok(serde_json::json!({"pid": 7}))]
+        );
+    }
+
+    /// A torn line one byte under the limit, the longest a real helper's
+    /// `out` response can be torn to (its `fit_out_payload` keeps the whole
+    /// line, newline included, within the limit), also ends the stream
+    /// rather than counting as an over-long line.
+    #[test]
+    fn a_torn_line_just_under_the_limit_ends_the_stream() {
+        let mut output = b"{\"out\":\"".to_vec();
+        output.resize(MAX_RESPONSE_LINE_LENGTH - 1, b'x');
+        assert_eq!(relay(&output), []);
+    }
+
+    /// A whole response whose newline the helper didn't write before it
+    /// exited is still sent.
+    #[test]
+    fn a_whole_final_response_with_no_newline_is_sent() {
+        assert_eq!(
+            relay(b"{\"pid\":7}\n{\"exited\":0}"),
+            [
+                Ok(serde_json::json!({"pid": 7})),
+                Ok(serde_json::json!({"exited": 0}))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_malformed_whole_line_is_a_parse_error() {
+        assert_eq!(
+            relay(b"{\"out\":\"par\n{\"exited\":0}\n"),
+            [
+                Err("Cross-user helper error: parse error: EOF while parsing a string at line 1 column 11".to_string()),
+                Ok(serde_json::json!({"exited": 0}))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_over_the_limit_is_an_error_and_is_skipped() {
+        let mut output = vec![b'x'; MAX_RESPONSE_LINE_LENGTH + 10];
+        output.extend_from_slice(b"\n{\"exited\":0}\n");
+        assert_eq!(
+            relay(&output),
+            [
+                Err(format!(
+                    "Cross-user helper error: response line exceeds {MAX_RESPONSE_LINE_LENGTH} byte limit"
+                )),
+                Ok(serde_json::json!({"exited": 0}))
+            ]
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod torn_line_after_cancel_tests {
+    //! [`run_via_helper`] over the real [`UnixAsyncHelperReader`], fed by a
+    //! shell that stands in for a helper killed while writing a line.
+    //!
+    //! Unix only, because it needs `sh` and the Unix reader. The Windows
+    //! reader's thread runs the same [`relay_helper_responses`], which
+    //! `relay_helper_responses_tests` covers on every platform.
+    use super::*;
+
+    struct ShellHelper(UnixAsyncHelperReader);
+
+    impl AsyncHelper for ShellHelper {
+        fn async_reader(&mut self) -> &mut dyn AsyncHelperReader {
+            &mut self.0
+        }
+        fn send_command(&mut self, _: &serde_json::Value) -> Result<(), SessionError> {
+            Ok(())
+        }
+    }
+
+    async fn run_over(script: &str, cancel: bool) -> Result<ActionState, String> {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", script])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let reader = UnixAsyncHelperReader::new(child.stdout.take().unwrap()).unwrap();
+        let mut helper = ShellHelper(reader);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(None);
+        if cancel {
+            cancel_tx.send(None).unwrap();
+        }
+        let config = crate::subprocess::SubprocessConfig {
+            args: vec!["work".into()],
+            env_vars: Default::default(),
+            working_dir: None,
+            timeout: None,
+            user: None,
+            cancel_method: crate::runner::CancelMethod::Terminate,
+            cancel_request_rx: Some(cancel_rx),
+            debug_collect_stdout: false,
+        };
+        let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let r = run_via_helper(
+            &mut helper,
+            &config,
+            &mut filter,
+            "s",
+            tx,
+            None,
+            &Default::default(),
+        )
+        .await;
+        child.wait().unwrap();
+        r.map(|r| r.state).map_err(|e| e.to_string())
+    }
+
+    /// The real reader counts the responses its thread has queued, and
+    /// hands them out without waiting, then reports the closed stdout.
+    #[tokio::test]
+    async fn queued_responses_are_counted_and_taken_without_waiting() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", r#"printf '{"pid":7}\n{"out":"a"}\n{"exited":0}\n'"#])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader = UnixAsyncHelperReader::new(child.stdout.take().unwrap()).unwrap();
+        child.wait().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while reader.queued_responses() < 3 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reader thread queued {} of 3 responses",
+                reader.queued_responses()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(reader.queued_responses(), 3);
+        for expected in [
+            serde_json::json!({"pid": 7}),
+            serde_json::json!({"out": "a"}),
+            serde_json::json!({"exited": 0}),
+        ] {
+            match reader.try_next_response() {
+                QueuedResponse::Ready(Ok(resp)) => assert_eq!(resp, expected),
+                QueuedResponse::Ready(Err(e)) => panic!("error response: {e}"),
+                QueuedResponse::Empty => panic!("empty before {expected}"),
+                QueuedResponse::Closed => panic!("closed before {expected}"),
+            }
+        }
+        assert_eq!(reader.queued_responses(), 0);
+        // The thread ends once it reads EOF, which closes the channel.
+        loop {
+            match reader.try_next_response() {
+                QueuedResponse::Closed => break,
+                QueuedResponse::Empty => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the channel never closed"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                QueuedResponse::Ready(r) => panic!("unexpected response: {:?}", r.ok()),
+            }
+        }
+    }
+
+    /// The real reader, with each response it hands out costing
+    /// [`SlowReader::COST`] first, as a slow log callback makes each line
+    /// cost: more than the reader thread takes to queue one.
+    struct SlowReader(UnixAsyncHelperReader);
+
+    impl SlowReader {
+        const COST: std::time::Duration = std::time::Duration::from_micros(20);
+
+        fn spend() {
+            let start = std::time::Instant::now();
+            while start.elapsed() < Self::COST {
+                std::hint::spin_loop();
+            }
+        }
+    }
+
+    impl AsyncHelperReader for SlowReader {
+        fn next_response(&mut self) -> NextResponseFuture<'_> {
+            Box::pin(async {
+                let resp = self.0.next_response().await;
+                Self::spend();
+                resp
+            })
+        }
+        fn queued_responses(&self) -> usize {
+            self.0.queued_responses()
+        }
+        fn try_next_response(&mut self) -> QueuedResponse {
+            let resp = self.0.try_next_response();
+            if matches!(resp, QueuedResponse::Ready(_)) {
+                Self::spend();
+            }
+            resp
+        }
+    }
+
+    /// Stands in for a helper whose command floods its output: a cancel
+    /// kills the child, and records when it came and how many responses
+    /// were queued then. The child `exec`s the flood, so killing it closes
+    /// the pipe.
+    struct FloodingShellHelper {
+        reader: SlowReader,
+        child: std::process::Child,
+        start: std::time::Instant,
+        cancel: Option<(std::time::Duration, usize)>,
+    }
+
+    impl AsyncHelper for FloodingShellHelper {
+        fn async_reader(&mut self) -> &mut dyn AsyncHelperReader {
+            &mut self.reader
+        }
+        fn send_command(&mut self, cmd: &serde_json::Value) -> Result<(), SessionError> {
+            if cmd.get("command").is_none() && self.cancel.is_none() {
+                self.cancel = Some((self.start.elapsed(), self.reader.queued_responses()));
+                let _ = self.child.kill();
+            }
+            Ok(())
+        }
+    }
+
+    /// Over the real reader, with each response costing more to handle
+    /// than the reader thread takes to queue it, the queue grows during a
+    /// flood, and the timeout's cancel is still written within 500 ms of
+    /// the timeout: the drain before it handles at most
+    /// [`PRE_CANCEL_RESPONSE_LIMIT`] responses.
+    #[tokio::test]
+    async fn real_reader_flood_writes_the_timeout_cancel_on_time() {
+        let timeout = std::time::Duration::from_millis(500);
+        let mut child = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#"exec yes '{"out":"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"}'"#,
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let reader = UnixAsyncHelperReader::new(child.stdout.take().unwrap()).unwrap();
+        let mut helper = FloodingShellHelper {
+            reader: SlowReader(reader),
+            child,
+            start: std::time::Instant::now(),
+            cancel: None,
+        };
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(None);
+        let config = crate::subprocess::SubprocessConfig {
+            args: vec!["work".into()],
+            env_vars: Default::default(),
+            working_dir: None,
+            timeout: Some(timeout),
+            user: None,
+            cancel_method: crate::runner::CancelMethod::Terminate,
+            cancel_request_rx: Some(cancel_rx),
+            debug_collect_stdout: false,
+        };
+        let mut filter = crate::action_filter::ActionFilter::new("s", true, false);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let r = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            run_via_helper(
+                &mut helper,
+                &config,
+                &mut filter,
+                "s",
+                tx,
+                None,
+                &Default::default(),
+            ),
+        )
+        .await;
+        let _ = helper.child.kill();
+        let _ = helper.child.wait();
+        let r = r.expect("the action must end once its cancel kills the flood");
+        assert_eq!(r.map(|r| r.state).ok(), Some(ActionState::Timeout));
+        let (cancel_at, _) = helper.cancel.expect("the timeout writes a cancel");
+        assert!(
+            cancel_at < timeout + std::time::Duration::from_millis(500),
+            "the cancel came {cancel_at:?} after the start, for a {timeout:?} timeout"
+        );
+    }
+
+    const TORN: &str = r#"printf '{"pid":7}\n'; sleep 0.2; printf '{"out":"par'"#;
+
+    #[tokio::test]
+    async fn a_torn_last_line_after_a_cancel_is_canceled() {
+        assert_eq!(run_over(TORN, true).await, Ok(ActionState::Canceled));
+    }
+
+    #[tokio::test]
+    async fn a_torn_last_line_without_a_cancel_is_a_helper_error() {
+        assert_eq!(
+            run_over(TORN, false).await,
+            Err("Cross-user helper error: Helper process closed stdout unexpectedly".to_string())
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_reader_tests {
+    //! [`WindowsAsyncHelperReader`] over a file standing in for the helper's
+    //! stdout pipe: its thread reads to EOF, as at a closed pipe.
+    use super::*;
+
+    /// The Windows reader counts the responses its thread has queued, and
+    /// hands them out without waiting, then reports the closed stdout.
+    #[tokio::test]
+    async fn queued_responses_are_counted_and_taken_without_waiting() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("stdout");
+        std::fs::write(&path, b"{\"pid\":7}\n{\"out\":\"a\"}\n{\"exited\":0}\n").unwrap();
+        let mut reader = WindowsAsyncHelperReader::new(std::fs::File::open(&path).unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while reader.queued_responses() < 3 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reader thread queued {} of 3 responses",
+                reader.queued_responses()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(reader.queued_responses(), 3);
+        for expected in [
+            serde_json::json!({"pid": 7}),
+            serde_json::json!({"out": "a"}),
+            serde_json::json!({"exited": 0}),
+        ] {
+            match reader.try_next_response() {
+                QueuedResponse::Ready(Ok(resp)) => assert_eq!(resp, expected),
+                QueuedResponse::Ready(Err(e)) => panic!("error response: {e}"),
+                QueuedResponse::Empty => panic!("empty before {expected}"),
+                QueuedResponse::Closed => panic!("closed before {expected}"),
+            }
+        }
+        assert_eq!(reader.queued_responses(), 0);
+        loop {
+            match reader.try_next_response() {
+                QueuedResponse::Closed => break,
+                QueuedResponse::Empty => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the channel never closed"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                QueuedResponse::Ready(r) => panic!("unexpected response: {:?}", r.ok()),
+            }
+        }
     }
 }
 

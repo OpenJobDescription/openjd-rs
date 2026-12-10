@@ -261,7 +261,7 @@ against it, and its RFC 0008 wrap-hook dispatch merges it into hook scope — a 
 resolved against a step's symbol table could not otherwise see the environment
 template's own parameters.
 
-Step environments receive the step's symbol table (`step_symtab`) for format string
+Step environments receive the step's `resolved_symtab` for format string and `let`
 resolution. Job and template environments receive `None` for the step symbol table, so
 the session resolves each against its own `resolved_symtab`: the table `create_job`
 gives a job environment, which holds the job-level symbols it references, such as

@@ -220,7 +220,8 @@ pub(crate) enum RangeExprLengthCheck {
     Unchecked,
     /// Check the value as written and its canonical form. This is the rule
     /// for a RANGE_EXPR Job Parameter in a document that lists
-    /// `ENV_PARAMS` (§2.10).
+    /// `ENV_PARAMS` (§2.10), and for every Environment parameter of type
+    /// RANGE_EXPR (§4.5 item 4).
     AsWrittenAndCanonical,
 }
 
@@ -249,9 +250,11 @@ impl RangeExprLengthCheck {
 /// first spelling that breaks a bound is reported, "Parameter 'R': value
 /// '1,2,3' length 5 exceeds maximum 3" or "Parameter 'R': canonical form
 /// '1,3' length 3 is less than minimum 4". A definition's `default`
-/// ([`JobRangeExprParameterDefinition::validate_definition_with`]) and a
+/// ([`JobRangeExprParameterDefinition::validate_definition_with`]), a
 /// merged definition's values (`MergedParameterDefinition::check_range_expr`)
-/// both apply it.
+/// and an Environment parameter's value
+/// (`JobParameterDefinition::check_environment_parameter_constraints`) all apply
+/// it.
 pub(crate) fn check_range_expr_lengths(
     name: &str,
     written: Option<&str>,
@@ -309,9 +312,10 @@ impl JobRangeExprParameterDefinition {
     /// Check a value against `minLength` and `maxLength`. A string must
     /// parse as a range expression and satisfy them as written. A
     /// `range_expr` has no spelling but its canonical form, which is
-    /// checked. Template validation and job creation do not call this:
-    /// they check the lengths only in a document that lists `ENV_PARAMS`,
-    /// and then a string's canonical form too (§2.10).
+    /// checked. Template validation and job creation do not call this for
+    /// a Job Parameter: they check its lengths only in a document that
+    /// lists `ENV_PARAMS`, and then a string's canonical form too (§2.10),
+    /// as they do for every Environment parameter (§4.5 item 4).
     ///
     /// # Errors
     ///
@@ -361,8 +365,8 @@ impl JobRangeExprParameterDefinition {
     /// rule `length_check`: under
     /// [`RangeExprLengthCheck::AsWrittenAndCanonical`] a valid `default`
     /// must also satisfy `minLength` and `maxLength` as written and in
-    /// canonical form (§2.10, [`check_range_expr_lengths`]). The message
-    /// about the `default` comes first.
+    /// canonical form (§2.10, §4.5 item 4, [`check_range_expr_lengths`]). The
+    /// message about the `default` comes first.
     pub(crate) fn validate_definition_with(
         &self,
         length_check: RangeExprLengthCheck,

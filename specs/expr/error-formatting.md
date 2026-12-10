@@ -136,6 +136,19 @@ fields that no convenience constructor shortcut wraps today — build them via
 `ExpressionError::from_kind(ExpressionErrorKind::UndefinedVariable { name, suggestion })`
 or the equivalent `UnknownFunction` / `UnknownMember { message }` form.
 
+`is_independent_of_values()` says whether the error does not depend on the values a run
+has, so that static type checking reports it even when it comes from a part of an
+expression that a run may skip: true for `UndefinedVariable`,
+`UnknownFunction`, `UnknownMember`, `MemoryLimitExceeded`, `OperationLimitExceeded` and
+`TypeTooDeep`,
+directly or in a sub-error at any depth: the names that resolve nowhere of the 2026-02
+Expression Language (Static Type Checking via Unresolved Values, "Names that Resolve
+Nowhere"), and the evaluator's budgets and type-depth limit, which a part that is never run
+still spent or reached. The evaluator's speculative
+evaluation uses it (see [evaluator.md](evaluator.md#speculative-evaluation)), and so does a
+caller that checks a whole value that may never be evaluated, such as openjd-model's checks
+of Environment parameter values.
+
 ## Smart Caret Positioning
 
 The `^` position depends on the AST node type, pointing at the most informative part

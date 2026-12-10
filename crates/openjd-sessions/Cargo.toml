@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 description = "Open Job Description sessions — local job execution runtime"
 include = [
@@ -51,7 +50,7 @@ futures-util = "0.3.32"
 nix = { version = "0.32", features = ["signal", "process", "user", "fs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -71,13 +70,15 @@ windows = { version = "0.62", features = [
 # into CARGO_HOME during `cargo fetch`. The helper (src/helper/) is compiled
 # by build.rs via a nested `cargo build --offline` invocation; without these
 # entries, offline build environments fail because the helper's deps were never downloaded.
+# build.rs names each one (`use ... as _`) so Cargo's `unused_dependencies` lint
+# doesn't flag them.
 [build-dependencies]
 # Helper needs nix with "poll" (parent [dependencies] has signal/process/user/fs but not poll)
 [target.'cfg(unix)'.build-dependencies]
 nix = { version = "0.32", features = ["signal", "process", "poll"] }
 
 [target.'cfg(windows)'.build-dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Console",
@@ -93,7 +94,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
 openjd-sessions = { path = ".", features = ["test-utils"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",

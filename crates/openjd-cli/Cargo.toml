@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 description = "Open Job Description CLI — validate, summarize, and run job templates"
 keywords = ["openjd", "openjobdescription", "cli", "job-template", "render-farm"]
@@ -36,7 +35,7 @@ jiff = "1"
 tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Console",
 ] }

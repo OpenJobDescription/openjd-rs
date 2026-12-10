@@ -16,12 +16,22 @@
 //! - **All-or-nothing.** An environment that defines any of the three
 //!   wrap hooks must define all three.
 //! - **Single-layer.** At most one environment in the session stack
-//!   (the job environments and each step's step environments) may define
-//!   any wrap hook. It is reported with [`report_wrap_layers`], once for
+//!   (the job environments and each step's step environments; with
+//!   `ENV_PARAMS`, each step's Environment set: the job environments its
+//!   sessions enter, by `activation` and its `environment:` entries, plus
+//!   its step environments, less any whose `enableIf` is `false`) may
+//!   define any wrap hook. With `ENV_PARAMS`, template validation counts
+//!   only the Environments certainly entered, and job creation checks each
+//!   Step's set as it decides it. Job creation does not yet apply an
+//!   Environment's own `enableIf` or `exclusiveGroup`
+//!   (`specs/model/job-creation.md`, "Environments and their values
+//!   (ENV_PARAMS)"), so it can reject a Job whose template validation
+//!   passed. Both stages report it with [`report_wrap_layers`], once for
 //!   Steps with the same layers.
 //! - **EXPR prerequisite.** A template that lists `WRAP_ACTIONS` in
 //!   `extensions:` must also list `EXPR`.
 
+use super::format_strings::KnownEnableIfs;
 use super::helpers::{steps_phrase, ByValues};
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::actions::EnvironmentActions;
@@ -94,9 +104,10 @@ pub(super) fn check_expr_prerequisite(ctx: &ValidationContext, errors: &mut Vali
 ///   new fields.
 /// - When enabled, it additionally enforces the EXPR prerequisite, the
 ///   all-or-nothing rule, and the single-wrap-layer rule per session.
-pub fn validate_wrap_actions_job_template(
+pub(crate) fn validate_wrap_actions_job_template(
     jt: &JobTemplate,
     ctx: &ValidationContext,
+    known: &KnownEnableIfs,
     errors: &mut ValidationErrors,
 ) {
     let active = ctx.profile.has_extension(ModelExtension::WrapActions);
@@ -111,13 +122,30 @@ pub fn validate_wrap_actions_job_template(
         let path = path_index(&path_field(&[], "jobEnvironments"), k);
         check_env(env, &path, active, errors);
     }
-    // Every Step's Sessions enter the Job Environments, so their layers are
-    // named once, and each Step adds only its own Step Environments'.
-    let job_layers: Vec<String> = job_envs
-        .iter()
-        .filter(|env| env.defines_wrap_hooks())
-        .map(|env| format!("'{}'", env.name))
-        .collect();
+    // Without ENV_PARAMS every Step's Sessions enter the Job Environments,
+    // so their layers are named once, and each Step adds only its own Step
+    // Environments'. With ENV_PARAMS which Job Environments a Step's
+    // Sessions certainly enter depends on the Step (§4, after item 10): its
+    // Job Environments by `activation`, own `enableIf` and the Step's entry
+    // for each, as far as each is known (§7.6 rule 5), and its
+    // `stepEnvironments` whose `enableIf` is known to be `true`. Anything
+    // not known is decided at job creation, which checks each Step's set as
+    // it decides it, so only a violation that holds whatever the
+    // expressions resolve to is reported here. Job creation does not yet
+    // apply an Environment's own `enableIf` or `exclusiveGroup`
+    // (`specs/model/job-creation.md`, "Environments and their values
+    // (ENV_PARAMS)"), so it can reject a Job whose template validation
+    // passed.
+    let env_params = ctx.profile.has_extension(ModelExtension::EnvParams);
+    let job_layers: Vec<String> = if env_params {
+        Vec::new()
+    } else {
+        job_envs
+            .iter()
+            .filter(|env| env.defines_wrap_hooks())
+            .map(|env| format!("'{}'", env.name))
+            .collect()
+    };
     let mut steps = Vec::new();
     for (i, step) in jt.steps.iter().enumerate() {
         let base = path_index(&path_field(&[], "steps"), i);
@@ -128,13 +156,38 @@ pub fn validate_wrap_actions_job_template(
         if !active {
             continue;
         }
-        let own: Vec<String> = step
-            .step_environments
-            .iter()
-            .flatten()
-            .filter(|env| env.defines_wrap_hooks())
-            .map(|env| format!("'{}' (stepEnvironments)", env.name))
-            .collect();
+        let mut own: Vec<String> = Vec::new();
+        if env_params {
+            // A grouped Job Environment is never certainly entered before
+            // the Environment Templates are known: one of its group may come
+            // first and supersede it (§4 item 7, and the paragraph after
+            // item 10).
+            own.extend(
+                job_envs
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, env)| {
+                        env.defines_wrap_hooks()
+                            && env.effective_exclusive_group().is_none()
+                            && env.certainly_entered(
+                                known.job_environment(*k),
+                                known.entry_in_step(i, step, &env.name),
+                            )
+                    })
+                    .map(|(_, env)| format!("'{}'", env.name)),
+            );
+        }
+        own.extend(
+            step.step_environments
+                .iter()
+                .flatten()
+                .enumerate()
+                .filter(|(j, env)| {
+                    env.defines_wrap_hooks()
+                        && (!env_params || known.step_environment(i, *j) == Some(true))
+                })
+                .map(|(_, env)| format!("'{}' (stepEnvironments)", env.name)),
+        );
         steps.push((i, step.name.as_str(), own));
     }
     report_wrap_layers(&job_layers, steps, |i, message| {

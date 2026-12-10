@@ -39,46 +39,6 @@ fn append_sub_error(msg: &mut String, err: &ExpressionError, is_last: bool) {
     }
 }
 
-/// Whether an error is (or contains, through compound sub-errors) a
-/// budget exceedance, or a type deeper than
-/// [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH). `eval_speculative` uses
-/// this to decide whether an error may be absorbed, and `eval_attribute`
-/// and `eval_call` use it to decide whether an error may be rewritten. A
-/// value error may not matter at run time (the resolved test may select
-/// the other branch), but the memory and operations were spent in this
-/// evaluation either way, so a budget error must always propagate. A type
-/// too deep is a limit of the type system rather than of any run: the
-/// sub-expression has no type, so absorbing it would type the construct
-/// from its other parts and claim a type that a run can contradict.
-///
-/// Deliberately coarse: when a *compound* error contains a budget
-/// exceedance among value sub-errors, the whole compound propagates
-/// unchanged rather than being trimmed to just the budget error — the
-/// caller sees the full diagnostic context of the failing branch.
-fn contains_budget_error(err: &ExpressionError) -> bool {
-    matches!(
-        err.kind(),
-        crate::error::ExpressionErrorKind::MemoryLimitExceeded { .. }
-            | crate::error::ExpressionErrorKind::OperationLimitExceeded { .. }
-            | crate::error::ExpressionErrorKind::TypeTooDeep { .. }
-    ) || err.sub_errors().iter().any(contains_budget_error)
-}
-
-/// Whether an error is (or contains, through compound sub-errors) a name
-/// that resolves nowhere: an undefined symbol, an unknown function, or a
-/// method or property that no type has. Whether a name exists does not
-/// depend on any value, so every
-/// run that evaluates the sub-expression fails on it; `eval_speculative`
-/// reports it rather than absorbing it, as it does a budget error.
-fn contains_name_error(err: &ExpressionError) -> bool {
-    matches!(
-        err.kind(),
-        crate::error::ExpressionErrorKind::UndefinedVariable { .. }
-            | crate::error::ExpressionErrorKind::UnknownFunction { .. }
-            | crate::error::ExpressionErrorKind::UnknownMember { .. }
-    ) || err.sub_errors().iter().any(contains_name_error)
-}
-
 /// Outcome of evaluating a sub-expression whose failure an enclosing
 /// construct may absorb (see [`Evaluator::eval_speculative`]).
 enum Speculative<T = ExprValue> {
@@ -201,6 +161,31 @@ fn unresolved_boolop_outcomes(
         }
     }
     passes
+}
+
+/// Whether `a` and `b` are the same value: of the same type, equal, and,
+/// for a float, written with the same text (2026-02 §1.3.4), element by
+/// element in a list. A conditional with an unknown condition whose
+/// branches give the same value has that value
+/// ([`Evaluator::eval_ifexp`]). Values of different types are never the
+/// same, so `1 if U else 1.0` stays unresolved. Paths compare by their
+/// text: every path an evaluation produces has the evaluator's path
+/// format, since a symbol of another format is rejected when it is read.
+/// Each element comparison is bounded by the lists the branches already
+/// built and charged for.
+fn identical(a: &ExprValue, b: &ExprValue) -> bool {
+    if a.expr_type() != b.expr_type() {
+        return false;
+    }
+    match (a, b) {
+        // `Float64` equality compares the value and the text it renders.
+        (ExprValue::Float(x), ExprValue::Float(y)) => x == y,
+        (ExprValue::ListFloat(x), ExprValue::ListFloat(y)) => x == y,
+        (ExprValue::ListList(x, _, _), ExprValue::ListList(y, _, _)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(ex, ey)| identical(ex, ey))
+        }
+        _ => a.equals(b),
+    }
 }
 
 /// Default memory limit: 100 million bytes.
@@ -871,7 +856,7 @@ impl<'a> Evaluator<'a> {
         // a misused member (`x.nam.name`) keeps its own error.
         let value = match self.eval_node(&a.value, None) {
             Ok(v) => v,
-            Err(e) if contains_budget_error(&e) => return Err(e),
+            Err(e) if e.contains_budget_error() => return Err(e),
             Err(e)
                 if dotted_path.is_some()
                     && matches!(e.kind(), ExpressionErrorKind::UndefinedVariable { .. }) =>
@@ -899,7 +884,7 @@ impl<'a> Evaluator<'a> {
         let attr_node = || ast::Expr::Attribute(a.clone());
         match self.dispatch_with_node(&prop_name, vec![value.clone()], attr_node) {
             Ok(v) => Ok(v),
-            Err(e) if contains_budget_error(&e) => Err(e),
+            Err(e) if e.contains_budget_error() => Err(e),
             Err(_) => {
                 let src = self.expr_source.unwrap_or("");
                 let val_type = value.expr_type();
@@ -1349,6 +1334,10 @@ impl<'a> Evaluator<'a> {
                     err
                 });
             }
+            // Only a condition of type `bool` makes `c if U else c` give
+            // `c`: one of type `any` or a type variable may be no boolean,
+            // which a run rejects.
+            let test_is_bool = inner == ExprType::BOOL;
             self.release(&test);
             // Evaluate both branches speculatively. A budget error in
             // either propagates immediately. A value error is absorbed,
@@ -1384,6 +1373,20 @@ impl<'a> Evaluator<'a> {
                     let t = unwrap_unresolved(&o.expr_type());
                     self.release(&o);
                     self.track(ExprValue::unresolved(t))
+                }
+                // Both branches give the same known value, which is then
+                // the result whichever branch a run takes (2026-02
+                // "Conditional Expressions with Unknown Conditions"):
+                // `c if U else c` is `c` for an `unresolved[bool]` `U`. The
+                // value is kept, so the other branch's is released.
+                (Speculative::Value(b), Speculative::Value(o))
+                    if test_is_bool
+                        && !b.is_unresolved()
+                        && !o.is_unresolved()
+                        && identical(&b, &o) =>
+                {
+                    self.release(&o);
+                    Ok(b)
                 }
                 (Speculative::Value(b), Speculative::Value(o)) => {
                     let bt = unwrap_unresolved(&b.expr_type());
@@ -1597,7 +1600,7 @@ impl<'a> Evaluator<'a> {
                     // budget error with a value error that an enclosing
                     // `eval_speculative` could absorb.
                     if is_method_call
-                        && !contains_budget_error(&e)
+                        && !e.contains_budget_error()
                         && !lib
                             .get_signatures(&format!("__property_{name}__"))
                             .is_empty()
@@ -2049,7 +2052,7 @@ impl<'a> Evaluator<'a> {
     ///   no type to absorb.
     /// - A name that resolves nowhere (an undefined symbol, an unknown
     ///   function, or a method or property that no type has;
-    ///   [`contains_name_error`]) is returned as `Err`
+    ///   [`ExpressionError::is_independent_of_values`]) is returned as `Err`
     ///   too: it does not depend on any value, so every run that evaluates
     ///   the sub-expression fails on it.
     /// - Any other value error is returned as `Absorbed`, and the live footprint
@@ -2079,7 +2082,7 @@ impl<'a> Evaluator<'a> {
         let baseline = self.footprint_baseline();
         match f(self) {
             Ok(v) => Ok(Speculative::Value(v)),
-            Err(e) if contains_budget_error(&e) || contains_name_error(&e) => Err(e),
+            Err(e) if e.is_independent_of_values() => Err(e),
             Err(e) => {
                 self.reset_footprint(baseline);
                 Ok(Speculative::Absorbed(e))

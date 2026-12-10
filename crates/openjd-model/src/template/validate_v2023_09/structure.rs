@@ -13,7 +13,7 @@ use super::EffectiveRules;
 use crate::capabilities;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::template::*;
-use crate::types::ValidationContext;
+use crate::types::{ModelExtension, ValidationContext};
 
 pub fn validate_structure(
     jt: &JobTemplate,
@@ -93,6 +93,9 @@ pub fn validate_structure(
         }
         for (i, env) in envs.iter().enumerate() {
             env_count += 1;
+            // Job creation reports a duplicate that declares parameters in an
+            // edited template with the same message (`job_environments` in
+            // `job/create_job/env_params.rs`).
             if !job_env_names.insert(env.name.clone()) {
                 errors.add(
                     &path_index(&envs_path, i),
@@ -317,11 +320,14 @@ pub fn validate_structure(
 /// The rules of §2 `<JobParameterDefinition>` for one definition `p` at
 /// `p_path`, other than its name's uniqueness: its name is at most
 /// `max_identifier_len` characters, its type is one the document's
-/// extensions allow, and the type's own rules hold
+/// extensions allow, the type's own rules hold
 /// ([`JobParameterDefinition::validate_definition_with`], with a RANGE_EXPR
 /// `default` checked against its lengths only in a document that lists
-/// `ENV_PARAMS`, §2.10).
-fn validate_job_parameter_definition(
+/// `ENV_PARAMS`, §2.10), and, in a document that lists `ENV_PARAMS`, the
+/// PATH and LIST[PATH] default rules with both path formats (§2.2, §2.12).
+/// A Job Template's `parameterDefinitions` and, with `ENV_PARAMS`, an
+/// Environment Template's (§1.2 item 4) are checked by this.
+pub(crate) fn validate_job_parameter_definition(
     p: &JobParameterDefinition,
     p_path: &[PathElement],
     limits: &super::EffectiveLimits,
@@ -329,12 +335,7 @@ fn validate_job_parameter_definition(
     ctx: &ValidationContext,
     errors: &mut ValidationErrors,
 ) {
-    if p.name().chars().count() > limits.max_identifier_len {
-        errors.add(
-            p_path,
-            format!("name exceeds {} characters.", limits.max_identifier_len),
-        );
-    }
+    validate_parameter_name_length(p.name(), p_path, limits, errors);
     if !rules.allowed_job_param_types.contains(&p.job_param_type()) {
         errors.add(
             p_path,
@@ -346,6 +347,11 @@ fn validate_job_parameter_definition(
         crate::template::RangeExprLengthCheck::for_job_parameter(&ctx.profile),
     ) {
         for e in param_errors {
+            errors.add(p_path, e);
+        }
+    }
+    if ctx.profile.has_extension(ModelExtension::EnvParams) {
+        for e in crate::job::create_job::parameters::path_default_errors_in_both_path_formats(p) {
             errors.add(p_path, e);
         }
     }
@@ -367,7 +373,7 @@ pub fn validate_single_environment(
     if env.script.is_none() && env.variables.is_none() {
         errors.add(path, "must have at least one of 'script' or 'variables'.");
     }
-    validate_environment_name(&env.name, &path_field(path, "name"), limits, errors);
+    // The name is checked in pass 5 (`limits.rs`).
 
     if let Some(vars) = &env.variables {
         let vars_path = path_field(path, "variables");
@@ -630,9 +636,12 @@ fn validate_host_requirements(
     standard_attrs: &[&str],
     errors: &mut ValidationErrors,
 ) {
+    // §3.3 constraint 1 does not apply in a document that lists
+    // ENV_PARAMS: there an empty object, or empty lists, mean no
+    // requirements.
     let has_amounts = hr.amounts.as_ref().is_some_and(|a| !a.is_empty());
     let has_attrs = hr.attributes.as_ref().is_some_and(|a| !a.is_empty());
-    if !has_amounts && !has_attrs {
+    if !has_amounts && !has_attrs && !rules.env_params_enabled {
         errors.add(path, "must have at least one of amounts or attributes.");
     }
     let total =
@@ -653,7 +662,12 @@ fn validate_host_requirements(
             // name, including uniqueness.
             if amt.name.is_literal() {
                 let name = amt.name.raw();
-                if !names.insert(name.to_lowercase()) {
+                // With ENV_PARAMS the rule applies to the amounts left
+                // after discarding (§3.3), so only two amounts that are
+                // certainly kept are duplicates here; job creation
+                // compares the rest.
+                let kept = !rules.env_params_enabled || !amt.is_nullable();
+                if kept && !names.insert(name.to_lowercase()) {
                     errors.add(&amt_path, format!("duplicate amount name '{name}'."));
                 }
                 check_capability_name(
@@ -727,7 +741,9 @@ fn validate_host_requirements(
             // name, including uniqueness.
             if attr.name.is_literal() {
                 let name = attr.name.raw();
-                if !names.insert(name.to_lowercase()) {
+                // As for amounts: only certainly kept attributes here.
+                let kept = !rules.env_params_enabled || !attr.is_nullable();
+                if kept && !names.insert(name.to_lowercase()) {
                     errors.add(&attr_path, format!("duplicate attribute name '{name}'."));
                 }
                 check_capability_name(
@@ -742,8 +758,11 @@ fn validate_host_requirements(
                 errors.add(&attr_path, "must have at least one of anyOf or allOf.");
             }
             for (field, vals) in [("anyOf", &attr.any_of), ("allOf", &attr.all_of)] {
-                if let Some(vals) = vals {
-                    let field_path = path_field(&attr_path, field);
+                let field_path = path_field(&attr_path, field);
+                if let Some(AttributeValues::Expression(fs)) = vals {
+                    check_attribute_values_expression(fs, &field_path, rules, errors);
+                }
+                if let Some(vals) = vals.as_ref().and_then(AttributeValues::as_list) {
                     if vals.is_empty() {
                         errors.add(&field_path, "must not be empty.");
                     }
@@ -790,11 +809,16 @@ fn validate_host_requirements(
             // The generic 50-element cap above is not relaxed — it applies
             // to the template element count regardless of expressions, so a
             // deferred single-valued list is still bounded here.
-            check_single_valued_all_of(&attr_lower, attr.all_of.as_deref(), &attr_path, errors);
+            check_single_valued_all_of(
+                &attr_lower,
+                attr.all_of.as_ref().and_then(AttributeValues::as_list),
+                &attr_path,
+                errors,
+            );
             if attr_lower == "attr.worker.os.family" {
                 let valid = ["linux", "windows", "macos"];
                 for (field, vals) in [("anyOf", &attr.any_of), ("allOf", &attr.all_of)] {
-                    if let Some(vals) = vals {
+                    if let Some(vals) = vals.as_ref().and_then(AttributeValues::as_list) {
                         for v in vals {
                             if v.is_literal()
                                 && !valid.iter().any(|vv| vv.eq_ignore_ascii_case(v.raw()))
@@ -814,7 +838,7 @@ fn validate_host_requirements(
             if attr_lower == "attr.worker.cpu.arch" {
                 let valid = ["x86_64", "arm64"];
                 for (field, vals) in [("anyOf", &attr.any_of), ("allOf", &attr.all_of)] {
-                    if let Some(vals) = vals {
+                    if let Some(vals) = vals.as_ref().and_then(AttributeValues::as_list) {
                         for v in vals {
                             if v.is_literal()
                                 && !valid.iter().any(|vv| vv.eq_ignore_ascii_case(v.raw()))
@@ -833,6 +857,39 @@ fn validate_host_requirements(
             }
         }
     }
+}
+
+/// The structural checks of an `anyOf` or `allOf` written as a string in
+/// place of the list (§3.3.2): it needs `ENV_PARAMS`, and it must be
+/// exactly one `{{ }}` expression with no other text, since a list has no
+/// string form. Pass 8 checks the expression itself.
+fn check_attribute_values_expression(
+    fs: &openjd_expr::FormatString,
+    field_path: &[PathElement],
+    rules: &EffectiveRules,
+    errors: &mut ValidationErrors,
+) {
+    if !rules.env_params_enabled {
+        errors.add(
+            field_path,
+            "must be a list of values, not a string. A string holding one {{ }} expression \
+             is accepted in place of the list only with the ENV_PARAMS extension (Template \
+             Schemas §3.3.2).",
+        );
+    } else if !is_one_expression(fs) {
+        errors.add(
+            field_path,
+            "must be a list of values, or a string that is exactly one {{ }} expression with \
+             no other text. A list has no string form, so the expression cannot be joined \
+             with other text (Template Schemas §3.3.2).",
+        );
+    }
+}
+
+/// Whether `fs` is exactly one `{{ }}` expression with no other text: a
+/// `<ListExpressionString>` (§3.3.2).
+pub(super) fn is_one_expression(fs: &openjd_expr::FormatString) -> bool {
+    fs.segment_count() == 1 && !fs.is_literal()
 }
 
 fn validate_step_param_space(

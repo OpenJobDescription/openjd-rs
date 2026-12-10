@@ -64,6 +64,7 @@ an empty slice when `parameter_definitions` is `None`.
 ```rust
 pub struct EnvironmentTemplate {
     pub specification_version: String,
+    pub schema: Option<String>,                              // $schema, ignored (§1.2 item 2)
     pub extensions: Option<Vec<ExtensionName>>,
     pub parameter_definitions: Option<Vec<JobParameterDefinition>>,
     pub environment: Environment,
@@ -199,11 +200,12 @@ pub enum ExprField {
 ```
 
 `ExprField` is an expression field's value as written. It does not know the field's target
-type. The fields that use it are the `enableIf` of an `environment:` entry and of an
-Environment, both of type `bool`; template validation does not check their values.
+type; each field that uses it passes its target type and scope to the checker below. The
+fields that use it are the `enableIf` of an `environment:` entry and of an Environment, both
+of type `bool`.
 
-Decoding accepts every scalar and a present `null`, so that a later check, which knows the
-target type, can report a scalar that does not fit (`enableIf: 1`) or a `null` at the
+Decoding accepts every scalar and a present `null`, so that template validation, which knows
+the target type, reports a scalar that does not fit (`enableIf: 1`) or a `null` at the
 field's path. A string is always `Expression`: `"true"` is the expression `true`. A list or a
 map is a decode error, and so is an integer above `i64::MAX` that fits `u64`; a larger
 integer, or one below `i64::MIN`, arrives from JSON number parsing as a float and decodes as
@@ -215,6 +217,38 @@ field decodes through its own deserializer, which keeps it as `Some(ExprField::N
 names the field in errors. `PartialEq` and `Eq` compare a float by its bits (a decoded value
 is never NaN; `-0.0` and `0.0` are unequal). `as_bool()` returns the boolean scalar, and
 `None` for anything else, a constant expression included.
+
+The crate-private checker applies §7.6 for a target type, given the field's scope (a symbol
+table), the document's profile and the caller's evaluation budgets. It evaluates in template
+scope with POSIX paths (§7.6, the paragraph after its rules). It is used at three points:
+
+- **Template validation** (rules 1, 2 and 4). A scalar must fit the target type, and a `null`
+  is an error. An expression must parse, its names must be in the scope, and its static type
+  must fit; a static type of `any`, which a failed `let` binding has, is not checked. Fit is openjd-expr's `ExprType::fit_with_int_widening`
+  ([type-system.md](../expr/type-system.md#fitting-with-int-widening)), so an optional type
+  `T?` fits a target `T` and only `int` widens to `float`. The messages, as for an
+  `enableIf`:
+  - "the integer scalar 1 does not fit type bool: an expression field of type bool takes a
+    boolean scalar or a string holding one expression (Template Schemas §7.6)." A float
+    scalar is quoted with its fraction (`3.0`).
+  - "must not be null: an expression field of type bool takes …", with the same tail.
+  - "Invalid expression: <error>", with the expression and a caret, for a parse error or an
+    unknown name. For a value that contains `{{`, "An expression field takes an expression
+    without '{{ }}' (Template Schemas §7.6)." follows the error's first sentence.
+  - "has type T, which does not fit type bool; an expression field converts no type except
+    int to float (Template Schemas §7.6).", or for `nulltype` "has type nulltype, which does
+    not fit type bool (Template Schemas §7.6)."
+- **Its stage.** The value is evaluated and checked again: a `null` result is an error unless
+  the target type admits `nulltype`, and an `int` result is widened to `float` where only
+  that fits.
+- **Before its stage** (rule 5). With each value not yet known bound to `unresolved[T]` of its
+  type, the field is *known* when it is a scalar that fits, or an expression that parses and
+  evaluates to a value that is not unresolved and fits. An absent `bool` field is known to be
+  `true`. A parse or evaluation error makes the field not known; template validation reports
+  the error separately.
+
+The checker is in openjd-model because which conversions apply is template-field policy; it
+uses only openjd-expr's public type API.
 
 ### Environment parameters (§4.5, ENV_PARAMS)
 
@@ -243,9 +277,9 @@ constraint check of the Job Parameter of the same type, `userInterface`, `object
 `EnvironmentParameterValue` holds a `default` and an `environment:` entry value, which §3.2
 and §4.5 split the same way. A string containing `{{` is parsed as a `FormatString`, so a
 brace mismatch fails decode. Anything else is kept as written, since which literals are valid
-depends on the parameter's type; template validation does not check either. The
-`parameters` map is a `BTreeMap` keyed by plain strings, so a key that is not an
-`<Identifier>` can be reported at its own path; the workspace's `serde_json` has no
+depends on the parameter's type: pass 11 checks it. The `parameters` map is a `BTreeMap` keyed
+by plain strings, so pass 11 can report a key that is not an `<Identifier>` at its own path;
+the workspace's `serde_json` has no
 `preserve_order` feature, so written order is not available to keep.
 
 ## Environment (§4)
@@ -271,18 +305,31 @@ pub enum EnvironmentActivation {  // serde: SCREAMING_SNAKE_CASE
 ```
 
 The ENV_PARAMS fields have the meaning §4 items 3–7 give them. Pass 11 rejects each without
-ENV_PARAMS, and every one but `enableIf` on a `stepEnvironments` entry, and checks their
-structure (see [validation.md](validation.md#pass-11-env_params-gating)). Job creation does
-not read them.
+ENV_PARAMS, and every one but `enableIf` on a `stepEnvironments` entry, and checks them (see
+[validation.md](validation.md#pass-11-env_params-gating)). Job creation reads `activation` and
+`envParameterDefinitions` (see
+[job-creation.md](job-creation.md#environments-and-their-values-env_params)); it does not read
+the others.
 
 `activation()` applies the default `BY_DEFAULT` (§4 item 4). An unrecognized value, another
 case (`always`) included, is a decode error naming the three values.
 `EnvironmentActivation::as_str` gives the value as written.
 
 `host_requirements` is the Step's [`HostRequirements`](#host-requirements-33) type, with pass
-6's checks. `enable_if` is an [expression field](#expression-fields-76) of type `bool`.
+6's checks and its own format-string scope in pass 8 (see
+[validation.md](validation.md#environment-parameter-scopes-env_params)).
+
+`enable_if` is an [expression field](#expression-fields-76) of type `bool`. Pass 8 checks it
+in its scope (see [validation.md](validation.md#environment-parameter-scopes-env_params)).
+
 `exclusive_group` is a plain `String`, so pass 11 reports a value that is not an
 `<Identifier>` at its own path.
+
+Template validation reads §4 item 4 and §3.2 item 3.2 through one crate-private reading:
+whether an Environment applies to a Step, given the Step's entry for it and whether its
+document lists ENV_PARAMS; what a disabled entry does to it (nothing, declines it, or an
+error); and, before the Job is created, whether a Step certainly enters it (the bullets after
+§4 item 10, without the `exclusiveGroup` bullet).
 
 ### EnvironmentScript (§4.1)
 
@@ -427,8 +474,13 @@ pub struct AmountRequirement {
 
 pub struct AttributeRequirement {
     pub name: FormatString,
-    pub any_of: Option<Vec<FormatString>>,
-    pub all_of: Option<Vec<FormatString>>,
+    pub any_of: Option<AttributeValues>,
+    pub all_of: Option<AttributeValues>,
+}
+
+pub enum AttributeValues {
+    List(Vec<FormatString>),   // the list form
+    Expression(FormatString),  // ENV_PARAMS: one {{ }} expression, list[string]?
 }
 ```
 
@@ -437,9 +489,21 @@ the §3.3.1.1 / §3.3.2.1 constraints apply to the resolved name. The job types
 carry the resolved name as a `String`.
 
 `min` and `max` are a number or a numeric format string (§3.3.1), so they
-deserialize from a JSON or YAML number as well as a string. `name`, `anyOf`,
-and `allOf` are format strings and take only a string (see
+deserialize from a JSON or YAML number as well as a string. `name` and each
+item of `anyOf` and `allOf` are format strings and take only a string (see
 [parsing.md](parsing.md#pass-3-serde-deserialization)).
+`anyOf` and `allOf` deserialize as `AttributeValues`: a list is `List`, and a string is
+`Expression`, which template validation accepts only in a document that lists ENV_PARAMS and
+only when it is exactly one `{{ }}` expression with no other text (a `<ListExpressionString>`,
+§3.3.2). Any other JSON type is a decode error ("expected a list of values, or (with
+ENV_PARAMS) a string holding one {{ }} expression").
+
+In a document that lists ENV_PARAMS an empty `HostRequirements`, or empty lists, mean no
+requirements, and the specification discards at job creation a requirement that resolves to
+nothing (§3.3; this crate's `create_job` does not discard yet), so for the duplicate-name
+checks of template validation, an amount whose every bound is a format string
+with expressions, and an attribute whose every field is the expression form, may be discarded
+(see [validation.md](validation.md#pass-6-structural-validation)).
 
 ## Task Parameter Space (§3.4)
 

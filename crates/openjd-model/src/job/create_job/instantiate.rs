@@ -11,45 +11,41 @@ use openjd_expr::symbol_table::SymbolTable;
 use crate::error::{path_field, path_index, ModelError, PathElement, ValidationErrors};
 use crate::job;
 use crate::template;
-use crate::template::validate_v2023_09::EffectiveLimits;
 use openjd_expr::ExpressionError;
 
-use super::{host_requirements, ranges};
-/// Instantiate a StepTemplate into a Step.
+use super::ranges;
+
+/// Instantiate a StepTemplate into a Step, the `step_index`th of `sub`'s
+/// Job Template.
 ///
 /// The step's carried-forward resolved-value checks — and its `let`
-/// bindings, step-level and script/environment-level — report into
-/// `check_errors`, which `create_job` threads through every step and job
-/// environment and converts into one `ModelValidation` error at the end
-/// (whole-template aggregation, as pass 8 reports). Resolution failures
-/// that leave the step uninstantiable — host requirements, the
-/// parameter space — are returned as `Err` and abort job creation
-/// immediately.
+/// bindings, step-level and script/environment-level — are filed in
+/// `staged` under [`Stage::Validation`](super::staged::Stage::Validation),
+/// with the rest of job creation's errors (whole-template aggregation, as
+/// pass 8 reports). Resolution failures that leave the step
+/// uninstantiable — host requirements, the parameter space — are returned
+/// as `Err` and abort job creation immediately.
+///
+/// Returns the Step, with its symbol table left for [`finish_step`] once
+/// its Environments are decided, and its
+/// [`StepState`](super::env_params::StepState) for §7.4.1's steps.
 ///
 /// Returns `Ok(None)` when a step-level `let` binding failed: the
 /// failed names are bound `Unresolved` so the step's carried-forward
 /// checks still run (as at pass 8), but host requirements and the
 /// parameter space need the concrete values, so they are skipped. The
-/// failure is already recorded in `check_errors`, so job creation fails.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn instantiate_step(
-    st: &template::StepTemplate,
-    symtab: &SymbolTable,
-    has_expr: bool,
-    template_expr: bool,
-    limits: &EffectiveLimits,
-    ctx: &crate::types::ValidationContext,
+/// failure is already filed, so job creation fails.
+pub(super) fn instantiate_step<'a>(
+    st: &'a template::StepTemplate,
     step_index: usize,
-    budgets: super::EvalBudgets,
-    check_errors: &mut ValidationErrors,
-) -> Result<Option<job::Step>, ModelError> {
-    let mut step_symtab = symtab.clone();
+    sub: &super::Submission<'a>,
+    staged: &mut super::staged::StagedErrors,
+) -> Result<Option<(job::Step, super::env_params::StepState<'a>)>, ModelError> {
+    let (has_expr, ctx, budgets) = (sub.has_expr, sub.ctx, sub.budgets);
+    let mut step_symtab = sub.symtab.clone();
 
     let step_name = st.name.clone();
-    let step_path = [
-        PathElement::Field("steps".to_string()),
-        PathElement::Index(step_index),
-    ];
+    let step_path = path_index(&path_field(&[], "steps"), step_index);
 
     if has_expr {
         step_symtab.set(
@@ -63,6 +59,7 @@ pub(super) fn instantiate_step(
     let mut step_let_failed = false;
     if has_expr {
         if let Some(bindings) = &st.let_bindings {
+            let check_errors = checks(staged);
             let before = check_errors.len();
             crate::template::validate_v2023_09::format_strings::check_carried_forward_let_bindings(
                 bindings,
@@ -101,7 +98,7 @@ pub(super) fn instantiate_step(
         let mut scratch = ValidationErrors::default();
         let (script_path, target): (Vec<PathElement>, &mut ValidationErrors) = match sugar_kind {
             Some(_) => (Vec::new(), &mut scratch),
-            None => (path_field(&step_path, "script"), &mut *check_errors),
+            None => (path_field(&step_path, "script"), checks(staged)),
         };
         // Check symbol table for the step script's carried-forward
         // (session/task-scope) format strings: `step_symtab`'s concrete
@@ -120,7 +117,7 @@ pub(super) fn instantiate_step(
         );
         if let Some(kind) = sugar_kind {
             let sa_path = path_field(&step_path, kind.field_name());
-            check_errors.extend_remapped(scratch, |rel| {
+            checks(staged).extend_remapped(scratch, |rel| {
                 let mut p = sa_path.clone();
                 p.extend(kind.remap_desugared_path(rel));
                 p
@@ -134,6 +131,7 @@ pub(super) fn instantiate_step(
     if let Some(envs) = &st.step_environments {
         for (j, env) in envs.iter().enumerate() {
             let env_path = path_index(&path_field(&step_path, "stepEnvironments"), j);
+            let check_errors = checks(staged);
             let env_symtab =
                 build_env_check_symtab(env, &step_symtab, has_expr, ctx, &env_path, check_errors)?;
             crate::template::validate_v2023_09::format_strings::check_carried_forward_environment(
@@ -158,25 +156,34 @@ pub(super) fn instantiate_step(
         .host_requirements
         .as_ref()
         .map(|hr| {
-            host_requirements::resolve_host_requirements(hr, &step_symtab, ctx, step_index, budgets)
+            super::host_requirements::resolve_host_requirements(
+                hr,
+                &step_symtab,
+                ctx,
+                step_index,
+                budgets,
+            )
         })
         .transpose()?;
 
     let parameter_space = st
         .parameter_space
         .as_ref()
-        .map(|ps| ranges::resolve_parameter_space(ps, &step_symtab, template_expr, limits, budgets))
+        .map(|ps| {
+            ranges::resolve_parameter_space(
+                ps,
+                &step_symtab,
+                sub.template_expr,
+                &sub.limits,
+                budgets,
+            )
+        })
         .transpose()?;
 
     // Validate the resolved parameter space (e.g. association length mismatches)
     if let Some(ref ps) = parameter_space {
         let _ = crate::job::step_param_space::StepParameterSpaceIterator::new(ps)?;
     }
-
-    let step_environments = st
-        .step_environments
-        .as_ref()
-        .map(|envs| envs.iter().map(convert_environment).collect());
 
     // Only Step entries (`dependsOn` and its ENV_PARAMS synonym `step`,
     // §3.2 item 2) become job dependencies, each written `dependsOn`. An
@@ -200,25 +207,45 @@ pub(super) fn instantiate_step(
     let script = script.ok_or_else(|| {
         ModelError::DecodeValidation("Step must have a script or SimpleAction".to_string())
     })?;
-    let filtered_symtab = filter_symtab_for_step(
-        &step_symtab,
-        Some(&script),
-        &step_environments,
-        st.let_bindings.as_deref(),
-    );
-
-    Ok(Some(job::Step {
+    let step = job::Step {
         name: step_name,
         description: st.description.as_ref().map(|d| d.0.clone()),
         script,
-        step_environments,
+        step_environments: st
+            .step_environments
+            .as_ref()
+            .map(|envs| envs.iter().map(convert_environment).collect()),
         parameter_space,
         host_requirements,
         dependencies,
-        resolved_symtab: Some(openjd_expr::SerializedSymbolTable::from_symtab(
-            &filtered_symtab,
-        )),
-    }))
+        // Set by `finish_step`.
+        resolved_symtab: None,
+        // Set once the Environments are decided.
+        environment_parameters: None,
+        environment_statuses: None,
+    };
+    let state = super::env_params::StepState::new(sub, step_index, st, step_symtab);
+    Ok(Some((step, state)))
+}
+
+/// Finish a Step that [`instantiate_step`] built, once its Environments
+/// are decided (`state`): the Step keeps the symbols of its template scope
+/// that its script, `let` bindings and Step Environments reference. The
+/// scope itself is dropped.
+pub(super) fn finish_step(step: &mut job::Step, state: &mut super::env_params::StepState<'_>) {
+    let filtered = filter_symtab_for_step(
+        &std::mem::take(&mut state.symtab),
+        Some(&step.script),
+        &step.step_environments,
+        state.template.let_bindings.as_deref(),
+    );
+    step.resolved_symtab = Some(openjd_expr::SerializedSymbolTable::from_symtab(&filtered));
+}
+
+/// The bucket job creation's template-validation-style checks are filed in,
+/// first and in the order they are made.
+fn checks(staged: &mut super::staged::StagedErrors) -> &mut ValidationErrors {
+    staged.at(super::staged::Stage::Validation, 0, 0)
 }
 
 /// Add `Unresolved` placeholders for the symbols only a session can
@@ -340,8 +367,9 @@ fn build_task_check_symtab(
 /// environments): the base symtab (concrete `Param.*` / `RawParam.*` /
 /// `Job.Name`, plus `Step.Name` and step-level `let` bindings when
 /// `base` is a step's table) with `Unresolved` placeholders for
-/// `Session.*`, PATH `Param.*`, this environment's `Env.File.*`, and
-/// step-level bindings holding a path (see [`build_task_check_symtab`]),
+/// `Session.*`, PATH `Param.*`, this environment's `Env.File.*` and its
+/// `Env.Param.*` / `Env.RawParam.*` (ENV_PARAMS), and step-level bindings
+/// holding a path (see [`build_task_check_symtab`]),
 /// and the environment's script-level `let` bindings evaluated in —
 /// mirroring what the session runtime binds when it resolves the
 /// environment at run time.
@@ -364,6 +392,17 @@ pub(super) fn build_env_check_symtab(
     let mut symtab = base.clone();
     crate::template::validate_v2023_09::format_strings::unresolve_template_paths(&mut symtab);
     add_unresolved_session_symbols(&mut symtab)?;
+    // `Env.Param.*` / `Env.RawParam.*` (ENV_PARAMS) are bound only when a
+    // Session enters the Environment, so they stay unresolved here.
+    {
+        use crate::template::validate_v2023_09::format_strings as tvfs;
+        tvfs::add_params(
+            &mut symtab,
+            "Env.",
+            tvfs::env_param_names_and_types(env),
+            true,
+        );
+    }
     if let Some(script) = &env.script {
         if let Some(files) = &script.embedded_files {
             for f in files {
@@ -550,7 +589,7 @@ pub fn evaluate_let_bindings(
 // Step and Environment have different sets of these format strings:
 //   Step  — step-level let bindings, script (actions, embedded files,
 //           script-level let bindings), and step-scoped environments
-//           (variables, actions, embedded files).
+//           (the same fields as Env below).
 //   Env   — variables, script (actions, embedded files, script-level
 //           let bindings).
 //
@@ -613,21 +652,7 @@ fn filter_symtab_for_step(
 
     if let Some(envs) = step_environments {
         for env in envs {
-            if let Some(vars) = &env.variables {
-                for fs in vars.values() {
-                    fs.copy_used_symtab_values(full, &mut filtered);
-                }
-            }
-            if let Some(es) = &env.script {
-                collect_env_action_refs(&es.actions, full, &mut filtered);
-                if let Some(files) = &es.embedded_files {
-                    for f in files {
-                        if let Some(d) = &f.data {
-                            d.copy_used_symtab_values(full, &mut filtered);
-                        }
-                    }
-                }
-            }
+            copy_env_refs(env, full, &mut filtered);
         }
     }
 
@@ -706,14 +731,7 @@ fn collect_all_accessed_symbols(
     }
 
     if let Some(bindings) = step_let_bindings {
-        for binding in bindings {
-            if let Some(eq_pos) = binding.find('=') {
-                let expr = binding[eq_pos + 1..].trim();
-                if let Ok(parsed) = openjd_expr::eval::ParsedExpression::new(expr) {
-                    symbols.extend(parsed.accessed_symbols().iter().cloned());
-                }
-            }
-        }
+        symbols.extend(let_binding_accessed_symbols(bindings));
     }
 
     if let Some(s) = script {
@@ -726,56 +744,43 @@ fn collect_all_accessed_symbols(
             }
         }
         if let Some(bindings) = &s.let_bindings {
-            for binding in bindings {
-                if let Some(eq_pos) = binding.find('=') {
-                    let expr = binding[eq_pos + 1..].trim();
-                    if let Ok(parsed) = openjd_expr::eval::ParsedExpression::new(expr) {
-                        symbols.extend(parsed.accessed_symbols().iter().cloned());
-                    }
-                }
-            }
+            symbols.extend(let_binding_accessed_symbols(bindings));
         }
     }
 
     if let Some(envs) = step_environments {
         for env in envs {
-            if let Some(vars) = &env.variables {
-                for fs in vars.values() {
-                    collect_from_fs(fs, &mut symbols);
-                }
-            }
-            if let Some(es) = &env.script {
-                for action in es.actions.iter_actions() {
-                    collect_from_action(action, &mut symbols);
-                }
-                if let Some(files) = &es.embedded_files {
-                    for f in files {
-                        if let Some(d) = &f.data {
-                            collect_from_fs(d, &mut symbols);
-                        }
-                    }
-                }
-            }
+            symbols.extend(collect_env_accessed_symbols(env));
         }
     }
 
     symbols
 }
 
-fn collect_let_binding_refs(bindings: &[String], full: &SymbolTable, filtered: &mut SymbolTable) {
+/// The symbols the right-hand sides of `name = expr` let bindings access.
+///
+/// Bindings have already been validated by this point. They are parsed here
+/// only to discover referenced symbols for the filtered symtab, so a parse
+/// failure is unreachable but harmless: its symbols just don't appear.
+/// A reference to an earlier binding in the same `let` is returned like any
+/// other name. The caller looks each name up in the job-creation symtab, and
+/// a name that isn't there is skipped.
+fn let_binding_accessed_symbols(bindings: &[String]) -> std::collections::HashSet<String> {
+    let mut symbols = std::collections::HashSet::new();
     for binding in bindings {
         if let Some(eq_pos) = binding.find('=') {
             let expr = binding[eq_pos + 1..].trim();
-            // Bindings have already been validated and evaluated by this point.
-            // Parse here only to discover referenced symbols for the filtered symtab.
-            // A parse failure is unreachable but harmless — the symbol just won't
-            // appear in the filtered output.
             if let Ok(parsed) = openjd_expr::eval::ParsedExpression::new(expr) {
-                for symbol in parsed.accessed_symbols() {
-                    copy_symbol_value(symbol, full, filtered);
-                }
+                symbols.extend(parsed.accessed_symbols().iter().cloned());
             }
         }
+    }
+    symbols
+}
+
+fn collect_let_binding_refs(bindings: &[String], full: &SymbolTable, filtered: &mut SymbolTable) {
+    for symbol in let_binding_accessed_symbols(bindings) {
+        copy_symbol_value(&symbol, full, filtered);
     }
 }
 
@@ -817,33 +822,49 @@ fn collect_env_action_refs(
     }
 }
 
-fn filter_symtab_for_environment(env: &job::Environment, full: &SymbolTable) -> SymbolTable {
-    let mut filtered = SymbolTable::new();
+/// Copy into `filtered` the symbols of `full` that an environment's
+/// worker-resolved format strings and script `let` bindings reference.
+/// Shared by job environments ([`filter_symtab_for_environment`]) and step
+/// environments ([`filter_symtab_for_step`]); its `RawParam.*` counterpart
+/// is [`collect_env_accessed_symbols`].
+fn copy_env_refs(env: &job::Environment, full: &SymbolTable, filtered: &mut SymbolTable) {
     if let Some(vars) = &env.variables {
         for fs in vars.values() {
-            fs.copy_used_symtab_values(full, &mut filtered);
+            fs.copy_used_symtab_values(full, filtered);
         }
     }
     if let Some(es) = &env.script {
-        collect_env_action_refs(&es.actions, full, &mut filtered);
+        collect_env_action_refs(&es.actions, full, filtered);
         if let Some(files) = &es.embedded_files {
             for f in files {
                 if let Some(d) = &f.data {
-                    d.copy_used_symtab_values(full, &mut filtered);
+                    d.copy_used_symtab_values(full, filtered);
                 }
             }
         }
         if let Some(bindings) = &es.let_bindings {
-            collect_let_binding_refs(bindings, full, &mut filtered);
+            collect_let_binding_refs(bindings, full, filtered);
         }
     }
+}
+
+fn filter_symtab_for_environment(env: &job::Environment, full: &SymbolTable) -> SymbolTable {
+    let mut filtered = SymbolTable::new();
+    copy_env_refs(env, full, &mut filtered);
     let symbols = collect_env_accessed_symbols(env);
     include_raw_param_fallbacks(&symbols, full, &mut filtered);
     filtered
 }
 
+/// Whether a format string or `let` binding of `env` that job creation
+/// carries forward reads the symbol `name`.
+pub(super) fn reads_symbol(env: &template::Environment, name: &str) -> bool {
+    collect_env_accessed_symbols(&convert_environment(env)).contains(name)
+}
+
 /// Collect all symbol names accessed by an environment's worker-resolved
-/// format strings (host-context fields plus template-scope timeouts).
+/// format strings (host-context fields plus template-scope timeouts) and
+/// script `let` bindings. Covers the same fields as [`copy_env_refs`].
 fn collect_env_accessed_symbols(env: &job::Environment) -> std::collections::HashSet<String> {
     let mut symbols = std::collections::HashSet::new();
     if let Some(vars) = &env.variables {
@@ -891,14 +912,7 @@ fn collect_env_accessed_symbols(env: &job::Environment) -> std::collections::Has
             }
         }
         if let Some(bindings) = &es.let_bindings {
-            for binding in bindings {
-                if let Some(eq_pos) = binding.find('=') {
-                    let expr = binding[eq_pos + 1..].trim();
-                    if let Ok(parsed) = openjd_expr::eval::ParsedExpression::new(expr) {
-                        symbols.extend(parsed.accessed_symbols().iter().cloned());
-                    }
-                }
-            }
+            symbols.extend(let_binding_accessed_symbols(bindings));
         }
     }
     symbols
@@ -911,7 +925,7 @@ mod tests {
     /// Job creation's check scope for a step script types each task
     /// parameter's `Task.Param.*` and `Task.RawParam.*` by
     /// `TaskParameterType::expr_type` and `raw_expr_type`, as template validation's task scope does (see
-    /// `format_strings`' test).
+    /// `format_strings::scope`' test).
     #[test]
     fn task_check_scope_types_task_parameters_by_their_type() {
         let jt = crate::template::test_support::template_with_every_task_parameter_type();

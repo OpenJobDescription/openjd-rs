@@ -267,6 +267,70 @@ impl serde_core::ser::Serialize for openjd_model::job::CancelationMode
 pub fn openjd_model::job::CancelationMode::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::CancelationMode
 pub fn openjd_model::job::CancelationMode::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub enum openjd_model::job::Document
+pub openjd_model::job::Document::EnvironmentTemplate
+pub openjd_model::job::Document::EnvironmentTemplate::index: usize
+pub openjd_model::job::Document::EnvironmentTemplate::label: core::option::Option<alloc::string::String>
+pub openjd_model::job::Document::JobTemplate
+impl core::clone::Clone for openjd_model::job::Document
+pub fn openjd_model::job::Document::clone(&self) -> openjd_model::job::Document
+impl core::cmp::Eq for openjd_model::job::Document
+impl core::cmp::Ord for openjd_model::job::Document
+pub fn openjd_model::job::Document::cmp(&self, &openjd_model::job::Document) -> core::cmp::Ordering
+impl core::cmp::PartialEq for openjd_model::job::Document
+pub fn openjd_model::job::Document::eq(&self, &openjd_model::job::Document) -> bool
+impl core::cmp::PartialOrd for openjd_model::job::Document
+pub fn openjd_model::job::Document::partial_cmp(&self, &openjd_model::job::Document) -> core::option::Option<core::cmp::Ordering>
+impl core::default::Default for openjd_model::job::Document
+pub fn openjd_model::job::Document::default() -> openjd_model::job::Document
+impl core::fmt::Debug for openjd_model::job::Document
+pub fn openjd_model::job::Document::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_model::job::Document
+pub fn openjd_model::job::Document::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::Document
+pub fn openjd_model::job::Document::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::Document
+impl serde_core::ser::Serialize for openjd_model::job::Document
+pub fn openjd_model::job::Document::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::Document
+pub fn openjd_model::job::Document::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+#[non_exhaustive] pub enum openjd_model::job::EnvironmentScope
+pub openjd_model::job::EnvironmentScope::Job
+pub openjd_model::job::EnvironmentScope::Step
+impl core::clone::Clone for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::clone(&self) -> openjd_model::job::EnvironmentScope
+impl core::cmp::Eq for openjd_model::job::EnvironmentScope
+impl core::cmp::PartialEq for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::eq(&self, &openjd_model::job::EnvironmentScope) -> bool
+impl core::fmt::Debug for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_model::job::EnvironmentScope
+impl core::marker::StructuralPartialEq for openjd_model::job::EnvironmentScope
+impl serde_core::ser::Serialize for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentScope
+pub fn openjd_model::job::EnvironmentScope::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+#[non_exhaustive] pub enum openjd_model::job::EnvironmentStatus
+pub openjd_model::job::EnvironmentStatus::Declined
+pub openjd_model::job::EnvironmentStatus::Entered
+pub openjd_model::job::EnvironmentStatus::Unrecognized
+impl core::clone::Clone for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::clone(&self) -> openjd_model::job::EnvironmentStatus
+impl core::cmp::Eq for openjd_model::job::EnvironmentStatus
+impl core::cmp::PartialEq for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::eq(&self, &openjd_model::job::EnvironmentStatus) -> bool
+impl core::fmt::Debug for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_model::job::EnvironmentStatus
+impl core::marker::StructuralPartialEq for openjd_model::job::EnvironmentStatus
+impl serde_core::ser::Serialize for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentStatus
+pub fn openjd_model::job::EnvironmentStatus::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub enum openjd_model::job::TaskParamRange<T: serde_core::ser::Serialize>
 pub openjd_model::job::TaskParamRange::List(alloc::vec::Vec<T>)
 pub openjd_model::job::TaskParamRange::RangeExpr(openjd_expr::range_expr::RangeExpr)
@@ -431,6 +495,43 @@ impl serde_core::ser::Serialize for openjd_model::job::EnvironmentActions
 pub fn openjd_model::job::EnvironmentActions::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentActions
 pub fn openjd_model::job::EnvironmentActions::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::job::EnvironmentParameterValues
+pub openjd_model::job::EnvironmentParameterValues::document: openjd_model::job::Document
+pub openjd_model::job::EnvironmentParameterValues::environment: alloc::string::String
+pub openjd_model::job::EnvironmentParameterValues::values: openjd_expr::symbol_table::SerializedSymbolTable
+impl openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::values_equal(&self, &openjd_model::job::EnvironmentParameterValues) -> bool
+impl core::clone::Clone for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::clone(&self) -> openjd_model::job::EnvironmentParameterValues
+impl core::cmp::Eq for openjd_model::job::EnvironmentParameterValues
+impl core::cmp::PartialEq for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::eq(&self, &openjd_model::job::EnvironmentParameterValues) -> bool
+impl core::fmt::Debug for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::EnvironmentParameterValues
+impl serde_core::ser::Serialize for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::job::EnvironmentRef
+pub openjd_model::job::EnvironmentRef::document: openjd_model::job::Document
+pub openjd_model::job::EnvironmentRef::environment: alloc::string::String
+impl core::clone::Clone for openjd_model::job::EnvironmentRef
+pub fn openjd_model::job::EnvironmentRef::clone(&self) -> openjd_model::job::EnvironmentRef
+impl core::cmp::Eq for openjd_model::job::EnvironmentRef
+impl core::cmp::PartialEq for openjd_model::job::EnvironmentRef
+pub fn openjd_model::job::EnvironmentRef::eq(&self, &openjd_model::job::EnvironmentRef) -> bool
+impl core::fmt::Debug for openjd_model::job::EnvironmentRef
+pub fn openjd_model::job::EnvironmentRef::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::EnvironmentRef
+pub fn openjd_model::job::EnvironmentRef::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::EnvironmentRef
+impl serde_core::ser::Serialize for openjd_model::job::EnvironmentRef
+pub fn openjd_model::job::EnvironmentRef::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentRef
+pub fn openjd_model::job::EnvironmentRef::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::job::EnvironmentScript
 pub openjd_model::job::EnvironmentScript::actions: openjd_model::job::EnvironmentActions
 pub openjd_model::job::EnvironmentScript::embedded_files: core::option::Option<alloc::vec::Vec<openjd_model::job::EmbeddedFile>>
@@ -472,6 +573,8 @@ pub openjd_model::job::Job::job_environments: core::option::Option<alloc::vec::V
 pub openjd_model::job::Job::name: alloc::string::String
 pub openjd_model::job::Job::parameters: indexmap::map::IndexMap<alloc::string::String, openjd_model::job::JobParameter>
 pub openjd_model::job::Job::steps: alloc::vec::Vec<openjd_model::job::Step>
+impl openjd_model::job::Job
+pub fn openjd_model::job::Job::entered_job_environments(&self, &openjd_model::job::Step) -> alloc::vec::Vec<openjd_model::job::EnvironmentRef>
 impl core::clone::Clone for openjd_model::job::Job
 pub fn openjd_model::job::Job::clone(&self) -> openjd_model::job::Job
 impl core::cmp::PartialEq for openjd_model::job::Job
@@ -499,6 +602,23 @@ pub fn openjd_model::job::JobParameter::hash<__H: core::hash::Hasher>(&self, &mu
 impl core::marker::StructuralPartialEq for openjd_model::job::JobParameter
 impl serde_core::ser::Serialize for openjd_model::job::JobParameter
 pub fn openjd_model::job::JobParameter::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub struct openjd_model::job::OptionalEntryNotFound
+pub openjd_model::job::OptionalEntryNotFound::environment: alloc::string::String
+pub openjd_model::job::OptionalEntryNotFound::step_template_dependency_index: usize
+impl core::clone::Clone for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::clone(&self) -> openjd_model::job::OptionalEntryNotFound
+impl core::cmp::Eq for openjd_model::job::OptionalEntryNotFound
+impl core::cmp::PartialEq for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::eq(&self, &openjd_model::job::OptionalEntryNotFound) -> bool
+impl core::fmt::Debug for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::OptionalEntryNotFound
+impl serde_core::ser::Serialize for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::OptionalEntryNotFound
+pub fn openjd_model::job::OptionalEntryNotFound::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::job::ResolvedChunks
 pub openjd_model::job::ResolvedChunks::default_task_count: u64
 pub openjd_model::job::ResolvedChunks::range_constraint: openjd_model::template::RangeConstraint
@@ -520,12 +640,19 @@ pub fn openjd_model::job::ResolvedChunks::deserialize<__D>(__D) -> core::result:
 pub struct openjd_model::job::Step
 pub openjd_model::job::Step::dependencies: core::option::Option<alloc::vec::Vec<openjd_model::job::StepDependency>>
 pub openjd_model::job::Step::description: core::option::Option<alloc::string::String>
+pub openjd_model::job::Step::environment_parameters: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentParameterValues>>
+pub openjd_model::job::Step::environment_statuses: core::option::Option<openjd_model::job::StepEnvironmentStatuses>
 pub openjd_model::job::Step::host_requirements: core::option::Option<openjd_model::job::HostRequirements>
 pub openjd_model::job::Step::name: alloc::string::String
 pub openjd_model::job::Step::parameter_space: core::option::Option<openjd_model::job::StepParameterSpace>
 pub openjd_model::job::Step::resolved_symtab: core::option::Option<openjd_expr::symbol_table::SerializedSymbolTable>
 pub openjd_model::job::Step::script: openjd_model::job::StepScript
 pub openjd_model::job::Step::step_environments: core::option::Option<alloc::vec::Vec<openjd_model::job::Environment>>
+impl openjd_model::job::Step
+pub fn openjd_model::job::Step::enters_job_environment(&self, &openjd_model::job::Document, &str) -> bool
+pub fn openjd_model::job::Step::enters_same_job_environments(&self, &openjd_model::job::Step) -> bool
+pub fn openjd_model::job::Step::environment_parameters_equal(&self, &openjd_model::job::Step) -> bool
+pub fn openjd_model::job::Step::environment_parameters_for(&self, &openjd_model::job::Document, &str) -> core::option::Option<&openjd_model::job::EnvironmentParameterValues>
 impl core::clone::Clone for openjd_model::job::Step
 pub fn openjd_model::job::Step::clone(&self) -> openjd_model::job::Step
 impl core::cmp::PartialEq for openjd_model::job::Step
@@ -571,6 +698,44 @@ impl serde_core::ser::Serialize for openjd_model::job::StepDependency
 pub fn openjd_model::job::StepDependency::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::StepDependency
 pub fn openjd_model::job::StepDependency::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::job::StepEnvironmentStatus
+pub openjd_model::job::StepEnvironmentStatus::document: openjd_model::job::Document
+pub openjd_model::job::StepEnvironmentStatus::environment: alloc::string::String
+pub openjd_model::job::StepEnvironmentStatus::scope: openjd_model::job::EnvironmentScope
+pub openjd_model::job::StepEnvironmentStatus::status: openjd_model::job::EnvironmentStatus
+impl core::clone::Clone for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::clone(&self) -> openjd_model::job::StepEnvironmentStatus
+impl core::cmp::Eq for openjd_model::job::StepEnvironmentStatus
+impl core::cmp::PartialEq for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::eq(&self, &openjd_model::job::StepEnvironmentStatus) -> bool
+impl core::fmt::Debug for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::StepEnvironmentStatus
+impl serde_core::ser::Serialize for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::StepEnvironmentStatus
+pub fn openjd_model::job::StepEnvironmentStatus::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::job::StepEnvironmentStatuses
+pub openjd_model::job::StepEnvironmentStatuses::environments: alloc::vec::Vec<openjd_model::job::StepEnvironmentStatus>
+pub openjd_model::job::StepEnvironmentStatuses::optional_entries_not_found: alloc::vec::Vec<openjd_model::job::OptionalEntryNotFound>
+impl core::clone::Clone for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::clone(&self) -> openjd_model::job::StepEnvironmentStatuses
+impl core::cmp::Eq for openjd_model::job::StepEnvironmentStatuses
+impl core::cmp::PartialEq for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::eq(&self, &openjd_model::job::StepEnvironmentStatuses) -> bool
+impl core::default::Default for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::default() -> openjd_model::job::StepEnvironmentStatuses
+impl core::fmt::Debug for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::StepEnvironmentStatuses
+impl serde_core::ser::Serialize for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::StepEnvironmentStatuses
+pub fn openjd_model::job::StepEnvironmentStatuses::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::job::StepParameterSpace
 pub openjd_model::job::StepParameterSpace::combination: core::option::Option<alloc::string::String>
 pub openjd_model::job::StepParameterSpace::task_parameter_definitions: indexmap::map::IndexMap<alloc::string::String, openjd_model::job::TaskParameter>
@@ -675,6 +840,15 @@ pub fn openjd_model::template::parse::decode_environment_template(serde_json::va
 pub fn openjd_model::template::parse::decode_job_template(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<openjd_model::template::JobTemplate, openjd_model::error::ModelError>
 pub fn openjd_model::template::parse::decode_template(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<openjd_model::template::parse::DecodedTemplate, openjd_model::error::ModelError>
 pub fn openjd_model::template::parse::document_string_to_object(&str, openjd_model::template::parse::DocumentType, &openjd_model::types::CallerLimits) -> core::result::Result<serde_json::value::Value, openjd_model::error::ModelError>
+pub enum openjd_model::template::AttributeValues
+pub openjd_model::template::AttributeValues::Expression(openjd_expr::format_string::FormatString)
+pub openjd_model::template::AttributeValues::List(alloc::vec::Vec<openjd_expr::format_string::FormatString>)
+impl core::clone::Clone for openjd_model::template::AttributeValues
+pub fn openjd_model::template::AttributeValues::clone(&self) -> openjd_model::template::AttributeValues
+impl core::fmt::Debug for openjd_model::template::AttributeValues
+pub fn openjd_model::template::AttributeValues::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::AttributeValues
+pub fn openjd_model::template::AttributeValues::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub enum openjd_model::template::CancelationMode
 pub openjd_model::template::CancelationMode::DeferredMode
 pub openjd_model::template::CancelationMode::DeferredMode::mode: openjd_expr::format_string::FormatString
@@ -926,8 +1100,8 @@ pub fn openjd_model::template::AmountRequirement::fmt(&self, &mut core::fmt::For
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::AmountRequirement
 pub fn openjd_model::template::AmountRequirement::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::template::AttributeRequirement
-pub openjd_model::template::AttributeRequirement::all_of: core::option::Option<alloc::vec::Vec<openjd_expr::format_string::FormatString>>
-pub openjd_model::template::AttributeRequirement::any_of: core::option::Option<alloc::vec::Vec<openjd_expr::format_string::FormatString>>
+pub openjd_model::template::AttributeRequirement::all_of: core::option::Option<openjd_model::template::AttributeValues>
+pub openjd_model::template::AttributeRequirement::any_of: core::option::Option<openjd_model::template::AttributeValues>
 pub openjd_model::template::AttributeRequirement::name: openjd_expr::format_string::FormatString
 impl core::clone::Clone for openjd_model::template::AttributeRequirement
 pub fn openjd_model::template::AttributeRequirement::clone(&self) -> openjd_model::template::AttributeRequirement
@@ -1070,8 +1244,10 @@ pub struct openjd_model::template::EnvironmentTemplate
 pub openjd_model::template::EnvironmentTemplate::environment: openjd_model::template::Environment
 pub openjd_model::template::EnvironmentTemplate::extensions: core::option::Option<alloc::vec::Vec<openjd_model::template::ExtensionName>>
 pub openjd_model::template::EnvironmentTemplate::parameter_definitions: core::option::Option<alloc::vec::Vec<openjd_model::template::JobParameterDefinition>>
+pub openjd_model::template::EnvironmentTemplate::schema: core::option::Option<alloc::string::String>
 pub openjd_model::template::EnvironmentTemplate::specification_version: alloc::string::String
 impl openjd_model::template::EnvironmentTemplate
+pub fn openjd_model::template::EnvironmentTemplate::default_validation_context(&self) -> openjd_model::types::ValidationContext
 pub fn openjd_model::template::EnvironmentTemplate::environment(&self) -> &openjd_model::template::Environment
 pub fn openjd_model::template::EnvironmentTemplate::profile(&self) -> openjd_model::types::ModelProfile
 impl core::clone::Clone for openjd_model::template::EnvironmentTemplate

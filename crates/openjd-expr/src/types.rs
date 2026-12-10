@@ -1103,6 +1103,59 @@ impl ExprType {
         }
     }
 
+    /// Whether an expression of this static type fits `target` with no
+    /// conversion except `int` to `float`, element-wise in lists: the
+    /// static half of [`ExprValue::fit_with_int_widening`].
+    ///
+    /// `unresolved[U]` is checked as `U`. Where `target` admits `nulltype`,
+    /// the type must fit it. Otherwise `nulltype` is an error, and `U?` is
+    /// accepted when `U` fits, its `null` being an error once the value is
+    /// known. Fitting is [`satisfies`](Self::satisfies), or `satisfies`
+    /// after every `int` is replaced by `float`.
+    ///
+    /// [`ExprValue::fit_with_int_widening`]: crate::value::ExprValue::fit_with_int_widening
+    pub fn fit_with_int_widening(&self, target: &ExprType) -> Result<(), TypeFitError> {
+        // Normalization hoists `unresolved` to the root, so one unwrap reads
+        // through it.
+        let t = match self.code {
+            TypeCode::Unresolved => self.params.first().cloned().unwrap_or(ExprType::ANY),
+            _ => self.clone(),
+        };
+        let t = if ExprType::NULLTYPE.satisfies(target) {
+            t
+        } else if t.code == TypeCode::NullType {
+            return Err(TypeFitError::NullType);
+        } else if t.code == TypeCode::Union {
+            let members = t.params.iter().filter(|m| m.code != TypeCode::NullType);
+            // Some members of a union that already exists: no deeper than it.
+            ExprType::union(members.cloned().collect())
+                .expect("a union of some members of a type is no deeper than the type")
+        } else {
+            t
+        };
+        if t.satisfies(target) || t.widen_int().satisfies(target) {
+            Ok(())
+        } else {
+            Err(TypeFitError::Mismatch(t))
+        }
+    }
+
+    /// This type with every `int` replaced by `float`, inside lists and
+    /// unions too. Replacing a leaf by a leaf never makes a type deeper, so
+    /// the constructors here cannot fail.
+    pub(crate) fn widen_int(&self) -> ExprType {
+        const SAME_DEPTH: &str = "replacing int by float keeps a type's depth";
+        match self.code {
+            TypeCode::Int => ExprType::FLOAT,
+            TypeCode::List if self.params.len() == 1 => {
+                ExprType::list(self.params[0].widen_int()).expect(SAME_DEPTH)
+            }
+            TypeCode::Union => ExprType::union(self.params.iter().map(|p| p.widen_int()).collect())
+                .expect(SAME_DEPTH),
+            _ => self.clone(),
+        }
+    }
+
     /// Returns `true` if this type denotes a set of runtime values.
     ///
     /// Type variables, `noreturn`, `unresolved[T]`, and signatures do not:
@@ -1286,6 +1339,12 @@ impl ExprType {
 
     /// Parse a type string like "int", "list\[string\]", "int?", "int | string", "unresolved\[int\]".
     ///
+    /// Text that starts with a signature is that signature, and its return
+    /// type runs to the end of the text. Any other text splits at each
+    /// " | " outside brackets and parentheses. `Display` writes a signature
+    /// in a union or a nullable in parentheses: "((int) -> int) | string",
+    /// "((int) -> int)?".
+    ///
     /// Parsing stops at 10 levels of nesting, so a parsed type is at most 11
     /// deep, well below [`MAX_TYPE_DEPTH`].
     pub fn parse(s: &str) -> Result<ExprType, String> {
@@ -1296,21 +1355,26 @@ impl ExprType {
         if depth > Self::MAX_PARSE_DEPTH {
             return Err("Type nesting depth exceeded".to_string());
         }
-        // Signature: (T1, T2) -> T3  — check before union split since return type may contain |
-        if s.starts_with('(') {
-            if let Some(arrow_pos) = s.find(") -> ") {
-                let params_str = &s[1..arrow_pos];
-                let ret_str = &s[arrow_pos + 5..];
-                let param_types = if params_str.is_empty() {
-                    Vec::new()
-                } else {
-                    split_params(params_str)
-                        .iter()
-                        .map(|p| Self::parse_inner(p, depth + 1))
-                        .collect::<Result<Vec<_>, _>>()?
-                };
-                let return_type = Self::parse_inner(ret_str, depth + 1)?;
-                return ExprType::signature(param_types, return_type).map_err(|e| e.to_string());
+        // Signature: (T1, T2) -> T3, checked before the union split because
+        // the return type runs to the end of the text and may contain ` | `.
+        if let Some((params_str, ret_str)) = split_signature(s) {
+            let param_types = if params_str.is_empty() {
+                Vec::new()
+            } else {
+                split_params(params_str)
+                    .iter()
+                    .map(|p| Self::parse_inner(p, depth + 1))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            let return_type = Self::parse_inner(ret_str, depth + 1)?;
+            return ExprType::signature(param_types, return_type).map_err(|e| e.to_string());
+        }
+        // A signature in parentheses, as `Display` writes one inside a union
+        // or a nullable. It parses at this depth, so the
+        // parentheses count no level of their own.
+        if let Some(inner) = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+            if closing_paren(s) == Some(s.len() - 1) && split_signature(inner).is_some() {
+                return Self::parse_inner(inner, depth);
             }
         }
         // Union: split on " | " outside brackets/parens
@@ -1364,6 +1428,36 @@ impl ExprType {
         }
         Err(format!("Unknown type string: {s}"))
     }
+}
+
+/// The index of the `)` that closes the `(` at the start of `s`, counting
+/// brackets and parentheses together as `split_union` and `split_params` do.
+fn closing_paren(s: &str) -> Option<usize> {
+    if !s.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'[' | b'(' => depth += 1,
+            b']' | b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (b == b')').then_some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Split `(params) -> ret` into its parameter text and return text, or
+/// `None` if `s` is not that form.
+fn split_signature(s: &str) -> Option<(&str, &str)> {
+    let close = closing_paren(s)?;
+    let ret = s[close + 1..].strip_prefix(" -> ")?;
+    Some((&s[1..close], ret))
 }
 
 fn split_union(s: &str) -> Vec<&str> {
@@ -1464,10 +1558,10 @@ impl fmt::Display for ExprType {
                     .collect();
                 let has_null = non_null.len() < self.params.len();
                 if has_null && non_null.len() == 1 {
-                    return write!(f, "{}?", non_null[0]);
+                    return write!(f, "{}?", Grouped(non_null[0]));
                 }
                 let mut parts: Vec<std::string::String> =
-                    non_null.iter().map(|t| t.to_string()).collect();
+                    non_null.iter().map(|t| Grouped(t).to_string()).collect();
                 if has_null {
                     parts.push("nulltype".to_string());
                 }
@@ -1483,12 +1577,41 @@ impl fmt::Display for ExprType {
     }
 }
 
+/// Writes a type as a member of a union or the inner type of a nullable: a
+/// signature in parentheses, since its return type would otherwise take in
+/// the ` | ` or `?` that follows it, and any other type as `Display` writes
+/// it. A signature's parameters need no parentheses, because the commas and
+/// the closing parenthesis of the parameter list end each one.
+struct Grouped<'a>(&'a ExprType);
+
+impl fmt::Display for Grouped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.code == TypeCode::Signature {
+            write!(f, "({})", self.0)
+        } else {
+            write!(f, "{}", self.0)
+        }
+    }
+}
+
 // ── Eq / Hash ──
 
 impl PartialEq for ExprType {
     fn eq(&self, other: &Self) -> bool {
         self.code == other.code && self.params == other.params
     }
+}
+
+/// Why a static type does not fit a target under
+/// [`ExprType::fit_with_int_widening`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeFitError {
+    /// The type is `nulltype`, and the target does not admit it.
+    NullType,
+    /// The type does not fit even with `int` widened to `float`. Carries
+    /// the type that was checked: `unresolved[U]` read as `U`, without the
+    /// `nulltype` member of a union when the target does not admit it.
+    Mismatch(ExprType),
 }
 
 impl std::hash::Hash for ExprType {
@@ -2417,15 +2540,20 @@ mod tests {
         let unions = |n: usize| format!("{}int{}", "list[string | ".repeat(n), "]".repeat(n));
         assert!(ExprType::parse(&unions(5)).unwrap().depth <= 11);
         assert!(ExprType::parse(&unions(6)).is_err());
+        // A signature in parentheses counts no level of its own: each
+        // `(() -> T)?` is two, the nullable and the signature.
+        let grouped = |n: usize| format!("{}int{}", "(() -> ".repeat(n), ")?".repeat(n));
+        assert_eq!(ExprType::parse(&grouped(5)).unwrap().depth, 11);
+        assert!(ExprType::parse(&grouped(6)).is_err());
         // Each other nesting form counts toward parse's limit too: a
-        // signature's return type, `T?` and `unresolved[T]`. (A
-        // signature's parameters are split at the first `) -> `, so a
-        // signature cannot be one.)
+        // signature's parameter and return type, `T?` and `unresolved[T]`.
+        let params = |n: usize| format!("{}int{}", "(".repeat(n), ") -> int".repeat(n));
         let returns = |n: usize| format!("{}int", "() -> ".repeat(n));
         let optionals = |n: usize| format!("int{}", "?".repeat(n));
         let unresolved = |n: usize| format!("{}int{}", "unresolved[".repeat(n), "]".repeat(n));
         for (form, f) in [
-            ("returns", &returns as &dyn Fn(usize) -> String),
+            ("params", &params as &dyn Fn(usize) -> String),
+            ("returns", &returns),
             ("optionals", &optionals),
             ("unresolved", &unresolved),
         ] {
@@ -2500,5 +2628,145 @@ mod tests {
             ExpressionErrorKind::TypeTooDeep { .. }
         ));
         assert!(is_too_deep(ExprType::list(deep_list(MAX_TYPE_DEPTH))));
+    }
+
+    // ── Fitting with int widening ──
+
+    use crate::value::{ExprValue, ValueFitError};
+
+    fn ty(s: &str) -> ExprType {
+        ExprType::parse(s).expect("type")
+    }
+
+    fn static_fit(t: &str, target: &str) -> Result<(), TypeFitError> {
+        ty(t).fit_with_int_widening(&ty(target))
+    }
+
+    #[test]
+    fn static_fit_exact_choice_and_any() {
+        assert_eq!(static_fit("bool", "bool"), Ok(()));
+        assert_eq!(static_fit("int", "int | string"), Ok(()));
+        assert_eq!(static_fit("string", "int | string"), Ok(()));
+        assert_eq!(static_fit("list[int]", "any"), Ok(()));
+        assert_eq!(static_fit("list[string]", "list[string]"), Ok(()));
+    }
+
+    #[test]
+    fn static_fit_no_conversion_but_int_to_float() {
+        assert_eq!(
+            static_fit("string", "bool"),
+            Err(TypeFitError::Mismatch(ExprType::STRING))
+        );
+        assert_eq!(
+            static_fit("int", "bool"),
+            Err(TypeFitError::Mismatch(ExprType::INT))
+        );
+        assert_eq!(
+            static_fit("float", "int"),
+            Err(TypeFitError::Mismatch(ExprType::FLOAT))
+        );
+        assert_eq!(static_fit("int", "float"), Ok(()));
+        assert_eq!(static_fit("list[int]", "list[float]"), Ok(()));
+        assert_eq!(static_fit("list[list[int]]", "list[list[float]]"), Ok(()));
+        assert_eq!(static_fit("int | float", "float"), Ok(()));
+        assert_eq!(
+            static_fit("list[int]", "list[string]"),
+            Err(TypeFitError::Mismatch(ty("list[int]")))
+        );
+        // A `list` built without an element type fits nothing.
+        let bare_list = ExprType::new(TypeCode::List, vec![]).unwrap();
+        assert_eq!(
+            bare_list.fit_with_int_widening(&ExprType::FLOAT),
+            Err(TypeFitError::Mismatch(bare_list.clone()))
+        );
+    }
+
+    #[test]
+    fn static_fit_optional_and_nulltype() {
+        // `U?` is accepted where the target does not admit nulltype.
+        assert_eq!(static_fit("bool?", "bool"), Ok(()));
+        assert_eq!(static_fit("int?", "float"), Ok(()));
+        assert_eq!(
+            static_fit("string?", "bool"),
+            Err(TypeFitError::Mismatch(ExprType::STRING))
+        );
+        // nulltype is an error unless the target admits it.
+        assert_eq!(static_fit("nulltype", "bool"), Err(TypeFitError::NullType));
+        assert_eq!(static_fit("nulltype", "bool?"), Ok(()));
+        assert_eq!(static_fit("nulltype", "any"), Ok(()));
+        assert_eq!(static_fit("bool?", "bool?"), Ok(()));
+    }
+
+    #[test]
+    fn static_fit_reads_unresolved_as_its_type() {
+        assert_eq!(
+            ExprType::unresolved(ExprType::BOOL)
+                .unwrap()
+                .fit_with_int_widening(&ExprType::BOOL),
+            Ok(())
+        );
+        assert_eq!(
+            ExprType::unresolved(ty("bool?"))
+                .unwrap()
+                .fit_with_int_widening(&ExprType::BOOL),
+            Ok(())
+        );
+        assert_eq!(
+            ExprType::unresolved(ExprType::STRING)
+                .unwrap()
+                .fit_with_int_widening(&ExprType::BOOL),
+            Err(TypeFitError::Mismatch(ExprType::STRING))
+        );
+        assert_eq!(
+            ExprType::unresolved(ExprType::INT)
+                .unwrap()
+                .fit_with_int_widening(&ExprType::FLOAT),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn value_fit_widens_int_only() {
+        let float = ExprValue::Int(3)
+            .fit_with_int_widening(&ExprType::FLOAT)
+            .expect("widens");
+        assert_eq!(float.expr_type(), ExprType::FLOAT);
+        assert_eq!(float.to_display_string(), "3.0");
+        let list = ExprValue::ListInt(vec![1, 2])
+            .fit_with_int_widening(&ty("list[float]"))
+            .expect("widens");
+        assert_eq!(list.expr_type(), ty("list[float]"));
+        assert_eq!(
+            ExprValue::Int(1).fit_with_int_widening(&ExprType::BOOL),
+            Err(ValueFitError::Mismatch(ExprType::INT))
+        );
+        assert_eq!(
+            ExprValue::String("true".into()).fit_with_int_widening(&ExprType::BOOL),
+            Err(ValueFitError::Mismatch(ExprType::STRING))
+        );
+        // An int stays an int where it fits as is. (`ExprValue`'s `==`
+        // compares numbers by value, so compare the type.)
+        assert_eq!(
+            ExprValue::Int(3)
+                .fit_with_int_widening(&ty("int | float"))
+                .map(|v| v.expr_type()),
+            Ok(ExprType::INT)
+        );
+    }
+
+    #[test]
+    fn value_null_is_an_error_unless_admitted() {
+        assert_eq!(
+            ExprValue::Null.fit_with_int_widening(&ExprType::BOOL),
+            Err(ValueFitError::Null)
+        );
+        assert_eq!(
+            ExprValue::Null.fit_with_int_widening(&ty("bool?")),
+            Ok(ExprValue::Null)
+        );
+        assert_eq!(
+            ExprValue::Null.fit_with_int_widening(&ExprType::ANY),
+            Ok(ExprValue::Null)
+        );
     }
 }

@@ -53,9 +53,9 @@ openjd_expr                 — crate root; most commonly used items re-exported
 ├── range_expr              — RangeExpr, IntRange, RangeExprError
 ├── symbol_table            — SymbolTable, SymbolTableEntry, SymbolTableError,
 │                             SerializedSymbolTable, MAX_SYMBOL_TABLE_ENTRIES
-├── types                   — ExprType, TypeCode, MAX_TYPE_DEPTH
+├── types                   — ExprType, TypeCode, TypeFitError, MAX_TYPE_DEPTH
 ├── uri_path                — URI-aware path helpers (module-path-only)
-└── value                   — ExprValue, Float64, ListIter, format_float
+└── value                   — ExprValue, ValueFitError, Float64, ListIter, format_float
 ```
 
 The `functions::*` submodules hold the individual function implementations
@@ -603,6 +603,13 @@ impl ExprType {
     /// See `specs/expr/type-system.md` § Satisfaction.
     pub fn satisfies(&self, target: &ExprType) -> bool;
 
+    /// Whether an expression of this static type fits `target` with no
+    /// conversion except `int` to `float`, element-wise. `unresolved[U]`
+    /// reads as `U`; where `target` does not admit `nulltype`, `nulltype`
+    /// is an error and `U?` fits when `U` does.
+    /// See `specs/expr/type-system.md` § Fitting with int widening.
+    pub fn fit_with_int_widening(&self, target: &ExprType) -> Result<(), TypeFitError>;
+
     // ── Signature access (debug-asserts on `code == Signature`) ──
     pub fn sig_params(&self) -> &[ExprType];
     pub fn sig_return(&self) -> &ExprType;
@@ -637,7 +644,10 @@ impl ExprType {
     // ── Parsing ──
 
     /// Parse a spec-form type string: `"int"`, `"list[string]"`,
-    /// `"int?"`, `"int | string"`, `"(int, int) -> int"`, etc. Stops at 10
+    /// `"int?"`, `"int | string"`, `"(int, int) -> int"`, etc. `Display`
+    /// writes a signature in a union or a nullable in parentheses,
+    /// `"((int) -> int) | string"`, `"((int) -> int)?"`, and `parse` reads
+    /// that form (type-system.md § Text form). Stops at 10
     /// levels of nesting, so a parsed type is at most 11 deep.
     pub fn parse(s: &str) -> Result<ExprType, String>;
 }
@@ -645,7 +655,9 @@ impl ExprType {
 
 `ExprType` implements `PartialEq` / `Eq` / `Hash` / `Display` / `Serialize`.
 Display produces the canonical spec form (e.g., `"list[int]"`, `"int?"`,
-`"int | string"`, `"(int) -> string"`).
+`"int | string"`, `"(int) -> string"`, `"((int) -> int) | string"`). For a
+type `parse` can build, `parse` reads that text back to the same type
+whenever it nests no deeper than `parse`'s limit (type-system.md § Text form).
 
 **Normalization invariants** (enforced by constructors and preserved by
 `new`):
@@ -660,6 +672,16 @@ Display produces the canonical spec form (e.g., `"list[int]"`, `"int?"`,
 These mirror the EXPR spec's Union Type Normalization and Unknown Type
 Normalization rules, so the `Ok` value of `ExprType::union(vec![a, b])`
 is always the spec's canonical form.
+
+### `TypeFitError`
+
+```rust
+/// Why a static type does not fit under `ExprType::fit_with_int_widening`.
+pub enum TypeFitError {
+    NullType,             // `nulltype`, where the target does not admit it
+    Mismatch(ExprType),   // the type checked (`unresolved[U]` read as `U`)
+}
+```
 
 ## Values (`value::*`)
 
@@ -819,6 +841,12 @@ impl ExprValue {
         self, target: &ExprType, path_format: PathFormat,
     ) -> Result<Self, String>;
 
+    /// This concrete value where `target` is required, converting nothing
+    /// except `int` to `float`, element-wise; `null` is an error unless
+    /// `target` admits `nulltype`. See `specs/expr/type-system.md` § Fitting with
+    /// int widening.
+    pub fn fit_with_int_widening(self, target: &ExprType) -> Result<ExprValue, ValueFitError>;
+
     // ── Queries ──
 
     /// The value's type. A `ListList` whose element type hint is already
@@ -877,6 +905,16 @@ impl From<i64> for ExprValue;
 impl From<String> for ExprValue;
 impl From<&str> for ExprValue;
 impl From<ExprType> for ExprValue;   // wraps as `ExprValue::Unresolved(t)`
+```
+
+### `ValueFitError`
+
+```rust
+/// Why a value does not fit under `ExprValue::fit_with_int_widening`.
+pub enum ValueFitError {
+    Null,                 // `null`, where the target does not admit `nulltype`
+    Mismatch(ExprType),   // the value's type
+}
 ```
 
 ### `ListIter`
@@ -1032,6 +1070,7 @@ impl SerializedSymbolTable {
 
     pub fn as_value(&self) -> &serde_json::Value;
 }
+
 ```
 
 ### `symtab!` Macro
@@ -1677,6 +1716,7 @@ impl ExpressionError {
     pub fn kind(&self) -> &ExpressionErrorKind;
     pub fn message(&self) -> String;
     pub fn sub_errors(&self) -> &[ExpressionError];
+    #[must_use] pub fn is_independent_of_values(&self) -> bool;
     pub fn expr(&self) -> Option<&str>;
     pub fn col_offset(&self) -> Option<usize>;
     pub fn end_col_offset(&self) -> Option<usize>;
@@ -1701,8 +1741,13 @@ impl std::fmt::Display for ExpressionError;   // multi-line caret-annotated form
 impl std::error::Error for ExpressionError;   // source() returns &kind
 ```
 
+`is_independent_of_values` is true for an undefined symbol, an unknown function or member,
+an exceeded memory or operation budget, and a type deeper than `MAX_TYPE_DEPTH`, directly or in a sub-error at any depth: the errors
+static type checking reports from a part of an expression that a run may skip (see
+[error-formatting.md](error-formatting.md#expressionerrorkind)).
+
 `with_node` takes a node from the `ruff_python_ast` crate that Astral
-publishes, pinned at `=0.0.22` (see [parser.md](parser.md)). A caller that
+publishes, pinned at `=0.0.23` (see [parser.md](parser.md)). A caller that
 passes a node must depend on that same crate and version, so every bump of the
 ruff pin is a breaking change for `with_node` callers and is released as one
 (0.0.21 to 0.0.22 gives a caller still on 0.0.21 an E0308 "mismatched types"
@@ -1786,8 +1831,8 @@ pub use range_expr::{RangeExpr, RangeExprError, MAX_RANGE_EXPR_CHUNKS, MAX_RANGE
 pub use symbol_table::{
     SerializedSymbolTable, SymbolTable, SymbolTableError, MAX_SYMBOL_TABLE_ENTRIES,
 };
-pub use types::{ExprType, TypeCode, MAX_TYPE_DEPTH};
-pub use value::ExprValue;
+pub use types::{ExprType, TypeCode, TypeFitError, MAX_TYPE_DEPTH};
+pub use value::{ExprValue, ValueFitError};
 ```
 
 Types accessible only via their module paths:

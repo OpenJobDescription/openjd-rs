@@ -28,7 +28,8 @@ pub fn get_process_user() -> Result<String, windows::core::Error> {
     }
     let mut buf = vec![0u16; size as usize];
     unsafe {
-        if !GetUserNameExW(NameSamCompatible, Some(PWSTR(buf.as_mut_ptr())), &mut size) {
+        // GetUserNameExW returns a Win32 BOOLEAN (u8): 0 on failure.
+        if GetUserNameExW(NameSamCompatible, Some(PWSTR(buf.as_mut_ptr())), &mut size) == 0 {
             return Err(windows::core::Error::from_thread());
         }
     }
@@ -585,5 +586,26 @@ mod tests {
         let (user, domain) = parse_ddl_domain_user("localuser");
         assert_eq!(user, "localuser");
         assert_eq!(domain, None);
+    }
+
+    #[test]
+    fn get_process_user_returns_sam_compatible_name() {
+        let name = get_process_user().expect("GetUserNameExW succeeds for the current process");
+        let (user, domain) = parse_ddl_domain_user(&name);
+        assert!(
+            domain.is_some_and(|d| !d.is_empty()),
+            "expected DOMAIN\\user, got {name:?}"
+        );
+        assert!(!user.is_empty(), "expected DOMAIN\\user, got {name:?}");
+        assert!(
+            !name.contains('\0'),
+            "name includes the NUL terminator: {name:?}"
+        );
+        if let Ok(env_user) = std::env::var("USERNAME") {
+            assert!(
+                user.eq_ignore_ascii_case(&env_user),
+                "user part {user:?} of {name:?} does not match USERNAME {env_user:?}"
+            );
+        }
     }
 }

@@ -1379,26 +1379,24 @@ pub fn types(data: &[u8]) {
     let Some((text, ctl)) = text_and_control(data) else {
         return;
     };
+    // Each candidate with whether it was parsed from `text`.
     let mut candidates = Vec::new();
     if let Ok(t) = ExprType::parse(text) {
-        candidates.push(t);
+        candidates.push((t, true));
     }
     let mut u = Unstructured::new(ctl);
-    candidates.push(any_type(&mut u, 3));
-    for t in candidates {
+    candidates.push((any_type(&mut u, 3), false));
+    for (t, parsed) in candidates {
         let shown = t.to_string();
-        // A signature only exists at the top level of a type string; one
-        // nested inside a list or union is a generator artifact.
-        if shown.contains("->")
-            && (t.code() != TypeCode::Signature || shown.matches("->").count() > 1)
-        {
-            continue;
-        }
         match ExprType::parse(&shown) {
             Ok(back) => oracle!(
                 back == t,
                 "type {t:?} displays as {shown:?} which parses to {back:?}"
             ),
+            // Normalization can display a parsed type deeper than `parse`'s
+            // limit (type-system.md § Text form). A generated type nests a
+            // few levels only, far from the limit.
+            Err(e) if parsed && e == "Type nesting depth exceeded" => {}
             Err(e) => oracle!(
                 false,
                 "type {t:?} displays as {shown:?} which does not parse: {e}"
@@ -1454,7 +1452,8 @@ pub fn types(data: &[u8]) {
     }
 }
 
-/// Structured `ExprValue`s: transport, coercion, comparison, serde.
+/// Structured `ExprValue`s: transport, coercion, fitting with int widening,
+/// comparison, serde.
 pub fn values(data: &[u8]) {
     let mut u = Unstructured::new(data);
     let fmt = path_format(&mut u);
@@ -1506,6 +1505,28 @@ pub fn values(data: &[u8]) {
                 "coerce to {target} accepted {a:?} but rejects its own output {c:?}: {e}"
             ),
         }
+    }
+
+    // Fitting with int widening: a value that fits keeps its nullness, is
+    // unchanged when it already satisfies the target and otherwise satisfies
+    // it once widened, and its type fits statically too.
+    if let Ok(f) = a.clone().fit_with_int_widening(&target) {
+        let unchanged = a.expr_type().satisfies(&target);
+        oracle!(
+            matches!(f, ExprValue::Null) == matches!(a, ExprValue::Null)
+                && (matches!(f, ExprValue::Null)
+                    || if unchanged {
+                        f.equals(&a)
+                    } else {
+                        f.expr_type().satisfies(&target)
+                    }),
+            "fit_with_int_widening({a:?}, {target}) returned {f:?}"
+        );
+        oracle!(
+            a.expr_type().fit_with_int_widening(&target).is_ok(),
+            "{a:?} fits {target}, but its type {} does not",
+            a.expr_type()
+        );
     }
 
     // from_str_coerce of a scalar's display form gives the scalar back.

@@ -188,14 +188,22 @@ either way.
 pub struct SessionConfig {
     pub session_id: String,
     pub job_parameter_values: JobParameterValues,
+    /// In the order given; between rules for the same location, the last wins.
     pub path_mapping_rules: Option<Vec<PathMappingRule>>,
     pub retain_working_dir: bool,
-    pub callback: Option<Box<dyn Fn(&str, &ActionStatus) + Send + Sync>>,
+    /// `SessionCallbackType`, `Box<dyn Fn(&str, &ActionStatus) + Send + Sync>`.
+    pub callback: Option<SessionCallbackType>,
     pub os_env_vars: Option<HashMap<String, String>>,
     pub session_root_directory: Option<PathBuf>,
     pub user: Option<Arc<dyn SessionUser>>,
-    pub revision_extensions: Option<ValidationContext>,
+    /// The revision and extensions that decide which expression functions
+    /// are available and whether redaction is active. `None` is the current
+    /// revision with no extensions.
+    pub profile: Option<ModelProfile>,
     pub cancel_token: Option<CancellationToken>,
+    /// What to do when a parent of the session root is world-writable
+    /// without the sticky bit (POSIX only). Default: `Strict`, which fails.
+    pub sticky_bit_policy: StickyBitPolicy,
     /// Whether to accumulate subprocess stdout into result strings.
     /// Intended for debugging only. Default is `false`.
     pub debug_collect_stdout: bool,
@@ -284,8 +292,10 @@ delivery.
 The optional `cancel_token` provides external cancellation support. When provided, all
 action cancel tokens are created as children of this token via `parent.child_token()`.
 Canceling the parent cascades to all current and future actions in the session. This
-applies to cross-user sessions too: `run_via_helper` awaits the action's token and
-sends the helper a cancel command through the helper's own stdin when it fires, so a bare
+applies to cross-user sessions too: `run_via_helper` awaits the action's token and,
+when it fires, sends the helper a cancel command through the helper's own stdin unless
+the responses already queued show the command has exited or the helper's stdout has
+closed ([embedded-cross-user-helper.md § Timeout](embedded-cross-user-helper.md#timeout)), so a bare
 `cancel_token.cancel()` (not routed through `cancel_action` / `SessionCancelHandle`)
 cancels a helper-run action and reports it `Canceled`.
 
@@ -795,26 +805,19 @@ known at session creation time. `Session::with_config` builds the session's
 `PathMapper` from `SessionConfig::path_mapping_rules` the same way and fails with
 the same error.
 
-### with_library
+### with_profile
 
 ```rust
-pub fn with_library(self, library: FunctionLibrary) -> Self
+pub fn with_profile(self, profile: ModelProfile) -> Self
 ```
 
-Sets the expression function library for format string evaluation. Required when
-templates use the EXPR extension. Without this, format strings can only use simple
-`{{Param.Name}}` references — function calls, arithmetic, and comprehensions will fail.
-
-### with_revision_extensions
-
-```rust
-pub fn with_revision_extensions(self, ctx: ValidationContext) -> Self
-```
-
-Sets the specification revision and enabled extensions for the session. This controls:
+Replaces the session's `ModelProfile`, the same setting as `SessionConfig::profile`.
+The profile controls:
 - Whether `openjd_redacted_env` directives are processed (requires `REDACTED_ENV_VARS`
   extension or revision > v2023_09)
-- Which features are available in format string evaluation
+- Which expression functions format string evaluation can call. The session builds its
+  function library from the profile and its path mapping rules
+  (`FunctionLibrary::for_profile`), and rebuilds it whenever either changes.
 
 ### get_enabled_extensions
 
@@ -823,7 +826,7 @@ pub fn get_enabled_extensions(&self) -> Vec<String>
 ```
 
 Returns the sorted list of enabled extension names for this session. Returns an empty
-vec if no `revision_extensions` were set. Used by the worker agent to report which
+vec if no profile is set. Used by the worker agent to report which
 extensions are active.
 
 ## Public Accessors

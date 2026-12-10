@@ -673,6 +673,7 @@ fn a_definition_has_the_job_parameter_shape() {
                 &jt_step(
                     r#"jobEnvironments:
 - name: E
+  activation: ON_REQUEST
   envParameterDefinitions:
   - {name: A, type: STRING, minLength: 5, maxLength: 2}
   - {name: I, type: INT, minValue: 5, maxValue: 2}
@@ -1187,13 +1188,19 @@ fn a_present_null_is_a_decode_error() {
         "Validation error: 'environment-2023-09' failed checks: environment -> activation: \
          invalid type: null, expected string or map"
     );
-    // `enableIf: null` decodes, as ExprField::Null.
-    let jt = job_ok(&jt_step(
-        "jobEnvironments:\n- {name: E, enableIf: null, variables: {V: v}}\n",
-    ));
+    // `enableIf: null` decodes, as ExprField::Null, which template
+    // validation rejects at the field.
+    let doc = jt_step("jobEnvironments:\n- {name: E, enableIf: null, variables: {V: v}}\n");
+    let jt: openjd_model::template::JobTemplate =
+        serde_json::from_value(yaml(&doc)).expect("deserializes without validation");
     assert_eq!(
         jt.job_environments.unwrap()[0].enable_if,
         Some(openjd_model::template::ExprField::Null)
+    );
+    job_err(
+        &doc,
+        &["jobEnvironments[0] -> enableIf:\n\tmust not be null: an expression field of type bool \
+           takes a boolean scalar or a string holding one expression (Template Schemas §7.6)."],
     );
 }
 
@@ -1214,4 +1221,938 @@ fn a_template_profile_lists_what_the_document_says() {
     let plain = job_ok(&jt_with("EXPR", STEP));
     assert!(!plain.profile().has_extension(ModelExtension::EnvParams));
     assert!(plain.profile().has_extension(ModelExtension::Expr));
+}
+
+/// The §3.2 constraint 4 error at `path` for the invalid key `key`.
+fn invalid_key(path: &str, key: &str) -> String {
+    format!(
+        "{path} -> {key}:\n\t'{key}' is not a valid parameter name: it must match \
+         [A-Za-z_][A-Za-z0-9_]* and be at most 64 characters (Template Schemas §7.1)."
+    )
+}
+
+/// The error at `path` for a nested list holding something other than an
+/// integer.
+fn nested_list(path: &str) -> String {
+    format!(
+        "{path}:\n\ta nested list may hold only integers or integer strings (LIST[LIST[INT]] is \
+         the only nested type)."
+    )
+}
+
+/// The error at `path` for a list that mixes lists and other values.
+fn mixed_list(path: &str) -> String {
+    format!(
+        "{path}:\n\tmust not mix lists and other values: LIST[LIST[INT]] is the only nested type."
+    )
+}
+
+#[test]
+fn environment_template_accepts_schema() {
+    let et = env_ok(
+        r#"
+specificationVersion: environment-2023-09
+$schema: "https://example.com/schema.json"
+environment: {name: E, variables: {V: x}}
+"#,
+    );
+    assert_eq!(
+        et.schema.as_deref(),
+        Some("https://example.com/schema.json")
+    );
+}
+
+#[test]
+fn user_interface_object_type_and_data_flow_are_permitted() {
+    // §4.5: permitted, and informational.
+    let jt = jt_step(
+        r#"jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: A, type: STRING, default: a, userInterface: {control: LINE_EDIT, label: Name}}
+  - {name: P, type: PATH, default: /a, objectType: FILE, dataFlow: IN}
+  - {name: LP, type: "LIST[PATH]", default: [], objectType: DIRECTORY, dataFlow: OUT}
+  variables: {V: x}
+"#,
+    );
+    env_ok(&et_head(
+        r#"environment:
+  name: E
+  envParameterDefinitions:
+  - {name: A, type: STRING, default: a, userInterface: {control: HIDDEN}}
+  - {name: P, type: PATH, default: /a, objectType: DIRECTORY, dataFlow: INOUT}
+  variables: {V: x}
+"#,
+    ));
+    job_ok(&jt);
+    // They have the shape and constraints of the Job Parameter of the same
+    // type: an unknown field, an unknown value, and a control that needs
+    // allowedValues are rejected.
+    job_err(
+        &jt_step(
+            r#"jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: A, type: STRING, default: a, userInterface: {control: DROPDOWN_LIST}}
+  variables: {V: x}
+"#,
+        ),
+        &["jobEnvironments[0] -> envParameterDefinitions[0]:\n\tParameter 'A': DROPDOWN_LIST requires allowedValues."],
+    );
+}
+
+/// §4.5 item 2: a definition's own constraints, and a literal
+/// `default` against its type and constraints, are checked as for a Job
+/// Parameter; a list literal's elements are literals, and no type has an
+/// object or a null value. A PATH value is used as given and need not be
+/// absolute (§4.5 item 3), so a relative literal `default` is no error at
+/// any stage.
+#[test]
+fn definitions_and_literal_defaults() {
+    decode_table(&[
+        (
+            "definition constraints",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- name: E
+  activation: ON_REQUEST
+  envParameterDefinitions:
+  - {name: A, type: STRING, minLength: 5, maxLength: 2}
+  - {name: I, type: INT, minValue: 5, maxValue: 2}
+  variables: {V: x}
+steps:
+- name: S
+  dependencies: [{environment: E, parameters: {A: abc, I: 3}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    "jobEnvironments[0] -> envParameterDefinitions[0]:\n\tParameter 'A': minLength (5) > maxLength (2).",
+                    "jobEnvironments[0] -> envParameterDefinitions[1]:\n\tParameter 'I': minValue (5) > maxValue (2).",
+                    "steps[0] -> dependencies[0] -> parameters -> A:\n\tParameter 'A': value length 3 is less than minimum 5",
+                    &below_minimum("steps[0] -> dependencies[0] -> parameters -> I", "I", 3, 5),
+                ],
+            ),
+        ),
+        (
+            "a literal default against its type and constraints",
+            decoding(
+                &jt_step(
+                    r#"jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: S, type: STRING, default: 7}
+  - {name: I, type: INT, default: "seven"}
+  - {name: Lo, type: INT, default: 0, minValue: 1}
+  - {name: Al, type: STRING, default: c, allowedValues: [a, b]}
+  - {name: P, type: PATH, default: /toolong, maxLength: 3}
+  - {name: L, type: "LIST[INT]", default: [1], minLength: 2}
+  - {name: LP, type: "LIST[PATH]", default: [/a/long/path], item: {maxLength: 3}}
+  - {name: B, type: BOOL, default: "maybe"}
+  variables: {V: x}
+"#,
+                ),
+                &[
+                    "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tis not a valid STRING value: invalid type: integer `7`, expected a string",
+                    "jobEnvironments[0] -> envParameterDefinitions[1] -> default:\n\tis not a valid INT value: Cannot parse 'seven' as integer",
+                    &below_minimum("jobEnvironments[0] -> envParameterDefinitions[2] -> default", "Lo", 0, 1),
+                    &not_allowed("jobEnvironments[0] -> envParameterDefinitions[3] -> default", "Al", "c"),
+                    "jobEnvironments[0] -> envParameterDefinitions[4] -> default:\n\tParameter 'P': value length 8 exceeds maximum 3",
+                    "jobEnvironments[0] -> envParameterDefinitions[5] -> default:\n\tParameter 'L': list length 1 is less than minimum 2",
+                    "jobEnvironments[0] -> envParameterDefinitions[6] -> default:\n\tParameter 'LP': item[0] length 12 exceeds maximum 3",
+                    "jobEnvironments[0] -> envParameterDefinitions[7] -> default:\n\tis not a valid BOOL value: Invalid bool value: 'maybe'",
+                ],
+            ),
+        ),
+        (
+            "list literal elements are not format strings",
+            decoding(
+                &jt_step(
+                    r#"parameterDefinitions: [{name: Dir, type: PATH, default: d}]
+jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: M, type: "LIST[PATH]", default: ["{{RawParam.Dir}}"]}]
+  variables: {V: x}
+"#,
+                ),
+                &["jobEnvironments[0] -> envParameterDefinitions[0] -> default[0]:\n\tthe elements of a list literal are literals, not format strings. Write the whole value as one '{{ }}' expression, for example '{{ [RawParam.Dir] }}'."],
+            ),
+        ),
+        (
+            "object and null element defaults",
+            decoding(
+                &jt_step(
+                    r#"jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: A, type: STRING, default: {x: 1}}
+  - {name: C, type: "LIST[STRING]", default: [a, null]}
+  variables: {V: x}
+"#,
+                ),
+                &[
+                    "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tmust not be an object: no parameter type has an object value.",
+                    "jobEnvironments[0] -> envParameterDefinitions[1] -> default[1]:\n\tmust not be null: no parameter type has a null value.",
+                ],
+            ),
+        ),
+        (
+            "a relative literal PATH default",
+            decoding(
+                &jt_step(
+                    r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: P, type: PATH, default: relative/dir}]
+  variables: {V: "{{Env.Param.P}}"}
+"#,
+                ),
+                &[],
+            ),
+        ),
+    ]);
+}
+
+/// Errors from decoding, before any validation pass. Like every
+/// serde-stage error in this crate, they carry no field path. A string
+/// containing `{{` is a format string, so `a{{b` is a format-string error
+/// rather than a STRING literal.
+#[test]
+fn decode_errors() {
+    let limits = openjd_model::CallerLimits::default();
+    table(
+        &[
+            (
+                "unbalanced braces in a default",
+                (
+                    jt_step(
+                        r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: A, type: STRING, default: "a{{b"}]
+  variables: {V: x}
+"#,
+                    ),
+                    "Validation error: 'jobtemplate-2023-09' failed checks: jobEnvironments[0] \
+                     -> envParameterDefinitions[0]: Failed to parse interpolation expression at \
+                     [1, 4]. Reason: Braces mismatch.\n  a{{b\n   ^~",
+                ),
+            ),
+            (
+                "a definition that is not an object",
+                (
+                    et_head(
+                        "environment: {name: E, envParameterDefinitions: [5], variables: {V: x}}\n",
+                    ),
+                    "Validation error: 'environment-2023-09' failed checks: environment -> \
+                     envParameterDefinitions[0]: an Environment parameter definition must be an \
+                     object",
+                ),
+            ),
+        ],
+        |(doc, expected)| {
+            let err = if doc.starts_with(ENV_HEAD) {
+                openjd_model::decode_environment_template(yaml(doc), Some(ALLOW), &limits)
+                    .unwrap_err()
+                    .to_string()
+            } else {
+                openjd_model::decode_job_template(yaml(doc), Some(ALLOW), &limits)
+                    .unwrap_err()
+                    .to_string()
+            };
+            assert_eq!(err, *expected);
+        },
+    );
+}
+
+#[test]
+fn null_default_means_no_default() {
+    // As for a <JobParameterDefinition>, `default: null` is no default, so
+    // the parameter is required (constraint 7).
+    let env = r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: A, type: STRING, default: null}]
+  variables: {V: x}
+"#;
+    let jt = job_ok(&jt(&format!(
+        "{env}steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{A: a}}}}]\n  {RUN}\n"
+    )));
+    let defs = jt.job_environments.as_ref().unwrap()[0]
+        .env_parameter_definitions
+        .as_ref()
+        .unwrap();
+    assert!(defs[0].default.is_none());
+    job_err(
+        &jt_step(env),
+        &[&format!(
+            "steps[0]:\n\t{}",
+            missing_parameters_message("S", "'A' of Environment 'E'")
+        )],
+    );
+}
+
+/// §3.2 constraints 1–4 and 8 of an `environment:` entry: exactly one
+/// form, not the Step's own Step Environment, no duplicate entries, at
+/// least one and at most 50 `parameters` entries with identifier keys of
+/// at most 64 characters, and no `required: false` on a Job Environment.
+/// The entry's `environment` is an Environment name: not empty, at most 64
+/// characters, or 512 with FEATURE_BUNDLE_1, and no control characters.
+#[test]
+fn environment_entry_constraints() {
+    let params: Vec<String> = (0..51).map(|i| format!("P{i}: v")).collect();
+    let (ok, long) = ("K".repeat(64), "K".repeat(65));
+    let long_name = "x".repeat(65);
+    decode_table(&[
+        (
+            "c1: exactly one form",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: A
+  script: {actions: {onRun: {command: x}}}
+- name: B
+  dependencies:
+  - {dependsOn: A, environment: E}
+  - {}
+  - {dependsOn: A, required: false, parameters: {X: 1}}
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    &depends_on_and_environment("steps[1] -> dependencies[0]"),
+                    "steps[1] -> dependencies[1]:\n\tmust have exactly one of 'dependsOn', 'step', or 'environment'.",
+                    "steps[1] -> dependencies[2] -> required:\n\t'required' is permitted only with 'environment'.",
+                    "steps[1] -> dependencies[2] -> parameters:\n\t'parameters' is permitted only with 'environment'.",
+                ],
+            ),
+        ),
+        (
+            "c2: must not name its own Step Environment",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: S
+  stepEnvironments: [{name: SE, variables: {V: x}}]
+  dependencies: [{environment: SE}]
+  script: {actions: {onRun: {command: x}}}
+- name: T
+  # Another Step may name it: there it resolves to an external Environment.
+  dependencies: [{environment: SE}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &["steps[0] -> dependencies[0] -> environment:\n\tmust not name 'SE', a stepEnvironments entry of the same Step. A Step Environment cannot declare parameters."],
+            ),
+        ),
+        // Duplicate `dependsOn` entries keep their own rule and message.
+        (
+            "c3: no duplicate environment entries",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: A
+  script: {actions: {onRun: {command: x}}}
+- name: B
+  dependencies:
+  - {environment: Conda}
+  - {dependsOn: A}
+  - {environment: Conda, required: false}
+  - {dependsOn: A}
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    "steps[1] -> dependencies[3]:\n\tduplicate dependency 'A'.",
+                    "steps[1] -> dependencies[2] -> environment:\n\tduplicate environment dependency 'Conda'.",
+                ],
+            ),
+        ),
+        (
+            "c4: parameters count and keys",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: S
+  dependencies:
+  - {environment: E1, parameters: {}}
+  - {environment: E2, parameters: {"not-an-id": a, "9x": b}}
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    "steps[0] -> dependencies[0] -> parameters:\n\tif provided, must contain at least one entry.",
+                    &invalid_key("steps[0] -> dependencies[1] -> parameters", "9x"),
+                    &invalid_key("steps[0] -> dependencies[1] -> parameters", "not-an-id"),
+                ],
+            ),
+        ),
+        (
+            "c4: at most fifty parameters entries",
+            decoding(
+                &jt(&format!(
+                    "steps:\n- name: S\n  dependencies:\n  - environment: Ext\n    parameters: {{{}}}\n  {RUN}\n",
+                    params.join(", ")
+                )),
+                &["steps[0] -> dependencies[0] -> parameters:\n\tmust not contain more than 50 entries."],
+            ),
+        ),
+        (
+            "c4: a key is at most 64 characters",
+            decoding(
+                &jt(&format!(
+                    "steps:\n- name: S\n  dependencies: [{{environment: Ext, parameters: {{{ok}: a, {long}: b}}}}]\n  {RUN}\n"
+                )),
+                &[&invalid_key("steps[0] -> dependencies[0] -> parameters", &long)],
+            ),
+        ),
+        (
+            "c8: required false on a Job Environment",
+            decoding(
+                &jt(
+                    r#"jobEnvironments: [{name: E, variables: {V: x}}]
+steps:
+- name: S
+  dependencies: [{environment: E, required: false}]
+  script: {actions: {onRun: {command: x}}}
+- name: T
+  # `required: true` is allowed, and `required: false` on an external
+  # Environment is the common case.
+  dependencies: [{environment: E, required: true}, {environment: Ext, required: false}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &["steps[0] -> dependencies[0] -> required:\n\tmust not be false: 'E' is a jobEnvironments entry, which is always present."],
+            ),
+        ),
+        (
+            "the name is an Environment name",
+            decoding(
+                &jt(&format!(
+                    r#"steps:
+- name: S
+  dependencies:
+  - {{environment: "", required: false}}
+  - {{environment: {long_name}, required: false}}
+  - {{environment: "a\nb", required: false}}
+  - {{environment: "{}", required: false}}
+  script: {{actions: {{onRun: {{command: x}}}}}}
+"#,
+                    "y".repeat(64)
+                )),
+                &[
+                    "steps[0] -> dependencies[0] -> environment:\n\tmust not be empty.",
+                    "steps[0] -> dependencies[1] -> environment:\n\texceeds 64 characters.",
+                    "steps[0] -> dependencies[2] -> environment:\n\tcontains control characters.",
+                ],
+            ),
+        ),
+        // FEATURE_BUNDLE_1 raises the limit to 512, as for an Environment name.
+        (
+            "FEATURE_BUNDLE_1 raises the name limit",
+            decoding(
+                &format!(
+                    "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, FEATURE_BUNDLE_1]\nname: J\nsteps:\n- name: S\n  dependencies: [{{environment: {long_name}}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+                ),
+                &[],
+            ),
+        ),
+    ]);
+}
+
+/// §3.2 last paragraph: no parameter type has a null or an object value,
+/// a nested list is a LIST[LIST[INT]] (only integers, not mixed with
+/// other values), and a list literal `default` is decoded as a Job
+/// Parameter's `default` is. The literal forms the Job Parameter `default`
+/// decoders accept are accepted for an Environment parameter and an
+/// external entry too.
+#[test]
+fn literal_forms() {
+    let entry = "steps[0] -> dependencies[0] -> parameters";
+    let at = |key: &str| format!("{entry} -> {key}");
+    decode_table(&[
+        (
+            "null and object",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: S
+  dependencies:
+  - environment: Ext
+    parameters: {O: {a: 1}, N: null}
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    "steps[0] -> dependencies[0] -> parameters -> N:\n\tmust not be null: no parameter type has a null value.",
+                    "steps[0] -> dependencies[0] -> parameters -> O:\n\tmust not be an object: no parameter type has an object value.",
+                ],
+            ),
+        ),
+        // Bools and lists are fine; objects, and lists nested beyond
+        // LIST[LIST[INT]], are not.
+        (
+            "nested beyond LIST[LIST[INT]] and object elements",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: S
+  dependencies:
+  - environment: Ext
+    parameters:
+      B: true
+      L: [a, b]
+      LL: [[1, "2"]]
+      Deep: [[1, [2]]]
+      Mixed: [[a]]
+      ObjEl: [{a: 1}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    &nested_list(&at("Deep[0][1]")),
+                    &nested_list(&at("Mixed[0][0]")),
+                    "steps[0] -> dependencies[0] -> parameters -> ObjEl[0]:\n\tmust not be an object: no parameter type has an object value.",
+                ],
+            ),
+        ),
+        (
+            "nested list floats",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: S
+  dependencies: [{environment: Ext, parameters: {P: [[1.5, 2]]}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[&nested_list(&at("P[0][0]"))],
+            ),
+        ),
+        (
+            "a list mixing lists and other values",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: S
+  dependencies: [{environment: Ext, parameters: {A: [1, [2]], B: [[1], "a"]}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[&mixed_list(&at("A")), &mixed_list(&at("B"))],
+            ),
+        ),
+        (
+            "list defaults are decoded as a Job Parameter's",
+            decoding(
+                &jt_step(
+                    r#"jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: LS, type: "LIST[STRING]", default: [5]}
+  - {name: LP, type: "LIST[PATH]", default: [true]}
+  - {name: LI, type: "LIST[INT]", default: [1.5]}
+  - {name: LF, type: "LIST[FLOAT]", default: ["x"]}
+  - {name: LB, type: "LIST[BOOL]", default: ["maybe"]}
+  - {name: LL, type: "LIST[LIST[INT]]", default: [[1.5]]}
+  - {name: NotList, type: "LIST[STRING]", default: 5}
+  variables: {V: x}
+"#,
+                ),
+                &[
+                    "jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tis not a valid LIST[STRING] value: invalid type: integer `5`, expected a string",
+                    "jobEnvironments[0] -> envParameterDefinitions[1] -> default:\n\tis not a valid LIST[PATH] value: invalid type: boolean `true`, expected a string",
+                    "jobEnvironments[0] -> envParameterDefinitions[2] -> default:\n\tis not a valid LIST[INT] value: Expected integer, got float: 1.5",
+                    "jobEnvironments[0] -> envParameterDefinitions[3] -> default:\n\tis not a valid LIST[FLOAT] value: Cannot parse 'x' as float",
+                    "jobEnvironments[0] -> envParameterDefinitions[4] -> default:\n\tis not a valid LIST[BOOL] value: Invalid bool value: 'maybe'",
+                    "jobEnvironments[0] -> envParameterDefinitions[5] -> default:\n\tis not a valid LIST[LIST[INT]] value: Expected integer, got float: 1.5",
+                    "jobEnvironments[0] -> envParameterDefinitions[6] -> default:\n\tis not a valid LIST[STRING] value: invalid type: integer `5`, expected a sequence",
+                ],
+            ),
+        ),
+        // The LIST[LIST[INT]] `default` decoder (FlexInt) accepts an
+        // integer, an integer-valued float, and an integer string with
+        // surrounding whitespace; template validation accepts the same for
+        // an external entry.
+        (
+            "nested list elements follow the LIST[LIST[INT]] decoder",
+            decoding(
+                &jt(r#"steps:
+- name: S
+  dependencies: [{environment: Ext, parameters: {P: [[1, 2.0, " 5", "7"]]}}]
+  script: {actions: {onRun: {command: x}}}
+"#),
+                &[],
+            ),
+        ),
+        // FlexInt and FlexFloat trim, so a Job Parameter `default` of " 3 "
+        // is valid; the same literal is valid for an Environment parameter.
+        (
+            "padded numeric strings",
+            decoding(
+                &jt(r#"parameterDefinitions:
+- {name: N, type: INT, default: " 3 "}
+jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: N, type: INT, default: " 3 ", minValue: 3}
+  - {name: F, type: FLOAT, default: " 1.5 ", maxValue: 1.5}
+  - {name: L, type: "LIST[INT]", default: [" 3 "]}
+  - {name: LL, type: "LIST[LIST[INT]]", default: [[" 3 "]]}
+  - {name: M, type: INT, default: 0}
+  variables: {V: x}
+steps:
+- name: S
+  dependencies: [{environment: E, parameters: {M: "3 "}}]
+  script: {actions: {onRun: {command: x}}}
+"#),
+                &[],
+            ),
+        ),
+    ]);
+}
+
+/// Each row is one mistake; the checks that would only restate it are
+/// skipped, so only that mistake's own errors are reported.
+#[test]
+fn one_mistake_gives_one_error() {
+    decode_table(&[
+        // Gated `envParameterDefinitions`: its contents are not checked too.
+        (
+            "gated envParameterDefinitions",
+            decoding(
+                &format!(
+                    "specificationVersion: jobtemplate-2023-09\nname: J\njobEnvironments: [{{name: E, envParameterDefinitions: [], variables: {{V: x}}}}]\n{STEP}"
+                ),
+                &[&gate(
+                    "jobEnvironments[0] -> envParameterDefinitions",
+                    "envParameterDefinitions",
+                )],
+            ),
+        ),
+        // Gated `environment:` entry: its name is not checked too.
+        (
+            "gated environment entry",
+            decoding(
+                &format!(
+                    "specificationVersion: jobtemplate-2023-09\nname: J\nsteps:\n- name: S\n  dependencies: [{{environment: \"\"}}]\n  {RUN}\n"
+                ),
+                &[&form_gate("steps[0] -> dependencies[0]", "environment")],
+            ),
+        ),
+        // A `stepEnvironments` entry's definitions are not checked too.
+        (
+            "definitions on a stepEnvironments entry",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: S
+  stepEnvironments: [{name: SE, envParameterDefinitions: [], variables: {V: x}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &["steps[0] -> stepEnvironments[0] -> envParameterDefinitions:\n\tis not permitted on a stepEnvironments entry; only a jobEnvironments entry or an Environment Template's environment may declare parameters."],
+            ),
+        ),
+        // An invalid key's value is not checked too.
+        (
+            "an invalid key",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: S
+  dependencies: [{environment: Ext, parameters: {"9x": null}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[&invalid_key("steps[0] -> dependencies[0] -> parameters", "9x")],
+            ),
+        ),
+        // A null inside a nested list is not also a nested-list type error.
+        (
+            "a null in a nested list",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: S
+  dependencies: [{environment: Ext, parameters: {A: [[null]]}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &["steps[0] -> dependencies[0] -> parameters -> A[0][0]:\n\tmust not be null: no parameter type has a null value."],
+            ),
+        ),
+        // A format string inside a list literal is not also a type error.
+        (
+            "a format string in a list literal",
+            decoding(
+                &jt_step(
+                    r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: L, type: "LIST[INT]", default: ["{{x}}"]}]
+  variables: {V: x}
+"#,
+                ),
+                &["jobEnvironments[0] -> envParameterDefinitions[0] -> default[0]:\n\tthe elements of a list literal are literals, not format strings. Write the whole value as one '{{ }}' expression, for example '{{ [RawParam.Dir] }}'."],
+            ),
+        ),
+        // An empty map for an Environment that declares nothing is only a
+        // constraint 4 error.
+        (
+            "empty parameters for an Environment that declares none",
+            decoding(
+                &jt(
+                    r#"jobEnvironments: [{name: E, variables: {V: x}}]
+steps:
+- name: S
+  dependencies: [{environment: E, parameters: {}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &["steps[0] -> dependencies[0] -> parameters:\n\tif provided, must contain at least one entry."],
+            ),
+        ),
+        // A malformed entry's values are not checked by pass 8 too.
+        (
+            "a malformed entry's values",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: A
+  script: {actions: {onRun: {command: x}}}
+- name: B
+  dependencies: [{dependsOn: A, environment: X, parameters: {P: "{{Param.Nope}}"}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[&depends_on_and_environment("steps[1] -> dependencies[0]")],
+            ),
+        ),
+        (
+            "a malformed entry does not also fail constraint 7",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: R, type: STRING}]
+  variables: {V: x}
+steps:
+- name: A
+  dependencies: [{environment: E, parameters: {R: r}}]
+  script: {actions: {onRun: {command: x}}}
+- name: B
+  dependencies: [{dependsOn: A, environment: E, parameters: {R: r}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[&depends_on_and_environment("steps[1] -> dependencies[0]")],
+            ),
+        ),
+        // Only constraint 1 is reported; `required: false` (constraint 8)
+        // and the undeclared key (constraint 5) are not checked on such an
+        // entry.
+        (
+            "a malformed entry's environment half",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- name: E
+  envParameterDefinitions: [{name: R, type: STRING, default: r}]
+  variables: {V: x}
+steps:
+- name: A
+  script: {actions: {onRun: {command: x}}}
+- name: B
+  dependencies: [{dependsOn: A, environment: E, required: false, parameters: {Q: x}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[&depends_on_and_environment("steps[1] -> dependencies[0]")],
+            ),
+        ),
+        // Its Environment name is still checked, as its own mistake.
+        (
+            "a malformed entry's environment name",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: A
+  script: {actions: {onRun: {command: x}}}
+- name: B
+  dependencies: [{dependsOn: A, environment: ""}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    &depends_on_and_environment("steps[1] -> dependencies[0]"),
+                    "steps[1] -> dependencies[0] -> environment:\n\tmust not be empty.",
+                ],
+            ),
+        ),
+        // A null value for a Job Environment parameter fails the form
+        // check, which stops the definition check from reporting it again;
+        // a RANGE_EXPR definition's literal default is checked as a Job
+        // Parameter's is, once.
+        (
+            "a rejected value",
+            decoding(
+                &jt(
+                    r#"jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: A, type: STRING, default: a}
+  - {name: R, type: RANGE_EXPR, default: "bad"}
+  variables: {V: x}
+steps:
+- name: S
+  dependencies: [{environment: E, parameters: {A: null}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[
+                    "jobEnvironments[0] -> envParameterDefinitions[1] -> default:\n\tis not a valid RANGE_EXPR value: Value 'bad' is not a valid range expression: Expected integer in 'bad'",
+                    "steps[0] -> dependencies[0] -> parameters -> A:\n\tmust not be null: no parameter type has a null value.",
+                ],
+            ),
+        ),
+        (
+            "a mixed list",
+            decoding(
+                &jt(
+                    r#"steps:
+- name: S
+  dependencies: [{environment: Ext, parameters: {L: [[1.5], 2]}}]
+  script: {actions: {onRun: {command: x}}}
+"#,
+                ),
+                &[&mixed_list("steps[0] -> dependencies[0] -> parameters -> L")],
+            ),
+        ),
+        // A duplicated Job Environment name: constraint 7 reports once.
+        (
+            "a duplicated Job Environment name",
+            decoding(
+                &jt_step(
+                    r#"jobEnvironments:
+- {name: E, envParameterDefinitions: [{name: X, type: STRING}], variables: {V: x}}
+- {name: E, envParameterDefinitions: [{name: X, type: STRING}], variables: {V: x}}
+"#,
+                ),
+                &[
+                    "jobEnvironments[1]:\n\tduplicate environment name: 'E'",
+                    &format!("steps[0]:\n\t{}", missing_parameters_message("S", "'X' of Environment 'E'")),
+                ],
+            ),
+        ),
+        // A malformed entry adds no edge to the Step dependency graph, so
+        // no cycle is reported with it.
+        (
+            "a malformed entry adds no cycle edge",
+            decoding(
+                &jt(r#"steps:
+- name: S1
+  dependencies: [{dependsOn: S2, environment: E}]
+  script: {actions: {onRun: {command: x}}}
+- name: S2
+  dependencies: [{dependsOn: S1}]
+  script: {actions: {onRun: {command: x}}}
+"#),
+                &[&depends_on_and_environment("steps[0] -> dependencies[0]")],
+            ),
+        ),
+    ]);
+}
+
+/// §3.2 constraint 4: an entry may supply 50 parameters, each for a
+/// declared parameter.
+#[test]
+fn an_entry_may_supply_fifty_parameters() {
+    let defs: Vec<String> = (0..50)
+        .map(|i| format!("{{name: P{i}, type: STRING, default: x}}"))
+        .collect();
+    let params: Vec<String> = (0..50).map(|i| format!("P{i}: y")).collect();
+    job_ok(&jt(&format!(
+        "jobEnvironments:\n- name: E\n  envParameterDefinitions: [{}]\n  variables: {{V: x}}\n\
+         steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{{}}}}}]\n  {RUN}\n",
+        defs.join(", "),
+        params.join(", ")
+    )));
+}
+
+/// §4.5 item 4: a literal RANGE_EXPR entry value is checked against
+/// `maxLength` as written, not only in canonical form.
+#[test]
+fn a_literal_range_expr_value_is_checked_as_written() {
+    job_err(
+        &jt(&format!(
+            "jobEnvironments:\n- name: E\n  \
+             envParameterDefinitions: [{{name: R, type: RANGE_EXPR, maxLength: 3, default: '1'}}]\n  \
+             variables: {{V: x}}\n\
+             steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{R: '1,2,3'}}}}]\n  {RUN}\n"
+        )),
+        &["steps[0] -> dependencies[0] -> parameters -> R:\n\tParameter 'R': value '1,2,3' length 5 exceeds maximum 3"],
+    );
+}
+
+/// Each `environment:` entry's checks read that entry's own `enableIf`,
+/// whatever its index (§3.2 constraints 5 to 7, §7.6 rule 5), and an entry
+/// whose `enableIf` is not known gets no constraint 5 or 6 check.
+#[test]
+fn each_entry_is_checked_with_its_own_enable_if() {
+    let envs = "parameterDefinitions: [{name: B, type: BOOL, default: true}]\n\
+                jobEnvironments:\n- {name: F, activation: ON_REQUEST, variables: {V: x}}\n\
+                - {name: E, activation: ON_REQUEST, envParameterDefinitions: [{name: P, type: STRING}], \
+                variables: {V: x}}\n";
+    let doc = |deps: &str| {
+        jt(&format!(
+            "{envs}steps:\n- name: S\n  dependencies: {deps}\n  {RUN}\n"
+        ))
+    };
+    decode_table(&[
+        (
+            "constraint 7 reads the second entry's enableIf",
+            decoding(
+                &doc("[{environment: F, enableIf: false}, {environment: E, enableIf: true}]"),
+                &[&format!("steps[0]:\n\t{}", missing_parameters_message("S", "'P' of Environment 'E'"))],
+            ),
+        ),
+        (
+            "constraint 5 reads the second entry's enableIf",
+            decoding(
+                &doc("[{environment: F, enableIf: false}, {environment: E, parameters: {P: x, Q: x}}]"),
+                &["steps[0] -> dependencies[1] -> parameters -> Q:\n\tStep 'S' supplies parameter 'Q' \
+                   to Environment 'E', which declares no such parameter. Declared: P."],
+            ),
+        ),
+        (
+            "an entry whose enableIf is not known gets no constraint 5 check",
+            decoding(
+                &doc("[{environment: E, enableIf: Param.B, parameters: {P: x, Q: x}}]"),
+                &[],
+            ),
+        ),
+    ]);
+}
+
+/// §4.5: a list literal's elements are literals, so one holding `{{`
+/// anywhere is an error.
+#[test]
+fn a_list_literal_element_with_braces_inside_is_an_error() {
+    job_err(
+        &jt(&format!(
+            "jobEnvironments:\n- name: E\n  envParameterDefinitions: [{{name: L, type: \"LIST[STRING]\", \
+             default: [\"a{{{{X}}}}\"]}}]\n  variables: {{V: x}}\n{STEP}"
+        )),
+        &["jobEnvironments[0] -> envParameterDefinitions[0] -> default[0]:\n\tthe elements of a list \
+           literal are literals, not format strings. Write the whole value as one '{{ }}' expression, \
+           for example '{{ [RawParam.Dir] }}'."],
+    );
+}
+
+/// §3.3.2.1: the one-value cap of `attr.worker.os.family` applies to its
+/// `allOf` only, so an `anyOf` expression with two values is valid.
+#[test]
+fn the_single_value_cap_is_for_all_of_only() {
+    job_ok(&jt(
+        "steps:\n- name: S\n  hostRequirements:\n    attributes: [{name: attr.worker.os.family, \
+         anyOf: \"{{ ['linux', 'windows'] }}\"}]\n  script: {actions: {onRun: {command: x}}}\n",
+    ));
 }

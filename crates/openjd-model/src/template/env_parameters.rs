@@ -24,15 +24,15 @@ use serde::Deserialize;
 /// and anything else is a literal written as the `default` of a
 /// `<JobParameterDefinition>` of the parameter's type is written. Which
 /// literals are valid depends on the parameter's type, which is not known
-/// when the value is decoded, so a literal is kept as written. Template
-/// validation does not check either form.
+/// when the value is decoded, so a literal is kept as written and checked
+/// by template validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvironmentParameterValue {
     /// A string containing `{{`, parsed as a format string.
     FormatString(FormatString),
     /// Any other value, exactly as written: a string without `{{`, a
-    /// number, a bool, a list, or an object or `null`, which no parameter
-    /// type accepts.
+    /// number, a bool, a list, or (always invalid, reported by template
+    /// validation) an object or `null`.
     Literal(serde_json::Value),
 }
 
@@ -60,14 +60,39 @@ impl<'de> Deserialize<'de> for EnvironmentParameterValue {
 /// The `parameters` map of a `<StepDependency>` `environment:` entry
 /// (§3.2 `<EnvironmentParameterValues>`), keyed by parameter name.
 ///
-/// Keys are kept as plain strings, so a key that is not an `<Identifier>`
-/// decodes and can be reported at its own path. The map is ordered by
+/// Keys are kept as plain strings so template validation can report a key
+/// that is not an `<Identifier>` at its own path. The map is ordered by
 /// key: the workspace's `serde_json` has no `preserve_order` feature, so a
 /// template's map reaches the decoder sorted by key and written order is
 /// not available to keep.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct EnvironmentParameterValueMap(pub BTreeMap<String, EnvironmentParameterValue>);
+
+impl EnvironmentParameterValueMap {
+    /// The number of entries.
+    #[must_use]
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// True when the map has no entries.
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Iterate the entries in key order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &EnvironmentParameterValue)> {
+        self.0.iter()
+    }
+
+    /// The value supplied for `name`, if any.
+    #[must_use]
+    pub(crate) fn get(&self, name: &str) -> Option<&EnvironmentParameterValue> {
+        self.0.get(name)
+    }
+}
 
 /// §4.5 `<EnvironmentParameterDefinition>` (`ENV_PARAMS` extension).
 ///
@@ -115,6 +140,74 @@ impl EnvironmentParameterDefinition {
     pub fn type_name(&self) -> &str {
         self.definition.type_name()
     }
+
+    /// Check an effective value against this parameter's constraints
+    /// (§4.5 item 2): those of the Job Parameter of the same type, with a
+    /// RANGE_EXPR's lengths checked as written and in canonical form (§4.5
+    /// item 4), and the length limit of §4.5 item 5. `value` is in Job
+    /// Parameter form; a RANGE_EXPR is the string as written where there is
+    /// one.
+    pub(crate) fn check_value_constraints(
+        &self,
+        value: &openjd_expr::ExprValue,
+    ) -> Result<(), String> {
+        self.definition
+            .check_environment_parameter_constraints(value)?;
+        check_value_length(self.name(), self.job_param_type(), value)
+    }
+}
+
+/// The most characters a STRING or PATH effective value, and each element
+/// of a LIST[STRING] or LIST[PATH] one, may have (§4.5 item 5): the maximum
+/// length of a `<JobParameterStringValue>` (§2.5). It is the same number as
+/// `EffectiveLimits::max_job_param_string_len`, which is not used here
+/// because §4.5 item 5 fixes the limit for every profile and caller.
+const MAX_VALUE_CHARS: usize = 1024;
+
+/// §4.5 item 5 for a value of parameter `name` of type `pt`. Other types,
+/// RANGE_EXPR included, have no such limit here: a RANGE_EXPR's
+/// `maxLength` defaults to 1024 (§2.10).
+fn check_value_length(
+    name: &str,
+    pt: JobParameterType,
+    value: &openjd_expr::ExprValue,
+) -> Result<(), String> {
+    use openjd_expr::ExprValue;
+    let too_long = |n: usize| n > MAX_VALUE_CHARS;
+    match (pt, value) {
+        (
+            JobParameterType::String | JobParameterType::Path,
+            // Callers pass values in Job Parameter form, where a PATH is a
+            // string; a `path` value built in code is checked the same way.
+            ExprValue::String(v) | ExprValue::Path { value: v, .. },
+        ) => {
+            let n = v.chars().count();
+            if too_long(n) {
+                return Err(format!(
+                    "Parameter '{name}': value has {n} characters, more than the \
+                     {MAX_VALUE_CHARS} an Environment parameter value may have \
+                     (Template Schemas §4.5 item 5)"
+                ));
+            }
+        }
+        (
+            JobParameterType::ListString | JobParameterType::ListPath,
+            ExprValue::ListString(items, _) | ExprValue::ListPath(items, _, _),
+        ) => {
+            for (i, v) in items.iter().enumerate() {
+                let n = v.chars().count();
+                if too_long(n) {
+                    return Err(format!(
+                        "Parameter '{name}': item[{i}] has {n} characters, more than the \
+                         {MAX_VALUE_CHARS} an element of an Environment parameter value may \
+                         have (Template Schemas §4.5 item 5)"
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 impl<'de> Deserialize<'de> for EnvironmentParameterDefinition {
@@ -157,7 +250,8 @@ mod tests {
         for literal in [
             serde_json::json!("plain"),
             serde_json::json!(7),
-            // A list is a literal even when an element contains `{{`.
+            // A list is a literal even when an element contains `{{`;
+            // template validation rejects such elements.
             serde_json::json!(["{{X}}"]),
         ] {
             assert_eq!(
@@ -189,5 +283,40 @@ mod tests {
             d.default,
             Some(EnvironmentParameterValue::FormatString(_))
         ));
+    }
+
+    fn def(ty: &str) -> EnvironmentParameterDefinition {
+        serde_json::from_value(serde_json::json!({"name": "V", "type": ty})).unwrap()
+    }
+
+    #[test]
+    fn value_length_counts_characters() {
+        use openjd_expr::path_mapping::PathFormat;
+        use openjd_expr::{ExprType, ExprValue};
+        // 'é' is two bytes in UTF-8, so a byte count would reject 1024.
+        let ok = "é".repeat(MAX_VALUE_CHARS);
+        let long = "é".repeat(MAX_VALUE_CHARS + 1);
+        let s = |v: &str| ExprValue::String(v.to_string());
+        let p = |v: &str| ExprValue::new_path(v, PathFormat::Posix);
+        let ls = |v: &str| ExprValue::make_list(vec![s("a"), s(v)], ExprType::STRING).unwrap();
+        let lp = |v: &str| ExprValue::make_list(vec![p("a"), p(v)], ExprType::PATH).unwrap();
+        for (ty, value_ok, value_long, item) in [
+            ("STRING", s(&ok), s(&long), false),
+            ("PATH", s(&ok), s(&long), false),
+            ("PATH", p(&ok), p(&long), false),
+            ("LIST[STRING]", ls(&ok), ls(&long), true),
+            ("LIST[PATH]", ls(&ok), ls(&long), true),
+            ("LIST[PATH]", lp(&ok), lp(&long), true),
+        ] {
+            let d = def(ty);
+            assert_eq!(d.check_value_constraints(&value_ok), Ok(()), "{ty}");
+            let err = d.check_value_constraints(&value_long).unwrap_err();
+            let want = if item {
+                "item[1] has 1025 characters"
+            } else {
+                "value has 1025 characters"
+            };
+            assert!(err.contains(want), "{ty}: {err}");
+        }
     }
 }
