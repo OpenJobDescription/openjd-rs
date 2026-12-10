@@ -230,8 +230,8 @@ top-level concatenation until one is fast: `[a-j]{2}` repeated 300 times took 9.
 against 0.4 ms without prefilters.
 
 `functions::regex::prefilter::charge_prefilters` charges this after the program's units and before
-the build's memory projection, for regex-automata 0.4.19's meta regex (the exact version
-the crate pins), which both the built-in functions' regexes and the regex crate's
+the build's memory projection, for regex-automata 0.4.19's meta regex and regex-syntax
+0.8.12's literal extractor (see [Proved Versions](#proved-versions)), which both the built-in functions' regexes and the regex crate's
 `Regex` use. The charge is an upper bound from the HIR alone of every extraction and
 build the meta regex can make; it doesn't follow the meta regex's choices among them:
 
@@ -337,10 +337,8 @@ anchors only the first alternative.)
 ### Capture Search
 
 A search can allocate far more than its regex's compiled program. The search state is
-bounded and charged as follows, for regex-automata 0.4.19. The crate depends on exactly
-`=0.4.19`, so a newer release can't be resolved until the lemmas below are rechecked,
-and `regex_automata_version_is_the_one_the_search_bound_was_proved_for` fails if
-`Cargo.lock` holds any other version. Let H be the HIR of the pattern as compiled (`^(?:P)` for `re_match`), N the
+bounded and charged as follows, for regex-automata 0.4.19 (see
+[Proved Versions](#proved-versions)). Let H be the HIR of the pattern as compiled (`^(?:P)` for `re_match`), N the
 forward Thompson NFA compiled from H with `regex_search_cost`'s configuration, q =
 `N.states().len()`, s = `N.group_info().slot_len()` (2 per group, with the whole match),
 e the number of stack-frame edges (each union alternate, 2 per binary union, and 1 per
@@ -456,6 +454,18 @@ positions, is outside the operation budget, with or without capture groups.
 
 `regex_cache_heap.rs` also checks a generated set of capture patterns: each search's
 heap stays within the projection plus the 12 MiB of lazy-DFA caches.
+
+### Proved Versions
+
+The literal-prefilter charge follows regex-syntax 0.8.12's literal extractor and
+regex-automata 0.4.19's meta regex, and the capture-search bound's lemmas cite
+regex-automata 0.4.19's source. `Cargo.toml` requires at least these versions, not
+exactly them, so a downstream build that depends on openjd-expr may resolve newer
+releases, for which the bounds are not proved. This workspace's `Cargo.lock` holds
+the proved versions, and `regex_automata_version_is_the_one_the_search_bound_was_proved_for`
+and `regex_syntax_version_is_the_one_the_prefilter_bound_follows` fail if it
+holds any other, so a lock bump fails CI until the lemmas and the extractor bound are
+rechecked against the new release and the tests updated.
 
 ### Translation Cost
 
