@@ -232,7 +232,9 @@ Step Environment, which cannot have one), and a `Superseded` row names the membe
 the Step's Sessions enter (`superseded_by`), by the `document`, `environment` and `scope` of that
 member's own row; `superseded_by` is `None` for every other status. Both are skipped in JSON when
 `None`, so a row without a group has neither key. A group that has no effect (on an `ALWAYS`
-Environment, which template validation rejects) is not written. A Step Environment is
+Environment, which template validation rejects) is not written, and a `jobEnvironments` entry
+named like an earlier one (also a template-validation error) records the first's group, whose
+decision it takes. A Step Environment is
 `Entered` or `Disabled`, and only the `Entered` ones are in the Step's `step_environments`.
 `optional_entries_not_found` lists the Step's enabled `required: false` entries that named no
 Environment. `step_template_dependency_index` is the entry's 0-based index in the Step

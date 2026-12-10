@@ -61,7 +61,8 @@ fn step_statuses(
 ) -> job::StepEnvironmentStatuses {
     // A `jobEnvironments` entry whose name an earlier one has (a
     // template-validation error) takes the first's decision, its group's
-    // included, so its row records the first's group.
+    // included (`Environments::reached_environment`), so its row records the
+    // first's group.
     let mut first_of_name = std::collections::HashMap::new();
     for c in &sub.candidates {
         first_of_name

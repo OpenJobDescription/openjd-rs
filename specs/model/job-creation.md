@@ -856,9 +856,18 @@ considered here, so its `enableIf` is not evaluated for the Step.
   expression of a stopped Step, which step 6 does not take, is evaluated once for the Job in the
   Step's template scope with `Step.Name` concrete and each of the Step's `let` bindings as
   `unresolved[T]` of the type pass 8 gives it, not of the value job creation computed (for
-  `[1] if Param.F else []`, `list[int] | list[nulltype]`, not `list[nulltype]`), at `steps[i]
-  -> stepEnvironments[j] -> enableIf` with "Evaluated once for the Job, since the Step has an earlier error, with the Step's let bindings
-  unresolved.". In a Job Template that does not list `ENV_PARAMS` neither is evaluated.
+  `[1] if Param.F else []`, `list[int] | list[nulltype]`, not `list[nulltype]`), at
+  `steps[i] -> stepEnvironments[j] -> enableIf` with "Evaluated once for the Job, since the Step
+  has an earlier error, with the Step's let bindings unresolved.". The types are found by
+  evaluating the bindings as pass 8 does, under the caller's budgets. Where that fails for any
+  binding of the Step, none of its Step Environments' `enableIf`s is evaluated for the Job, since
+  an error could not be shown to hold whatever that binding is. It fails under a caller budget,
+  of operations or of memory, lower than the one the template was validated with; for an
+  expression only template validation rejects; and for a binding named like a scope root (such
+  as `Step`), which cannot be bound; the last two only in a template edited after validation.
+  The Step is stopped, so the Job is rejected either way, and this can only leave out an extra
+  error (§7.6 rule 6 says such an error should be reported, not that it must). In a Job Template
+  that does not list `ENV_PARAMS` neither is evaluated.
 
 #### Step 7: value checks and the single-layer rule
 

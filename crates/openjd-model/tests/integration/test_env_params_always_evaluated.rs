@@ -15,9 +15,11 @@
 //!   Environment its Step's `let` bindings too. An error is reported only
 //!   where it holds whatever those values are.
 
+use openjd_model::CallerLimits;
+
 use crate::env_params_common::{
-    assert_message, at, create, create_err, create_ok, job_ok, missing_parameters_message,
-    Submission, HEAD, RUN, STEP,
+    assert_errors, assert_message, at, create, create_err, create_ok, job_ok, limits,
+    missing_parameters_message, Submission, HEAD, RUN, STEP,
 };
 
 /// The note on an error of an Environment's `enableIf` evaluated for the Job.
@@ -177,8 +179,9 @@ fn a_stopped_steps_step_environment_enable_if_is_evaluated_for_the_job() {
         &[],
         &[&missing_entry(0)],
     );
-    // A binding is unresolved of any type, not of its computed value's
-    // type, so an error that holds only for that value is not reported.
+    // A binding is unresolved of its static type, not of its computed
+    // value's type, so an error that holds only for that value is not
+    // reported.
     for (binding, enable_if) in [
         ("x = [1] if Param.F else []", "x[0] == 1"),
         ("x = 'a' if Param.F else null", "x + 'b' == 'ab'"),
@@ -244,22 +247,61 @@ fn a_stopped_steps_bindings_are_unresolved_of_their_types() {
             let src = jt(binding, enable_if);
             job_ok(&src);
             let err = create(&src, &[]).expect_err("the Step is stopped");
-            crate::env_params_common::assert_errors(
-                &err.to_string(),
-                "JobTemplate",
-                &[&missing_entry(0)],
-            );
+            assert_errors(&err.to_string(), "JobTemplate", &[&missing_entry(0)]);
         }
     }
-    // An error that holds whatever the binding is, is reported.
+    // An error that holds whatever the binding is, is reported, also under
+    // a caller budget lower than the one the template was validated with
+    // that still lets every binding be typed.
     let src = jt("x = Param.N", "x > 10 // Param.N");
-    job_ok(&src);
-    let err = create(&src, &[]).expect_err("the Step is stopped");
-    assert!(
-        err.to_string()
-            .contains("Division by zero. Evaluated once for the Job, since the Step"),
-        "{err}"
+    let division = format!(
+        "steps[0] -> stepEnvironments[0] -> enableIf:\n\tcould not be evaluated: Division by \
+         zero. {STEP_ENABLE_IF_NOTE}\n  x > 10 // Param.N\n      ~~~^~~~~~~~~~"
     );
+    let sub = Submission::of(job_ok(&src), &[]);
+    for limits in [CallerLimits::default(), budget(Some(50), None)] {
+        let ctx = sub
+            .jt
+            .default_validation_context()
+            .with_caller_limits(limits);
+        let err = sub.create_with(&ctx).expect_err("the Step is stopped");
+        assert_errors(
+            &err.to_string(),
+            "JobTemplate",
+            &[&missing_entry(0), &division],
+        );
+    }
+    // Where a binding cannot be typed, no Step Environment enableIf of the
+    // stopped Step is evaluated for the Job, so only the Step's own error is
+    // reported, not one about how the binding was typed: under a lower
+    // operations budget, under a lower memory budget, and for a binding
+    // named like a scope root (an edited template; pass 8 reports it).
+    let costly = jt(
+        "x = Param.F and len([1, 2, 3, 4, 5, 6, 7, 8] + [1, 2, 3, 4, 5, 6, 7, 8]) > 0",
+        "x",
+    );
+    let sub = Submission::of(job_ok(&costly), &[]);
+    for limits in [budget(Some(20), None), budget(None, Some(600))] {
+        let ctx = sub
+            .jt
+            .default_validation_context()
+            .with_caller_limits(limits);
+        let err = sub.create_with(&ctx).expect_err("the Step is stopped");
+        assert_errors(&err.to_string(), "JobTemplate", &[&missing_entry(0)]);
+    }
+    let mut edited = job_ok(&jt("x = 1", "x == 1 and 1 // Param.N > 0"));
+    edited.steps[0].let_bindings = Some(vec!["Step = 1".to_string()]);
+    let err = Submission::of(edited, &[]).create().unwrap_err();
+    assert_errors(&err.to_string(), "JobTemplate", &[&missing_entry(0)]);
+}
+
+/// The test limits with `operations` and `memory` evaluation budgets.
+fn budget(operations: Option<usize>, memory: Option<usize>) -> CallerLimits {
+    CallerLimits {
+        max_eval_operations: operations,
+        max_eval_memory_bytes: memory,
+        ..limits()
+    }
 }
 
 /// Two stopped Steps' Step Environment `enableIf` errors evaluated for the
@@ -315,7 +357,7 @@ fn a_duplicate_named_job_environments_enable_if_is_evaluated_for_the_job() {
     let envs = jt.job_environments.as_mut().unwrap();
     envs[1].name = "A".to_string();
     let err = Submission::of(jt, &[]).create().unwrap_err();
-    crate::env_params_common::assert_errors(
+    assert_errors(
         &err.to_string(),
         "JobTemplate",
         &[&division_error("jobEnvironments[1]", ENABLE_IF_NOTE)],
@@ -345,5 +387,5 @@ fn without_env_params_no_enable_if_is_evaluated_for_the_job() {
     )
     .unwrap()]);
     let err = Submission::of(jt, &[]).create().unwrap_err();
-    crate::env_params_common::assert_errors(&err.to_string(), "JobTemplate", &[&missing_entry(0)]);
+    assert_errors(&err.to_string(), "JobTemplate", &[&missing_entry(0)]);
 }

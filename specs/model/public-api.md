@@ -770,7 +770,9 @@ pub struct job::StepEnvironmentStatus {
     pub environment: String,
     pub scope: EnvironmentScope,
     pub status: EnvironmentStatus,
-    /// The Environment's `exclusiveGroup`, whatever its status.
+    /// The Environment's `exclusiveGroup`, whatever its status (none for an
+    /// `ALWAYS` one, whose group has no effect; the first's for an entry
+    /// named like an earlier one).
     /// Serde: default, skipped when `None`.
     pub exclusive_group: Option<String>,
     /// For a `Superseded` row, the member of its group the Step enters.
