@@ -869,13 +869,15 @@ considered here, so its `enableIf` is not evaluated for the Step.
   that its error is reported; the Step is stopped, so the Job is rejected either way, and the
   departure can only leave out an extra error. In a Job Template that does not list
   `ENV_PARAMS` neither is evaluated.
-- **Budgets on these evaluations:** each evaluation for the Job, and a superseded Environment's,
-  runs under the caller's evaluation budgets. With values unresolved, an expression can cost more
-  than any concrete evaluation of it would (`x and len(...) > 0` evaluates both sides when `x` is
-  unresolved), so under a budget lower than the one the template was validated with it can report
-  a budget error that a concrete evaluation would not meet. That error is reported, as pass 8
-  reports the same template under the same budget: a caller's budget bounds the work job
-  creation does, whatever the values.
+- **Budgets on these evaluations:** each evaluation for the Job, a superseded Environment's, and
+  a stopped Step's Step Environment's, runs under the caller's evaluation budgets and stops at
+  them. With a value unresolved the evaluator takes both sides of a conditional or an `and`,
+  which no concrete evaluation does, so an expression can exceed a budget that every concrete
+  value of it fits, even the default budgets template validation accepted it with (where its
+  Job Parameters were unresolved too and cost nothing). So an exceeded operations or memory
+  budget of an expression that reads an unresolved value is not reported: it may not hold
+  whatever the values are. One of an expression that reads none holds for its only value and is
+  reported (`expr_field::resolve_partially`).
 
 #### Step 7: value checks and the single-layer rule
 

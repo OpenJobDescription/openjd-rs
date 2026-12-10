@@ -1500,16 +1500,14 @@ pub(crate) fn report_enable_if_errors(
 /// it ([`tvfs::step_template_scope`]), its static type, not the type of the
 /// value job creation computed, which for `[1] if Param.F else []` is
 /// narrower (§4 item 6). `None` when pass 8 reports any error in the
-/// Step's `let` bindings, so a binding's static type may not be known: for
+/// Step's `let` bindings, or leaves a binding's name unbound, or the name
+/// cannot be bound here, so a binding's static type may not be known: for
 /// example under a caller budget lower than the one the template was
 /// validated with, or, in a template edited after validation, an
 /// expression only template validation rejects or a binding named like a
 /// scope root.
 fn bindings_unresolved(sub: &Submission<'_>, state: &StepState<'_>) -> Option<SymbolTable> {
     let typed = tvfs::step_template_scope(sub.job_template, sub.ctx, state.template)?;
-    // Pass 8 reports a binding named like a scope root, so the line above
-    // already gives `None` for one; the checks below are for any name it
-    // leaves unbound all the same.
     let mut symtab = state.symtab.clone();
     for name in tvfs::let_name_strs(state.template.let_bindings.as_deref()) {
         let t = typed.get_value(name)?.expr_type();

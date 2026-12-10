@@ -390,32 +390,111 @@ fn without_env_params_no_enable_if_is_evaluated_for_the_job() {
     assert_errors(&err.to_string(), "JobTemplate", &[&missing_entry(0)]);
 }
 
-/// An evaluation for the Job runs under the caller's budgets. With its
-/// values unresolved an expression can cost more than any concrete
-/// evaluation of it (`B and ...` evaluates both sides when `B` is
-/// unresolved), so under a budget lower than the one the template was
-/// validated with it reports a budget error, as template validation
-/// does under that budget.
+/// An evaluation for the Job, of a superseded Environment, or of a stopped
+/// Step's Step Environment, runs under the caller's budgets, and with a
+/// value unresolved the evaluator takes both sides of a conditional, which
+/// no concrete evaluation does. So a budget error of an expression that
+/// reads an unresolved value is not reported, even where template
+/// validation accepted the template under the same budgets (here an
+/// operations budget that one side fits and both sides do not), while a
+/// budget error of one that reads no unresolved value holds for its only
+/// value, and is.
 #[test]
-fn an_evaluation_for_the_job_runs_under_the_callers_budgets() {
-    let src = format!(
-        "{HEAD}jobEnvironments:\n- {{name: L, activation: ON_REQUEST, envParameterDefinitions: \
-         [{{name: B, type: BOOL, default: false}}], enableIf: \"Env.Param.B and len([1, 2, 3, 4, \
-         5, 6, 7, 8] + [1, 2, 3, 4, 5, 6, 7, 8]) > 0\", variables: {{V: l}}}}\n{STEP}"
+fn a_budget_error_with_a_value_unresolved_is_not_reported() {
+    // One side of `both` fits; both sides do not.
+    const OPERATIONS: usize = 700;
+    let q = "sum(range(Param.N)) + sum(range(Param.N))";
+    let both = format!("{q} > 0 if Env.Param.B else {q} > 1");
+    let head = format!(
+        "{HEAD}parameterDefinitions:\n- {{name: N, type: INT, default: 100}}\n\
+         - {{name: S, type: STRING, default: x}}\n"
     );
-    let sub = Submission::of(job_ok(&src), &[]);
+    // For the Job: no Step requests L.
+    let for_the_job = format!(
+        "{head}jobEnvironments:\n- {{name: L, activation: ON_REQUEST, envParameterDefinitions: \
+         [{{name: B, type: BOOL}}], enableIf: \"{both}\", variables: {{V: l}}}}\n{STEP}"
+    );
+    // Superseded: L, after A in group G, gets a value that does not convert.
+    let superseded = format!(
+        "{head}jobEnvironments:\n- {{name: A, exclusiveGroup: G, variables: {{V: a}}}}\n\
+         - {{name: L, exclusiveGroup: G, envParameterDefinitions: [{{name: B, type: BOOL}}], \
+         enableIf: \"{both}\", variables: {{V: l}}}}\n\
+         steps:\n- name: S\n  dependencies: [{{environment: L, parameters: {{B: \
+         '{{{{Param.S}}}}'}}}}]\n  {RUN}\n"
+    );
+    // A stopped Step whose binding x is unresolved.
+    let stopped = format!(
+        "{head}steps:\n- name: S\n  let: [\"x = Param.S == 'y'\"]\n  dependencies: \
+         [{{environment: Missing}}]\n  stepEnvironments:\n  - {{name: SE, enableIf: \"{}\", \
+         variables: {{V: s}}}}\n  {RUN}\n",
+        both.replace("Env.Param.B", "x")
+    );
+    for (src, expected) in [
+        (&for_the_job, vec![]),
+        (&superseded, vec![]),
+        (&stopped, vec![missing_entry(0)]),
+    ] {
+        let sub = Submission::of(job_ok(src), &[]);
+        let limits = budget(Some(OPERATIONS), None);
+        assert!(
+            openjd_model::decode_job_template(
+                crate::env_params_common::yaml(src),
+                Some(crate::env_params_common::ALLOW),
+                &limits
+            )
+            .is_ok(),
+            "template validation accepts it under the budget"
+        );
+        let ctx = sub
+            .jt
+            .default_validation_context()
+            .with_caller_limits(limits);
+        let result = sub.create_with(&ctx);
+        match expected.as_slice() {
+            [] => drop(result.unwrap()),
+            errors => assert_errors(
+                &result.unwrap_err().to_string(),
+                "JobTemplate",
+                &errors.iter().map(String::as_str).collect::<Vec<_>>(),
+            ),
+        }
+    }
+    // Each concrete value of B fits the budget: a Step that requests L
+    // with either is created.
+    for b in ["true", "false"] {
+        let requested = for_the_job.replace(
+            "- name: S\n",
+            &format!("- name: S\n  dependencies: [{{environment: L, parameters: {{B: {b}}}}}]\n"),
+        );
+        let sub = Submission::of(job_ok(&requested), &[]);
+        let ctx = sub
+            .jt
+            .default_validation_context()
+            .with_caller_limits(budget(Some(OPERATIONS), None));
+        sub.create_with(&ctx).unwrap();
+    }
+    // An expression that reads no unresolved value: its budget error
+    // holds for its only value.
+    let concrete = format!(
+        "{HEAD}jobEnvironments:\n- {{name: L, activation: ON_REQUEST, envParameterDefinitions: \
+         [{{name: B, type: BOOL, default: false}}], enableIf: \"len([1, 2, 3, 4, 5, 6, 7, 8] + \
+         [1, 2, 3, 4, 5, 6, 7, 8]) > 0\", variables: {{V: l}}}}\n{STEP}"
+    );
+    let sub = Submission::of(job_ok(&concrete), &[]);
     sub.create().unwrap();
     let ctx = sub
         .jt
         .default_validation_context()
-        .with_caller_limits(budget(Some(20), None));
+        .with_caller_limits(budget(Some(5), None));
     let err = sub.create_with(&ctx).unwrap_err().to_string();
     assert_errors(
         &err,
         "JobTemplate",
         &[&format!(
             "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Expression operation \
-             count (21) exceeded limit (20). {ENABLE_IF_NOTE}"
+             count (19) exceeded limit (5). {ENABLE_IF_NOTE}\n  len([1, 2, 3, 4, 5, 6, 7, \
+             8] + [1, 2, 3, 4, 5, 6, 7, 8]) > 0\n      \
+             ~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~"
         )],
     );
 }
