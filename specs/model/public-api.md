@@ -730,7 +730,8 @@ pub struct job::EnvironmentRef {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct job::StepEnvironmentStatuses {
-    /// The Environments the Step considered, in the Job's Environment order.
+    /// The Environments the Step considered; job creation lists them in the
+    /// Job's Environment order, and a decoded Step's are read as written.
     pub environments: Vec<StepEnvironmentStatus>,
     /// The Step's enabled `required: false` entries that named no
     /// Environment, in the Step template's `dependencies` order; each has
@@ -774,23 +775,23 @@ pub struct job::OptionalEntryNotFound {
 
 A Step *considers* every `ALWAYS` and `BY_DEFAULT` Job Environment, every
 `ON_REQUEST` one an enabled entry of the Step requests, and each of its Step
-Environments. `StepEnvironmentStatuses::environments` lists them with `scope`
-`Job`, then `Step`, each with one status:
+Environments. Job creation lists them in `StepEnvironmentStatuses::environments`
+with `scope` `Job`, then `Step`, each with one status:
 
 | `EnvironmentStatus` | Meaning |
 |---|---|
-| `Entered` | The Step's Sessions enter it. |
+| `Entered` | Job creation decided the Step's Sessions enter it. For a row of a scope other than `Step`, the only status whose Job Environment is entered. |
 | `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
-| `Unrecognized` | A status this version does not know, read from JSON a later version wrote; not entered. Job creation never writes it. |
+| `Unrecognized` | A status this version does not know, read from JSON a later version wrote; for a row of a scope other than `Step`, the Job Environment is not entered. Job creation never writes it. |
 
 `Entered` is the only status whose Job Environment is entered. The `Entered`
 items of a scope other than `Step` are the Job Environments
 `job::Job::entered_job_environments` lists. The Step Environments a Session
 enters are `job::Step::step_environments`; job creation gives each a `Step`
-row that is `Entered`. An unknown `scope` or `document` kind rejects the Step. A Job
-Template that does not list `ENV_PARAMS` gets `None`: every Job Environment
-behaves as `ALWAYS`, and a disabled entry in a template built in code has no
-effect (§4 item 4).
+row that is `Entered`. An unknown `scope` or `document` kind rejects the
+Step. A Job Template that does not list `ENV_PARAMS` gets `None`: every Job
+Environment behaves as `ALWAYS`, and a disabled entry in a template built in
+code has no effect (§4 item 4).
 
 The ENV_PARAMS fields of `job::Step`, `job::Document`, the value transport
 form, and §3.2.2 equality are described in

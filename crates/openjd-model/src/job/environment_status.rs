@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use super::Document;
 
-/// Whether one Step's Sessions enter an Environment they considered, and
-/// if not, which decision of Template Schemas §7.4.1 left it out.
+/// What job creation decided about one Environment a Step considered:
+/// whether the Step's Sessions enter it, and if not, which decision of
+/// Template Schemas §7.4.1 left it out.
 ///
 /// Serialized as `"ENTERED"` or `"DECLINED"`. `Entered` is the only status
 /// whose Job Environment a Session enters: for a row of a scope other than
@@ -18,19 +19,23 @@ use super::Document;
 /// version adds, means it is not entered. So a reader decodes a status it
 /// does not know as [`Unrecognized`](Self::Unrecognized) and treats it as
 /// not entered. The Step Environments a Session enters are the Step's
-/// `step_environments`, which its `Step`-scope rows only record. Later versions will add statuses, so a
-/// `match` needs a wildcard arm.
+/// `step_environments`, which its `Step`-scope rows only record. Later
+/// versions will add statuses, so a `match` needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[non_exhaustive]
 pub enum EnvironmentStatus {
-    /// The Step's Sessions enter it.
+    /// Job creation decided the Step's Sessions enter it. For a row of a
+    /// scope other than [`EnvironmentScope::Step`], the only status whose
+    /// Job Environment is entered.
     Entered,
     /// A `BY_DEFAULT` Environment that a disabled `environment:` entry of
     /// the Step declines (§3.2 item 3.2, §7.4.1 step 4).
     Declined,
     /// A status this version does not know, decoded from JSON that a later
-    /// version wrote: the Environment is not entered. The status itself is
+    /// version wrote: for a row of a scope other than
+    /// [`EnvironmentScope::Step`], the Job Environment is not entered. The
+    /// status itself is
     /// lost, so any two unknown statuses decode equal. Job creation never
     /// writes it, and serializing it is an error, so a reader cannot write
     /// back a status it lost.
@@ -69,7 +74,7 @@ pub struct StepEnvironmentStatus {
     pub environment: String,
     /// Its part of the Job's Environment order.
     pub scope: EnvironmentScope,
-    /// Whether the Step's Sessions enter it, or why not.
+    /// What job creation decided about it ([`EnvironmentStatus`]).
     pub status: EnvironmentStatus,
 }
 
@@ -103,10 +108,11 @@ pub struct OptionalEntryNotFound {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepEnvironmentStatuses {
-    /// The considered Environments in the Job's Environment order: the Job
-    /// Template's `jobEnvironments`, then the Step's `stepEnvironments`,
-    /// each in written order. The `Entered` ones of a scope other than
-    /// [`EnvironmentScope::Step`], in this order, are the Job Environments
+    /// The considered Environments. Job creation lists them in the Job's
+    /// Environment order: the Job Template's `jobEnvironments`, then the
+    /// Step's `stepEnvironments`, each in written order; a decoded Step's
+    /// rows are read as written. The `Entered` ones of a scope other than
+    /// [`EnvironmentScope::Step`], in their order, are the Job Environments
     /// the Step's Sessions enter
     /// ([`Job::entered_job_environments`](super::Job::entered_job_environments)),
     /// and a Job Environment with no row is not entered.
