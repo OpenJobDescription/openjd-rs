@@ -176,8 +176,8 @@ fn a_disabled_entrys_values_are_checked_only_if_enabled() {
 /// declines none has two, reported at the Step, and Steps over the limit
 /// with the same layers get one error naming them, at the first,
 /// while different layers get one each. An expression entry may decline
-/// it, so the rule is left to job creation, which checks the final set and
-/// groups the Steps with the same final layers too. A Step stopped by a
+/// it, so the rule is left to job creation, which checks each Step's set as
+/// it decides it and groups the Steps with the same layers too. A Step stopped by a
 /// §7.4.1 step 1–4 error enters no Environment for the rule, so it is
 /// neither named in nor first of a group, and the other Steps' error is
 /// still reported. A declined Job Environment wrapper leaves an

@@ -282,7 +282,8 @@ pub fn pipeline(
             "steps without ENV_PARAMS have different Environment parameter values"
         );
         oracle!(
-            step.entered_job_environments.is_none(),
+            job.entered_job_environments(step).len()
+                == job.job_environments.as_ref().map_or(0, Vec::len),
             "step {:?} without ENV_PARAMS leaves out a Job Environment",
             step.name
         );

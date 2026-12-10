@@ -446,7 +446,8 @@ steps:
         &[],
     );
     assert_eq!(job.steps[0].environment_parameters, None);
-    assert_eq!(job.steps[0].entered_job_environments, None);
+    assert_eq!(job.steps[0].environment_statuses, None);
+    assert!(job.steps[0].enters_job_environment(&Document::JobTemplate, "Plain"));
     let json = serde_json::to_value(&job).unwrap();
     let step = json["steps"][0].as_object().unwrap();
     assert!(!step.contains_key("environmentParameters"));

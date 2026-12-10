@@ -4,7 +4,8 @@
 
 //! Each Step's Environment statuses and effective Environment parameter
 //! values on the Job that [`create_job`](super::create_job) returns, and the
-//! last checks of §7.4.1 over each Step's final set of Environments.
+//! last checks of §7.4.1 over each Step's set of Environments as job creation
+//! decides it.
 
 use crate::error::ModelError;
 use crate::job;
@@ -45,31 +46,9 @@ pub(super) fn created_job(
             .filter_map(|e| e.values.take())
             .collect();
         step.environment_parameters = (!values.is_empty()).then_some(values);
-        let statuses = step_statuses(sub, state);
-        step.entered_job_environments = entered_job_environments(&statuses, sub.candidates.len());
-        step.environment_statuses = lists_env_params.then_some(statuses);
+        step.environment_statuses = lists_env_params.then(|| step_statuses(sub, state));
     }
     Ok(job)
-}
-
-/// One Step's [`job::Step::entered_job_environments`], from its `statuses`:
-/// the `Entered` Job Environments, in order, or `None` when that is all
-/// `job_environment_count` of them.
-fn entered_job_environments(
-    statuses: &job::StepEnvironmentStatuses,
-    job_environment_count: usize,
-) -> Option<Vec<job::EnvironmentRef>> {
-    let entered: Vec<job::EnvironmentRef> = statuses
-        .environments
-        .iter()
-        .filter(|s| s.scope == job::EnvironmentScope::Job)
-        .filter(|s| s.status == job::EnvironmentStatus::Entered)
-        .map(|s| job::EnvironmentRef {
-            document: s.document.clone(),
-            environment: s.environment.clone(),
-        })
-        .collect();
-    (entered.len() < job_environment_count).then_some(entered)
 }
 
 /// What job creation decided about one Step's Environments: every
@@ -112,7 +91,11 @@ fn step_statuses(
 /// Environment set (§7.4.1 step 7): the Job Environments its Sessions
 /// enter and its own Step Environments. Template validation checks the
 /// layers that are certainly entered (§7.6 rule 5); this check also covers
-/// an entry `enableIf` that is not known there.
+/// an entry `enableIf` that is not known there. It does not yet apply an
+/// Environment's own `enableIf` or `exclusiveGroup`: every Step
+/// Environment that defines wrap hooks counts, and so does every Job
+/// Environment step 4 enters, so it can reject a Job whose template
+/// validation passed.
 /// Steps with the same layers get one error, filed under the first.
 fn check_wrap_layers(
     sub: &super::Submission<'_>,
@@ -122,7 +105,7 @@ fn check_wrap_layers(
     // A stopped Step enters no Environment for the rule, so it neither
     // joins nor heads a group.
     let steps = states.iter().filter(|state| !state.stopped).map(|state| {
-        // By name, as a Step's `entered_job_environments` names them, so a
+        // By name, as the Step's `Entered` statuses name them, so a
         // `jobEnvironments` entry whose name an earlier one has (a
         // template-validation error) counts when either is entered.
         let entered: std::collections::HashSet<&str> = sub

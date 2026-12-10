@@ -93,8 +93,8 @@ impl EvalBudgets {
 ///
 /// Job creation takes the steps of Template Schemas §7.4.1 over the Job
 /// Template, and records on each Step what it decided about the Step's
-/// Environments ([`job::Step::entered_job_environments`] and, with
-/// `ENV_PARAMS`, [`job::Step::environment_statuses`]) and the Step's
+/// Environments (with `ENV_PARAMS`, [`job::Step::environment_statuses`],
+/// which [`job::Job::entered_job_environments`] reads) and the Step's
 /// effective Environment parameter values
 /// ([`job::Step::environment_parameters`]). Every check failure
 /// is reported in one `ModelError::ModelValidation` for `JobTemplate`, in
@@ -353,7 +353,7 @@ impl<'a> Submission<'a> {
             .collect()
     }
 
-    /// The Job, with no Step's `entered_job_environments` or
+    /// The Job, with no Step's `environment_statuses` or
     /// `environment_parameters` set yet.
     fn job(&self, steps: Vec<job::Step>) -> job::Job {
         let jt = self.job_template;
