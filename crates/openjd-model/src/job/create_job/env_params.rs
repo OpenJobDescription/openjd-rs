@@ -10,12 +10,12 @@
 //! order, each a function named after it: [`step2_entry_enable_ifs`],
 //! [`step3_resolve_entries`], [`step4_environment_set`], then, for a Step
 //! with no error from those, [`step5_effective_values`],
-//! [`step6_enable_ifs`] and [`step7_value_checks`]; then
+//! [`step6_enable_ifs_and_groups`] and [`step7_value_checks`]; then
 //! [`report_enable_if_errors`]. Each Job Environment, in the Job's
 //! Environment order ([`Environments`]), is a [`DeclaringEnvironment`],
 //! whose values convert and are checked the same way (§4.5). Steps 4 and 6
 //! decide each Job Environment's status with
-//! [`template::Environment::step_status`], as template validation does
+//! [`template::decide_job_environments`], as template validation does
 //! with what it knows. See
 //! `specs/model/job-creation.md`, "Environments and their values
 //! (ENV_PARAMS)".
@@ -33,6 +33,7 @@ use crate::template::expr_field::{self, ExprField, ExprFieldEval};
 use crate::template::validate_v2023_09::env_params::{
     self as tv, always_entry_disabled_message, EVERY_JOB_ENVIRONMENT,
 };
+use crate::template::validate_v2023_09::format_strings as tvfs;
 use crate::template::validate_v2023_09::helpers::{steps_phrase, ByValues};
 use crate::template::{
     self, DisabledEntryEffect, EnvironmentParameterDefinition, EnvironmentParameterValue,
@@ -93,9 +94,11 @@ pub(crate) struct DeclaringEnvironment<'a> {
     /// Whether its own `enableIf` reads `Job.EnvNames`, found on first use.
     reads_env_names: OnceCell<bool>,
     /// The `enableIf` results so far, one per distinct set of the values
-    /// it reads (§3.2.2), each `true`, `false` or the error, with the
-    /// names of the Steps it was evaluated for, in Step order.
-    decisions: RefCell<ByValues<Result<bool, String>, String>>,
+    /// it reads (§3.2.2), each `true`, `false`, `None` for an unresolved
+    /// result (only a superseded Environment's, which may read a value as
+    /// `unresolved[T]`), or the error, with the names of the Steps it was
+    /// evaluated for, in Step order.
+    decisions: RefCell<ByValues<Result<Option<bool>, String>, String>>,
     /// For an Environment with `activation: ALWAYS`, the Steps its
     /// `enableIf` is `false` for, in Step order: each is an error (§4 item
     /// 4, §3.2.2 item 6), reported once for all of them
@@ -202,8 +205,11 @@ impl<'a> DeclaringEnvironment<'a> {
     }
 
     /// What steps 4 and 6 decide about the Environment for a Step whose
-    /// entry for it is `entry` and for which its own `enableIf` is `enabled`
-    /// ([`template::Environment::step_status`]).
+    /// entry for it is `entry` and for which its own `enableIf` is `enabled`,
+    /// before the `exclusiveGroup` rule
+    /// ([`template::Environment::step_status`]). Step 4 asks with `enabled`
+    /// `true`, before step 6 decides the `enableIf` and the groups with
+    /// [`template::decide_job_environments`].
     pub(crate) fn step_status(&self, entry: KnownEntry, enabled: bool) -> KnownStatus {
         self.env
             .step_status(self.lists_env_params, entry, Some(enabled))
@@ -450,10 +456,12 @@ impl<'a> DeclaringEnvironment<'a> {
         let decision = match field.as_bool() {
             Some(true) => EnableIf::Enabled,
             Some(false) => EnableIf::Disabled,
-            None => match self.evaluate_enable_if(field, pending, step_name, base, ctx) {
+            None => match self.evaluate_enable_if(field, pending, step_name, base, ctx, false) {
                 None => EnableIf::NotEvaluated,
-                Some(Ok(true)) => EnableIf::Enabled,
-                Some(Ok(false)) => EnableIf::Disabled,
+                Some(Ok(Some(false))) => EnableIf::Disabled,
+                // Every value it reads is concrete here, so the result is
+                // too.
+                Some(Ok(_)) => EnableIf::Enabled,
                 Some(Err(())) => EnableIf::Failed,
             },
         };
@@ -503,6 +511,30 @@ impl<'a> DeclaringEnvironment<'a> {
         }
     }
 
+    /// §4 item 7, §7.4.1 step 6: evaluate the own `enableIf` of this
+    /// Environment, which is superseded for the Step named `step_name`, so
+    /// that its error is reported (once, with the Steps that share its
+    /// values, by [`report_enable_if_errors`](Self::report_enable_if_errors)).
+    /// The Step's values `pending` are not checked: one that fails to
+    /// resolve or does not convert is read as `unresolved[T]` of its
+    /// parameter's type, and one that is missing (constraint 7) stops the
+    /// evaluation, as for any Environment (§3.2.2 item 2). The result does
+    /// not change the Step's set; a literal `enableIf` evaluates to itself,
+    /// with nothing to report.
+    pub(crate) fn evaluate_superseded_enable_if(
+        &self,
+        pending: &PendingValues<'_>,
+        step_name: &str,
+        base: &SymbolTable,
+        ctx: &ValidationContext,
+    ) {
+        // Only a Job Template that lists ENV_PARAMS has groups, so only its
+        // Environments are superseded.
+        if let Some(field) = self.env.enable_if.as_ref() {
+            self.evaluate_enable_if(field, pending, step_name, base, ctx, true);
+        }
+    }
+
     /// Evaluate the expression `field`, this Environment's `enableIf`, for
     /// the Step named `step_name`, with its values `pending`, in `base`
     /// plus this Environment's `Env.RawParam.*` of any type (a path as its
@@ -511,8 +543,15 @@ impl<'a> DeclaringEnvironment<'a> {
     /// [`job::bind_environment_parameter`]. Only the values it reads
     /// (references, whether or not evaluation reaches the reference) are
     /// bound. `None` when it is not evaluated: it reads a value that is
-    /// missing, fails to resolve, or does not convert (§3.2.2 item 2).
-    /// Otherwise `Ok` with its value, or `Err` when it failed, which
+    /// missing, or, unless `superseded`, one that fails to resolve or does
+    /// not convert (§3.2.2 item 2). For a `superseded` Environment such a
+    /// value is `unresolved[T]` of its parameter's type (§4 item 7), and an
+    /// error is one that holds whatever it is.
+    ///
+    /// Steps with equal values of the parameters it reads, and the same
+    /// ones unresolved, share one evaluation. The result is `Ok` with its
+    /// value (`None` when it is unresolved, which only a `superseded` one's
+    /// can be), or `Err` when it failed, which
     /// [`report_enable_if_errors`](Self::report_enable_if_errors) reports.
     fn evaluate_enable_if(
         &self,
@@ -521,22 +560,35 @@ impl<'a> DeclaringEnvironment<'a> {
         step_name: &str,
         base: &SymbolTable,
         ctx: &ValidationContext,
-    ) -> Option<Result<bool, ()>> {
+        superseded: bool,
+    ) -> Option<Result<Option<bool>, ()>> {
         let reads = self.reads.get_or_init(|| {
             tv::enable_if_reads(self.env, ctx)
                 .into_iter()
                 .map(EnvironmentParameterDefinition::name)
                 .collect()
         });
-        let read: Vec<_> = self
-            .defs
-            .iter()
-            .zip(&pending.known)
-            .filter(|((_, def), _)| reads.contains(def.name()))
-            .map(|((_, def), value)| value.as_ref().map(|v| (def.name(), v)))
-            .collect::<Option<_>>()?;
+        let mut read = Vec::new();
+        let mut unresolved = Vec::new();
+        for ((_, def), value) in self.defs.iter().zip(&pending.known) {
+            if !reads.contains(def.name()) {
+                continue;
+            }
+            match value {
+                Some(v) => read.push((def.name(), v)),
+                // §3.2.2 item 2: a value it reads must be concrete, except
+                // that a superseded Environment's may be unresolved, though
+                // not missing.
+                None if superseded && !pending.missing.contains(&def.name()) => {
+                    unresolved.push((def.name(), def.job_param_type()));
+                }
+                None => return None,
+            }
+        }
         // The key holds only the values it reads, so Steps that differ in
-        // the others share one evaluation (§3.2.2 equality).
+        // the others share one evaluation (§3.2.2 equality). The read
+        // parameters it lacks are the unresolved ones, so it says which
+        // those are too.
         let mut read_values = SymbolTable::new();
         for &(name, value) in &read {
             // A parameter name is an `<Identifier>`, so `set` cannot fail.
@@ -551,18 +603,58 @@ impl<'a> DeclaringEnvironment<'a> {
                 // Before a host is known, a path type has no `Env.Param.*`.
                 job::bind_environment_parameter(&mut symtab, name, value, None, |e| e)?;
             }
+            tvfs::add_params(&mut symtab, "Env.", unresolved.iter().copied(), false);
             // The evaluator pass 8 checked the field with: the Job
             // Template's profile, in template scope, with POSIX paths.
             let ev = ExprFieldEval::for_template_scope(ctx);
-            match expr_field::resolve(field, &ExprType::BOOL, &symtab, &ev)? {
-                ExprValue::Bool(b) => Ok(b),
-                // `resolve` returns only values that fit `bool`.
-                other => unreachable!("an expression field of type bool resolved to {other:?}"),
-            }
+            // `resolve_partially` returns only values that fit `bool`, and
+            // a concrete one when nothing it reads is unresolved.
+            expr_field::resolve_partially(field, &ExprType::BOOL, &symtab, &ev)
+                .map(|v| v.map(|v| v == ExprValue::Bool(true)))
         };
         let mut decisions = self.decisions.borrow_mut();
         let result = decisions.add(key, step_name.to_string(), evaluate);
         Some(result.as_ref().copied().map_err(|_| ()))
+    }
+
+    /// §4 item 6, §7.4.1 step 6: when no Step evaluated this Environment's
+    /// own `enableIf` (an expression), whatever the reason, evaluate it
+    /// once for the Job, in `base` with every `Env.Param.*` and
+    /// `Env.RawParam.*` as `unresolved[T]` of its parameter's type, its
+    /// `default` unused. An error is reported, at `<environment> ->
+    /// enableIf`, only where it holds whatever those values are; the
+    /// result is discarded.
+    pub(crate) fn evaluate_enable_if_for_job(
+        &self,
+        base: &SymbolTable,
+        ctx: &ValidationContext,
+        errors: &mut ValidationErrors,
+    ) {
+        let Some(field @ ExprField::Expression(_)) = self
+            .env
+            .enable_if
+            .as_ref()
+            .filter(|_| self.lists_env_params)
+        else {
+            return;
+        };
+        if !self.decisions.borrow().groups().is_empty() {
+            return;
+        }
+        let mut symtab = base.clone();
+        tvfs::add_params(
+            &mut symtab,
+            "Env.",
+            tvfs::env_param_names_and_types(self.env),
+            false,
+        );
+        let ev = ExprFieldEval::for_template_scope(ctx);
+        if let Err(msg) = expr_field::resolve_partially(field, &ExprType::BOOL, &symtab, &ev) {
+            errors.add(
+                &path_field(&self.env_path, "enableIf"),
+                with_note(&msg, ENABLE_IF_FOR_THE_JOB_NOTE),
+            );
+        }
     }
 
     /// Report each failed `enableIf` evaluation of
@@ -627,6 +719,18 @@ impl<'a> DeclaringEnvironment<'a> {
         }
     }
 }
+
+/// The note on an error of an Environment's `enableIf` evaluated once for
+/// the Job (Template Schemas §4 item 6).
+const ENABLE_IF_FOR_THE_JOB_NOTE: &str = "Evaluated once for the Job, since no Step evaluated \
+                                          it, with every Env.Param.* and Env.RawParam.* \
+                                          unresolved.";
+
+/// The note on an error of a Step Environment's `enableIf` evaluated once
+/// for the Job (Template Schemas §4 item 6).
+const STEP_ENABLE_IF_FOR_THE_JOB_NOTE: &str = "Evaluated once for the Job, since the Step has \
+                                               an earlier error, with the Step's let bindings \
+                                               unresolved.";
 
 /// `message` with `note` after its first line, so an expression error's
 /// source and caret lines stay last.
@@ -1003,6 +1107,9 @@ pub(crate) struct EnvState<'a> {
     pub(crate) status: Option<EnvironmentStatus>,
     /// The Step's effective values for it, not yet checked (step 5).
     pending: Option<PendingValues<'a>>,
+    /// For a superseded one, the member of its group the Step's Sessions
+    /// enter (step 6).
+    pub(crate) superseded_by: Option<usize>,
     /// The Step's checked values for it (step 7).
     pub(crate) values: Option<job::EnvironmentParameterValues>,
 }
@@ -1027,6 +1134,7 @@ impl<'a> StepState<'a> {
                     entry: KnownEntry::Absent,
                     status: None,
                     pending: None,
+                    superseded_by: None,
                     values: None,
                 })
                 .collect(),
@@ -1249,20 +1357,25 @@ pub(crate) fn step5_effective_values<'a>(
     );
 }
 
-/// §7.4.1 step 6: the Environments' own `enableIf`s (§4 item 6).
+/// §7.4.1 step 6: the Environments' own `enableIf`s and groups (§4 items
+/// 6 and 7).
 ///
 /// First each Step Environment's, in the Step's template scope (§7.3.2),
 /// as step 2 resolves an entry's: one that is `false` is disabled, and one
 /// that fails is reported and kept. In a Job Template that does not list
 /// `ENV_PARAMS` neither kind of Environment has an `enableIf` (§4 item 4),
-/// so one that a template edited in code carries is not read. Then each Job Environment's that the
-/// Step's Sessions would enter, in the Job's Environment order, with the
-/// Step's effective values ([`DeclaringEnvironment::decide_enable_if`]):
-/// its status is decided again with the result
-/// ([`DeclaringEnvironment::step_status`]), so one whose `enableIf` is
-/// `false` is `Disabled`. A Job Environment whose name an earlier one has
+/// so one that a template edited in code carries is not read. Then the Job
+/// Environments the Step's Sessions would enter, in the Job's Environment
+/// order, by [`template::decide_job_environments`] with every document
+/// known: one whose `exclusiveGroup` an earlier one that remains in the
+/// Step's set already has is `Superseded`, and its own `enableIf` is still
+/// evaluated with the Step's values, only to report an error
+/// ([`DeclaringEnvironment::evaluate_superseded_enable_if`]); any other's is
+/// decided with the Step's values ([`DeclaringEnvironment::decide_enable_if`]),
+/// so one whose `enableIf` is `false` is `Disabled`, and one it does not
+/// disable takes its group. A Job Environment whose name an earlier one has
 /// gets no decision of its own: one that step 4 enters takes the first's.
-pub(crate) fn step6_enable_ifs(
+pub(crate) fn step6_enable_ifs_and_groups(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
     state: &mut StepState<'_>,
@@ -1295,19 +1408,45 @@ pub(crate) fn step6_enable_ifs(
         );
         state.step_environments_enabled[j] = enabled != Some(false);
     }
-    for (c, env) in state.envs.iter_mut().enumerate() {
+    let pending = |c: usize| {
+        let Some(pending) = &state.envs[c].pending else {
+            unreachable!("step 5 gives every entered Environment values")
+        };
+        pending
+    };
+    let base = |c: usize| {
+        envs.get(c)
+            .enable_if_base(&sub.symtab, &sub.env_check_symtab, sub.ctx)
+    };
+    let decisions = template::decide_job_environments(
+        (0..envs.len()).map(|c| {
+            let env = &state.envs[c];
+            // A Job Environment whose name an earlier one has, or one that
+            // step 4 does not enter, is not decided again.
+            let decides =
+                env.status == Some(EnvironmentStatus::Entered) && envs.reached_environment(c) == c;
+            (envs.get(c).env, env.entry, decides)
+        }),
+        lists_env_params,
+        true,
+        |c| {
+            let de = envs.get(c);
+            Some(de.decide_enable_if(pending(c), &st.name, base(c), sub.ctx) != EnableIf::Disabled)
+        },
+        |c| {
+            envs.get(c)
+                .evaluate_superseded_enable_if(pending(c), &st.name, base(c), sub.ctx);
+        },
+    );
+    for (c, decision) in decisions.into_iter().enumerate() {
+        let env = &mut state.envs[c];
         if env.status != Some(EnvironmentStatus::Entered) || envs.reached_environment(c) != c {
             continue;
         }
-        let Some(pending) = &env.pending else {
-            unreachable!("step 5 gives every entered Environment values")
-        };
-        let de = envs.get(c);
-        let base = de.enable_if_base(&sub.symtab, &sub.env_check_symtab, sub.ctx);
-        let enabled = de.decide_enable_if(pending, &st.name, base, sub.ctx) != EnableIf::Disabled;
-        if let KnownStatus::Known(status) = de.step_status(env.entry, enabled) {
+        if let KnownStatus::Known(status) = decision.status {
             env.status = Some(status);
         }
+        env.superseded_by = decision.superseded_by;
     }
     // A Job Environment whose name an earlier one has, which step 4 enters,
     // follows the first's decision: no entry reaches it, so it has no values
@@ -1316,14 +1455,21 @@ pub(crate) fn step6_enable_ifs(
         let first = envs.reached_environment(c);
         if first != c && state.envs[c].status == Some(EnvironmentStatus::Entered) {
             state.envs[c].status = state.envs[first].status;
+            state.envs[c].superseded_by = state.envs[first].superseded_by;
         }
     }
 }
 
 /// The errors of the Environments' own `enableIf`s that are about no single
-/// Step (§7.4.1 step 6): each failed evaluation, reported once for all the
-/// Steps it was evaluated for, and each `ALWAYS` Environment's `enableIf`
-/// that is `false` for some Step, each filed under the first Step it names.
+/// Step (§7.4.1 step 6): first each Job Environment's `enableIf` that no
+/// Step evaluated, evaluated once for the Job
+/// ([`DeclaringEnvironment::evaluate_enable_if_for_job`]), filed after every
+/// Step's errors of step 6; then each failed evaluation, reported once for
+/// all the Steps it was evaluated for, and each `ALWAYS` Environment's
+/// `enableIf` that is `false` for some Step, each filed under the first
+/// Step it names. A Job Environment whose name an earlier one has (a
+/// template-validation error) is reached by no Step, so its `enableIf` is
+/// evaluated for the Job too.
 pub(crate) fn report_enable_if_errors(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
@@ -1337,10 +1483,82 @@ pub(crate) fn report_enable_if_errors(
         .map(|(i, st)| (st.name.as_str(), i))
         .collect();
     for c in 0..envs.len() {
-        envs.get(c).report_enable_if_errors(|first, path, message| {
+        let de = envs.get(c);
+        let base = de.enable_if_base(&sub.symtab, &sub.env_check_symtab, sub.ctx);
+        de.evaluate_enable_if_for_job(base, sub.ctx, staged.at(Stage::Step6, NO_SINGLE_INDEX, c));
+        de.report_enable_if_errors(|first, path, message| {
             let i = step_index.get(first).copied().unwrap_or(NO_SINGLE_INDEX);
             staged.at(Stage::Step6, i, c).add(&path, message);
         });
+    }
+}
+
+/// §4 item 6: at job creation, the Step Environments' `enableIf`s of
+/// `state`, a Step that is [`stopped`](StepState::stopped), so that step 6
+/// evaluates none of them, evaluated once for the Job: in the Step's
+/// template scope with `Step.Name` concrete and every `let` binding as
+/// `unresolved[T]` of the type of its value. An error is reported only
+/// where it holds whatever those values are, filed after every Step's
+/// errors of step 6 and the Job Environments evaluated for the Job, by Step
+/// and then entry, and the result is discarded. In a Job Template that does
+/// not list `ENV_PARAMS` a Step Environment has no `enableIf` (§4 item 4).
+pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
+    sub: &Submission<'_>,
+    envs: &Environments<'_>,
+    state: &StepState<'_>,
+    staged: &mut StagedErrors,
+) {
+    if !sub
+        .job_template
+        .profile()
+        .has_extension(crate::types::ModelExtension::EnvParams)
+    {
+        return;
+    }
+    let mut symtab: Option<SymbolTable> = None;
+    let ev = ExprFieldEval::for_template_scope(sub.ctx);
+    for (j, env) in state
+        .template
+        .step_environments
+        .iter()
+        .flatten()
+        .enumerate()
+    {
+        let Some(field @ ExprField::Expression(_)) = env.enable_if.as_ref() else {
+            continue;
+        };
+        let symtab = symtab.get_or_insert_with(|| {
+            let mut symtab = state.symtab.clone();
+            for name in state
+                .template
+                .let_bindings
+                .iter()
+                .flatten()
+                .filter_map(|b| b.split_once('=').map(|(name, _)| name.trim()))
+            {
+                if let Some(v) = symtab.get_value(name) {
+                    let t = v.expr_type();
+                    // The name is already bound, so `set` cannot fail.
+                    let _ = symtab.set(name, ExprValue::unresolved(t));
+                }
+            }
+            symtab
+        });
+        if let Err(msg) = expr_field::resolve_partially(field, &ExprType::BOOL, symtab, &ev) {
+            let path = path_index(&path_field(&state.path, "stepEnvironments"), j);
+            // One position per Step, after the Job Environments', so two
+            // stopped Steps' errors follow the template's order.
+            staged
+                .at(
+                    Stage::Step6,
+                    NO_SINGLE_INDEX,
+                    envs.len().saturating_add(state.index),
+                )
+                .add(
+                    &path_field(&path, "enableIf"),
+                    with_note(&msg, STEP_ENABLE_IF_FOR_THE_JOB_NOTE),
+                );
+        }
     }
 }
 

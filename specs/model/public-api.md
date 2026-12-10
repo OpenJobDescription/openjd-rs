@@ -770,6 +770,20 @@ pub struct job::StepEnvironmentStatus {
     pub environment: String,
     pub scope: EnvironmentScope,
     pub status: EnvironmentStatus,
+    /// The Environment's `exclusiveGroup`, whatever its status.
+    /// Serde: default, skipped when `None`.
+    pub exclusive_group: Option<String>,
+    /// For a `Superseded` row, the member of its group the Step enters.
+    /// Serde: default, skipped when `None`.
+    pub superseded_by: Option<SupersedingEnvironment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct job::SupersedingEnvironment {
+    pub document: Document,
+    pub environment: String,
+    pub scope: EnvironmentScope,                // job creation writes `Job`
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -784,6 +798,7 @@ pub enum job::EnvironmentStatus {
     Entered,                                     // "ENTERED"
     Declined,                                    // "DECLINED"
     Disabled,                                    // "DISABLED"
+    Superseded,                                  // "SUPERSEDED"
     #[serde(other, skip_serializing)]
     Unrecognized,                                // any other variant name; serializing fails
 }
@@ -807,6 +822,7 @@ with `scope` `Job`, then `Step`, each with one status:
 | `Entered` | Job creation decided the Step's Sessions enter it. For a row of a scope other than `Step`, the only status whose Job Environment is entered. |
 | `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
 | `Disabled` | Its own `enableIf` is `false` for the Step (§4 item 6). A Step Environment with it is not in `job::Step::step_environments`. |
+| `Superseded` | An earlier Job Environment of its `exclusiveGroup` remains in the Step's set (§4 item 7); `superseded_by` names it. |
 | `Unrecognized` | A status this version does not know, read from JSON a later version wrote; for a row of a scope other than `Step`, the Job Environment is not entered. Job creation never writes it. |
 
 `Entered` is the only status whose Job Environment is entered. The `Entered`

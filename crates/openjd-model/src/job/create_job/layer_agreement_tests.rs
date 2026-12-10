@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 //! Template validation and job creation decide each Environment's status
-//! for a Step with one rule ([`crate::template::Environment::step_status`])
+//! for a Step with one rule ([`crate::template::decide_job_environments`])
 //! and build the single-layer rule's layers from those statuses with one
 //! function ([`wrap_layers`]). These tests pin that the two stages agree:
 //! wherever template validation knows a status (§7.6 rule 5), job creation,
@@ -228,6 +228,77 @@ fn the_stages_agree_on_every_status_and_layer() {
         "Known(Entered)",
         "Known(Declined)",
         "Known(Disabled)",
+        "NotConsidered",
+        "NotKnown",
+    ] {
+        assert!(
+            known_counts.get(status).is_some_and(|n| *n > 10),
+            "{status}: {known_counts:?}"
+        );
+    }
+}
+
+/// Every combination of three wrapping Job Environments' groups, own
+/// `enableIf`s and a Step's entries for them, each `enableIf` known,
+/// `false`-known or decided only at job creation: the stages agree on every
+/// Environment's status, a superseded one included, and every layer, for
+/// both values of the Job Parameter. Template validation is not given the
+/// Environment Templates to be attached, so it knows a grouped one only to
+/// be superseded or not considered, never entered or disabled.
+#[test]
+fn the_stages_agree_on_every_group() {
+    let wrap = "script: {actions: {onWrapEnvEnter: {command: x}, onWrapTaskRun: {command: x}, \
+                onWrapEnvExit: {command: x}}}";
+    let enable_ifs = [
+        "",
+        "enableIf: false, ",
+        "enableIf: \"Param.F\", ",
+        "enableIf: \"not Param.F\", ",
+    ];
+    let groups = ["exclusiveGroup: G, ", "exclusiveGroup: H, ", ""];
+    let entries = [
+        "",
+        "dependencies: [{environment: A, enableIf: false}]\n  ",
+        "dependencies: [{environment: A, enableIf: \"Param.F\"}, {environment: C}]\n  ",
+        "dependencies: [{environment: C}]\n  ",
+    ];
+    let inputs = [input(true), input(false)];
+    let (mut decoded, mut compared) = (0, 0);
+    let mut known_counts = std::collections::HashMap::new();
+    for a in enable_ifs {
+        for b in enable_ifs {
+            for b_group in groups {
+                for c_group in groups {
+                    for entry in entries {
+                        let src = format!(
+                            "specificationVersion: jobtemplate-2023-09\n\
+                             extensions: [ENV_PARAMS, EXPR, WRAP_ACTIONS]\nname: J\n\
+                             parameterDefinitions: [{{name: F, type: BOOL, default: true}}]\n\
+                             jobEnvironments:\n\
+                             - {{name: A, exclusiveGroup: G, {a}{wrap}}}\n\
+                             - {{name: B, {b_group}{b}{wrap}}}\n\
+                             - {{name: C, activation: ON_REQUEST, {c_group}{wrap}}}\n\
+                             steps:\n- name: S\n  {entry}\
+                             script: {{actions: {{onRun: {{command: x}}}}}}\n\
+                             - name: T\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+                        );
+                        let Some(jt) = decode(&src) else {
+                            continue;
+                        };
+                        decoded += 1;
+                        compared += check_agreement(&src, &jt, &inputs, &mut known_counts);
+                    }
+                }
+            }
+        }
+    }
+    assert!(decoded > 150, "{decoded} decoded");
+    assert!(compared > 150, "{compared} compared");
+    for status in [
+        "Known(Entered)",
+        "Known(Declined)",
+        "Known(Disabled)",
+        "Known(Superseded)",
         "NotConsidered",
         "NotKnown",
     ] {

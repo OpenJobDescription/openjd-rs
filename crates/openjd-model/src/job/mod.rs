@@ -42,7 +42,7 @@ use crate::types::{EndOfLine, FileType};
 
 pub use environment_status::{
     EnvironmentScope, EnvironmentStatus, OptionalEntryNotFound, StepEnvironmentStatus,
-    StepEnvironmentStatuses,
+    StepEnvironmentStatuses, SupersedingEnvironment,
 };
 
 use crate::template::RangeConstraint;

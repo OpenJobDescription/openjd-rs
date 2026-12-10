@@ -369,6 +369,30 @@ fn evaluate_expression(
         .map_err(|e| format!("could not be evaluated: {e}"))
 }
 
+/// As [`resolve`], with `symtab` binding some values as `unresolved[T]`
+/// (Template Schemas §4 items 6 and 7, `ENV_PARAMS`): `Ok(None)` when the
+/// value is unresolved and its type fits `target`. So an error is returned
+/// only where it holds whatever the unresolved values are: a failed
+/// evaluation, a `null` or a concrete value that does not fit, or an
+/// unresolved value whose type does not fit.
+pub(crate) fn resolve_partially(
+    field: &ExprField,
+    target: &ExprType,
+    symtab: &SymbolTable,
+    ev: &ExprFieldEval,
+) -> Result<Option<ExprValue>, String> {
+    let ExprField::Expression(source) = field else {
+        return scalar_value(field, target)
+            .expect("every non-expression form is a scalar or null")
+            .map(Some);
+    };
+    let value = evaluate_expression(source, symtab, ev)?;
+    if value.is_unresolved() {
+        return fit_type(&value, target).map(|()| None);
+    }
+    fit_result(value, target).map(Some)
+}
+
 /// An evaluated expression field's value checked against `target`, or the
 /// message for a `null` or a value that does not fit.
 fn fit_result(value: ExprValue, target: &ExprType) -> Result<ExprValue, String> {
