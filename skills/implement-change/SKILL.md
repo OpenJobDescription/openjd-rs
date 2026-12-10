@@ -450,13 +450,21 @@ Tell the user:
 - what changed, in a few sentences;
 - the gate commands and their results, and, while CI is pending, the hash
   of the commit the local results are for;
-- the number of audit rounds, findings fixed, findings deferred (with
-  reasons), and findings withdrawn, and for a docs-only change the fixes
-  that no round audited;
+- the number of audit rounds, and how the loop ended: on a clean round
+  (name it), at a round limit, at the three-round stop, after the one round
+  of a docs-only change, at the stop for a repeated class of high, or by the
+  user's decision;
+- unless the loop ended on a clean round other than a docs-only one, the last
+  round's fixes, named as unaudited;
+- the findings fixed, and every finding accepted, deferred or withdrawn, each
+  with its reason;
 - the mutants, hand mutations and stress probes still untested when the
   loop ended (§6 "Mutation testing"), and any design note from a repeated
   class of high;
 - any out-of-scope findings that need a decision.
+
+A statistic from one tool, such as "0 mutants missed", is evidence an auditor
+weighed, never the verdict: report the round's verdict and findings with it.
 
 Push and open a PR only when the user asks. Write it as "The pull request"
 below describes, both when you open it and after every later push.
@@ -528,7 +536,9 @@ target branch.
 - Fill in `.github/PULL_REQUEST_TEMPLATE.md`. List the observable changes and
   what downstream needs under "What is the impact of this change?", and give
   the gate results and the audit summary under their own headings, so
-  reviewers can see what was checked.
+  reviewers can see what was checked. The audit summary gives what step 8
+  reports about the audit: how the loop ended, the unaudited fixes, and every
+  accepted, deferred or withdrawn finding.
 
 **On update**, after every later push (a fix round, a rebase, or a change a
 reviewer asked for):
