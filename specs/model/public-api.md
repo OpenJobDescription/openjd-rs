@@ -1193,8 +1193,9 @@ pub mod parse {
 
     /// Maximum structural nesting depth for YAML documents: a YAML
     /// document parses up to 128 containers deep, counting the
-    /// top-level mapping. A JSON document parses up to 127 deep, the
-    /// limit of serde_json's own recursion check (parsing.md § Pass 1).
+    /// top-level mapping or sequence. A JSON document parses up to 127
+    /// deep, the limit of serde_json's own recursion check (parsing.md
+    /// § Pass 1).
     pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
     /// Parse a JSON or YAML document of any shape into a generic JSON

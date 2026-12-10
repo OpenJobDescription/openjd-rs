@@ -314,6 +314,28 @@ fn a_deep_anchor_within_the_depth_budget_parses() {
     assert!(result.unwrap()["b"].is_array());
 }
 
+/// A document whose top level is a sequence counts it as one level, as a
+/// mapping is counted: `document_string_to_value` parses 128 nested
+/// sequences and stops at 129 with the depth budget.
+#[test]
+fn a_top_level_sequence_counts_toward_the_depth_budget() {
+    let parse = |depth: usize| {
+        with_large_stack(move || {
+            let doc = format!("{}x{}", "[".repeat(depth), "]".repeat(depth));
+            document_string_to_value(&doc, DocumentType::Yaml, &CallerLimits::default())
+                .map_err(|e| e.to_string())
+        })
+    };
+    assert!(parse(128).is_ok());
+    let err = parse(129).unwrap_err();
+    assert!(
+        err.starts_with(
+            "Validation error: The document is not a valid YAML document. error: line 1 column 129: budget breached: Depth { depth: 129 }"
+        ),
+        "{err}"
+    );
+}
+
 /// A scalar anchor aliased 50,001 times breaches the 50,000-alias budget,
 /// well within the node budget.
 #[test]

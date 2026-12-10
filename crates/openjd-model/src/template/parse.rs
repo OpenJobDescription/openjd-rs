@@ -36,14 +36,15 @@ pub enum DocumentType {
 /// (e.g. `steps[0].script.embeddedFiles[0].data`). 128 is generous
 /// while preventing stack exhaustion from pathological inputs.
 ///
-/// [`document_string_to_object`] parses a YAML document nested up to 128
-/// containers deep, counting the top-level mapping, and fails on a deeper
-/// one. A JSON document has `serde_json`'s own recursion limit instead,
-/// which parses one up to 127 containers deep, so the two formats differ
-/// by one level. Parsing a YAML document at this limit takes up to about
-/// 3.25 MiB of stack in a debug build and up to 512 KiB in a release build,
-/// for nested mappings (measured on Linux aarch64); nested sequences take
-/// somewhat less.
+/// [`document_string_to_value`], and so [`document_string_to_object`],
+/// parses a YAML document nested up to 128 containers deep, counting the
+/// top-level mapping or sequence, and fails on a deeper one. A JSON
+/// document has `serde_json`'s own recursion limit instead, which parses
+/// one up to 127 containers deep, so the two formats differ by one level.
+/// Parsing a YAML document at this limit takes up to about 3.25 MiB of
+/// stack in a debug build and up to 512 KiB in a release build, for nested
+/// mappings (measured on Linux aarch64); nested sequences take somewhat
+/// less.
 pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
 /// Parse a JSON or YAML document into a [`serde_json::Value`] of any shape.
