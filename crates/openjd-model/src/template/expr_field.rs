@@ -374,12 +374,9 @@ fn evaluate_expression(
 /// value is unresolved and its type fits `target`. So an error is returned
 /// only where it holds whatever the unresolved values are: a failed
 /// evaluation, a `null` or a concrete value that does not fit, or an
-/// unresolved value whose type does not fit. An exceeded evaluation budget
-/// (operations or memory) of an expression that reads an unresolved value
-/// is `Ok(None)` too: with a value unresolved the evaluator takes both
-/// sides of a conditional or an `and`, which no concrete evaluation does,
-/// so the budget error may not hold for any value. The evaluation still
-/// stops at the budget.
+/// unresolved value whose type does not fit. With a value unresolved the
+/// evaluator takes both branches of a conditional, and both count against
+/// the caller's budgets, so an exceeded budget is a failed evaluation too.
 pub(crate) fn resolve_partially(
     field: &ExprField,
     target: &ExprType,
@@ -391,34 +388,11 @@ pub(crate) fn resolve_partially(
             .expect("every non-expression form is a scalar or null")
             .map(Some);
     };
-    let parsed = ev.parse(source)?;
-    let value = match ev.evaluate(&parsed, symtab) {
-        Ok(value) => value,
-        Err(e) if is_budget_error(&e) && reads_unresolved(&parsed, symtab) => return Ok(None),
-        Err(e) => return Err(format!("could not be evaluated: {e}")),
-    };
+    let value = evaluate_expression(source, symtab, ev)?;
     if value.is_unresolved() {
         return fit_type(&value, target).map(|()| None);
     }
     fit_result(value, target).map(Some)
-}
-
-/// Whether `e`, or an error it holds, is an exceeded operation or memory
-/// budget.
-fn is_budget_error(e: &openjd_expr::ExpressionError) -> bool {
-    matches!(
-        e.kind(),
-        openjd_expr::ExpressionErrorKind::MemoryLimitExceeded { .. }
-            | openjd_expr::ExpressionErrorKind::OperationLimitExceeded { .. }
-    ) || e.sub_errors().iter().any(is_budget_error)
-}
-
-/// Whether `parsed` reads a symbol that `symtab` binds as unresolved.
-fn reads_unresolved(parsed: &ParsedExpression, symtab: &SymbolTable) -> bool {
-    parsed
-        .accessed_symbols()
-        .iter()
-        .any(|name| symtab.get_value(name).is_some_and(ExprValue::is_unresolved))
 }
 
 /// An evaluated expression field's value checked against `target`, or the

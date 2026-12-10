@@ -870,14 +870,14 @@ considered here, so its `enableIf` is not evaluated for the Step.
   departure can only leave out an extra error. In a Job Template that does not list
   `ENV_PARAMS` neither is evaluated.
 - **Budgets on these evaluations:** each evaluation for the Job, a superseded Environment's, and
-  a stopped Step's Step Environment's, runs under the caller's evaluation budgets and stops at
-  them. With a value unresolved the evaluator takes both sides of a conditional or an `and`,
-  which no concrete evaluation does, so an expression can exceed a budget that every concrete
-  value of it fits, even the default budgets template validation accepted it with (where its
-  Job Parameters were unresolved too and cost nothing). So an exceeded operations or memory
-  budget of an expression that reads an unresolved value is not reported: it may not hold
-  whatever the values are. One of an expression that reads none holds for its only value and is
-  reported (`expr_field::resolve_partially`).
+  a stopped Step's Step Environment's, runs under the caller's evaluation budgets. With a value
+  unresolved the evaluator takes both branches of a conditional, and evaluates operands of `and`
+  and `or` that a concrete value would skip; all of it counts against the operations and memory
+  budgets. A total that exceeds a budget is a budget error, reported as any other error is, even
+  where every concrete value would fit (Mark, 2026-12-10). Template validation counts its
+  evaluations the same way, with its values unresolved. A Job's actual Job Parameter values can
+  make an evaluation dearer than at template validation, where they are unresolved too, so job
+  creation can reject on budget a template that `openjd check` accepted.
 
 #### Step 7: value checks and the single-layer rule
 
