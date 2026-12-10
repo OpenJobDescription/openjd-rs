@@ -808,7 +808,7 @@ considered here, so its `enableIf` is not evaluated for the Step.
   is not disabled, so their other mistakes for it (a value that breaks a constraint, a
   `default` that does not convert, a second wrapping layer) are reported in the same run. A Job
   Environment named like an earlier one (a template-validation error) gets no decision of its
-  own.
+  own: it takes the first's, as it applies to a Step as the first does (step 4).
 - **An `ALWAYS` Environment** cannot be disabled (§4 item 4, §3.2.2 item 6). The Steps its
   `enableIf` is `false` for are treated as entering it, so it is checked as entered for them,
   and one error at `jobEnvironments[k] -> enableIf` names them all: "Environment 'Lic' has

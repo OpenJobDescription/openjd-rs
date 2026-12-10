@@ -159,7 +159,7 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     /// What job creation decided about this Step's Environments
-    /// (`ENV_PARAMS`, Template Schemas §7.4.1 steps 3 and 4): every
+    /// (`ENV_PARAMS`, Template Schemas §7.4.1 steps 3, 4 and 6): every
     /// Environment it considered, in the Job's Environment order, with
     /// whether its Sessions enter it or which decision left it out, and its
     /// `required: false` `environment:` entries that named no Environment.
@@ -437,14 +437,20 @@ impl EnvironmentParameterValues {
 }
 
 /// Bind one Environment parameter's value as `Env.RawParam.<name>` and
-/// `Env.Param.<name>` (Template Schemas §4.5, §7.3.1), the rule job
-/// creation and a Session share. A `path` value, or a `list[path]` one,
-/// is the unmapped value of a PATH or LIST\[PATH\] parameter: its raw value
-/// is its string (a `list[string]`), and its `Env.Param` maps each path
-/// with `map_path`, or is absent when `map_path` is `None`, before a host
-/// is known. Any other value is bound unchanged under both names. A symbol
-/// that cannot be set is reported through `error`, with the message
-/// `cannot bind '<key>': ...`.
+/// `Env.Param.<name>` (Template Schemas §4.5, §7.3.1). Job creation binds an
+/// Environment's own `enableIf` values with it, and a Session that binds a
+/// Step's effective values should use it too, so the two read the values
+/// alike. A `path` value, or a `list[path]` one, is the unmapped value of a
+/// PATH or LIST\[PATH\] parameter: its raw value is its string (a
+/// `list[string]`), and its `Env.Param` maps each path with `map_path`, or is
+/// absent when `map_path` is `None`, before a host is known. Any other value
+/// is bound unchanged under both names. These are the types template
+/// validation gives the names
+/// (`template::validate_v2023_09::format_strings::add_params`).
+///
+/// A symbol that cannot be set is reported through `error`, with the message
+/// `cannot bind '<key>': ...`; an error of `map_path` is returned as it is.
+/// On an error, `Env.RawParam.<name>` may already be bound.
 pub fn bind_environment_parameter<E>(
     symtab: &mut openjd_expr::SymbolTable,
     name: &str,

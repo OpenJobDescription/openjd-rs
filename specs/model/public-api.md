@@ -723,13 +723,16 @@ impl job::EnvironmentParameterValues {
 }
 
 /// Bind one Environment parameter's value as `Env.RawParam.<name>` and
-/// `Env.Param.<name>` (§7.3.1), the rule job creation (an Environment's own
-/// `enableIf`) and a Session share. A `path` or `list[path]` value is bound
-/// raw as its unmapped string (or list of strings) and, when `map_path` is
-/// given, as `Env.Param` with each path mapped; with `map_path` `None` no
+/// `Env.Param.<name>` (§7.3.1). Job creation binds an Environment's own
+/// `enableIf` values with it, and a Session that binds a Step's effective
+/// values should use it too. A `path` or `list[path]` value is bound raw as
+/// its unmapped string (or list of strings) and, when `map_path` is given,
+/// as `Env.Param` with each path mapped; with `map_path` `None` no
 /// `Env.Param` is bound. Any other value is bound unchanged under both
-/// names. A symbol that cannot be set is reported through `error` as
-/// `cannot bind '<key>': ...`.
+/// names, with the types template validation gives them. A symbol that
+/// cannot be set is reported through `error` as `cannot bind '<key>': ...`;
+/// an error of `map_path` is returned as it is. On an error,
+/// `Env.RawParam.<name>` may already be bound.
 pub fn job::bind_environment_parameter<E>(
     symtab: &mut SymbolTable,
     name: &str,

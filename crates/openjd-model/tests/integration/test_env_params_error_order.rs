@@ -10,13 +10,13 @@
 //! order, which `create_job` documents
 //! (`src/job/create_job/mod.rs`), so a change to it is deliberate.
 //!
-//! Job creation takes §7.4.1's steps 2–5 and 7 for each Step, then the
+//! Job creation takes §7.4.1's steps 2–7 for each Step, then the
 //! single-layer rule of step 7, and reports every error in one
 //! `ModelValidation` for `JobTemplate`: the template-validation-style checks
 //! first, then by §7.4.1 step, then by Step, then by the Environment's
 //! place in the Job's Environment order (an entry's error of steps 2–4 by
 //! its place in the Step's `dependencies`). A Step with an error from steps
-//! 1–4 gets no checks from steps 5 and 7; the other Steps do.
+//! 1–4 gets no checks from steps 5–7; the other Steps do.
 //!
 //! [`create`], which most tests here use, also creates every failing Job
 //! Template that lists `ENV_PARAMS` again with `ENV_PARAMS` removed in

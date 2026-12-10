@@ -102,7 +102,7 @@ pub struct OptionalEntryNotFound {
 /// Every Environment one Step considered, with whether its Sessions enter
 /// it, and its optional `environment:` entries that named nothing: what
 /// job creation decided about the Step's Environments (Template Schemas
-/// §7.4.1 steps 3 and 4).
+/// §7.4.1 steps 3, 4 and 6).
 ///
 /// An Environment is *considered* by a Step when the Step's Sessions would
 /// enter it by its `activation` (Template Schemas §4 item 4): every

@@ -1227,7 +1227,7 @@ pub(crate) fn step5_effective_values<'a>(
 /// its status is decided again with the result
 /// ([`DeclaringEnvironment::step_status`]), so one whose `enableIf` is
 /// `false` is `Disabled`. A Job Environment whose name an earlier one has
-/// gets no decision of its own.
+/// gets no decision of its own: it takes the first's.
 pub(crate) fn step6_enable_ifs(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
@@ -1276,6 +1276,14 @@ pub(crate) fn step6_enable_ifs(
             state.envs[c].status = Some(status);
         }
     }
+    // A Job Environment whose name an earlier one has applies to the Step
+    // as the first does (step 4), so it follows the first's decision too.
+    for c in 0..envs.len() {
+        let first = envs.reached_environment(c);
+        if first != c && state.envs[c].status == Some(EnvironmentStatus::Entered) {
+            state.envs[c].status = state.envs[first].status;
+        }
+    }
 }
 
 /// The errors of the Environments' own `enableIf`s that are about no single
@@ -1321,6 +1329,54 @@ pub(crate) fn step7_value_checks<'a>(
             env.values =
                 envs.get(c)
                     .commit_values(pending, name, staged.at(Stage::Step7, state.index, c));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::template::validate_v2023_09::format_strings::add_params;
+
+    /// `job::bind_environment_parameter` binds a value of each parameter
+    /// type, in the transport form job creation keeps it in, with the types
+    /// template validation gives its names (`add_params`), with and without
+    /// a host: the two stages read an Environment's values alike.
+    #[test]
+    fn bound_values_have_the_types_template_validation_gives_them() {
+        use JobParameterType as T;
+        for (pt, text) in [
+            (T::String, "s"),
+            (T::Int, "3"),
+            (T::Float, "3.10"),
+            (T::Path, "/a"),
+            (T::Bool, "true"),
+            (T::RangeExpr, "1-3"),
+            (T::ListString, "[\"a\"]"),
+            (T::ListInt, "[1]"),
+            (T::ListFloat, "[1.5]"),
+            (T::ListPath, "[\"/a\"]"),
+            (T::ListBool, "[true]"),
+            (T::ListListInt, "[[1]]"),
+        ] {
+            let value = to_transport(pt, coerce_from_str(text, pt).unwrap());
+            for host in [false, true] {
+                let mut expected = SymbolTable::new();
+                add_params(&mut expected, "Env.", [("P", pt)], host);
+                let mut bound = SymbolTable::new();
+                let mut identity =
+                    |s: &str| Ok::<_, String>(ExprValue::new_path(s, PathFormat::Posix));
+                let map = host.then_some(&mut identity as job::MapPath<'_, String>);
+                job::bind_environment_parameter(&mut bound, "P", &value, map, |e| e).unwrap();
+                for key in ["Env.Param.P", "Env.RawParam.P"] {
+                    // `add_params` binds `unresolved[T]` of the type.
+                    let want = expected.get_value(key);
+                    let got = bound
+                        .get_value(key)
+                        .map(|v| ExprValue::unresolved(v.expr_type()));
+                    assert_eq!(got.as_ref(), want, "{pt:?} host {host}: {key}");
+                }
+            }
         }
     }
 }

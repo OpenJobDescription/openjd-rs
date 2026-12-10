@@ -61,6 +61,7 @@ fn lines(environments: &[StepEnvironmentStatus]) -> Vec<String> {
             let status = match s.status {
                 EnvironmentStatus::Entered => "entered",
                 EnvironmentStatus::Declined => "declined",
+                EnvironmentStatus::Disabled => "disabled",
                 other => panic!("unexpected status {other:?}"),
             };
             format!(
@@ -262,6 +263,30 @@ fn a_duplicated_job_environment_name_gets_no_decision_of_its_own() {
         created.entered_job_environments(&created.steps[0]),
         [job_env_ref("A"), job_env_ref("A")]
     );
+    // The first's own enableIf disables it, and the second follows it.
+    let disabled = format!(
+        "{HEAD}parameterDefinitions: [{{name: U, type: STRING, default: 'no'}}]\n\
+         jobEnvironments:\n- {{name: A, enableIf: \"Param.U == 'yes'\", variables: {{V: v}}}}\n{STEP}"
+    );
+    let created = duplicated(&disabled).unwrap();
+    assert_eq!(
+        statuses(&created, 0),
+        ["job A@JobTemplate: disabled", "job A@JobTemplate: disabled"]
+    );
+    assert!(!created.steps[0].enters_job_environment(&Document::JobTemplate, "A"));
+    let wrapping_disabled = format!(
+        "{WRAP_HEAD}parameterDefinitions: [{{name: U, type: STRING, default: 'no'}}]\n\
+         jobEnvironments:\n- {{name: JG, enableIf: \"Param.U == 'yes'\", {WRAP}}}\n{STEP}"
+    );
+    duplicated(&wrapping_disabled).unwrap();
+    // A second one that the Step does not consider, by its own activation,
+    // stays out whatever the first's decision.
+    let mut s = submission(&entered, &[]);
+    let mut second = s.jt.job_environments.as_ref().unwrap()[0].clone();
+    second.activation = Some(openjd_model::template::EnvironmentActivation::OnRequest);
+    s.jt.job_environments.as_mut().unwrap().push(second);
+    let created = s.create().unwrap();
+    assert_eq!(statuses(&created, 0), ["job A@JobTemplate: entered"]);
     let wrapping = format!("{WRAP_HEAD}jobEnvironments:\n- {{name: JG, {WRAP}}}\n{STEP}");
     let err = duplicated(&wrapping).unwrap_err();
     assert_errors(

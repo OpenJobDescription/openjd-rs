@@ -32,12 +32,16 @@
 //! - **EXPR prerequisite.** A template that lists `WRAP_ACTIONS` in
 //!   `extensions:` must also list `EXPR`.
 
+use super::env_params::{enable_if_reads, known_enable_if_for_step};
 use super::format_strings::KnownEnableIfs;
 use super::helpers::{steps_phrase, ByValues};
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::job::EnvironmentStatus;
 use crate::template::actions::EnvironmentActions;
-use crate::template::{Environment, EnvironmentTemplate, JobTemplate, KnownStatus, StepTemplate};
+use crate::template::{
+    Environment, EnvironmentParameterDefinition, EnvironmentTemplate, JobTemplate, KnownEntry,
+    KnownStatus, StepTemplate,
+};
 use crate::types::{ModelExtension, ValidationContext};
 
 /// Check one environment's `<EnvironmentActions>` for wrap hook usage.
@@ -146,6 +150,11 @@ pub(crate) fn validate_wrap_actions_job_template(
             .map(|env| format!("'{}'", env.name))
             .collect()
     };
+    let reads = if env_params {
+        job_environment_reads(jt, ctx)
+    } else {
+        Vec::new()
+    };
     let mut steps = Vec::new();
     for (i, step) in jt.steps.iter().enumerate() {
         let base = path_index(&path_field(&[], "steps"), i);
@@ -158,7 +167,7 @@ pub(crate) fn validate_wrap_actions_job_template(
         }
         let step_envs = step.step_environments.iter().flatten();
         let (job, own) = if env_params {
-            known_step_statuses(jt, known, i, step)
+            known_step_statuses(jt, &reads, known, i, step)
         } else {
             (
                 Vec::new(),
@@ -176,14 +185,18 @@ pub(crate) fn validate_wrap_actions_job_template(
 /// What template validation knows of `steps[i]` (`step`)'s Environments
 /// before the Job is created (§4, after item 10; §7.6 rule 5), by §7.4.1
 /// steps 4 and 6 as job creation takes them ([`Environment::step_status`]):
-/// each Job Environment's status from its `activation`, own `enableIf` and
-/// the Step's entry for it, as far as each is known, and each Step
+/// each Job Environment's status from its `activation`, own `enableIf` (as
+/// [`known_enable_if_for_step`] knows it for the Step) and the Step's entry
+/// for it, as far as each is known, and each Step
 /// Environment's from its `enableIf`. A grouped Job Environment is never
 /// certainly entered or disabled before the Environment Templates are
 /// known: one of its group may come first and supersede it (§4 item 7, and
-/// the paragraph after item 10).
+/// the paragraph after item 10). `reads` holds, per `jobEnvironments` entry,
+/// the definitions its own `enableIf` reads ([`job_environment_reads`]),
+/// found once for every Step.
 pub(crate) fn known_step_statuses(
     jt: &JobTemplate,
+    reads: &[Vec<&EnvironmentParameterDefinition>],
     known: &KnownEnableIfs,
     i: usize,
     step: &StepTemplate,
@@ -194,12 +207,19 @@ pub(crate) fn known_step_statuses(
         .flatten()
         .enumerate()
         .map(|(k, env)| {
-            let status = env.step_status(
-                true,
-                known.entry_in_step(i, step, &env.name),
-                known.job_environment(k),
-            );
-            match status {
+            let entry = known.entry_in_step(i, step, &env.name);
+            // The Step's first entry naming it supplies its values (§3.2
+            // constraint 3 forbids a second).
+            let supplied = step
+                .dependencies
+                .iter()
+                .flatten()
+                .find(|d| d.environment() == Some(env.name.as_str()))
+                .and_then(|d| d.parameters.as_ref())
+                .map(|p| &p.0)
+                .filter(|_| entry == KnownEntry::Enabled);
+            let enabled = known_enable_if_for_step(known.job_environment(k), &reads[k], supplied);
+            match env.step_status(true, entry, enabled) {
                 KnownStatus::Known(_) if env.effective_exclusive_group().is_some() => {
                     KnownStatus::NotKnown
                 }
@@ -211,6 +231,19 @@ pub(crate) fn known_step_statuses(
         .map(|j| KnownStatus::from_enable_if(known.step_environment(i, j)))
         .collect();
     (job, step_envs)
+}
+
+/// Per `jobEnvironments` entry of `jt`, the definitions its own `enableIf`
+/// reads ([`enable_if_reads`]), for [`known_step_statuses`].
+pub(crate) fn job_environment_reads<'a>(
+    jt: &'a JobTemplate,
+    ctx: &ValidationContext,
+) -> Vec<Vec<&'a EnvironmentParameterDefinition>> {
+    jt.job_environments
+        .iter()
+        .flatten()
+        .map(|env| enable_if_reads(env, ctx))
+        .collect()
 }
 
 /// One Step's layers for the single-layer rule (RFC 0008), the rule

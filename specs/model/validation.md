@@ -856,7 +856,9 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
   - a Job Environment whose `activation` is `ALWAYS`;
   - a `BY_DEFAULT` one for which the step has no entry or an entry known to be enabled, and an
     `ON_REQUEST` one that the step requests with an entry known to be enabled, each only when
-    its own `enableIf` is known to be `true`;
+    its own `enableIf` is known to be `true` or reads a literal of the step's that does not
+    convert, which job creation does not evaluate (§3.2.2 item 2), so it does not disable the
+    environment;
   - but no Job Environment with an `exclusiveGroup`, which an attached Environment of its
     group may supersede (§4 item 7);
   - and each `stepEnvironments` entry whose `enableIf` is known to be `true`.

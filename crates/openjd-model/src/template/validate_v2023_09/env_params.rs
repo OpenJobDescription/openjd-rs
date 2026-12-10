@@ -193,11 +193,10 @@ impl IndexedJobEnvironment<'_> {
     /// - the Environment applies to the Step (constraint 7);
     /// - the Environment has no `exclusiveGroup` (§4 item 7): an attached
     ///   Environment of its group may come first and supersede it;
-    /// - and it is certainly entered with its own `enableIf`
-    ///   ([`Environment::step_status`]: its `activation` is `ALWAYS`, which
-    ///   cannot be disabled, or the `enableIf` is known to be `true`), or
-    ///   that `enableIf` reads a literal of the Step's that does not
-    ///   convert, so it is not evaluated (§3.2.2 item 2).
+    /// - and it is certainly entered ([`Environment::step_status`]: its
+    ///   `activation` is `ALWAYS`, which cannot be disabled, or its own
+    ///   `enableIf` is known not to disable it for the Step,
+    ///   [`known_enable_if_for_step`]).
     ///
     /// For any other Step the values are checked when the Job is created.
     /// Constraints 5 and 7 do not depend on this.
@@ -208,12 +207,14 @@ impl IndexedJobEnvironment<'_> {
     ) -> bool {
         matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
             && self.env.effective_exclusive_group().is_none()
-            && (self
+            && self
                 .env
-                .step_status(true, entry, self.enabled)
+                .step_status(
+                    true,
+                    entry,
+                    known_enable_if_for_step(self.enabled, &self.reads, supplied),
+                )
                 .certainly_entered()
-                || (self.env.applies(true, entry) == KnownApplicability::Applies
-                    && reads_unconvertible_literal(&self.reads, supplied)))
     }
 
     /// Which of the Step's values for the Environment job creation
@@ -1073,6 +1074,27 @@ pub(crate) fn enable_if_reads<'a>(
         out.extend(defs.iter().find(|d| d.name() == name));
     }
     out
+}
+
+/// What an Environment's own `enableIf`, known to be `known` (§7.6 rule 5),
+/// is known to be for a Step that supplies `supplied` (its enabled
+/// `environment:` entry's `parameters`, if any), as job creation decides it:
+/// `Some(true)` when it reads (`reads`, [`enable_if_reads`]) a literal of the
+/// Step's that does not convert, since job creation does not evaluate it then
+/// and it does not disable the Environment ([`reads_unconvertible_literal`],
+/// §3.2.2 item 2), else `known`. Template validation's checks of the Step's
+/// values ([`IndexedJobEnvironment::checks_values`]) and its single-layer rule
+/// (`wrap_actions::known_step_statuses`) both read it.
+pub(crate) fn known_enable_if_for_step(
+    known: Option<bool>,
+    reads: &[&EnvironmentParameterDefinition],
+    supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
+) -> Option<bool> {
+    if reads_unconvertible_literal(reads, supplied) {
+        Some(true)
+    } else {
+        known
+    }
 }
 
 /// Whether an `enableIf` that reads `reads` ([`enable_if_reads`]) is not

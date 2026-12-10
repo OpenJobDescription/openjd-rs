@@ -20,7 +20,7 @@ use openjd_model::job::EnvironmentStatus::{Declined, Disabled, Entered};
 use openjd_model::CallerLimits;
 
 use crate::env_params_common::{
-    always_false, assert_errors, at, below_minimum, create, create_err, create_ok, entered_own,
+    always_false, assert_errors, at, below_minimum, create_err, create_ok, entered_own,
     entered_unless_every, job_env_ref, job_environment_without_default_and_plain_step, jt,
     left_out_refs, left_out_step_environments, missing_parameters_message, not_allowed,
     rendered_values, submission, table, template_ctx, two_wrap_layers, undeclared,
@@ -1089,9 +1089,10 @@ fn a_job_environments_enable_if_runs_under_the_caller_limits() {
     );
 }
 
-/// `p` is read by an entry value and by a Step Environment's and the
+/// `p` is read by an entry value and by two Step Environments' and the
 /// entry's enableIfs. All are TEMPLATE-scope fields, so each reads the one
-/// POSIX value of the Step's `let` binding.
+/// POSIX value of the Step's `let` binding, and the Step Environment whose
+/// enableIf is false for it is dropped.
 #[test]
 fn enable_ifs_and_entry_values_read_the_same_let_value() {
     let job = create_ok(
@@ -1101,6 +1102,7 @@ fn enable_ifs_and_entry_values_read_the_same_let_value() {
              steps:\n- name: S\n  let: [\"p = string(path('/a') / 'b')\"]\n  \
              dependencies: [{{environment: E, enableIf: \"p == '/a/b'\", parameters: {{N: \"{{{{ p }}}}\"}}}}]\n  \
              stepEnvironments:\n  - {{name: Posix, enableIf: \"p == '/a/b'\", variables: {{V: x}}}}\n  \
+             - {{name: Windows, enableIf: \"p != '/a/b'\", variables: {{V: x}}}}\n  \
              {RUN}\n"
         )),
         &[],
@@ -1264,12 +1266,17 @@ fn equal_values_written_differently_share_one_enable_if_evaluation() {
          - name: B\n  dependencies: [{{environment: E, parameters: {{R: '1,2,3'}}}}]\n  {RUN}\n\
          - name: C\n  dependencies: [{{environment: E, parameters: {{R: '1-4'}}}}]\n  {RUN}\n"
     );
-    let err = create(&src, &[]).unwrap_err().to_string();
-    assert!(err.contains("Evaluated for Steps 'A' and 'B'."), "{err}");
-    assert!(err.contains("Evaluated for Step 'C'."), "{err}");
-    assert!(
-        err.starts_with("Model validation error: 2 validation errors"),
-        "{err}"
+    let failed = |steps: &str| {
+        format!(
+            "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 5 out of bounds for \
+             list of length 1. Evaluated for {steps}.\n  len(Env.Param.R) == Param.L[5]\n                      \
+             ~~~~~~~^~~"
+        )
+    };
+    create_err(
+        &src,
+        &[],
+        &[&failed("Steps 'A' and 'B'"), &failed("Step 'C'")],
     );
 }
 
@@ -1295,4 +1302,62 @@ fn a_step_environments_enable_if_error_follows_the_job_environments() {
              of bounds for list of length 1\n  Param.L[5] == 1\n  ~~~~~~~^~~",
         ],
     );
+}
+
+/// Template validation and job creation agree on an Environment whose own
+/// `enableIf` is known to be `false` but reads a literal of the Step's that
+/// does not convert: job creation does not evaluate it (§3.2.2 item 2), so
+/// the Environment is entered and counts as a wrap layer, and template
+/// validation, which knows that, reports the value and the second layer.
+#[test]
+fn an_enable_if_that_is_not_evaluated_counts_its_environment_as_a_layer() {
+    let src = format!(
+        "{WRAP_HEAD}jobEnvironments:\n\
+         - name: A\n  envParameterDefinitions: [{{name: N, type: INT, default: 1}}]\n  \
+         enableIf: \"Env.Param.N > 0 and false\"\n  {WRAP}\n\
+         - name: B\n  {WRAP}\n\
+         steps:\n- name: S\n  dependencies: [{{environment: A, parameters: {{N: NVALUE}}}}]\n  \
+         {RUN}\n"
+    );
+    Stages::of(src.replace("NVALUE", "many"))
+        .rejects(&[
+            &two_wrap_layers("steps[0]", &["'A'", "'B'"]),
+            "steps[0] -> dependencies[0] -> parameters -> N:\n\tis not a valid INT value: \
+             Cannot parse 'many' as integer",
+        ])
+        .run();
+    // With a value that converts, the enableIf is evaluated and is false.
+    Stages::of(src.replace("NVALUE", "2"))
+        .valid()
+        .creates(&[], vec![Expect::EnteredOwn(0, &["B"])])
+        .run();
+}
+
+/// In a Job Template that does not list `ENV_PARAMS`, neither a Job
+/// Environment's nor a Step Environment's own `enableIf` is read (§4 item
+/// 4): one a template edited in code carries keeps the Environment, and
+/// one that would fail is no error.
+#[test]
+fn without_env_params_an_environments_enable_if_is_not_read() {
+    use openjd_model::template::ExprField;
+    let src = "specificationVersion: jobtemplate-2023-09\nextensions: [EXPR]\nname: J\n\
+               jobEnvironments:\n- {name: E, variables: {V: x}}\n\
+               steps:\n- name: S\n  stepEnvironments:\n  - {name: L, variables: {V: x}}\n  \
+               script: {actions: {onRun: {command: x}}}\n";
+    for field in [
+        ExprField::Bool(false),
+        ExprField::Expression("1 / 0 == 1".to_string()),
+    ] {
+        let mut s = submission(src, &[]);
+        s.jt.job_environments.as_mut().unwrap()[0].enable_if = Some(field.clone());
+        s.jt.steps[0].step_environments.as_mut().unwrap()[0].enable_if = Some(field.clone());
+        let job = s.create().unwrap_or_else(|e| panic!("{field:?}: {e}"));
+        assert_eq!(job.steps[0].environment_statuses, None, "{field:?}");
+        assert_eq!(
+            job.steps[0].step_environments.as_ref().map(Vec::len),
+            Some(1),
+            "{field:?}"
+        );
+        assert_eq!(entered_unless_every(&job, &job.steps[0]), None, "{field:?}");
+    }
 }

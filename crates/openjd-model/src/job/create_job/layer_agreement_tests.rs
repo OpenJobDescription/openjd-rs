@@ -15,7 +15,9 @@ use std::path::Path;
 
 use crate::job::{self, EnvironmentScope, EnvironmentStatus};
 use crate::template::validate_v2023_09::format_strings::known_enable_ifs;
-use crate::template::validate_v2023_09::wrap_actions::{known_step_statuses, wrap_layers};
+use crate::template::validate_v2023_09::wrap_actions::{
+    job_environment_reads, known_step_statuses, wrap_layers,
+};
 use crate::template::{JobTemplate, KnownStatus};
 use crate::types::{CallerLimits, JobParameterInputValues};
 
@@ -59,6 +61,7 @@ fn agrees(known: KnownStatus, created: KnownStatus) -> bool {
 fn check_agreement(name: &str, jt: &JobTemplate, inputs: &[JobParameterInputValues]) -> usize {
     let ctx = jt.default_validation_context();
     let known = known_enable_ifs(jt, &ctx);
+    let reads = job_environment_reads(jt, &ctx);
     let job_envs = jt.job_environments.as_deref().unwrap_or(&[]);
     let mut compared = 0;
     for input in inputs {
@@ -71,7 +74,7 @@ fn check_agreement(name: &str, jt: &JobTemplate, inputs: &[JobParameterInputValu
         };
         compared += 1;
         for (i, (template, step)) in jt.steps.iter().zip(&created.steps).enumerate() {
-            let (job_known, step_known) = known_step_statuses(jt, &known, i, template);
+            let (job_known, step_known) = known_step_statuses(jt, &reads, &known, i, template);
             let job_created: Vec<KnownStatus> = job_envs
                 .iter()
                 .map(|e| created_status(step, EnvironmentScope::Job, &e.name))
