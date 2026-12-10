@@ -575,6 +575,25 @@ fn a_superseded_row_names_its_group_and_the_member_that_took_it() {
     );
 }
 
+/// A group on an `ALWAYS` Environment (template validation rejects it,
+/// §4 item 7 constraint 1; reachable by editing a decoded template) has no
+/// effect: both Environments are entered, and no row records the group.
+#[test]
+fn a_group_on_an_always_environment_has_no_effect() {
+    let src = format!(
+        "{HEAD}jobEnvironments:\n- {{name: A, activation: ALWAYS, variables: {{V: a}}}}\n\
+         - {{name: B, activation: ALWAYS, variables: {{V: b}}}}\n{STEP}"
+    );
+    let mut jt = job_ok(&src);
+    for env in jt.job_environments.as_mut().unwrap() {
+        env.exclusive_group = Some("G".to_string());
+    }
+    let job = crate::env_params_common::Submission::of(jt, &[])
+        .create()
+        .unwrap();
+    assert_eq!(rows(&job, 0), ["A ENTERED", "B ENTERED"]);
+}
+
 /// A `jobEnvironments` entry whose name an earlier one has (a
 /// template-validation error, reachable by editing a decoded template)
 /// follows the first's decision, including its group's.

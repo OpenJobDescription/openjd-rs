@@ -74,7 +74,10 @@ fn step_statuses(
                 environment: c.environment.name.clone(),
                 scope: job::EnvironmentScope::Job,
                 status,
-                exclusive_group: c.environment.exclusive_group.clone(),
+                exclusive_group: c
+                    .environment
+                    .effective_exclusive_group()
+                    .map(str::to_string),
                 superseded_by: decided.superseded_by.map(|w| job::SupersedingEnvironment {
                     document: job::Document::JobTemplate,
                     environment: sub.candidates[w].environment.name.clone(),

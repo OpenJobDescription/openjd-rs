@@ -242,7 +242,9 @@ pub(crate) struct StepDecision {
 /// Templates to be attached, an attached Environment may take any group
 /// first, so a grouped Environment is never certainly entered or disabled,
 /// though one is still certainly superseded by an earlier one that would be
-/// entered by itself. In a document that does not list `ENV_PARAMS`
+/// entered by itself. Template validation's value checks apply the same
+/// reading, that a grouped Job Environment is never certainly entered, on
+/// their own (`IndexedJobEnvironment::checks_values`). In a document that does not list `ENV_PARAMS`
 /// (`lists_env_params`), no Environment has a group.
 ///
 /// An Environment whose `decides` flag is `false` (a `jobEnvironments`

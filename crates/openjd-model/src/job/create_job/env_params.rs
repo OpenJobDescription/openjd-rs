@@ -1497,7 +1497,7 @@ pub(crate) fn report_enable_if_errors(
 /// `state`, a Step that is [`stopped`](StepState::stopped), so that step 6
 /// evaluates none of them, evaluated once for the Job: in the Step's
 /// template scope with `Step.Name` concrete and every `let` binding as
-/// `unresolved[T]` of the type of its value. An error is reported only
+/// `unresolved[any]`. An error is reported only
 /// where it holds whatever those values are, filed after every Step's
 /// errors of step 6 and the Job Environments evaluated for the Job, by Step
 /// and then entry, and the result is discarded. In a Job Template that does
@@ -1536,10 +1536,14 @@ pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
                 .flatten()
                 .filter_map(|b| b.split_once('=').map(|(name, _)| name.trim()))
             {
-                if let Some(v) = symtab.get_value(name) {
-                    let t = v.expr_type();
+                // Of any type, not the type of the value it computed: a
+                // binding whose type depends on a Job Parameter, such as
+                // `[1] if Param.F else []`, must not report an error that
+                // holds only for the value computed (§4 item 6). Template
+                // validation checks the bindings' static types.
+                if symtab.get_value(name).is_some() {
                     // The name is already bound, so `set` cannot fail.
-                    let _ = symtab.set(name, ExprValue::unresolved(t));
+                    let _ = symtab.set(name, ExprValue::unresolved(ExprType::ANY));
                 }
             }
             symtab

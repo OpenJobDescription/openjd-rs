@@ -244,7 +244,7 @@ fn the_stages_agree_on_every_status_and_layer() {
 /// Environment's status, a superseded one included, and every layer, for
 /// both values of the Job Parameter. Template validation is not given the
 /// Environment Templates to be attached, so it knows a grouped one only to
-/// be superseded or not considered, never entered or disabled.
+/// be superseded, declined or not considered, never entered or disabled.
 #[test]
 fn the_stages_agree_on_every_group() {
     let wrap = "script: {actions: {onWrapEnvEnter: {command: x}, onWrapTaskRun: {command: x}, \
