@@ -1000,10 +1000,10 @@ impl<'a> Environments<'a> {
     }
 
     /// The Environment an entry naming Environment `c` reaches: `c`
-    /// itself (the statuses' rows record the group by the same rule,
-    /// `statuses::step_statuses`), except for a `jobEnvironments` entry whose name an earlier
+    /// itself, except for a `jobEnvironments` entry whose name an earlier
     /// one has (a template-validation error), which an entry reaches only
-    /// as the first, and which gets no values of its own.
+    /// as the first, and which gets no values of its own (the statuses'
+    /// rows record its group by the same rule, `statuses::step_statuses`).
     pub(crate) fn reached_environment(&self, c: usize) -> usize {
         self.resolve(self.get(c).name).unwrap_or(c)
     }
@@ -1499,25 +1499,19 @@ pub(crate) fn report_enable_if_errors(
 /// each `let` binding `unresolved[T]` of the type template validation gives
 /// it ([`tvfs::step_template_scope`]), its static type, not the type of the
 /// value job creation computed, which for `[1] if Param.F else []` is
-/// narrower (§4 item 6). `None` when a binding's static type is not known:
-/// its evaluation there failed (under a caller budget lower than the one the
-/// template was validated with, or, in a template edited after
-/// validation, an expression only template validation rejects), or the
-/// name cannot be bound (one named like a scope root, which template
-/// validation rejects).
+/// narrower (§4 item 6). `None` when pass 8 reports any error in the
+/// Step's `let` bindings, so a binding's static type may not be known: for
+/// example under a caller budget lower than the one the template was
+/// validated with, or, in a template edited after validation, an
+/// expression only template validation rejects or a binding named like a
+/// scope root.
 fn bindings_unresolved(sub: &Submission<'_>, state: &StepState<'_>) -> Option<SymbolTable> {
     let typed = tvfs::step_template_scope(sub.job_template, sub.ctx, state.template)?;
     // Pass 8 reports a binding named like a scope root, so the line above
     // already gives `None` for one; the checks below are for any name it
     // leaves unbound all the same.
     let mut symtab = state.symtab.clone();
-    for name in state
-        .template
-        .let_bindings
-        .iter()
-        .flatten()
-        .filter_map(|b| b.split_once('=').map(|(name, _)| name.trim()))
-    {
+    for name in tvfs::let_name_strs(state.template.let_bindings.as_deref()) {
         let t = typed.get_value(name)?.expr_type();
         symtab.set(name, ExprValue::unresolved(t)).ok()?;
     }

@@ -21,7 +21,8 @@ use super::eval::FsEval;
 const MAX_LET_IDENTIFIER_LEN: usize = 512;
 
 /// The names `bindings` bind, in order: the text before each `=`, trimmed.
-fn let_name_strs(bindings: Option<&[String]>) -> impl Iterator<Item = &str> {
+/// Job creation reads a stopped Step's binding names with it too.
+pub(crate) fn let_name_strs(bindings: Option<&[String]>) -> impl Iterator<Item = &str> {
     bindings
         .into_iter()
         .flatten()

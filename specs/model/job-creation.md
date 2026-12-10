@@ -859,15 +859,23 @@ considered here, so its `enableIf` is not evaluated for the Step.
   `[1] if Param.F else []`, `list[int] | list[nulltype]`, not `list[nulltype]`), at
   `steps[i] -> stepEnvironments[j] -> enableIf` with "Evaluated once for the Job, since the Step
   has an earlier error, with the Step's let bindings unresolved.". The types are found by
-  evaluating the bindings as pass 8 does, under the caller's budgets. Where that fails for any
-  binding of the Step, none of its Step Environments' `enableIf`s is evaluated for the Job, since
-  an error could not be shown to hold whatever that binding is. It fails under a caller budget,
-  of operations or of memory, lower than the one the template was validated with; for an
-  expression only template validation rejects; and for a binding named like a scope root (such
-  as `Step`), which cannot be bound; the last two only in a template edited after validation.
-  The Step is stopped, so the Job is rejected either way, and this can only leave out an extra
-  error (§7.6 rule 6 says such an error should be reported, not that it must). In a Job Template
-  that does not list `ENV_PARAMS` neither is evaluated.
+  evaluating the bindings as pass 8 does, under the caller's budgets. Where pass 8 reports any
+  error in the Step's `let` bindings, for example under a caller budget, of operations or of
+  memory, lower than the one the template was validated with, or, in a template edited after
+  validation, for an expression only template validation rejects or a binding named like a scope
+  root (such as `Step`), none of the Step's Step Environments' `enableIf`s is evaluated for the
+  Job, since a binding's type may not be known and an error could not be shown to hold whatever
+  the bindings are. This departs from §4 item 6, which says such an `enableIf` is evaluated so
+  that its error is reported; the Step is stopped, so the Job is rejected either way, and the
+  departure can only leave out an extra error. In a Job Template that does not list
+  `ENV_PARAMS` neither is evaluated.
+- **Budgets on these evaluations:** each evaluation for the Job, and a superseded Environment's,
+  runs under the caller's evaluation budgets. With values unresolved, an expression can cost more
+  than any concrete evaluation of it would (`x and len(...) > 0` evaluates both sides when `x` is
+  unresolved), so under a budget lower than the one the template was validated with it can report
+  a budget error that a concrete evaluation would not meet. That error is reported, as pass 8
+  reports the same template under the same budget: a caller's budget bounds the work job
+  creation does, whatever the values.
 
 #### Step 7: value checks and the single-layer rule
 

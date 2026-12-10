@@ -389,3 +389,33 @@ fn without_env_params_no_enable_if_is_evaluated_for_the_job() {
     let err = Submission::of(jt, &[]).create().unwrap_err();
     assert_errors(&err.to_string(), "JobTemplate", &[&missing_entry(0)]);
 }
+
+/// An evaluation for the Job runs under the caller's budgets. With its
+/// values unresolved an expression can cost more than any concrete
+/// evaluation of it (`B and ...` evaluates both sides when `B` is
+/// unresolved), so under a budget lower than the one the template was
+/// validated with it reports a budget error, as template validation
+/// does under that budget.
+#[test]
+fn an_evaluation_for_the_job_runs_under_the_callers_budgets() {
+    let src = format!(
+        "{HEAD}jobEnvironments:\n- {{name: L, activation: ON_REQUEST, envParameterDefinitions: \
+         [{{name: B, type: BOOL, default: false}}], enableIf: \"Env.Param.B and len([1, 2, 3, 4, \
+         5, 6, 7, 8] + [1, 2, 3, 4, 5, 6, 7, 8]) > 0\", variables: {{V: l}}}}\n{STEP}"
+    );
+    let sub = Submission::of(job_ok(&src), &[]);
+    sub.create().unwrap();
+    let ctx = sub
+        .jt
+        .default_validation_context()
+        .with_caller_limits(budget(Some(20), None));
+    let err = sub.create_with(&ctx).unwrap_err().to_string();
+    assert_errors(
+        &err,
+        "JobTemplate",
+        &[&format!(
+            "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Expression operation \
+             count (21) exceeded limit (20). {ENABLE_IF_NOTE}"
+        )],
+    );
+}

@@ -234,8 +234,8 @@ member's own row; `superseded_by` is `None` for every other status. Both are ski
 `None`, so a row without a group has neither key. A group that has no effect (on an `ALWAYS`
 Environment, which template validation rejects) is not written, and a `jobEnvironments` entry
 named like an earlier one (also a template-validation error) records the first's group, whose
-decision it takes. A Step Environment is
-`Entered` or `Disabled`, and only the `Entered` ones are in the Step's `step_environments`.
+decision it takes. A Step Environment is `Entered` or `Disabled`, and only the `Entered` ones
+are in the Step's `step_environments`.
 `optional_entries_not_found` lists the Step's enabled `required: false` entries that named no
 Environment. `step_template_dependency_index` is the entry's 0-based index in the Step
 template's `dependencies` (the path `steps[i] -> dependencies[j]`); `job::Step::dependencies`

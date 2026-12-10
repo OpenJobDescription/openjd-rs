@@ -374,7 +374,10 @@ fn evaluate_expression(
 /// value is unresolved and its type fits `target`. So an error is returned
 /// only where it holds whatever the unresolved values are: a failed
 /// evaluation, a `null` or a concrete value that does not fit, or an
-/// unresolved value whose type does not fit.
+/// unresolved value whose type does not fit. The one exception is an
+/// exceeded evaluation budget, which an unresolved evaluation can meet
+/// where a concrete one would not: it is returned too, since the budget
+/// bounds the work whatever the values are.
 pub(crate) fn resolve_partially(
     field: &ExprField,
     target: &ExprType,
