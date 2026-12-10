@@ -9,6 +9,10 @@ repository root. The tests use temporary git repositories and a fake cargo, so
 they need only git and Python 3.9+. ``RealCargoMutantsTest`` also runs the real
 ``cargo mutants --list`` when cargo-mutants is installed, and is skipped when it
 is not.
+
+The script refuses an ``--out`` on tmpfs, so the tests that run it keep their
+files on disk: under ``MUTANTS_TEST_TMPDIR`` when it is set, else the system temp
+directory when it is on disk, else this checkout's ``target/``.
 """
 
 from __future__ import annotations
@@ -28,6 +32,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mutants  # noqa: E402 (after the sys.path insert)
 
 SCRIPT = Path(__file__).resolve().parent / "mutants.py"
+MEMORY_FILESYSTEMS = ("tmpfs", "ramfs")
+
+
+def disk_root() -> Path:
+    """A directory on disk for the tests' repositories and run output, or a skip."""
+    override = os.environ.get("MUTANTS_TEST_TMPDIR")
+    if override:
+        root = Path(override).resolve()
+        fs = mutants._filesystem_type(root)
+        if fs in MEMORY_FILESYSTEMS:
+            raise unittest.SkipTest(f"MUTANTS_TEST_TMPDIR={root} is on {fs}; set it to a directory on disk")
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+    system = Path(os.path.realpath(tempfile.gettempdir()))
+    if mutants._filesystem_type(system) not in MEMORY_FILESYSTEMS:
+        return system
+    target = SCRIPT.parent.parent / "target"
+    if mutants._filesystem_type(target.parent.resolve()) not in MEMORY_FILESYSTEMS:
+        target.mkdir(exist_ok=True)
+        return target.resolve()
+    raise unittest.SkipTest(
+        f"{system} and {target} are on tmpfs, where mutants.py refuses --out; "
+        "set MUTANTS_TEST_TMPDIR to a directory on disk"
+    )
 
 # A fake `cargo mutants`. It reads its mutants and their outcomes from the JSON
 # file named by FAKE_MUTANTS, filters them as cargo-mutants does (-f, --re,
@@ -283,7 +311,7 @@ class ScriptTestCase(unittest.TestCase):
     """Runs mutants.py as a process against a temporary repository and a fake cargo."""
 
     def setUp(self):
-        self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="test-mutants-")))
+        self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="test-mutants-", dir=str(disk_root()))))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.repo = Repo(self.tmp / "repo")
         self.out = self.tmp / "out"
@@ -486,6 +514,7 @@ class DiffModeTest(ScriptTestCase):
             r = self.run_script("run", "--out", d, "--whole")
             self.assertEqual(r.returncode, 1)
             self.assertIn("is on tmpfs", r.stderr)
+            self.assertIn("Pass --out a directory on disk outside this checkout", r.stderr)
             self.assertEqual(os.listdir(d), [])
 
     def test_refuses_an_unscoped_run(self):

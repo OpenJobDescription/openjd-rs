@@ -681,8 +681,9 @@ class Runner:
         fs = _filesystem_type(out_parent)
         if fs in ("tmpfs", "ramfs"):
             raise UsageError(
-                f"--out {out_parent} is on {fs}: each copy of the tree holds its build "
-                "output, so put the run on disk"
+                f"--out {out_parent} is on {fs}, which holds files in memory, and each "
+                "copy of the tree holds its own build output. Pass --out a directory "
+                "on disk outside this checkout, such as ../mutants-runs"
             )
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.run_dir = Path(tempfile.mkdtemp(prefix=f"{args.label}-{stamp}-", dir=str(out_parent)))
