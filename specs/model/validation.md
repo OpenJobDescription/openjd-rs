@@ -40,7 +40,7 @@ as for any other document.
 
 | Pass | File | Purpose |
 |------|------|---------|
-| 5 | `limits.rs` | Enforce numeric limits (name lengths, counts); FEATURE_BUNDLE_1 raises many limits |
+| 5 | `limits.rs` | Enforce numeric limits (name lengths, counts), and every rule of an Environment's name; FEATURE_BUNDLE_1 raises many limits |
 | 6 | `structure.rs` | Structural validation (uniqueness, required fields, dependencies) |
 | 7 | `feature_bundle_1.rs` | Gate FEATURE_BUNDLE_1 features (simple actions, endOfLine) |
 | 8 | `format_strings/` | Validate format string variable references; adapts scopes and expression complexity based on EXPR |
@@ -52,21 +52,25 @@ as for any other document.
 
 `validate_environment_template` runs the same passes with job-template-only checks
 omitted (there are no steps, so passes 9's ChunkInt checks and pass 6's step/dependency
-checks have nothing to walk):
+checks have nothing to walk). The checks run in this order, so errors are listed in it:
 
-- **Limits + structure** — `parameterDefinitions` through `validate_parameter_definitions`
+- **Parameter definitions** — `parameterDefinitions` through `validate_parameter_definitions`
   (see [Shared Helpers](#utility-functions)) with its own cap,
-  `max_env_template_param_count`, then `validate_single_environment` for the env body, which
-  reports an environment with neither `script` nor `variables` once, as it does for a Job or
-  Step Environment, and with ENV_PARAMS checks its `hostRequirements`. With `ENV_PARAMS`,
-  each parameter definition is also checked by the rules a Job Template's are, since an
-  Environment Template's `parameterDefinitions` are `<JobParameterDefinition>`s (Template
-  Schemas §1.2 item 4, §2): pass 6's per-definition checks (`validate_job_parameter_definition`:
-  the name length, the allowed types, `validate_definition`, and the PATH and LIST[PATH] default
-  check), with the same messages and paths. Without `ENV_PARAMS` only the count, the uniqueness
-  and the default's type are checked, so, for example, `minLength` greater than `maxLength`, a
-  `default` that breaks its own constraints, or a RANGE_EXPR parameter in a document without
-  `EXPR` passes there.
+  `max_env_template_param_count`. With `ENV_PARAMS`, each parameter definition is also
+  checked by the rules a Job Template's are, since an Environment Template's
+  `parameterDefinitions` are `<JobParameterDefinition>`s (Template Schemas §1.2 item 4, §2):
+  pass 6's per-definition checks (`validate_job_parameter_definition`: the name length, the
+  allowed types, `validate_definition`, and the PATH and LIST[PATH] default check), with the
+  same messages and paths. Without `ENV_PARAMS` only the count, the uniqueness, the name
+  length (`validate_parameter_name_length`, as for a Job Template) and the default's type are
+  checked, so, for example, `minLength` greater than `maxLength`, a `default` that breaks its
+  own constraints, or a RANGE_EXPR parameter in a document without `EXPR` passes there.
+- **Pass 5** — `enforce_environment_template_limits`: the Environment's name
+  (`validate_environment_name`), then its embedded file names and filenames, at
+  `environment`, as for a Job or Step Environment.
+- **Structure** — `validate_single_environment` for the env body, as for a Job or Step
+  Environment: it reports an environment with neither `script` nor `variables` once, and
+  with ENV_PARAMS checks its `hostRequirements`.
 - **Pass 7** — `validate_feature_bundle_1_environment_template`: `endOfLine` on the
   environment's embedded files requires FEATURE_BUNDLE_1.
 - **Pass 8** — `validate_format_strings_environment_template`: the environment body
@@ -95,15 +99,21 @@ checks have nothing to walk):
 ## Pass 5: Limits Enforcement
 
 Walks the template tree checking every name length, list count, and string length against
-`EffectiveLimits`. Pure numeric checks with no extension branching. A Job Template's
-`parameterDefinitions` count and name lengths are checked with their other rules in pass 6.
+`EffectiveLimits`, with no extension branching. A Job Template's `parameterDefinitions`
+count and name lengths are checked with their other rules in pass 6.
 
 Checks include:
 - Job name length vs `max_job_name_len`
 - Step name lengths vs `max_step_name_len`
+- Each Environment's name, through `validate_environment_name`: non-empty, at most
+  `max_env_name_len` characters, no control characters
 - Embedded file name/filename lengths
 - Task parameter name lengths
-- Environment name lengths vs `max_env_name_len`
+
+An Environment's name is checked only here, for Job, Step and Environment Template
+Environments alike, and before its embedded files, so its errors come first, as in the
+Python reference. So an over-long name gets one error, which
+`env_name_too_long_is_reported_once` in `test_error_messages.rs` pins.
 
 ## Pass 6: Structural Validation
 
@@ -119,7 +129,7 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
 - No duplicate names (case-sensitive)
 - Per definition, `validate_job_parameter_definition`, which an Environment Template with
   `ENV_PARAMS` shares (see [Environment template pipeline](#environment-template-pipeline)):
-  - Name length vs `max_identifier_len`
+  - Name length vs `max_identifier_len` (`validate_parameter_name_length`)
   - Parameter type in `rules.allowed_job_param_types`
   - Type-specific validation via `validate_definition(limits)`, and in a document that lists
     `ENV_PARAMS` the canonical-form length check of a RANGE_EXPR `default` (§2.10; see
@@ -1021,8 +1031,13 @@ Note: Standard capability names include their `amount.` or `attr.` prefix.
   alphanumeric+underscore only
 - `validate_environment_name(name, path, limits, errors)` — §4.1 `<EnvironmentName>`:
   non-empty, at most `max_env_name_len` characters, no control characters. Used for an
-  Environment's `name` (pass 6) and the name an `environment:` entry gives (pass 11), so the
+  Environment's `name` (pass 5) and the name an `environment:` entry gives (pass 11), so the
   messages match.
+- `validate_parameter_name_length(name, path, limits, errors)` — a parameter definition's
+  name of at most `max_identifier_len` characters: "name exceeds N characters." at the
+  definition, where N is `max_identifier_len`. Used for a Job Template's
+  `parameterDefinitions` (pass 6), an Environment Template's, with or without `ENV_PARAMS`,
+  and an Environment's `envParameterDefinitions` (pass 11).
 - `validate_identifier(value, what, path, limits, errors)` — §7.1 `<Identifier>` of at most
   `max_identifier_len` characters, for an Environment's `exclusiveGroup` and the keys of an
   `environment:` entry's `parameters` (pass 11): "'1x' is not a valid parameter name: it must

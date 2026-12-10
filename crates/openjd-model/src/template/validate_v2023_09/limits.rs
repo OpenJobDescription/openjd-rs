@@ -5,9 +5,10 @@
 //! Pass 5: Enforce limits.
 //!
 //! Walks the template and checks every name length, list count, and string length
-//! against `EffectiveLimits`. No extension checks — just enforces computed limits.
-//! A Job Template's `parameterDefinitions` count and name lengths are checked
-//! with their other rules in pass 6.
+//! against `EffectiveLimits`, with no extension checks. An Environment's name
+//! gets all its rules here (`validate_environment_name`): non-empty, its length,
+//! and no control characters. A Job Template's `parameterDefinitions` count and
+//! name lengths are checked with their other rules in pass 6.
 
 use super::EffectiveLimits;
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
@@ -94,18 +95,31 @@ pub fn enforce_limits(jt: &JobTemplate, limits: &EffectiveLimits, errors: &mut V
     }
 }
 
+/// Pass 5 for an Environment Template: the limits of its Environment, at
+/// `environment`, as for a Job Template's Environments. Its parameter definitions'
+/// count and name lengths are checked with their other rules in
+/// `validate_environment_template`.
+pub fn enforce_environment_template_limits(
+    et: &EnvironmentTemplate,
+    limits: &EffectiveLimits,
+    errors: &mut ValidationErrors,
+) {
+    let env_path = vec![PathElement::Field("environment".into())];
+    enforce_environment_limits(&et.environment, &env_path, limits, errors);
+}
+
+/// The limits of one Environment at `path`: its name, with all its §4.1
+/// rules (`validate_environment_name`), then its script's embedded file
+/// names and filenames. The name is checked here rather than in pass 6
+/// so that its errors come before the Environment's other errors, as in
+/// the Python reference.
 fn enforce_environment_limits(
     env: &Environment,
     path: &[PathElement],
     limits: &EffectiveLimits,
     errors: &mut ValidationErrors,
 ) {
-    if env.name.chars().count() > limits.max_env_name_len {
-        errors.add(
-            &path_field(path, "name"),
-            format!("exceeds {} characters.", limits.max_env_name_len),
-        );
-    }
+    super::helpers::validate_environment_name(&env.name, &path_field(path, "name"), limits, errors);
     if let Some(script) = &env.script {
         if let Some(files) = &script.embedded_files {
             let files_path = path_field(&path_field(path, "script"), "embeddedFiles");

@@ -343,6 +343,244 @@ fn env_name_too_long() {
     );
 }
 
+/// Decode the Environment Template `yaml` with FEATURE_BUNDLE_1 supported,
+/// which must fail with exactly `expected`.
+fn assert_env_message(yaml: &str, expected: &str) {
+    let err = decode_environment_template(
+        yaml_val(yaml),
+        Some(&["FEATURE_BUNDLE_1"]),
+        &CallerLimits::default(),
+    )
+    .expect_err("Expected validation error");
+    assert_eq!(err.to_string(), expected);
+}
+
+/// An over-long Environment name is reported once, for a Job Environment,
+/// a Step Environment and the Environment of an Environment Template.
+#[test]
+fn env_name_too_long_is_reported_once() {
+    let long_name = "E".repeat(65);
+    assert_message(
+        &[],
+        &format!(
+            r#"{{
+        "specificationVersion": "jobtemplate-2023-09",
+        "name": "J",
+        "jobEnvironments": [{{"name": "{long_name}", "variables": {{"X": "1"}}}}],
+        "steps": [{{"name": "S", "script": {{"actions": {{"onRun": {{"command": "c"}}}}}}}}]
+    }}"#
+        ),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         jobEnvironments[0] -> name:\n\texceeds 64 characters.",
+    );
+    assert_message(
+        &[],
+        &format!(
+            r#"{{
+        "specificationVersion": "jobtemplate-2023-09",
+        "name": "J",
+        "steps": [{{"name": "S",
+            "stepEnvironments": [{{"name": "{long_name}", "variables": {{"X": "1"}}}}],
+            "script": {{"actions": {{"onRun": {{"command": "c"}}}}}}}}]
+    }}"#
+        ),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         steps[0] -> stepEnvironments[0] -> name:\n\texceeds 64 characters.",
+    );
+    assert_env_message(
+        &format!(
+            r#"{{
+        "specificationVersion": "environment-2023-09",
+        "environment": {{"name": "{long_name}", "variables": {{"X": "1"}}}}
+    }}"#
+        ),
+        "Model validation error: 1 validation error for EnvironmentTemplate\n\
+         environment -> name:\n\texceeds 64 characters.",
+    );
+}
+
+/// An Environment Template lists its parameter-definition errors before its
+/// Environment's errors, as the Python reference does.
+#[test]
+fn env_template_parameter_errors_precede_environment_errors() {
+    let long_name = "E".repeat(65);
+    let long_param = "Q".repeat(65);
+    assert_env_message(
+        &format!(
+            r#"{{
+        "specificationVersion": "environment-2023-09",
+        "parameterDefinitions": [{{"name": "P", "type": "INT"}}, {{"name": "P", "type": "INT"}},
+            {{"name": "{long_param}", "type": "INT"}}],
+        "environment": {{"name": "{long_name}", "variables": {{"X": "1"}}}}
+    }}"#
+        ),
+        "Model validation error: 3 validation errors for EnvironmentTemplate\n\
+         parameterDefinitions[1]:\n\tduplicate parameter name: 'P'\n\
+         parameterDefinitions[2]:\n\tname exceeds 64 characters.\n\
+         environment -> name:\n\texceeds 64 characters.",
+    );
+}
+
+/// An Environment's name errors come before its embedded files' errors, as
+/// the Python reference lists them, for a Job Environment, a Step
+/// Environment and the Environment of an Environment Template.
+#[test]
+fn env_name_errors_precede_embedded_file_errors() {
+    let env = |name: &str| {
+        format!(
+            r#"{{"name": "{name}", "script": {{
+                "actions": {{"onEnter": {{"command": "c"}}}},
+                "embeddedFiles": [{{"name": "{file}", "type": "TEXT", "data": "d"}}]
+            }}}}"#,
+            file = "N".repeat(65)
+        )
+    };
+    for (name, message) in [
+        ("E".repeat(65), "exceeds 64 characters."),
+        (String::new(), "must not be empty."),
+        ("E\\u0001".to_string(), "contains control characters."),
+    ] {
+        let env = env(&name);
+        let file_error = "embeddedFiles[0] -> name:\n\texceeds 64 characters.";
+        for (envs, path) in [
+            (
+                format!(r#""jobEnvironments": [{env}], "steps": [{{"name": "S","#),
+                "jobEnvironments[0]",
+            ),
+            (
+                format!(r#""steps": [{{"name": "S", "stepEnvironments": [{env}],"#),
+                "steps[0] -> stepEnvironments[0]",
+            ),
+        ] {
+            assert_message(
+                &[],
+                &format!(
+                    r#"{{"specificationVersion": "jobtemplate-2023-09", "name": "J", {envs}
+                        "script": {{"actions": {{"onRun": {{"command": "c"}}}}}}}}]}}"#
+                ),
+                &format!(
+                    "Model validation error: 2 validation errors for JobTemplate\n\
+                     {path} -> name:\n\t{message}\n\
+                     {path} -> script -> {file_error}"
+                ),
+            );
+        }
+        assert_env_message(
+            &format!(r#"{{"specificationVersion": "environment-2023-09", "environment": {env}}}"#),
+            &format!(
+                "Model validation error: 2 validation errors for EnvironmentTemplate\n\
+                 environment -> name:\n\t{message}\n\
+                 environment -> script -> {file_error}"
+            ),
+        );
+    }
+}
+
+/// An Environment Template's parameter names get the `<Identifier>` length
+/// limit (Template Schemas §7.1, 64 characters, 512 with FEATURE_BUNDLE_1)
+/// that a Job Template's get.
+#[test]
+fn env_template_parameter_name_length() {
+    let env_template = |extensions: &str, name: &str| {
+        format!(
+            r#"{{
+        "specificationVersion": "environment-2023-09",
+        {extensions}
+        "parameterDefinitions": [{{"name": "{name}", "type": "INT"}}],
+        "environment": {{"name": "E", "variables": {{"X": "1"}}}}
+    }}"#
+        )
+    };
+    let fb1 = r#""extensions": ["FEATURE_BUNDLE_1"],"#;
+    assert_env_message(
+        &env_template("", &"P".repeat(65)),
+        "Model validation error: 1 validation error for EnvironmentTemplate\n\
+         parameterDefinitions[0]:\n\tname exceeds 64 characters.",
+    );
+    for (extensions, len) in [("", 64), (fb1, 512)] {
+        decode_environment_template(
+            yaml_val(&env_template(extensions, &"P".repeat(len))),
+            Some(&["FEATURE_BUNDLE_1"]),
+            &CallerLimits::default(),
+        )
+        .unwrap_or_else(|e| panic!("{len} must be accepted: {e}"));
+    }
+}
+
+/// FEATURE_BUNDLE_1 raises the Environment name limit to 512 characters,
+/// and a longer name is still reported once.
+#[test]
+fn env_name_too_long_with_feature_bundle_1_is_reported_once() {
+    let long_name = "E".repeat(513);
+    assert_message(
+        &[],
+        &format!(
+            r#"{{
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["FEATURE_BUNDLE_1"],
+        "name": "J",
+        "steps": [{{"name": "S",
+            "stepEnvironments": [{{"name": "{long_name}", "variables": {{"X": "1"}}}}],
+            "script": {{"actions": {{"onRun": {{"command": "c"}}}}}}}}]
+    }}"#
+        ),
+        "Model validation error: 1 validation error for JobTemplate\n\
+         steps[0] -> stepEnvironments[0] -> name:\n\texceeds 512 characters.",
+    );
+    assert_env_message(
+        &format!(
+            r#"{{
+        "specificationVersion": "environment-2023-09",
+        "extensions": ["FEATURE_BUNDLE_1"],
+        "environment": {{"name": "{long_name}", "variables": {{"X": "1"}}}}
+    }}"#
+        ),
+        "Model validation error: 1 validation error for EnvironmentTemplate\n\
+         environment -> name:\n\texceeds 512 characters.",
+    );
+}
+
+/// An Environment Template's embedded files get the `<Identifier>` and
+/// `<Filename>` length limits (Template Schemas §6.1, §6.1.1) that a Job
+/// Environment's embedded files get.
+#[test]
+fn env_template_embedded_file_lengths() {
+    let env_template = |extensions: &str, name: &str, filename: &str| {
+        format!(
+            r#"{{
+        "specificationVersion": "environment-2023-09",
+        {extensions}
+        "environment": {{"name": "E", "script": {{
+            "actions": {{"onEnter": {{"command": "c"}}}},
+            "embeddedFiles": [{{"name": "{name}", "type": "TEXT", "filename": "{filename}", "data": "d"}}]
+        }}}}
+    }}"#
+        )
+    };
+    assert_env_message(
+        &env_template("", &"N".repeat(65), &"f".repeat(65)),
+        "Model validation error: 2 validation errors for EnvironmentTemplate\n\
+         environment -> script -> embeddedFiles[0] -> name:\n\texceeds 64 characters.\n\
+         environment -> script -> embeddedFiles[0] -> filename:\n\texceeds 64 characters.",
+    );
+    let fb1 = r#""extensions": ["FEATURE_BUNDLE_1"],"#;
+    assert_env_message(
+        &env_template(fb1, &"N".repeat(513), &"f".repeat(257)),
+        "Model validation error: 2 validation errors for EnvironmentTemplate\n\
+         environment -> script -> embeddedFiles[0] -> name:\n\texceeds 512 characters.\n\
+         environment -> script -> embeddedFiles[0] -> filename:\n\texceeds 256 characters.",
+    );
+    for (extensions, name_len, filename_len) in [("", 64, 64), (fb1, 512, 256)] {
+        let yaml = env_template(extensions, &"N".repeat(name_len), &"f".repeat(filename_len));
+        decode_environment_template(
+            yaml_val(&yaml),
+            Some(&["FEATURE_BUNDLE_1"]),
+            &CallerLimits::default(),
+        )
+        .unwrap_or_else(|e| panic!("{name_len}/{filename_len} must be accepted: {e}"));
+    }
+}
+
 // ══════════════════════════════════════════════════════════════
 // EXPR extension errors
 // ══════════════════════════════════════════════════════════════

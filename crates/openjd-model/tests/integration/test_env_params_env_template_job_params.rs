@@ -10,7 +10,8 @@
 //! below reports the same errors, at the same path, for an Environment
 //! Template and for a Job Template with the same definitions. In an
 //! Environment Template without `ENV_PARAMS` only the definitions' count,
-//! their names' uniqueness and their defaults' types are checked.
+//! their names' uniqueness and length, and their defaults' types are
+//! checked.
 
 use crate::env_params_common::{env_err, env_ok, job_err};
 
@@ -100,17 +101,20 @@ fn a_range_expr_default_is_checked_against_its_length_constraints() {
     );
 }
 
+/// A name's length is checked with or without `ENV_PARAMS`.
 #[test]
 fn a_name_longer_than_an_identifier_is_rejected() {
     let name = "N".repeat(65);
-    same_errors(
-        &format!("- {{name: {name}, type: STRING}}\n"),
-        &["parameterDefinitions[0]:\n\tname exceeds 64 characters."],
-    );
+    let params = format!("- {{name: {name}, type: STRING}}\n");
+    let expected = ["parameterDefinitions[0]:\n\tname exceeds 64 characters."];
+    env_err(&env_template("ENV_PARAMS, EXPR", &params), &expected);
+    env_err(&env_template("EXPR", &params), &expected);
+    job_err(&job_template(&params), &expected);
     // 64 characters is the longest name allowed.
     let name = "N".repeat(64);
     let params = format!("- {{name: {name}, type: STRING}}\n");
     env_ok(&env_template("ENV_PARAMS, EXPR", &params));
+    env_ok(&env_template("EXPR", &params));
     crate::env_params_common::job_ok(&job_template(&params));
 }
 

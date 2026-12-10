@@ -335,12 +335,7 @@ pub(crate) fn validate_job_parameter_definition(
     ctx: &ValidationContext,
     errors: &mut ValidationErrors,
 ) {
-    if p.name().chars().count() > limits.max_identifier_len {
-        errors.add(
-            p_path,
-            format!("name exceeds {} characters.", limits.max_identifier_len),
-        );
-    }
+    validate_parameter_name_length(p.name(), p_path, limits, errors);
     if !rules.allowed_job_param_types.contains(&p.job_param_type()) {
         errors.add(
             p_path,
@@ -378,7 +373,7 @@ pub fn validate_single_environment(
     if env.script.is_none() && env.variables.is_none() {
         errors.add(path, "must have at least one of 'script' or 'variables'.");
     }
-    validate_environment_name(&env.name, &path_field(path, "name"), limits, errors);
+    // The name is checked in pass 5 (`limits.rs`).
 
     if let Some(vars) = &env.variables {
         let vars_path = path_field(path, "variables");
