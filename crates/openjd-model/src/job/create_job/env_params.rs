@@ -875,7 +875,7 @@ pub(crate) fn step3_resolve_entries(
         } else {
             // It has no effect (§3.2.1 item 2); the Step's statuses record it.
             state.not_found.push(OptionalEntryNotFound {
-                template_dependency_index: e.index,
+                step_template_dependency_index: e.index,
                 environment: e.name.to_string(),
             });
         }

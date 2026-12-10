@@ -77,7 +77,7 @@ fn not_found(created: &Job, step: usize) -> Vec<(usize, &str)> {
     step_statuses(created, step)
         .optional_entries_not_found
         .iter()
-        .map(|n| (n.template_dependency_index, n.environment.as_str()))
+        .map(|n| (n.step_template_dependency_index, n.environment.as_str()))
         .collect()
 }
 

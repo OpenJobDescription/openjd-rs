@@ -89,7 +89,7 @@ pub struct OptionalEntryNotFound {
     /// (the Job Template path `steps[i] -> dependencies[j]`).
     /// [`Step::dependencies`](super::Step::dependencies) keeps only the
     /// Step's `step:` entries, so this is not an index into that list.
-    pub template_dependency_index: usize,
+    pub step_template_dependency_index: usize,
     /// The Environment name the entry gives.
     pub environment: String,
 }
@@ -162,7 +162,7 @@ mod tests {
                 },
             ],
             optional_entries_not_found: vec![OptionalEntryNotFound {
-                template_dependency_index: 2,
+                step_template_dependency_index: 2,
                 environment: "Missing".to_string(),
             }],
         };
@@ -170,7 +170,8 @@ mod tests {
             r#"{"environments":["#,
             r#"{"document":{"kind":"JobTemplate"},"environment":"A","scope":"JOB","status":"DECLINED"},"#,
             r#"{"document":{"kind":"JobTemplate"},"environment":"L","scope":"STEP","status":"ENTERED"}],"#,
-            r#""optionalEntriesNotFound":[{"templateDependencyIndex":2,"environment":"Missing"}]}"#
+            r#""optionalEntriesNotFound":[{"stepTemplateDependencyIndex":2,"#,
+            r#""environment":"Missing"}]}"#
         );
         let empty = StepEnvironmentStatuses::default();
         for (statuses, json) in [(full, full_json), (empty, r#"{"environments":[]}"#)] {

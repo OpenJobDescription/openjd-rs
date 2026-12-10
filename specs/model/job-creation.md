@@ -667,7 +667,7 @@ disabled entry is resolved to learn the `activation` that decides what it means 
   'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 item
   2)." With `required: false`, the entry has no effect (§3.2.1 item 2); job creation reports no
   warning, and records it in the Step's `environment_statuses` as an
-  `OptionalEntryNotFound { template_dependency_index: j, environment: "X" }`, where `j` indexes
+  `OptionalEntryNotFound { step_template_dependency_index: j, environment: "X" }`, where `j` indexes
   the Step template's `dependencies`. A disabled entry that names nothing has no effect and is
   not recorded, whatever `required` says.
 

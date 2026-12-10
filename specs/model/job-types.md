@@ -204,8 +204,8 @@ pub struct StepEnvironmentStatus {        // serde: {"document": {"kind": "JobTe
     #[serde(other, skip_serializing)] Unrecognized,                // any other variant name; not written
 }
 
-pub struct OptionalEntryNotFound {        // serde: {"templateDependencyIndex": 1, "environment": "Gpu"}
-    pub template_dependency_index: usize,
+pub struct OptionalEntryNotFound {        // serde: {"stepTemplateDependencyIndex": 1, "environment": "Gpu"}
+    pub step_template_dependency_index: usize,
     pub environment: String,
 }
 ```
@@ -218,7 +218,7 @@ then the Step's `stepEnvironments`), with `scope` saying which, and `status` whe
 Sessions enter it (`Entered`) or a disabled `environment:` entry declines it (`Declined`, a
 `BY_DEFAULT` Environment). An `ON_REQUEST` Environment the Step does not request is not
 listed, and every Step Environment is `Entered`. `optional_entries_not_found` lists the Step's
-enabled `required: false` entries that named no Environment. `template_dependency_index` is the
+enabled `required: false` entries that named no Environment. `step_template_dependency_index` is the
 entry's 0-based index in the Step template's `dependencies` (the path `steps[i] ->
 dependencies[j]`); `job::Step::dependencies` keeps only the `step:` entries, so it is not an index
 into that list.

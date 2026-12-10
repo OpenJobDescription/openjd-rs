@@ -767,8 +767,8 @@ pub enum job::EnvironmentStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct job::OptionalEntryNotFound {
-    pub template_dependency_index: usize, // 0-based, in the Step template's `dependencies`
-    pub environment: String,              // the name the entry gives
+    pub step_template_dependency_index: usize, // 0-based, in the Step template's `dependencies`
+    pub environment: String,                   // the name the entry gives
 }
 
 ```
