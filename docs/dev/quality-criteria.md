@@ -447,9 +447,9 @@ working tree:
 
 - Do all mutation work in a dedicated worktree of the commit under review,
   next to the repository rather than inside it, for example
-  `git worktree add --detach ../mutants-<id> HEAD`. `<id>` is unique to the
-  verifier. A sibling directory stays inside the parent directory, which an
-  agent's file tools can usually edit when `/tmp` is out of bounds. Each
+  `git worktree add --detach ../mutants-<id> HEAD`, where `<id>` is unique to
+  the verifier. A sibling directory stays inside the parent directory, which
+  an agent's file tools can usually edit when `/tmp` is out of bounds. Each
   verifier uses its own worktree, so mutation verifiers MAY run in parallel
   with each other and with other angles, if the machine has the disk and CPU:
   each worktree is a cold build of several GB. Give each worktree its own
@@ -459,21 +459,132 @@ working tree:
   binaries differ before comparing their output. A worktree adds no commits or
   branches, so it does not count as touching git history. Remove it with
   `git worktree remove --force <path>` before returning.
-- Use [cargo-mutants](https://mutants.rs/) first. Run it inside the worktree,
-  scoped to what is under review, because a whole crate has thousands of
-  mutants and takes hours. For a change, use `--in-diff` with the change's
-  diff, for example
-  `git diff --output=../change-<id>.diff $(git merge-base HEAD origin/main) HEAD`
-  and then `cargo mutants --in-diff ../change-<id>.diff`. Write the diff with
-  `--output`, not a shell redirect: Windows PowerShell 5.1's `>` writes
-  UTF-16, which cargo-mutants reads as an empty diff with no error. For a
-  slice of a crate, use `cargo mutants -p <crate> -f <path>`. Pass `--output`
-  with a directory outside the repository. Never pass `--in-place`.
-  cargo-mutants builds and tests in copies of the tree, one per `-j` job, so
-  parallel jobs cannot compile against each other. A `MISSED` mutant is the
-  evidence for "this is untested". Quote its line from the output. If
-  `cargo mutants --version` fails, say so in the output and fall back to hand
-  mutations.
+- Use [cargo-mutants](https://mutants.rs/) first. Audit rounds and the
+  implementer's run use it through
+  [`scripts/mutants.py`](../../scripts/mutants.py), run inside the worktree.
+  The script runs on Linux, macOS and Windows. It writes the diff each round
+  needs, gives each run a new output directory and an on-disk temporary
+  directory for cargo-mutants' copies of the tree, reruns earlier mutants by
+  name, stops at the time budget, and writes the run's still-`MISSED` and
+  untested lists. Its `--help` gives the usage. For a slice of a crate, pass
+  `-- -p <crate> -f <path>`: a whole crate has thousands of mutants and takes
+  hours. A verifier that cannot use the script, such as the `eval-crate`
+  workflow's agent, which addresses its worktree with `cargo mutants -d`,
+  passes `--output` with a new directory outside the repository for each
+  run, never `--in-place` or `--no-config` (which drops
+  `.cargo/mutants.toml`'s `gitignore = true`), and, where `/tmp` is
+  RAM-backed, exports `TMPDIR` as an absolute directory on disk, since each
+  copy of the tree holds its build output, then removes it and unsets
+  `TMPDIR` when the run ends. Such a verifier lists a stopped run's untested
+  mutants as the lines of `cargo mutants --list`, run with the same
+  selection options, that none of `caught.txt`, `missed.txt`, `timeout.txt`
+  and `unviable.txt` in `<output>/mutants.out` holds. A `MISSED` mutant is
+  the evidence for "this is untested". A verifier reports each run's command,
+  diff, output directory, outcomes and every `MISSED` line (the script's
+  `summary.md`), so that a later round can cite them. If
+  `cargo mutants --version` fails, say so and fall back to hand mutations.
+- Each round mutates one diff:
+  1. The implementer's run before the implement commit (`implement-change`
+     step 4) and the first audit round use the whole change's diff.
+  2. From the second round on, the verifier uses that round's fix diff, from
+     the commit the previous round audited (`<audited>`) to the head. The
+     earlier diff is the whole change up to `<audited>`, from
+     `git merge-base <audited> <target>`, where `<target>` is the PR's target
+     branch. For code the fix diff does not touch, the earlier outcomes (the
+     implementer's run and every earlier round's) carry forward: cite the run
+     they come from and quote each `MISSED` line.
+  3. Round 1 of a rebase audit (below) uses the conflict-resolution diff.
+- A second or later round runs the whole change's diff instead of the fix
+  diff when any of these holds:
+  - Target commits entered the branch after `<audited>`, by a merge or a
+    rebase: `git merge-base HEAD <target>` differs from
+    `git merge-base <audited> <target>`. The script refuses the fix diff then.
+  - The fix diff changes test code other than by adding new tests: it deletes
+    or weakens an existing test, or edits a test helper, a fixture or shared
+    test data. The tests that catch the earlier diff's mutants are often ones
+    the earlier diff did not touch.
+  - The fix diff edits a non-test function outside the earlier diff's hunks,
+    and `git grep -w <name>` in the files the earlier diff touched finds it,
+    ignoring its own definition: the earlier diff's code calls it. A fix to
+    a function inside the earlier hunks does not require it, and its callers'
+    outcomes carry forward as they are.
+
+  The whole-change rerun keeps the round's time budget (below):
+  `--whole --budget 30`.
+- An earlier `MISSED` mutant stays missed until a run shows it caught, so
+  each round reruns by name the ones its fix claims to cover. A mutant's name
+  is its file and mutation text, not its line number, which a fix can move.
+  When several mutants have the same text, the rerun tests all of them, and
+  the earlier miss is settled only if every one is caught or unviable (it no
+  longer builds). A fix diff that only adds tests
+  selects no mutants, so the reruns are then the whole check. An earlier
+  `MISSED` mutant whose rerun did not finish is still `MISSED`: report it as
+  a miss whose fix is not verified.
+- A run that stops early keeps the outcomes of the mutants it finished, and
+  those outcomes are evidence like any other run's. The mutants it did not
+  finish, including the one in progress, are untested, and so is the whole
+  selection of a run that never started. An untested mutant is neither
+  caught nor `MISSED`. When a stopped run was a whole-change rerun that a
+  condition above required, the earlier outcomes do not stand in for its
+  untested mutants.
+- A rebase audit audits only the move of an audited branch onto a newer base
+  (a rebase or merge onto its target, or a rebase onto the branch below it in
+  a stack), with its conflict resolutions and any reconciliation commits,
+  which are commits added to make the change build or pass on the new base.
+  `<previous head>` is the head before the move, `<new base>` the commit it
+  now sits on, and `<old base>` the commit the previous head sat on: for a
+  move onto the target, `git merge-base <previous head> <new base>`; in a
+  stack, the previous head of the branch below. The conflict-resolution diff
+  runs from
+  `git merge-tree --write-tree --merge-base <old base> <new base> <previous head>`
+  to the head, so it holds each resolution and reconciliation commit and
+  nothing the merge produced by itself. Round 1 does not mutate the whole
+  change or whole conflicted files, and the whole-change conditions above do
+  not apply to it: the previous head's outcomes carry forward, on the
+  assumption that the new base did not delete or weaken the tests that caught
+  them. When it did, restoring the test is a reconciliation commit. Compare
+  the round's `MISSED` mutants with those still `MISSED` when the previous
+  head's loop ended, by file and mutation text: one missed there too carries
+  forward, and one that was not is new evidence. Its stress probes cover the
+  input boundaries the diff touches. Later rounds follow the second-round
+  rules.
+- Time budgets. The implementer's run and the first round are not
+  time-boxed, except round 1 of a rebase audit, whose mutation checks
+  (cargo-mutants runs and hand mutations) get 20 minutes; its stress probes
+  fall outside them. From the second round on, each auditor's mutation and
+  stress checks together get 30 minutes of wall-clock time: its
+  cargo-mutants runs, its hand mutations, and its probes that generate many
+  inputs or large ones. Parallel auditors in one round still take about 30
+  minutes. The first round probes every input boundary the scope statement
+  names (`implement-change` step 1); a later round probes the boundaries its
+  diff touches and the findings its fix claims to fix, or every boundary when
+  it runs the whole change's diff.
+- A budgeted round spends its time in this order, and stops when the time
+  runs out:
+  1. reruns by name of the earlier `MISSED` mutants the fix claims to cover
+     and of the mutants an earlier round left untested;
+  2. the diff the round needs, leaving about 10 minutes for step 3;
+  3. the hand mutations and stress probes an earlier round left undone, then
+     the hand mutations this diff needs (see below), then this round's stress
+     probes.
+
+  One `scripts/mutants.py run` call does steps 1 and 2 (`--missed`,
+  `--untested`), with a budget of 30 minutes for `--since` and 20 for
+  `--rebase` unless `--budget` says otherwise, and ends the diff run
+  `--reserve` minutes (10 by default) before the budget does, for step 3. A stopped run is a partial result. It is not discarded or rerun with a
+  longer limit. The round's untested items are the untested mutants and the
+  hand mutations and stress probes not made or not run. The next round starts
+  with them; if none follows, the final report and the PR description list
+  them.
+- `--iterate` is not used: it skips mutants an earlier run caught without
+  checking that the tests that caught them still exist, and it needs every
+  run in one output directory, which loses the runs later rounds cite.
+- cargo-mutants runs one job at a time by default. `-j 2` is allowed when
+  `nproc` reports at least 4, the `available` column of `free -g` is at least
+  twice one job's peak use, with room left for other verifiers' builds, and
+  the tests under mutation do not share host state, such as the cross-user
+  tests' user and containers. Take the peak from an earlier one-job run on
+  this tree; with no such run, use one job.
 - cargo-mutants applies a fixed set of mutations. Among others, it replaces
   function bodies with default values, swaps operators, deletes `!` and
   unary `-`, deletes match arms and struct-literal fields, and forces match

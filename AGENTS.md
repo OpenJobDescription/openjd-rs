@@ -50,7 +50,7 @@ cargo fmt --all                          # Apply formatting
 cargo doc --no-deps --workspace          # Build docs
 bash scripts/check_public_api.sh         # Check public API listings (--update to regenerate)
 python3 scripts/public_api_diff.py origin/main HEAD  # Summarize public API changes, as the PR comment does
-cargo mutants -p openjd-expr -f <file>   # Mutation testing, scoped (see quality-criteria §6)
+python3 scripts/mutants.py run --out ../mutants-runs -- -p openjd-expr -f <file>  # Mutation testing (see quality-criteria §6)
 scripts/coverage.sh                      # Code coverage (see COVERAGE_REPORT.md)
 ```
 
