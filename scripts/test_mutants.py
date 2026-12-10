@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -42,7 +44,8 @@ def disk_root() -> Path:
         root = Path(override).resolve()
         fs = mutants._filesystem_type(root)
         if fs in MEMORY_FILESYSTEMS:
-            raise unittest.SkipTest(f"MUTANTS_TEST_TMPDIR={root} is on {fs}; set it to a directory on disk")
+            # Asked for by name, so a skip would pass the suite with the script untested.
+            raise RuntimeError(f"MUTANTS_TEST_TMPDIR={root} is on {fs}; set it to a directory on disk")
         root.mkdir(parents=True, exist_ok=True)
         return root
     system = Path(os.path.realpath(tempfile.gettempdir()))
@@ -141,6 +144,11 @@ child.kill()
 print(f"{len(names)} mutants tested in 1s: {counts.get('missed', 0)} missed, {counts.get('caught', 0)} caught")
 sys.exit(2 if counts.get("missed") else 3 if counts.get("timeout") else 0)
 '''
+
+
+def run_git_env(cwd: Path, env: dict, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, env=dict(os.environ, **env), capture_output=True, text=True,
+                          check=True).stdout
 
 
 def run_git(cwd: Path, *args: str) -> str:
@@ -256,6 +264,32 @@ class TreeTest(unittest.TestCase):
         time.sleep(0.5)
         self.assertFalse(_alive(child))
 
+    def test_waits_are_sliced_so_ctrl_c_gets_through(self):
+        class Proc:
+            args = ["x"]
+
+            def __init__(self):
+                self.waits = []
+
+            def wait(self, timeout=None):
+                self.waits.append(timeout)
+                time.sleep(timeout)
+                raise subprocess.TimeoutExpired(self.args, timeout)
+
+        proc = Proc()
+        start = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            mutants.wait_in_slices(proc, 1.2)
+        self.assertGreaterEqual(time.monotonic() - start, 1.2)
+        self.assertGreater(len(proc.waits), 2)
+        self.assertTrue(all(w is not None and 0 < w <= mutants.WAIT_SLICE_SECONDS for w in proc.waits), proc.waits)
+
+    def test_a_missing_program_is_a_usage_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            missing = str(Path(d) / "no-such-cargo")
+            with self.assertRaisesRegex(mutants.UsageError, "no-such-cargo was not found"):
+                mutants.run_tree([missing, "mutants"], Path(d), dict(os.environ), 5, capture=True)
+
 
 class SettleTest(unittest.TestCase):
     def phase(self, selection, outcomes, started=True):
@@ -307,6 +341,18 @@ class SettleTest(unittest.TestCase):
         self.assertEqual(r.still_missed[0][1], "MISSED earlier, TIMEOUT now")
 
 
+class DiskRootTest(unittest.TestCase):
+    @unittest.skipUnless(mutants._filesystem_type(Path("/dev/shm")) == "tmpfs", "no tmpfs at /dev/shm")
+    def test_an_override_on_tmpfs_fails_rather_than_skipping(self):
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as d:
+            with mock.patch.dict(os.environ, {"MUTANTS_TEST_TMPDIR": d}):
+                with self.assertRaisesRegex(RuntimeError, "is on tmpfs; set it to a directory on disk"):
+                    disk_root()
+
+    def test_the_root_is_never_in_memory(self):
+        self.assertNotIn(mutants._filesystem_type(disk_root()), MEMORY_FILESYSTEMS)
+
+
 class ScriptTestCase(unittest.TestCase):
     """Runs mutants.py as a process against a temporary repository and a fake cargo."""
 
@@ -345,7 +391,8 @@ class ScriptTestCase(unittest.TestCase):
                    CARGO_TARGET_DIR=str(self.tmp / "shared-target"), **(extra_env or {}))
         # The fake is run through the interpreter, so it needs no shebang or exec bit.
         code = (
-            ("import sys; sys.stdout.reconfigure(encoding=%r); " % console_encoding if console_encoding else "")
+            ("import sys; sys.stdout.reconfigure(encoding=%r); sys.stderr.reconfigure(encoding=%r); "
+             % (console_encoding, console_encoding) if console_encoding else "")
             + "import sys; sys.path.insert(0, %r); import mutants; "
             "mutants.CARGO[:] = [sys.executable, %r]; sys.argv = ['mutants.py'] + sys.argv[1:]; "
             "sys.exit(mutants.main())"
@@ -402,6 +449,42 @@ class DiffModeTest(ScriptTestCase):
             self.assertIn("+++ b/b.rs\n", diff, key)
             self.assertNotIn("\x1b", diff, key)
             self.assertEqual((self.run_dir() / "diff-selection.txt").read_text(), "b.rs:1:8: replace b with ()\n", key)
+
+    def test_the_diff_ignores_a_textconv_driver(self):
+        attributes = self.tmp / "attributes"
+        attributes.write_text("*.rs diff=upper\n")
+        env = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "core.attributesFile", "GIT_CONFIG_VALUE_0": str(attributes),
+               "GIT_CONFIG_KEY_1": "diff.upper.textconv", "GIT_CONFIG_VALUE_1": "tr a-z A-Z <"}
+        self.assertIn("+FN B()", run_git_env(self.repo.root, env, "diff", self.audited, "HEAD"))  # the driver works
+        r = self.run_script("run", "--out", str(self.out), "--since", self.audited, extra_env=env)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("+fn b() { 2 }", (self.run_dir() / "selection.diff").read_text())
+
+    @unittest.skipIf(sys.platform == "win32", "Windows needs its system directories on PATH")
+    def test_a_missing_git_is_a_usage_error(self):
+        empty = self.tmp / "empty-path"
+        empty.mkdir()
+        r = self.run_script("run", "--out", str(self.out), "--whole", extra_env={"PATH": str(empty)})
+        self.assertEqual(r.returncode, 1, r.stderr + r.stdout)
+        self.assertIn("git was not found", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_a_path_and_names_the_console_cannot_encode_do_not_fail_the_run(self):
+        name = "b.rs:1:8: replace \u540d\u524d -> u32 with 0"
+        self.configure([name], {name: "missed"})
+        out = self.tmp / "out \u65e5\u672c"
+        r = self.run_script("run", "--out", str(out), "--since", self.audited, console_encoding="cp1252")
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertNotIn("UnicodeEncodeError", r.stderr)
+        (run_dir,) = [d for d in out.iterdir() if d.is_dir()]
+        self.assertEqual((run_dir / "still-missed.txt").read_text(encoding="utf-8"), name + "\n")
+        r = self.run_script("compare", str(run_dir / "still-missed.txt"), str(run_dir / "still-missed.txt"),
+                            console_encoding="cp1252")
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertIn("carried (also missed there): b.rs:1:8: replace ?? -> u32 with 0", r.stdout)
+        r = self.run_script("run", "--out", str(out), "--since", "no-such-\u65e5", console_encoding="cp1252")
+        self.assertEqual(r.returncode, 1, r.stderr[-2000:])
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_a_failing_list_is_an_error_not_an_empty_selection(self):
         self.configure(["b.rs:1:8: replace b with ()"], list_fails=True)
@@ -597,6 +680,30 @@ class RebaseTest(ScriptTestCase):
         self.assertNotIn("low.rs", diff)
         self.assertEqual((self.run_dir() / "diff-selection.txt").read_text(), "high.rs:1:1: replace d with ()\n")
 
+    @unittest.skipIf(sys.platform == "win32", "uses a POSIX shell script as git")
+    def test_a_failing_merge_tree_is_refused(self):
+        base = self.repo.commit({"a.rs": "a\n"}, "base")
+        head = self.repo.commit({"a.rs": "b\n"}, "head")
+        real_git = shutil.which("git")
+        shim = self.tmp / "shim"
+        shim.mkdir()
+        for code, stdout in ((128, "0" * 40), (2, "0" * 40), (0, "")):
+            (shim / "git").write_text(
+                "#!/bin/sh\n"
+                'for a in "$@"; do if [ "$a" = merge-tree ]; then\n'
+                f"  printf '%s\\n' '{stdout}'; echo 'fatal: shim says no' >&2; exit {code}\n"
+                "fi; done\n"
+                f'exec "{real_git}" "$@"\n'
+            )
+            (shim / "git").chmod(0o755)
+            shutil.rmtree(self.out, ignore_errors=True)
+            r = self.run_script("run", "--out", str(self.out), "--rebase", "--old-base", base, "--new-base", base,
+                                "--previous-head", head,
+                                extra_env={"PATH": str(shim) + os.pathsep + os.environ.get("PATH", "")})
+            self.assertEqual(r.returncode, 1, (code, r.stderr + r.stdout))
+            self.assertIn("git merge-tree --write-tree --merge-base failed", r.stderr, code)
+            self.assertEqual(self.call_log(), [], code)
+
     def test_rebase_needs_all_three_commits(self):
         self.repo.commit({"a.rs": "a\n"}, "base")
         r = self.run_script("run", "--out", str(self.out), "--rebase", "--old-base", "HEAD")
@@ -761,6 +868,52 @@ class RerunAndBudgetTest(ScriptTestCase):
         summary = (self.run_dir() / "summary.md").read_text()
         self.assertIn("untested.txt is incomplete: the diff phase never listed its selection", summary)
         self.assertFalse((self.run_dir() / "diff-selection.txt").exists())
+
+    def test_the_budget_counts_the_time_spent_listing(self):
+        self.configure(["b.rs:1:1: replace g with ()"], diff_list_sleep=8)
+        r = self.run_script("run", "--out", str(self.out), "--since", self.audited, "--budget", "0.25", "--reserve", "0")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        left = int(re.search(r"== diff: 1 mutants, (\d+) s left", r.stdout).group(1))
+        self.assertLessEqual(left, 15 - 8)
+
+    @unittest.skipIf(sys.platform == "win32", "sends SIGINT")
+    def test_a_second_ctrl_c_while_stopping_still_stops_the_tree_and_keeps_the_results(self):
+        import signal
+
+        self.configure([f"b.rs:1:{i}: replace g{i} with ()" for i in range(1, 80)], sleep=1.0, ignore_sigint=True)
+        self.run_script("compare", os.devnull, os.devnull)  # sets self.argv and self.env
+        argv = self.argv[:3] + ["run", "--out", str(self.out), "--since", self.audited]
+        proc = subprocess.Popen(argv, cwd=self.repo.root, env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        deadline = time.monotonic() + 60
+        while not (self.pids.exists() and self.pids.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        time.sleep(2)
+        proc.send_signal(signal.SIGINT)
+        time.sleep(2)  # inside the stop's grace, since the fake ignores SIGINT
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=90)
+        self.assertEqual(proc.returncode, 130, err + out)
+        self.assertIn("Interrupted", (self.run_dir() / "summary.md").read_text())
+        self.assertTrue((self.run_dir() / "untested.txt").read_text())
+        for line in self.pids.read_text().splitlines():
+            for pid in map(int, line.split()):
+                self.assertFalse(_alive(pid), pid)
+
+    def test_the_untested_count_counts_a_leaked_mutant_once(self):
+        # The leak is in b.rs, which the fix diff touches, so the diff selects it too.
+        requested = [f"b.rs:1:{i}: replace g{i} with ()" for i in range(1, 60)]
+        leak = "b.rs:9:1: delete field x from struct S expression in g"
+        self.configure(requested + [leak], leak=[leak], sleep=1.0)
+        missed = self.tmp / "missed.txt"
+        missed.write_text("".join(n + "\n" for n in requested))
+        r = self.run_script("run", "--out", str(self.out), "--since", self.audited, "--missed", str(missed),
+                            "--budget", "0.2", "--reserve", "0")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn(leak, (self.run_dir() / "diff-selection.txt").read_text())
+        lines = (self.run_dir() / "untested.txt").read_text().splitlines()
+        self.assertEqual(lines.count(leak), 1)
+        self.assertIn(f"- Untested: {len(lines)} (untested.txt)", (self.run_dir() / "summary.md").read_text())
 
     def test_a_console_that_cannot_encode_the_output_does_not_stall_the_run(self):
         self.configure(["b.rs:1:1: replace g with ()"], outcomes={"b.rs:1:1: replace g with ()": "missed"},

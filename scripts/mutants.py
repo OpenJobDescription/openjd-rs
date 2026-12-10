@@ -35,8 +35,8 @@ Usage, from the worktree under test (see ``--help`` of each subcommand)::
 
 Arguments after ``--`` go to every cargo-mutants call (``-p``, ``-f``, ``-j``).
 Each run prints a summary and writes it, with the lists, to the new run
-directory: ``summary.md``, ``still-missed.txt``, ``untested.txt`` and, with
-``--compare``, ``compare.txt``.
+directory: ``summary.md``, ``still-missed.txt``, ``untested.txt``, ``not-generated.txt``
+and, with ``--compare``, ``compare.txt``.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, TextIO, Tuple
 
 # The command that runs cargo. Tests replace it with a fake.
 CARGO: List[str] = [os.environ.get("CARGO") or "cargo"]
@@ -64,6 +64,9 @@ STOP_GRACE_SECONDS = 20
 
 # Seconds allowed for a `--list` call, which generates mutants but builds nothing.
 LIST_TIMEOUT_SECONDS = 600
+# The longest single wait for a child. A wait on Windows cannot be interrupted,
+# so Ctrl-C reaches the script only between these slices.
+WAIT_SLICE_SECONDS = 0.5
 
 # Outcome files cargo-mutants writes in `mutants.out`, one mutant name per line.
 OUTCOME_FILES = ("caught", "missed", "timeout", "unviable")
@@ -274,8 +277,24 @@ def _descendants(pid: int) -> Set[int]:
     return found
 
 
-def _stop_tree(proc: subprocess.Popen) -> None:
-    """Stop a child started in its own process group or session, and every process under it."""
+def _stop_tree(proc: subprocess.Popen) -> bool:
+    """Stop a child started in its own process group or session, and every process under it.
+
+    A Ctrl-C while it does is noted rather than raised, so it cannot leave the tree
+    running. Returns whether one came.
+    """
+    got: List[int] = []
+    main = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGINT, lambda signum, frame: got.append(signum)) if main else None
+    try:
+        _stop_tree_now(proc)
+    finally:
+        if main and previous is not None:
+            signal.signal(signal.SIGINT, previous)
+    return bool(got)
+
+
+def _stop_tree_now(proc: subprocess.Popen) -> None:
     if proc.poll() is not None:
         return
     if sys.platform == "win32":
@@ -291,12 +310,15 @@ def _stop_tree(proc: subprocess.Popen) -> None:
             return
         except subprocess.TimeoutExpired:
             pass
-        subprocess.run(
-            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        except OSError:
+            proc.kill()
     else:
         # cargo-mutants puts each cargo it runs in a process group of its own,
         # inside the session the child leads, so a signal to the child's group
@@ -332,19 +354,24 @@ def _stop_tree(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def echo(text: str) -> None:
-    """Print to the console, replacing what its encoding (cp1252 on many Windows hosts) cannot hold."""
-    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+def echo(text: str, stream: Optional[TextIO] = None) -> None:
+    """Print to the console, replacing what its encoding (cp1252 on many Windows hosts) cannot hold.
+
+    Everything the script prints goes through here: a path or mutant name can hold
+    any character.
+    """
+    stream = stream or sys.stdout
+    encoding = getattr(stream, "encoding", None) or "utf-8"
     data = text.encode(encoding, errors="replace")
-    buffer = getattr(sys.stdout, "buffer", None)
+    buffer = getattr(stream, "buffer", None)
     try:
         if buffer is not None:
-            sys.stdout.flush()
+            stream.flush()
             buffer.write(data)
             buffer.flush()
         else:
-            sys.stdout.write(data.decode(encoding, errors="replace"))
-            sys.stdout.flush()
+            stream.write(data.decode(encoding, errors="replace"))
+            stream.flush()
     except (OSError, ValueError):
         pass  # A closed or broken console must not stop the run; the log has the text.
 
@@ -362,17 +389,20 @@ def run_tree(
     Output goes to ``log`` (and the console), or is returned when ``capture`` is set.
     """
     windows = sys.platform == "win32"
-    proc = subprocess.Popen(
-        list(cmd),
-        cwd=str(cwd),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        # A new process group (Windows) or session (POSIX), so the whole tree can be stopped.
-        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows else 0,
-        start_new_session=not windows,
-    )
+    try:
+        proc = subprocess.Popen(
+            list(cmd),
+            cwd=str(cwd),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            # A new process group (Windows) or session (POSIX), so the whole tree can be stopped.
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows else 0,
+            start_new_session=not windows,
+        )
+    except FileNotFoundError:
+        raise UsageError(f"{cmd[0]} was not found; install it or put it on PATH") from None
     chunks: List[str] = []
     log_file = open(log, "w", encoding="utf-8", newline="\n") if log else None
 
@@ -394,10 +424,10 @@ def run_tree(
     reader.start()
     stopped = interrupted = False
     try:
-        proc.wait(timeout)
+        wait_in_slices(proc, timeout)
     except subprocess.TimeoutExpired:
         stopped = True
-        _stop_tree(proc)
+        interrupted = _stop_tree(proc)
     except KeyboardInterrupt:
         stopped = interrupted = True
         _stop_tree(proc)
@@ -412,17 +442,34 @@ def run_tree(
     )
 
 
+def wait_in_slices(proc: subprocess.Popen, timeout: Optional[float]) -> None:
+    """``proc.wait(timeout)``, in waits of at most WAIT_SLICE_SECONDS so Ctrl-C gets through."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout or 0)
+        try:
+            proc.wait(WAIT_SLICE_SECONDS if left is None else min(WAIT_SLICE_SECONDS, left))
+            return
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     """Run git, returning its output as text."""
-    result = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except FileNotFoundError:
+        raise UsageError("git was not found; install it or put it on PATH") from None
     if check and result.returncode != 0:
         raise UsageError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
     return result
@@ -719,7 +766,8 @@ class Runner:
             )
         return parse_list_output(result.stdout)
 
-    def run_phase(self, name: str, selection_args: List[str], timeout: Optional[float]) -> Phase:
+    def run_phase(self, name: str, selection_args: List[str], reserve: float = 0) -> Phase:
+        """List the selection, then run it in the time left once it is listed, less ``reserve`` minutes."""
         output_dir = self.run_dir / name
         output_dir.mkdir()
         cmd = CARGO + ["mutants", *selection_args, *self.extra, "--output", str(output_dir)]
@@ -745,12 +793,12 @@ class Runner:
         if not phase.selection:
             phase.note = "selects no mutants"
             return phase
+        timeout = self.remaining(reserve)
         if timeout is not None and timeout <= 0:
             phase.note = "not started: no time left"
             return phase
         left = f", {int(timeout)} s left" if timeout is not None else ""
-        print(f"\n== {name}: {len(phase.selection)} mutants{left}", flush=True)
-        print("$ " + " ".join(cmd), flush=True)
+        echo(f"\n== {name}: {len(phase.selection)} mutants{left}\n$ {' '.join(cmd)}\n")
         phase.started = True
         log = self.run_dir / f"{name}.log"
         result = run_tree(cmd, self.tree, self.env, timeout, log=log)
@@ -785,7 +833,7 @@ class Runner:
             files = sorted({m.file for m in rerun_missed + rerun_untested})
             selection_args = [a for f in files for a in ("-f", f)]
             selection_args += [a for r in rerun_regexes for a in ("--re", r)]
-            rerun_phase = self.run_phase("rerun", selection_args, self.remaining())
+            rerun_phase = self.run_phase("rerun", selection_args)
         reruns = settle_reruns(rerun_missed, rerun_untested, rerun_phase)
 
         # 2. The diff, less the mutants just rerun, leaving the reserve for hand mutations.
@@ -797,7 +845,7 @@ class Runner:
             selection_args += [a for r in rerun_regexes for a in ("--exclude-re", r)]
             reserve = args.reserve if self.deadline is not None else 0
             name = "diff" if diff is not None else "selection"
-            diff_phase = self.run_phase(name, selection_args, self.remaining(reserve))
+            diff_phase = self.run_phase(name, selection_args, reserve)
 
         still_missed = [m for m, _ in reruns.still_missed]
         still_missed += [m for m, o in reruns.extra if o == "missed"]
@@ -820,7 +868,7 @@ class Runner:
 
         summary = self.summary(diff, reruns, still_missed, untested, not_generated, comparison)
         (self.run_dir / "summary.md").write_text(summary, encoding="utf-8")
-        print("\n" + summary)
+        echo("\n" + summary + "\n")
         if self.interrupted:
             return 130
         if self.list_failed or any(p.failed() for p in self.phases):
@@ -912,10 +960,10 @@ class Runner:
         if self.tmp_dir.is_dir() and _is_within(self.tmp_dir, self.run_dir):
             shutil.rmtree(self.tmp_dir, onerror=on_error)
         if failed:
-            print(
+            echo(
                 f"mutants.py: could not remove {len(failed)} files under {self.tmp_dir} "
-                f"(the first is {failed[0]}); remove the directory by hand",
-                file=sys.stderr,
+                f"(the first is {failed[0]}); remove the directory by hand\n",
+                sys.stderr,
             )
 
 
@@ -984,7 +1032,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         if args.command == "compare":
             result = compare(read_names(Path(args.previous)), read_names(Path(args.current)))
-            sys.stdout.write(format_comparison(result, Path(args.previous)))
+            echo(format_comparison(result, Path(args.previous)))
             return 0
         check_extra_args(extra)
         if args.budget is None:
@@ -1002,12 +1050,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         try:
             return runner.execute()
         except KeyboardInterrupt:
-            print("mutants.py: interrupted", file=sys.stderr)
+            echo("mutants.py: interrupted\n", sys.stderr)
             return 130
         finally:
             runner.cleanup()
     except UsageError as e:
-        print(f"mutants.py: {e}", file=sys.stderr)
+        echo(f"mutants.py: {e}\n", sys.stderr)
         return 1
 
 

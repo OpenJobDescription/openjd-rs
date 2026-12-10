@@ -246,9 +246,9 @@ Give the auditor these inputs:
 4. `docs/dev/quality-criteria.md`, which the auditor MUST read;
 5. from round 2 on, the commit the previous round audited and the
    cargo-mutants results of the implementer's run and of every earlier round
-   (each run's `summary.md`, `still-missed.txt` and `untested.txt` from
-   `scripts/mutants.py`), and the untested items (mutants, hand mutations and stress probes) that a
-   time budget left, which §6 "Mutation testing" carries forward; in round 1
+   (each run's `summary.md`, `still-missed.txt`, `untested.txt` and
+   `not-generated.txt` from `scripts/mutants.py`), and the untested items
+   (mutants, hand mutations and stress probes) that a time budget left, which §6 "Mutation testing" carries forward; in round 1
    of a rebase audit (§6 "Mutation testing"), the previous head, the old and
    new base, and the same results from the previous head's loop instead;
 6. from round 2 on, in round 1 of a restarted loop (step 7), and in round 1
@@ -451,11 +451,15 @@ Tell the user:
 - the gate commands and their results, and, while CI is pending, the hash
   of the commit the local results are for;
 - the number of audit rounds, and how the loop ended: on a clean round
-  (name it), at a round limit, at the three-round stop, after the one round
-  of a docs-only change, at the stop for a repeated class of high, or by the
-  user's decision;
-- unless the loop ended on a clean round other than a docs-only one, the last
-  round's fixes, named as unaudited;
+  (name it, and say when it was the exploratory review after the three-round
+  stop), at a round limit, after the one round of a docs-only change, on an
+  `ENVIRONMENT FAILURE`, or by the user's decision, such as stopping at the
+  three-round stop or at the design note for a repeated class of high. A
+  loop still waiting at either of those has not ended: say so, and what is
+  still to run;
+- every fix that no round audited, named as unaudited: the last round's
+  fixes when that round was not clean, the fixes from a docs-only change's
+  round, and low findings fixed after a clean round;
 - the findings fixed, and every finding accepted, deferred or withdrawn, each
   with its reason;
 - the mutants, hand mutations and stress probes still untested when the
@@ -536,9 +540,9 @@ target branch.
 - Fill in `.github/PULL_REQUEST_TEMPLATE.md`. List the observable changes and
   what downstream needs under "What is the impact of this change?", and give
   the gate results and the audit summary under their own headings, so
-  reviewers can see what was checked. The audit summary gives what step 8
-  reports about the audit: how the loop ended, the unaudited fixes, and every
-  accepted, deferred or withdrawn finding.
+  reviewers can see what was checked. The audit summary gives everything
+  step 8 reports about the audit, including how the loop ended, the
+  unaudited fixes, and every accepted, deferred or withdrawn finding.
 
 **On update**, after every later push (a fix round, a rebase, or a change a
 reviewer asked for):
