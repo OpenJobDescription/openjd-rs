@@ -2,9 +2,9 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! Each Step's Environment statuses on the Job that
-//! [`create_job`](super::create_job) returns, and the last checks of §7.4.1
-//! over each Step's final set of Environments.
+//! Each Step's Environment statuses and effective Environment parameter
+//! values on the Job that [`create_job`](super::create_job) returns, and the
+//! last checks of §7.4.1 over each Step's final set of Environments.
 
 use crate::error::ModelError;
 use crate::job;
@@ -14,7 +14,8 @@ use super::env_params::StepState;
 use super::staged::{Stage, StagedErrors, NO_SINGLE_INDEX};
 
 /// The Job of `sub`, from `job` and every Step's `states`, after §7.4.1
-/// steps 1–4: each Step's Environments and statuses, then the
+/// steps 1–5 and 7's value checks: each Step's values, Environments and
+/// statuses, then the
 /// `WRAP_ACTIONS` single-layer rule over each Step's set (RFC 0008, step
 /// 7). Every error in `staged` is reported in one `ModelValidation`
 /// error ([`StagedErrors::finish`]); the caller limits only when there is
@@ -36,7 +37,14 @@ pub(super) fn created_job(
         .job_template
         .profile()
         .has_extension(crate::types::ModelExtension::EnvParams);
-    for (step, state) in job.steps.iter_mut().zip(states) {
+    for (step, mut state) in job.steps.iter_mut().zip(states) {
+        // The values in the Job's Environment order.
+        let values: Vec<_> = state
+            .envs
+            .iter_mut()
+            .filter_map(|e| e.values.take())
+            .collect();
+        step.environment_parameters = (!values.is_empty()).then_some(values);
         let statuses = step_statuses(sub, state);
         step.entered_job_environments = entered_job_environments(&statuses, sub.candidates.len());
         step.environment_statuses = lists_env_params.then_some(statuses);
@@ -74,13 +82,13 @@ fn step_statuses(
     let job_envs = sub
         .candidates
         .iter()
-        .zip(&state.statuses)
-        .filter_map(|(c, status)| {
+        .zip(&state.envs)
+        .filter_map(|(c, decided)| {
             Some(job::StepEnvironmentStatus {
                 document: job::Document::JobTemplate,
                 environment: c.environment.name.clone(),
                 scope: job::EnvironmentScope::Job,
-                status: (*status)?,
+                status: decided.status?,
             })
         });
     let step = state

@@ -10,12 +10,13 @@
 //! order, which `create_job` documents
 //! (`src/job/create_job/mod.rs`), so a change to it is deliberate.
 //!
-//! Job creation takes §7.4.1's steps 2–4 for each Step, then the
+//! Job creation takes §7.4.1's steps 2–5 and 7 for each Step, then the
 //! single-layer rule of step 7, and reports every error in one
 //! `ModelValidation` for `JobTemplate`: the template-validation-style checks
-//! first, then by §7.4.1 step, then by Step, then by the entry's place in
-//! the Step's `dependencies`. A Step with an error from steps 1–4 gets no
-//! later check; the other Steps do.
+//! first, then by §7.4.1 step, then by Step, then by the Environment's
+//! place in the Job's Environment order (an entry's error of steps 2–4 by
+//! its place in the Step's `dependencies`). A Step with an error from steps
+//! 1–4 gets no checks from steps 5 and 7; the other Steps do.
 //!
 //! [`create`], which most tests here use, also creates every failing Job
 //! Template that lists `ENV_PARAMS` again with `ENV_PARAMS` removed in
@@ -27,12 +28,12 @@
 //! template validation would reject, a template built or edited in code.)
 
 use openjd_model::job::Job;
-use openjd_model::template::JobTemplate;
+use openjd_model::template::{EnvironmentParameterValue, JobTemplate};
 use openjd_model::{CallerLimits, ModelError};
 
 use crate::env_params_common::{
-    assert_message, job_ok, job_params, missing_entry, submission, table, template_ctx, Submission,
-    HEAD, WRAP,
+    assert_message, at, env, env_ok, job_ok, job_params, missing_entry, missing_parameters_message,
+    submission, table, template_ctx, Submission, HEAD, WRAP,
 };
 
 /// Create the Job from `jt_src` with Job Parameter values `params`.
@@ -139,12 +140,44 @@ fn create_errs(rows: &[(&str, Case)]) {
     table(rows, |c| create_err(&c.jt, &[], &c.expected));
 }
 
+/// A literal INT `default` of 1, to edit into a decoded template.
+fn one() -> Option<EnvironmentParameterValue> {
+    env_ok(&env(
+        "name: O, envParameterDefinitions: [{name: N, type: INT, default: 1}]",
+    ))
+    .environment
+    .env_parameter_definitions
+    .unwrap()[0]
+        .default
+        .clone()
+}
+
+/// A Job Template with the Job Environments R (P INT, at least 5) and F
+/// (Q, with a default), the Job Parameters N (1), T (true) and B
+/// (false), and Steps S0 (`s0`, YAML lines) and S1 (`s1`). An entry
+/// `{environment: R, parameters: {P: "{{Param.N}}"}}` fails at §7.4.1
+/// step 7.
+fn s0_s1(s0: &str, s1: &str) -> String {
+    format!(
+        "{HEAD}parameterDefinitions: [{{name: N, type: INT, default: 1}}, {{name: T, type: BOOL, \
+         default: true}}, {{name: B, type: BOOL, default: false}}]\njobEnvironments:\n\
+         - {{name: R, activation: ON_REQUEST, envParameterDefinitions: [{{name: P, type: INT, \
+         minValue: 5}}], variables: {{V: r}}}}\n- {{name: F, activation: ON_REQUEST, \
+         envParameterDefinitions: [{{name: Q, type: INT, default: 1}}], variables: {{V: f}}}}\n\
+         - {{name: A, activation: ALWAYS, variables: {{V: a}}}}\nsteps:\n- name: S0\n{s0}  script: \
+         {{actions: {{onRun: {{command: x}}}}}}\n- name: S1\n{s1}  script: {{actions: {{onRun: \
+         {{command: x}}}}}}\n"
+    )
+}
+
+const R_BAD: &str = "{environment: R, parameters: {P: \"{{Param.N}}\"}}";
+
 // ── The template-validation-style checks come first ──────────────────
 
 /// Job Parameters L, Root and Base; Step S0's entry for R has an
-/// `enableIf` that fails (§7.4.1 step 2), and Step S1's `let` binding is
-/// evaluated once with POSIX semantics. With Job Parameter values
-/// `params`.
+/// `enableIf` that fails (§7.4.1 step 2), and Step S1's entry value reads
+/// its `let` binding, evaluated once with POSIX semantics. With Job
+/// Parameter values `params`.
 fn validation_and_step_2(params: &[(&str, &str)]) -> Submission {
     let jt = job_ok(&format!(
         "{HEAD}parameterDefinitions: [{{name: L, type: 'LIST[INT]', default: [1]}}, {{name: Root, \
@@ -161,15 +194,67 @@ fn validation_and_step_2(params: &[(&str, &str)]) -> Submission {
 }
 
 /// A row of [`the_template_validation_style_checks_come_first`]: a
-/// submission, and the whole message its job creation fails with.
+/// submission, possibly of an edited template, and the whole message its
+/// job creation fails with.
 type Edited = (fn() -> Submission, &'static str);
 
 /// The template-validation-style checks come before every §7.4.1 step's
-/// errors: a Step whose `let` binding fails gives its error, and the other
-/// Steps only their step 2 errors.
+/// errors, in the order they are made: the Job Environments'
+/// carried-forward checks, then their literal `default`s, then each Step's
+/// carried-forward checks. A Step whose `let` binding fails gives its error,
+/// and the other Steps only their step 2 errors. Decode rejects a literal
+/// default that fails its definition, so the rows that need one edit
+/// decoded templates.
 #[test]
 fn the_template_validation_style_checks_come_first() {
-    let rows: [(&str, Edited); 1] = [
+    let rows: [(&str, Edited); 3] = [
+        (
+            // J's N defaults to 1. S's entry for J has an enableIf that
+            // reads Job.Name, so template validation leaves J to job
+            // creation.
+            "the Job Template's default, then step 5",
+            (
+                || {
+                    let mut jt = job_ok(&format!(
+                        "{HEAD}jobEnvironments:\n- {{name: J, envParameterDefinitions: [{{name: N, \
+                         type: INT, minValue: 5, default: 5}}, {{name: P, type: STRING}}], \
+                         variables: {{V: j}}}}\n{}",
+                        "steps:\n- name: S\n  dependencies: [{environment: J, enableIf: \
+                         \"Job.Name == 'J'\"}]\n  script: {actions: {onRun: {command: x}}}\n"
+                    ));
+                    jt.job_environments.as_mut().unwrap()[0]
+                        .env_parameter_definitions
+                        .as_mut()
+                        .unwrap()[0]
+                        .default = one();
+                    Submission::of(jt, &[])
+                },
+                "Model validation error: 2 validation errors for JobTemplate\njobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tParameter 'N': value 1 is less than minimum 5\nsteps[0]:\n\tStep 'S' does not supply required parameter 'P' of Environment 'J'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.",
+            ),
+        ),
+        (
+            // J's variable and S's command read Param.L[4]; J's N default
+            // is edited to 1.
+            "in the order they are made",
+            (
+                || {
+                    let mut jt = job_ok(&format!(
+                        "{HEAD}parameterDefinitions: [{{name: L, type: 'LIST[INT]', default: \
+                         [1]}}]\njobEnvironments:\n- {{name: J, envParameterDefinitions: [{{name: \
+                         N, type: INT, minValue: 5, default: 5}}], variables: {{V: \
+                         \"{{{{Param.L[4]}}}}\"}}}}\nsteps:\n- name: S\n  script: {{actions: \
+                         {{onRun: {{command: \"{{{{Param.L[4]}}}}\"}}}}}}\n"
+                    ));
+                    jt.job_environments.as_mut().unwrap()[0]
+                        .env_parameter_definitions
+                        .as_mut()
+                        .unwrap()[0]
+                        .default = one();
+                    Submission::of(jt, &[])
+                },
+                "Model validation error: 3 validation errors for JobTemplate\njobEnvironments[0] -> variables -> V:\n\tFailed to parse interpolation expression at [0, 14]. Index 4 out of bounds for list of length 1\n  Param.L[4]\n  ~~~~~~~^~~\njobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tParameter 'N': value 1 is less than minimum 5\nsteps[0] -> script -> actions -> onRun -> command:\n\tFailed to parse interpolation expression at [0, 14]. Index 4 out of bounds for list of length 1\n  Param.L[4]\n  ~~~~~~~^~~",
+            ),
+        ),
         (
             // S1's binding fails, so S1 is uninstantiable, and the other
             // Steps get only §7.4.1 step 2.
@@ -206,10 +291,106 @@ fn errors_are_reported_by_step_then_by_step() {
         rows.push(("a step 3 error before another Step's step 4 error", case(&src(&format!("- name: S0\n  dependencies: [{declines}]\n{script}- name: S1\n  dependencies: [{{environment: Missing}}]\n{script}")), &format!("Model validation error: 2 validation errors for JobTemplate\nsteps[1] -> dependencies[0] -> environment:\n{missing}\nsteps[0] -> dependencies[0] -> enableIf:\n{always}"))));
         rows.push(("a step 3 error before the same Step's step 4 error", case(&src(&format!("- name: S0\n  dependencies: [{declines}, {{environment: Missing}}]\n{script}")), &format!("Model validation error: 2 validation errors for JobTemplate\nsteps[0] -> dependencies[1] -> environment:\n{missing}\nsteps[0] -> dependencies[0] -> enableIf:\n{always}"))));
     }
+    {
+        // Step A misses Seats (§7.4.1 step 5; its entry's enableIf is an
+        // expression, so template validation leaves it to job creation); Step B
+        // names Missing (step 3). Both are reported, B's first: by step before
+        // Step order. B misses Seats too, which is not reported: the step 3
+        // error stops B after step 4.
+        let jt = format!(
+            "{HEAD}parameterDefinitions: [{{name: UseLic, type: BOOL, default: true}}]\n\
+             jobEnvironments:\n- {{name: Lic, activation: ON_REQUEST, envParameterDefinitions: \
+             [{{name: Seats, type: INT}}], variables: {{V: v}}}}\nsteps:\n\
+             - name: A\n  dependencies: [{{environment: Lic, enableIf: \"Param.UseLic\"}}]\n  \
+             script: {{actions: {{onRun: {{command: x}}}}}}\n\
+             - name: B\n  dependencies: [{{environment: Missing}}, {{environment: Lic, enableIf: \
+             \"Param.UseLic\"}}]\n  \
+             script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        );
+        rows.push((
+            "a step 3 error before another Step's step 5 error",
+            case(
+                &jt,
+                &format!(
+                    "Model validation error: 2 validation errors for JobTemplate\n{}\n{}",
+                    missing_entry("steps[1] -> dependencies[0] -> environment", "Missing"),
+                    at(
+                        "steps[0]",
+                        &missing_parameters_message("A", "'Seats' of Environment 'Lic'")
+                    )
+                ),
+            ),
+        ));
+    }
+    {
+        // In one Step: a carried-forward check of its script (template-
+        // validation style), then an undeclared key and a missing value (both
+        // step 5, at J's place, the key found first).
+        let jt = format!(
+            "{HEAD}parameterDefinitions: [{{name: L, type: 'LIST[INT]', default: [1]}}, {{name: B, \
+             type: BOOL, default: true}}]\n\
+             jobEnvironments:\n\
+             - {{name: J, envParameterDefinitions: [{{name: P, type: STRING}}], variables: {{V: \
+             j}}}}\nsteps:\n\
+             - name: S\n  dependencies: [{{environment: J, enableIf: \"Param.B\", parameters: \
+             {{Z: 1}}}}]\n  script: {{actions: {{onRun: {{command: x, args: \
+             ['{{{{Param.L[4]}}}}']}}}}}}\n"
+        );
+        rows.push(("stages within one Step", case(&jt, "Model validation error: 3 validation errors for JobTemplate\nsteps[0] -> script -> actions -> onRun -> args[0]:\n\tFailed to parse interpolation expression at [0, 14]. Index 4 out of bounds for list of length 1\n  Param.L[4]\n  ~~~~~~~^~~\nsteps[0] -> dependencies[0] -> parameters -> Z:\n\tStep 'S' supplies parameter 'Z' to Environment 'J', which declares no such parameter. Declared: P.\nsteps[0]:\n\tStep 'S' does not supply required parameter 'P' of Environment 'J'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.")));
+    }
     create_errs(&rows);
 }
 
-// ── Within a step: the entry index ───────────────────────────────────
+// ── Within a step: the Job's Environment order, then the entry index ───
+
+/// Within a §7.4.1 step, a Step's errors follow the Job's Environment
+/// order (Template Schemas §1.1 item 7), whatever the order they were found
+/// in, and an error naming several Environments is filed at the first. A
+/// Step's entry errors (steps 2–4) follow the entries' order in its
+/// `dependencies`.
+#[test]
+fn within_a_step_errors_follow_the_environment_order_then_the_entry_order() {
+    let mut rows = Vec::new();
+    {
+        // R2's entry comes first, but R1 comes first in the Job's order: the
+        // step 7 value errors follow the Job's order.
+        let r = |name: &str| {
+            format!(
+                "- {{name: {name}, activation: ON_REQUEST, envParameterDefinitions: [{{name: X, type: \
+                 INT, minValue: 5}}], variables: {{V: r}}}}\n"
+            )
+        };
+        let jt = format!(
+            "{HEAD}parameterDefinitions: [{{name: L, type: 'LIST[INT]', default: [1]}}]\n\
+             jobEnvironments:\n{}{}steps:\n- name: S0\n  dependencies: [{{environment: R2, \
+             parameters: {{X: \"{{{{Param.L[0]}}}}\"}}}}, {{environment: R1, parameters: {{X: \
+             \"{{{{Param.L[0]}}}}\"}}}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n",
+            r("R1"),
+            r("R2")
+        );
+        rows.push(("step 7 by Environment order, not entry order", case(&jt, "Model validation error: 2 validation errors for JobTemplate\nsteps[0] -> dependencies[1] -> parameters -> X:\n\tParameter 'X': value 1 is less than minimum 5\nsteps[0] -> dependencies[0] -> parameters -> X:\n\tParameter 'X': value 1 is less than minimum 5")));
+    }
+    {
+        // J0 misses P; J1 misses Q, has an undeclared key Z (step 5, at J1's
+        // place) and R below its minimum (step 7). The constraint 7 error
+        // (step 5) names J0 first, so it is filed at J0 and precedes J1's key.
+        // S's entries have an enableIf that reads a Job Parameter, so
+        // template validation leaves both to job creation.
+        let jt = format!(
+            "{HEAD}parameterDefinitions: [{{name: B, type: BOOL, default: true}}]\n\
+             jobEnvironments:\n\
+             - {{name: J0, envParameterDefinitions: [{{name: P, type: STRING}}], variables: {{V: \
+             a}}}}\n\
+             - {{name: J1, envParameterDefinitions: [{{name: Q, type: STRING}}, {{name: R, type: \
+             INT, minValue: 5}}], variables: {{V: b}}}}\nsteps:\n- name: S\n  \
+             dependencies: [{{environment: J1, enableIf: \"Param.B\", parameters: {{R: 1, Z: 1}}}}, \
+             {{environment: J0, enableIf: \"Param.B\"}}]\n  \
+             script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        );
+        rows.push(("the Job Environments' constraint 7 at its first Environment", case(&jt, "Model validation error: 3 validation errors for JobTemplate\nsteps[0]:\n\tStep 'S' does not supply required parameters 'P' of Environment 'J0'; 'Q' of Environment 'J1'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.\nsteps[0] -> dependencies[0] -> parameters -> Z:\n\tStep 'S' supplies parameter 'Z' to Environment 'J1', which declares no such parameter. Declared: Q, R.\nsteps[0] -> dependencies[0] -> parameters -> R:\n\tParameter 'R': value 1 is less than minimum 5")));
+    }
+    create_errs(&rows);
+}
 
 #[test]
 fn order_step_2_by_entry_index_in_an_edited_template() {
@@ -232,8 +413,9 @@ fn order_step_2_by_entry_index_in_an_edited_template() {
 
 // ── An error of steps 2 to 4 stops its Step, and only its Step ───────
 
-/// §7.4.1: a Step with an error from steps 1–4 gets no later checks, such
-/// as the single-layer rule.
+/// §7.4.1: a Step with an error from steps 1–4 gets no checks from steps 5
+/// and 7, such as its values and the single-layer rule, and loses the
+/// step 5 errors found before the stop; the other Steps keep theirs.
 #[test]
 fn an_error_of_steps_2_to_4_stops_its_step() {
     let mut rows = Vec::new();
@@ -248,6 +430,33 @@ fn an_error_of_steps_2_to_4_stops_its_step() {
              script: {{actions: {{onRun: {{command: x}}}}}}\n"
         );
         rows.push(("a step 4 error", case(&jt, "Model validation error: 1 validation error for JobTemplate\nsteps[0] -> dependencies[0] -> enableIf:\n\tis false, so Step 'S' would decline Environment 'A', whose activation is ALWAYS: no Step can leave out an ALWAYS Environment (Template Schemas §3.2 item 3.2).")));
+    }
+    {
+        // S has an undeclared key Q (step 5) and names Missing (step 3);
+        // the step 3 error stops S, so Q is not reported.
+        let jt = format!(
+            "{HEAD}parameterDefinitions: [{{name: B, type: BOOL, default: true}}]\n\
+             jobEnvironments:\n- {{name: A, envParameterDefinitions: [{{name: P, type: STRING, \
+             default: p}}], variables: {{V: a}}}}\nsteps:\n- name: S\n  dependencies: \
+             [{{environment: A, enableIf: \"Param.B\", parameters: {{Q: 2}}}}, {{environment: \
+             Missing}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        );
+        rows.push(("a stopped Step's undeclared keys are not reported", case(&jt, "Model validation error: 1 validation error for JobTemplate\nsteps[0] -> dependencies[1] -> environment:\n\tnames Environment 'Missing', which is not a jobEnvironments entry of the Job Template, and no Environment Template is attached. The entry is required; set 'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 item 2).")));
+    }
+    {
+        // specs/model/job-creation.md's example: Lic's Seats has no default
+        // and S supplies none (step 5), but the entry naming Missing (step 3)
+        // stops S, so only that is reported; without it, the Seats error.
+        let jt = format!(
+            "{HEAD}parameterDefinitions: [{{name: UseLic, type: BOOL, default: true}}]\n\
+             jobEnvironments:\n- {{name: Lic, envParameterDefinitions: [{{name: Seats, type: \
+             INT}}], variables: {{V: v}}}}\nsteps:\n- name: S\n  dependencies: [{{environment: \
+             Lic, enableIf: \"Param.UseLic\"}}, {{environment: Missing}}]\n  script: {{actions: \
+             {{onRun: {{command: x}}}}}}\n"
+        );
+        rows.push(("the spec's example: the step 3 error alone", case(&jt, "Model validation error: 1 validation error for JobTemplate\nsteps[0] -> dependencies[1] -> environment:\n\tnames Environment 'Missing', which is not a jobEnvironments entry of the Job Template, and no Environment Template is attached. The entry is required; set 'required: false' if the Step can run without the Environment (Template Schemas §3.2.1 item 2).")));
+        let fixed = jt.replace(", {environment: Missing}", "");
+        rows.push(("the spec's example without the step 3 error", case(&fixed, "Model validation error: 1 validation error for JobTemplate\nsteps[0]:\n\tStep 'S' does not supply required parameter 'Seats' of Environment 'Lic'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.")));
     }
     {
         // S's two wrapping Step Environments are both entered (Inner's enableIf
@@ -276,6 +485,35 @@ fn an_error_of_steps_2_to_4_stops_its_step() {
              have at most one Environment defining wrap hooks (RFC 0008).")));
     }
     create_errs(&rows);
+}
+
+#[test]
+fn a_later_steps_step_2_to_4_error_stops_that_step_not_the_first() {
+    // S0's only error is its R value (step 7). S1 has an error from one of
+    // steps 1–4 and its own R value: S1 is stopped, S0 is not.
+    let s0 = format!("  dependencies: [{R_BAD}]\n");
+    // Step 4: S1's entry for the ALWAYS A is disabled.
+    let jt = s0_s1(
+        &s0,
+        &format!("  dependencies: [{{environment: A, enableIf: \"Param.B\"}}, {R_BAD}]\n"),
+    );
+    create_err(&jt, &[], "Model validation error: 2 validation errors for JobTemplate\nsteps[1] -> dependencies[0] -> enableIf:\n\tis false, so Step 'S1' would decline Environment 'A', whose activation is ALWAYS: no Step can leave out an ALWAYS Environment (Template Schemas §3.2 item 3.2).\nsteps[0] -> dependencies[0] -> parameters -> P:\n\tParameter 'P': value 1 is less than minimum 5");
+    // Step 3: S1's enabled, required entry names no Environment.
+    let jt = s0_s1(
+        &s0,
+        &format!("  dependencies: [{{environment: Missing}}, {R_BAD}]\n"),
+    );
+    create_err(&jt, &[], &format!("Model validation error: 2 validation errors for JobTemplate\n{}\nsteps[0] -> dependencies[0] -> parameters -> P:\n\tParameter 'P': value 1 is less than minimum 5", missing_entry("steps[1] -> dependencies[0] -> environment", "Missing")));
+    // Step 2: S1 has a duplicate entry (a template edited after decoding).
+    let mut jt = job_ok(&s0_s1(
+        &s0,
+        &format!("  dependencies: [{R_BAD}, {{environment: F}}]\n"),
+    ));
+    let deps = jt.steps[1].dependencies.as_mut().unwrap();
+    let f = deps[1].clone();
+    deps.push(f);
+    let values = job_params(&jt, &[]);
+    assert_message(openjd_model::create_job(&jt, &values, &template_ctx(&jt)), "Model validation error: 2 validation errors for JobTemplate\nsteps[1] -> dependencies[2] -> environment:\n\tduplicate environment dependency 'F'.\nsteps[0] -> dependencies[0] -> parameters -> P:\n\tParameter 'P': value 1 is less than minimum 5");
 }
 
 // ── A Step that cannot be instantiated ───────────────────────────────

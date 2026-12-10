@@ -3,15 +3,17 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 //! `ENV_PARAMS`: a Step's `environment:` entry whose `enableIf` is `false`
-//! declines a `BY_DEFAULT` Environment (Template Schemas §3.2 item 3.2): at
-//! template validation, where it is known to be `false`, constraint 7 does
-//! not list the parameters the Environment would need; and at job creation
-//! the Step's Sessions do not enter it, so the single-layer rule does not
-//! count it.
+//! supplies no values, and declines a `BY_DEFAULT` Environment (Template
+//! Schemas §3.2 item 3.2): at template validation, where it is known to be
+//! `false`, constraint 7 does not list the parameters the Environment would
+//! need, and its values are not checked; and at job creation the Step's
+//! Sessions do not enter it, so neither the value checks nor the
+//! single-layer rule count it.
 
 use crate::env_params_common::{
-    at, job_err, missing_entry, missing_parameters_message, table, two_wrap_layers, wrap_env,
-    wrap_job, wrap_layers_for_steps, Expect, Stages, HEAD, RUN, WRAP_HEAD,
+    at, job_err, missing_entry, missing_parameters_message, not_allowed, table, two_wrap_layers,
+    undeclared, wrap_env, wrap_job, wrap_layers_for_steps, Created, Expect, Stages,
+    ValidationThenCreation, HEAD, RUN, WRAP_HEAD,
 };
 
 /// The rest of a Job Template with one Job Environment `Lic` of
@@ -45,6 +47,29 @@ fn lic(activation: &str, enable_if: &str, value: &str) -> String {
         .replace("VALUE", value)
 }
 
+/// [`lic`] (`BY_DEFAULT`) with an INT `Product`, which A's entry supplies
+/// as `"{{ 'x' }}"`.
+fn typed(enable_if: &str) -> String {
+    lic("BY_DEFAULT", enable_if, "\"{{ 'x' }}\"")
+        .replace(
+            "{name: Product, type: STRING, allowedValues: [maya, nuke]}",
+            "{name: Product, type: INT}",
+        )
+        .replace("{Product: maya}", "{Product: 1}")
+}
+
+const MODE_ON: &str = r#""Param.Mode == 'on'""#;
+
+/// Job creation's error for `"{{ 'x' }}"` supplied to an INT parameter.
+const TYPED_AT_CREATION: &str = "steps[0] -> dependencies[0] -> parameters -> Product:\n\tcould \
+                                 not be resolved as a value of type INT: Cannot convert 'x' to \
+                                 int: invalid digit found in string";
+
+/// Pass 8's error for `"{{ 'x' }}"` supplied to an INT parameter.
+const TYPED_ERROR: &str = "steps[0] -> dependencies[0] -> parameters -> Product:\n\tFailed to \
+                           parse interpolation expression at [0, 9]. Cannot convert 'x' to int: \
+                           invalid digit found in string";
+
 // ── §3.2 item 3.2: a disabled entry declines a BY_DEFAULT Environment ───
 
 #[test]
@@ -67,6 +92,80 @@ fn a_declined_environments_parameters_are_not_listed_as_missing() {
             "steps[0]",
             &missing_parameters_message("A", "'Seat' of Environment 'Other'"),
         )],
+    );
+}
+
+/// §3.2 item 3.2 and §7.6 rule 5: a disabled entry's parameters are not
+/// checked, so each row's undeclared key, literal or format-string value
+/// outside `allowedValues`, or mistyped format string is no error at
+/// template validation for an entry that is `false` or may be, nor at job
+/// creation where it is disabled; enabled, each is.
+#[test]
+fn a_disabled_entrys_values_are_checked_only_if_enabled() {
+    let houdini = not_allowed(
+        "steps[0] -> dependencies[0] -> parameters -> Product",
+        "Product",
+        "houdini",
+    );
+    table(
+        &[
+            (
+                "literal outside allowedValues: false",
+                ValidationThenCreation::of(lic("BY_DEFAULT", "false", "houdini"))
+                    .valid()
+                    .creates(&[], Created::Ok),
+            ),
+            // A format-string value is resolved only when the Job is
+            // created.
+            (
+                "format string outside allowedValues: expression",
+                ValidationThenCreation::of(lic("BY_DEFAULT", MODE_ON, "\"{{ 'hou' + 'dini' }}\""))
+                    .valid()
+                    .creates(&[], Created::Ok)
+                    .creates(&[("Mode", "on")], Created::Err(&[&houdini])),
+            ),
+            (
+                "undeclared key and literal outside allowedValues: expression",
+                ValidationThenCreation::of(lic("BY_DEFAULT", MODE_ON, "houdini").replace(
+                    "parameters: {Product: houdini}",
+                    "parameters: {Product: houdini, Bogus: x}",
+                ))
+                .valid()
+                .creates(&[], Created::Ok)
+                .creates(
+                    &[("Mode", "on")],
+                    Created::Err(&[
+                        &undeclared(
+                            "steps[0] -> dependencies[0]",
+                            "A",
+                            "Bogus",
+                            "'Lic'",
+                            "Product",
+                        ),
+                        &houdini,
+                    ]),
+                ),
+            ),
+            // Pass 8 types a format-string value only for an enabled entry.
+            (
+                "mistyped format string: false",
+                ValidationThenCreation::of(typed("false"))
+                    .valid()
+                    .creates(&[], Created::Ok),
+            ),
+            (
+                "mistyped format string: true",
+                ValidationThenCreation::of(typed("true")).rejects(&[TYPED_ERROR]),
+            ),
+            (
+                "mistyped format string: expression",
+                ValidationThenCreation::of(typed(MODE_ON))
+                    .valid()
+                    .creates(&[], Created::Ok)
+                    .creates(&[("Mode", "on")], Created::Err(&[TYPED_AT_CREATION])),
+            ),
+        ],
+        ValidationThenCreation::run,
     );
 }
 

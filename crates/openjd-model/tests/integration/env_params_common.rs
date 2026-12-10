@@ -572,6 +572,37 @@ impl<'a> ValidationThenCreation<'a> {
     }
 }
 
+/// A Step's effective Environment parameter values, one
+/// `document/environment: name=type:value, ...` line each.
+pub fn rendered_values(step: &openjd_model::job::Step) -> Vec<String> {
+    step.environment_parameters
+        .iter()
+        .flatten()
+        .map(|v| {
+            let entries: Vec<String> = v
+                .values
+                .as_value()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    let value = match &e["value"] {
+                        serde_json::Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    format!(
+                        "{}={}:{}",
+                        e["name"].as_str().unwrap(),
+                        e["type"].as_str().unwrap(),
+                        value
+                    )
+                })
+                .collect();
+            format!("{}/{}: {}", v.document, v.environment, entries.join(", "))
+        })
+        .collect()
+}
+
 /// The Job Environments Step `step` of `job` enters, by name.
 pub fn entered_own(job: &Job, step: usize) -> Vec<String> {
     job.job_environments

@@ -93,6 +93,9 @@ pub fn validate_structure(
         }
         for (i, env) in envs.iter().enumerate() {
             env_count += 1;
+            // Job creation reports a duplicate that declares parameters in an
+            // edited template with the same message (`job_environments` in
+            // `job/create_job/env_params.rs`).
             if !job_env_names.insert(env.name.clone()) {
                 errors.add(
                     &path_index(&envs_path, i),

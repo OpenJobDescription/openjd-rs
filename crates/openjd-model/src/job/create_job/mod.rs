@@ -94,7 +94,9 @@ impl EvalBudgets {
 /// Job creation takes the steps of Template Schemas §7.4.1 over the Job
 /// Template, and records on each Step what it decided about the Step's
 /// Environments ([`job::Step::entered_job_environments`] and, with
-/// `ENV_PARAMS`, [`job::Step::environment_statuses`]). Every check failure
+/// `ENV_PARAMS`, [`job::Step::environment_statuses`]) and the Step's
+/// effective Environment parameter values
+/// ([`job::Step::environment_parameters`]). Every check failure
 /// is reported in one `ModelError::ModelValidation` for `JobTemplate`, in
 /// the order of §7.4.1's steps; a failure that makes a Step
 /// uninstantiable (resolving its host requirements or parameter space)
@@ -112,7 +114,10 @@ pub fn create_job(
 ) -> Result<job::Job, ModelError> {
     let mut staged = StagedErrors::default();
     let sub = Submission::new(job_template, job_parameter_values, ctx, &mut staged)?;
-    let envs = env_params::job_environments(&sub);
+    // §4.5 item 2: the Job Environments' literal `default`s are checked
+    // before any Step, since one that fails is an error even when no Step
+    // takes it.
+    let envs = env_params::job_environments(&sub, staged.at(Stage::Validation, 0, 0));
     let mut steps = Vec::with_capacity(job_template.steps.len());
     let mut states = Vec::with_capacity(job_template.steps.len());
     for (index, st) in job_template.steps.iter().enumerate() {
@@ -140,8 +145,9 @@ pub fn create_job(
     statuses::created_job(&sub, job, states, staged)
 }
 
-/// §7.4.1 steps 2–4 for one Step. A Step with an error from them has no
-/// fixed set of Environments (it is stopped).
+/// §7.4.1 steps 2–5 and 7 for one Step. A Step with an error from steps
+/// 2–4 has no fixed set of Environments (it is stopped), so steps 5 and 7
+/// are not taken for it.
 fn take_job_creation_steps<'a>(
     sub: &Submission<'_>,
     envs: &env_params::Environments<'a>,
@@ -152,6 +158,10 @@ fn take_job_creation_steps<'a>(
     env_params::step3_resolve_entries(envs, state, staged);
     env_params::step4_environment_set(envs, state, staged);
     state.stopped = staged.stopped(state.index);
+    if !state.stopped {
+        env_params::step5_effective_values(sub, envs, state, staged);
+        env_params::step7_value_checks(envs, state, staged);
+    }
 }
 
 /// One Job Environment of the Job, in written order. Its index in
@@ -183,6 +193,9 @@ pub(super) struct Submission<'a> {
     /// so the cost of those checks does not grow with the number of Job
     /// Environments times the length of the list.
     env_check_symtab: SymbolTable,
+    /// The table `default`s resolve in: the Job Parameters and `Job.Name`,
+    /// without `Job.EnvNames` (§4.5 item 1, §7.3.2).
+    pub(super) default_symtab: SymbolTable,
     /// The Job Environments, in written order.
     pub(super) candidates: Vec<Candidate<'a>>,
     /// Whether `ctx` enables `EXPR`.
@@ -223,6 +236,8 @@ impl<'a> Submission<'a> {
 
         let mut symtab = build_symbol_table(job_parameter_values)?;
         let job_name = resolve_job_name(job_template, &symtab, &limits, budgets)?;
+        let mut default_symtab = symtab.clone();
+        default_symtab.set("Job.Name", ExprValue::String(job_name.clone()))?;
 
         let candidates: Vec<Candidate<'a>> = job_template
             .job_environments
@@ -261,6 +276,7 @@ impl<'a> Submission<'a> {
             job_name,
             symtab,
             env_check_symtab,
+            default_symtab,
             candidates,
             has_expr,
             template_expr: job_template.profile().has_extension(ModelExtension::Expr),
@@ -337,7 +353,8 @@ impl<'a> Submission<'a> {
             .collect()
     }
 
-    /// The Job, with no Step's `entered_job_environments` set yet.
+    /// The Job, with no Step's `entered_job_environments` or
+    /// `environment_parameters` set yet.
     fn job(&self, steps: Vec<job::Step>) -> job::Job {
         let jt = self.job_template;
         job::Job {

@@ -17,7 +17,8 @@
 //! first.
 //!
 //! The checks job creation makes in the template-validation style before
-//! §7.4.1's steps (the carried-forward resolved-value checks) are filed under [`Stage::Validation`], first, in the
+//! §7.4.1's steps (the carried-forward resolved-value checks and the
+//! literal `default`s) are filed under [`Stage::Validation`], first, in the
 //! order they were made.
 //!
 //! A Step with an error from steps 1–4 has no fixed set of Environments,
@@ -43,8 +44,11 @@ pub(crate) enum Stage {
     /// Step 4: the Step's set of Environments from `activation` and its
     /// entries (a disabled entry for an `ALWAYS` Environment).
     Step4,
-    /// Step 7: the checks over the Step's set, such as the single-layer
-    /// rule.
+    /// Step 5: the Step's effective values (the entries' keys) and
+    /// constraint 7 over the Environments that apply to it.
+    Step5,
+    /// Step 7: the checks of the values (constraint 6), and the checks
+    /// over the Step's set, such as the single-layer rule.
     Step7,
 }
 
@@ -133,11 +137,12 @@ mod tests {
             .add(&[], "7/any");
         staged.at(Stage::Step7, 0, 1).add(&[], "7/0/1 b");
         staged.at(Stage::Step7, 2, 0).add(&[], "7/2/0");
+        staged.at(Stage::Step5, 2, 0).add(&[], "5/2/0");
         staged.at(Stage::Validation, 0, 0).add(&[], "validation");
         assert_eq!(
             messages(staged, "M"),
-            "Model validation error: 7 validation errors for M\nM: validation\nM: 3/1/0\n\
-             M: 7/0/0\nM: 7/0/1 a\nM: 7/0/1 b\nM: 7/2/0\nM: 7/any"
+            "Model validation error: 8 validation errors for M\nM: validation\nM: 3/1/0\n\
+             M: 5/2/0\nM: 7/0/0\nM: 7/0/1 a\nM: 7/0/1 b\nM: 7/2/0\nM: 7/any"
         );
     }
 
@@ -145,6 +150,7 @@ mod tests {
     fn a_step_is_stopped_by_an_error_of_steps_2_to_4_only() {
         let mut staged = StagedErrors::default();
         staged.at(Stage::Validation, 0, 0).add(&[], "v");
+        staged.at(Stage::Step5, 0, 0).add(&[], "5");
         staged.at(Stage::Step7, 0, 0).add(&[], "7");
         // An empty bucket stops nothing.
         staged.at(Stage::Step2, 0, 0);
@@ -179,17 +185,18 @@ mod tests {
     fn a_stopped_steps_errors_from_steps_5_to_8_are_left_out() {
         let mut staged = StagedErrors::default();
         staged
-            .at(Stage::Step7, 0, 0)
-            .add(&[], "7/0 filed before the stop");
+            .at(Stage::Step5, 0, 0)
+            .add(&[], "5/0 filed before the stop");
         staged.at(Stage::Step2, 0, 0).add(&[], "2/0");
         staged.at(Stage::Step7, 0, NO_SINGLE_INDEX).add(&[], "7/0");
+        staged.at(Stage::Step5, 1, 0).add(&[], "5/1");
         staged.at(Stage::Step7, 1, 0).add(&[], "7/1");
         staged
             .at(Stage::Step7, NO_SINGLE_INDEX, 0)
             .add(&[], "7/any");
         assert_eq!(
             messages(staged, "M"),
-            "Model validation error: 3 validation errors for M\nM: 2/0\nM: 7/1\nM: 7/any"
+            "Model validation error: 4 validation errors for M\nM: 2/0\nM: 5/1\nM: 7/1\nM: 7/any"
         );
     }
 }

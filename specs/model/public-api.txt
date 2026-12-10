@@ -494,6 +494,26 @@ impl serde_core::ser::Serialize for openjd_model::job::EnvironmentActions
 pub fn openjd_model::job::EnvironmentActions::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentActions
 pub fn openjd_model::job::EnvironmentActions::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::job::EnvironmentParameterValues
+pub openjd_model::job::EnvironmentParameterValues::document: openjd_model::job::Document
+pub openjd_model::job::EnvironmentParameterValues::environment: alloc::string::String
+pub openjd_model::job::EnvironmentParameterValues::values: openjd_expr::symbol_table::SerializedSymbolTable
+impl openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::values_equal(&self, &openjd_model::job::EnvironmentParameterValues) -> bool
+impl core::clone::Clone for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::clone(&self) -> openjd_model::job::EnvironmentParameterValues
+impl core::cmp::Eq for openjd_model::job::EnvironmentParameterValues
+impl core::cmp::PartialEq for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::eq(&self, &openjd_model::job::EnvironmentParameterValues) -> bool
+impl core::fmt::Debug for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::EnvironmentParameterValues
+impl serde_core::ser::Serialize for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::job::EnvironmentRef
 pub openjd_model::job::EnvironmentRef::document: openjd_model::job::Document
 pub openjd_model::job::EnvironmentRef::environment: alloc::string::String
@@ -618,6 +638,7 @@ pub struct openjd_model::job::Step
 pub openjd_model::job::Step::dependencies: core::option::Option<alloc::vec::Vec<openjd_model::job::StepDependency>>
 pub openjd_model::job::Step::description: core::option::Option<alloc::string::String>
 pub openjd_model::job::Step::entered_job_environments: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentRef>>
+pub openjd_model::job::Step::environment_parameters: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentParameterValues>>
 pub openjd_model::job::Step::environment_statuses: core::option::Option<openjd_model::job::StepEnvironmentStatuses>
 pub openjd_model::job::Step::host_requirements: core::option::Option<openjd_model::job::HostRequirements>
 pub openjd_model::job::Step::name: alloc::string::String
@@ -628,6 +649,8 @@ pub openjd_model::job::Step::step_environments: core::option::Option<alloc::vec:
 impl openjd_model::job::Step
 pub fn openjd_model::job::Step::enters_job_environment(&self, &openjd_model::job::Document, &str) -> bool
 pub fn openjd_model::job::Step::enters_same_job_environments(&self, &openjd_model::job::Step) -> bool
+pub fn openjd_model::job::Step::environment_parameters_equal(&self, &openjd_model::job::Step) -> bool
+pub fn openjd_model::job::Step::environment_parameters_for(&self, &openjd_model::job::Document, &str) -> core::option::Option<&openjd_model::job::EnvironmentParameterValues>
 impl core::clone::Clone for openjd_model::job::Step
 pub fn openjd_model::job::Step::clone(&self) -> openjd_model::job::Step
 impl core::cmp::PartialEq for openjd_model::job::Step

@@ -5,11 +5,10 @@
 //! `ENV_PARAMS`: a STRING or PATH effective value, and each element of a
 //! LIST[STRING] or LIST[PATH] one, is at most 1024 characters (Template
 //! Schemas §4.5 item 5). The limit is one of the parameter's constraints, so
-//! a literal is checked at template validation, a resolved value when the
-//! Job is created, and neither where the Environment is disabled for the
-//! Step (§3.2.2 item 3).
+//! a literal is checked at template validation, and a resolved value when
+//! the Job is created.
 
-use crate::env_params_common::{doc_expect, table, HEAD};
+use crate::env_params_common::{create_err, create_ok, doc_expect, table, HEAD};
 
 /// A Job Template whose Job Environment `E` has the parameter `V` of type
 /// `ty` and `enableIf: "true"`, and whose Step A supplies `value` (YAML)
@@ -135,4 +134,24 @@ fn a_literal_value_is_limited_at_template_validation() {
         ("RANGE_EXPR is not limited", (range_expr, vec![])),
     ];
     table(&rows, |(jt, expected)| doc_expect(jt, expected));
+}
+
+#[test]
+fn a_resolved_value_is_limited_when_the_job_is_created() {
+    // Two copies of the 600-character Job Parameter.
+    create_err(
+        &template("STRING", "\"{{Param.Half}}{{Param.Half}}\""),
+        &[],
+        &[&value_err(ENTRY, 1200)],
+    );
+    create_err(
+        &template("LIST[STRING]", "\"{{ ['a', Param.Half + Param.Half] }}\""),
+        &[],
+        &[&item_err(ENTRY, 1, 1200)],
+    );
+    // A resolved value of exactly 1024 characters is accepted.
+    create_ok(
+        &template("STRING", "\"{{Param.Half}}{{Param.Half}}\""),
+        &[("Half", &"y".repeat(512))],
+    );
 }

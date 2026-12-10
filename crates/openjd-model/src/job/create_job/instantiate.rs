@@ -221,6 +221,7 @@ pub(super) fn instantiate_step<'a>(
         // Set by `finish_step`.
         resolved_symtab: None,
         // Set once the Environments are decided.
+        environment_parameters: None,
         entered_job_environments: None,
         environment_statuses: None,
     };

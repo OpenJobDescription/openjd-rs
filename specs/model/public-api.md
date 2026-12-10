@@ -663,6 +663,10 @@ pub struct job::Step {
     /// session deserializes this with `PathFormat::host()` and layers Session.* and Task.*
     /// values on top at runtime.
     pub resolved_symtab: Option<SerializedSymbolTable>,
+    /// The Step's effective values (§3.2.2), one entry per entered Job
+    /// Environment that declares parameters. Serde: default, skipped when
+    /// `None`.
+    pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     /// The Job Environments the Step's Sessions enter, in
     /// `Job::job_environments` order; `None` means every one. Serde:
     /// default, skipped when `None`.
@@ -676,8 +680,14 @@ pub struct job::Step {
 impl job::Step {
     /// Whether the Step's Sessions enter the Job Environment `name` of `document`.
     #[must_use] pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool;
+    /// The Step's `environment_parameters` entry for that Environment, if any.
+    #[must_use] pub fn environment_parameters_for(&self, document: &Document, name: &str)
+        -> Option<&EnvironmentParameterValues>;
     /// `self.entered_job_environments == other.entered_job_environments`.
     #[must_use] pub fn enters_same_job_environments(&self, other: &job::Step) -> bool;
+    /// §3.2.2 equality of the two Steps' effective values, matched by
+    /// (document, environment).
+    #[must_use] pub fn environment_parameters_equal(&self, other: &job::Step) -> bool;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
@@ -688,6 +698,18 @@ pub enum job::Document {
     EnvironmentTemplate { index: usize, label: Option<String> }, // label skipped when None
 }
 impl std::fmt::Display for job::Document; // JobTemplate | <label> | EnvironmentTemplate[i]
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct job::EnvironmentParameterValues {
+    pub document: Document,
+    pub environment: String,
+    pub values: SerializedSymbolTable, // one entry per parameter, keyed by name
+}
+impl job::EnvironmentParameterValues {
+    /// §3.2.2 equality of `values`, ignoring `document` and `environment`.
+    #[must_use] pub fn values_equal(&self, other: &job::EnvironmentParameterValues) -> bool;
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -751,8 +773,9 @@ The `Entered` items of scope `Job` are the Job Environments
 Job Environment behaves as `ALWAYS`, and a disabled entry in a template built
 in code has no effect (§4 item 4).
 
-The ENV_PARAMS fields of `job::Step` and `job::Document` are described in
-[job-types.md](job-types.md#entered-job-environments-env_params) and
+The ENV_PARAMS fields of `job::Step`, `job::Document`, the value transport
+form, and §3.2.2 equality are described in
+[job-types.md](job-types.md#environment-parameter-values-env_params) and
 [job-types.md](job-types.md#environment-statuses-env_params), and how job
 creation decides them in [job-creation.md](job-creation.md#the-result).
 
