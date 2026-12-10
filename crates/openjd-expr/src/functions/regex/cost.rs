@@ -871,6 +871,23 @@ mod tests {
         assert_eq!(versions, ["\"0.4.19\""]);
     }
 
+    /// The workspace requires regex-syntax and regex-automata as minimum
+    /// versions, not exact ones, so a crate that depends on openjd-expr
+    /// can resolve newer releases; `Cargo.lock` holds the proved versions.
+    #[test]
+    fn regex_crates_are_required_as_minimum_versions() {
+        let manifest =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"))
+                .expect("the workspace manifest");
+        for (name, version) in [("regex-syntax", "0.8.12"), ("regex-automata", "0.4.19")] {
+            let line = manifest
+                .lines()
+                .find(|l| l.starts_with(&format!("{name} = ")))
+                .unwrap_or_else(|| panic!("{name} in the workspace manifest"));
+            assert!(line.contains(&format!("\"{version}\"")), "{line}");
+        }
+    }
+
     #[test]
     fn build_projection_covers_the_compilers_working_state() {
         // `[ab]{0,8193}` peaked at 2,812,869 bytes in its build.

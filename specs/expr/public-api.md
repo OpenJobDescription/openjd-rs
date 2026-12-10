@@ -398,12 +398,14 @@ pub trait EvalContext {
     /// Validate `pattern` against the expression language's regex dialect
     /// and compile it (as `^(?:pattern)` with `anchored`). The built-in
     /// regex functions call this. The default is `PortableRegex::compile`;
-    /// the evaluator caches the result and does not validate or compile a
-    /// cache hit again, but charges it the compile's operations. An override that caches keys by `pattern` and
-    /// `anchored`, compiles each miss with
-    /// `PortableRegex::compile` and returns a clone of the cached value on
-    /// a hit, charging its `compile_ops()` with `count_ops` and checking
-    /// `compile_memory() - estimated_entry_bytes()` with `check_memory`. Errors: an empty pattern, the dialect's
+    /// the evaluator caches the result and does not validate, compile or
+    /// charge a cache hit again. An override that caches keys by `pattern`
+    /// and `anchored`, compiles each miss with `PortableRegex::compile` and
+    /// returns a clone of the cached value on a hit, checking
+    /// `compile_memory() - estimated_entry_bytes()` with `check_memory`; it
+    /// charges a hit no operations, as the evaluator does, or its
+    /// `compile_ops()`, to keep its count independent of what it caches.
+    /// Errors: an empty pattern, the dialect's
     /// "Unsupported regex feature" and "Invalid regex pattern" errors, an
     /// "Invalid regex" compile error, or a budget error.
     fn get_or_compile_portable_regex(

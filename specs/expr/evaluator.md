@@ -118,9 +118,9 @@ including compiles that are not retained (past the entry cap, when every entry i
 leased or lent);
 a cache hit is charged nothing, so a pattern used in a comprehension pays its
 compile's operations once while it stays cached. Which lookups hit is the same on every
-run at one memory limit, so the operation count is reproducible there, but a memory
-limit that evicts an entry makes its next lookup a miss, so the count can differ between
-limits (see [Regex Cache](regex.md#regex-cache)). The estimate counts the program the
+run at one memory limit, so the operation count is reproducible there, but an eviction
+makes the evicted pattern's next lookup a miss, so the count can differ between limits,
+and a larger limit can raise it (see [Regex Cache](regex.md#regex-cache)). The estimate counts the program the
 pattern compiles to, so counted repetition is charged for every copy it compiles:
 `(?:a{100}){100}` is 15 characters and charges 64 + 10,101 operations, and 8 for
 its translation's nesting. See [Compile Cost](regex.md#compile-cost).

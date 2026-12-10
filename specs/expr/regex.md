@@ -106,8 +106,13 @@ estimate below, they bound the cache and its compiles in four ways:
    one expression with the same inputs and limits: the cache evicts the releasable entry
    cached first when it is full, and every releasable entry when a memory check would
    otherwise fail, and both are deterministic. So the operation count is reproducible at
-   a given memory limit, but can differ between limits: a limit that evicts an entry
-   makes its next lookup a miss, which is charged its compile again
+   a given memory limit, but can differ between limits, in either direction: which
+   entries a memory-pressure eviction drops depends on when it happens, and the entry
+   cap evicts in insertion order, so a larger limit can move an eviction to a point
+   where it drops an entry a smaller limit's earlier eviction had let be cached again.
+   A lookup of an evicted pattern is a miss, charged its compile again, so raising the
+   memory limit can raise the operation count, and can turn a success into an
+   operation-limit failure
    (`regex_operation_counts_are_the_same_on_every_run`,
    `a_regex_evicted_by_the_entry_cap_is_charged_its_compile_again`). Every compile is
    charged, so the operation budget bounds the number of compiles: each charges at least
@@ -473,7 +478,8 @@ The literal-prefilter charge follows regex-syntax 0.8.12's literal extractor and
 regex-automata 0.4.19's meta regex, and the capture-search bound's lemmas cite
 regex-automata 0.4.19's source. `Cargo.toml` requires at least these versions, not
 exactly them, so a downstream build that depends on openjd-expr may resolve newer
-releases, for which the bounds are not proved. This workspace's `Cargo.lock` holds
+releases, for which the bounds are not proved, and whose error messages, which
+`translate_parse_error` matches by substring, may be worded differently. This workspace's `Cargo.lock` holds
 the proved versions, and `regex_automata_version_is_the_one_the_search_bound_was_proved_for`
 and `regex_syntax_version_is_the_one_the_prefilter_bound_follows` fail if it
 holds any other, so a lock bump fails CI until the lemmas and the extractor bound are

@@ -408,8 +408,10 @@ pub(super) fn translate_parse_error(err: regex_syntax::Error) -> ExpressionError
     let msg = err.to_string();
     let lower = msg.to_lowercase();
     // Detect specific unsupported features and use canonical names. The
-    // substring checks are on the formatted error message; message text is
-    // stable given the regex-syntax version pin in Cargo.toml.
+    // substring checks are on the formatted error message, as regex-syntax
+    // 0.8.12 writes it, the version Cargo.lock holds and
+    // `regex_syntax_version_is_the_one_the_prefilter_bound_follows` checks;
+    // a newer release a downstream build resolves may word it differently.
     let feature = if lower.contains("look-around") || lower.contains("lookaround") {
         // regex-syntax reports all four lookaround variants as "look-around";
         // distinguish via the pattern flavor surfaced in the message.
