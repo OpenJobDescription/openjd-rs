@@ -1295,8 +1295,7 @@ pub(crate) fn step6_enable_ifs(
         );
         state.step_environments_enabled[j] = enabled != Some(false);
     }
-    for c in 0..envs.len() {
-        let env = &state.envs[c];
+    for (c, env) in state.envs.iter_mut().enumerate() {
         if env.status != Some(EnvironmentStatus::Entered) || envs.reached_environment(c) != c {
             continue;
         }
@@ -1307,7 +1306,7 @@ pub(crate) fn step6_enable_ifs(
         let base = de.enable_if_base(&sub.symtab, &sub.env_check_symtab, sub.ctx);
         let enabled = de.decide_enable_if(pending, &st.name, base, sub.ctx) != EnableIf::Disabled;
         if let KnownStatus::Known(status) = de.step_status(env.entry, enabled) {
-            state.envs[c].status = Some(status);
+            env.status = Some(status);
         }
     }
     // A Job Environment whose name an earlier one has, which step 4 enters,
