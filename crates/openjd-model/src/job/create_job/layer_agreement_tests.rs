@@ -72,7 +72,11 @@ fn check_agreement(
     let job_envs = jt.job_environments.as_deref().unwrap_or(&[]);
     let mut compared = 0;
     for input in inputs {
-        let opts = crate::PathParameterOptions::new("/templates", "/work");
+        // POSIX paths on every host, as the integration tests' `job_params`
+        // uses: on Windows "/templates" is not absolute, so every input
+        // would be rejected and nothing compared.
+        let mut opts = crate::PathParameterOptions::new("/templates", "/work");
+        opts.path_format = openjd_expr::path_mapping::PathFormat::Posix;
         let Ok(params) = crate::preprocess_job_parameters(jt, input, &[], &opts) else {
             continue;
         };
