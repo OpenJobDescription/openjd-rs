@@ -2656,6 +2656,34 @@ fn regex_operation_counts_are_the_same_on_every_run() {
     assert_eq!(tight - ample, y0 - 5);
 }
 
+/// A larger memory limit can raise the operation count: at 46,000,000
+/// bytes the long string evicts the whole cache, so `y0` is cached again
+/// after it and the entry cap later evicts `y1`, not `y0`; at a larger
+/// limit nothing is evicted then, the cap evicts `y0`, and its last lookup
+/// compiles it again.
+#[test]
+fn a_larger_memory_limit_can_raise_the_regex_operation_count() {
+    let ys: Vec<String> = ["y1", "y0"]
+        .into_iter()
+        .map(String::from)
+        .chain((2..33).map(|i| format!("y{i}")))
+        .chain(["y0", "y1", "y2"].into_iter().map(String::from))
+        .map(|p| format!("'{p}'"))
+        .collect();
+    let expr = format!(
+        "[re_search('x', 'y0') == null] + [len('a' * 45000000) > 0] + \
+         [re_search('x', p) == null for p in [{}]]",
+        ys.join(", ")
+    );
+    let ops = |mem: usize| eval_bounded(&expr, mem).unwrap().operation_count;
+    let y0 = eval_bounded("re_search('x', 'y0') == null", 100_000_000)
+        .unwrap()
+        .operation_count;
+    let (small, large) = (ops(46_000_000), ops(100_000_000));
+    assert_eq!(large - small, y0 - 5, "{small} {large}");
+    assert_eq!(ops(50_000_000), large);
+}
+
 /// Past the 32-entry cap, a new pattern evicts the releasable entry cached
 /// first, so that pattern's next lookup compiles, and is charged, again,
 /// while a later entry's is a hit, charged nothing.

@@ -293,11 +293,11 @@ impl<'a> std::borrow::Borrow<dyn RegexKeyView + 'a> for RegexKey {
 /// A compiled regex the evaluator's cache keeps.
 #[derive(Debug)]
 enum CachedRegex {
-    /// From `get_or_compile_regex`, with what its compile charged, whose
-    /// largest memory check each hit makes again. Each hit returns a clone of
-    /// the regex, which shares its compiled program, and the cache cannot
-    /// tell when a host function drops a clone.
-    Host(regex::Regex, crate::functions::regex::CompileCharges),
+    /// From `get_or_compile_regex`, with its compile's largest memory
+    /// check, which each hit makes again. Each hit returns a clone of the
+    /// regex, which shares its compiled program, and the cache cannot tell
+    /// when a host function drops a clone.
+    Host(regex::Regex, usize),
     /// From `get_or_compile_portable_regex`. Each hit returns a
     /// [`PortableRegex`](crate::function_library::PortableRegex) holding
     /// this `Arc`, and the built-in functions search only through one, so
@@ -354,8 +354,8 @@ impl RegexCache {
     /// largest memory check, its charge and its insertion order.
     fn get_host(&self, key: &RegexKeyRef<'_>) -> Option<(regex::Regex, usize, usize, u64)> {
         match self.lock().get(key as &dyn RegexKeyView) {
-            Some((CachedRegex::Host(re, charges), bytes, order)) => {
-                Some((re.clone(), charges.peak_bytes, *bytes, *order))
+            Some((CachedRegex::Host(re, peak_bytes), bytes, order)) => {
+                Some((re.clone(), *peak_bytes, *bytes, *order))
             }
             _ => None,
         }
@@ -2840,7 +2840,7 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         let (re, cost, charges) = crate::functions::regex::compile_regex(self, pattern)?;
         if let Some(order) = self.retain_regex(
             RegexKey::Host(pattern.to_string()),
-            CachedRegex::Host(re.clone(), charges),
+            CachedRegex::Host(re.clone(), charges.peak_bytes),
             cost.entry_bytes,
         )? {
             self.regex_lent.insert(order);
