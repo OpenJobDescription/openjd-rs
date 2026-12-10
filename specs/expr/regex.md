@@ -452,6 +452,18 @@ NFA past its cache's minimum capacity) or gives up: with one capture group,
 repeated 12,000 times on a 100,000-byte near miss took 4.5 s. That work, states ×
 positions, is outside the operation budget, with or without capture groups.
 
+**Not bounded: the rescan of a pattern without a capture group.** Such a pattern has
+no slot copies, so each search of an iteration is charged one operation. A
+leftmost-first search can still read from its start to the haystack's end before it
+reports a short match: in `a*b|a` over `'a' * n`, the `a*b` branch needs a `b`, so each
+search reads the rest of the input before it settles for `a`, and the iteration reads
+about n²/2 bytes. In a release build with the default limits,
+`len(re_sub('a' * 100000, 'a*b|a', ''))` is charged 100,987 operations and runs 10.6 s,
+and `'a' * 300000` 302,549 operations and 95 s. A capture pattern pays for the rescan
+in its slot copies, so `(a*b|a)` over the 100,000 `a`s is refused. That rescan, up to
+the input's length per search, is outside the operation budget for a pattern without
+a capture group.
+
 `regex_cache_heap.rs` also checks a generated set of capture patterns: each search's
 heap stays within the projection plus the 12 MiB of lazy-DFA caches.
 
