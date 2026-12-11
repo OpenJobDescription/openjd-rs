@@ -54,8 +54,9 @@ pub(crate) const TAGGED_STEP_BYTES: usize = 16;
 /// (10,000 literals of 10 bytes), and 64 parts are about 62 ns.
 pub(crate) const LITERAL_SCAN_PARTS: usize = 64;
 
-/// PikeVM slot tables of more than this many bytes are charged their slot
-/// copies [`LARGE_SLOT_TABLE_COPY_FACTOR`] times over: past the CPU's
+/// A PikeVM search state (its slot tables, sparse sets and stack, as
+/// projected) of more than this many bytes has its slot copies charged
+/// [`LARGE_SLOT_TABLE_COPY_FACTOR`] times over: past the CPU's
 /// caches, a copy took 0.15 to 1.2 ns (tables of 10 to 40 MB, with
 /// thousands of active states), against the 0.073 ns
 /// `REGEX_SLOT_COPIES_PER_OP` is calibrated on.
@@ -313,6 +314,21 @@ impl Computed {
         self.bits[word] |= bit;
         first
     }
+
+    /// Forgets the transition on `class` from `sid`, which the cache
+    /// failed to compute (it gave up before storing it), so a later
+    /// computation of it is charged again.
+    fn forget(&mut self, clears: usize, sid: LazyStateID, class: usize) {
+        if clears != self.clears {
+            return;
+        }
+        let i = raw_id(sid)
+            .and_then(|raw| usize::try_from(raw & LAZY_ID_UNTAGGED).ok())
+            .and_then(|id| id.checked_add(class));
+        if let Some(word) = i.and_then(|i| self.bits.get_mut(i / 64).map(|w| (w, i % 64))) {
+            *word.0 &= !(1u64 << word.1);
+        }
+    }
 }
 
 /// The lazy-DFA calls a search makes. The engine is generic over it so the
@@ -368,8 +384,8 @@ pub(crate) struct Tally {
     pub(crate) tagged_steps: usize,
     /// Bytes prefilter scans read.
     pub(crate) scan_bytes: usize,
-    /// Closures charged: transitions from untagged states the cache
-    /// reported unknown, and end-of-input transitions from them.
+    /// Closures charged for transitions from untagged states the cache
+    /// reported unknown.
     pub(crate) transitions: usize,
     /// Closures charged for transitions out of match states, and for
     /// end-of-input transitions, the first time each was computed.
@@ -869,8 +885,10 @@ impl CountedRegex {
     /// One search of `input`, charged to `meter` as it runs, as meta's
     /// `Core::search` (with `caps`, `Core::search_slots`): the lazy DFA's
     /// match, then for a pattern with an explicit capture group, the
-    /// PikeVM anchored on the match's span. If the lazy DFA quits or gives
-    /// up, or didn't build, the PikeVM searches the whole input instead.
+    /// one-pass DFA (when built) or the PikeVM anchored on the match's span.
+    /// If the lazy DFA quits or gives up, or didn't build, the one-pass DFA
+    /// (for an anchored search, when built) or the PikeVM searches the
+    /// whole input instead.
     ///
     /// `slot_copies_per_byte` is the search cost's (see
     /// [`super::RegexSearchCost`]): the PikeVM is charged it per position
@@ -1237,11 +1255,16 @@ impl CountedRegex {
             Some(b) => usize::from(l.dfa().byte_classes().get(b)),
             None => l.dfa().byte_classes().eoi().as_usize(),
         };
-        if side.computed.first(side.cache.clear_count(), sid, class) {
+        let clears = side.cache.clear_count();
+        if side.computed.first(clears, sid, class) {
             let work = byte.map_or(dir.work.eoi(), |b| dir.work.at(b));
             meter.closures(Closure::Tagged, 1, work)?;
         }
-        self.compute(l, side, sid, byte, meter)
+        let next = self.compute(l, side, sid, byte, meter);
+        if next.is_err() {
+            side.computed.forget(clears, sid, class);
+        }
+        next
     }
 
     /// The transition on `byte` (`None` for the end of input) from `sid`,
@@ -2165,6 +2188,45 @@ mod tests {
         }
         .ops(hay.len());
         assert_eq!(meter.tally.ops, work + 8 * copies);
+    }
+
+    #[test]
+    fn slot_copies_are_charged_more_only_past_one_mib() {
+        // `(a)c?c?[ab]*b{N}`'s search state is exactly 1 MiB at N = 10,901,
+        // charged its copies once; at 10,902 it is past it, 8 times over.
+        let copy_ops = |n: usize| {
+            let mut re = CountedRegex::build(&format!("(a)c?c?[ab]*b{{{n}}}")).unwrap();
+            re.hybrid = None;
+            re.onepass = None;
+            let cost = super::super::regex_search_cost(re.nfa());
+            let hay = "ab".repeat(10);
+            let mut ctx = Free::default();
+            let mut meter = Meter::new(&mut ctx);
+            let mut cache = re.create_cache();
+            let mut caps = re.create_captures();
+            for _ in 0..2 {
+                meter.tally = Tally::default();
+                re.search(
+                    &mut meter,
+                    &mut cache,
+                    &Input::new(&hay),
+                    Some(&mut caps),
+                    cost.slot_copies_per_byte,
+                )
+                .unwrap();
+            }
+            let work = Work::of(re.nfa())
+                .pikevm(&Input::new(&hay))
+                .div_ceil(PIKEVM_UNITS_PER_OP);
+            (
+                re.pikevm_cache_bytes,
+                (meter.tally.ops - work) / cost.ops(hay.len()),
+            )
+        };
+        assert_eq!(copy_ops(10_901), (LARGE_SLOT_TABLE_BYTES, 1));
+        let (bytes, factor) = copy_ops(10_902);
+        assert!(bytes > LARGE_SLOT_TABLE_BYTES);
+        assert_eq!(factor, LARGE_SLOT_TABLE_COPY_FACTOR);
     }
 
     #[test]

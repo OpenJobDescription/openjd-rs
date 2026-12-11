@@ -442,12 +442,13 @@ to clear every few hundred bytes, so states are revisited under reused IDs, and
 - each clear of a lazy-DFA cache, 8,192 operations (`CACHE_CLEAR_OPS`, its 2 MiB
   capacity at the string rule);
 - a one-pass search over a span of n bytes, (n + 1) × (1 + the explicit slots + 1 for
-  each look-around assertion the NFA has, 40 for a Unicode word boundary) / 64
+  each kind of look-around assertion the NFA has, 40 for a kind of Unicode word
+  boundary) / 64
   (`ONEPASS_UNITS_PER_OP`), and a PikeVM search, the sum of w over its positions / 32
   (`PIKEVM_UNITS_PER_OP`), plus, for a pattern with an explicit capture group, its slot
-  copies, ⌈(n + 1) × (q + 1) × s / 2,048⌉, 8 times over when the slot tables are larger
-  than 1 MiB (`LARGE_SLOT_TABLE_BYTES`; past the CPU's caches a copy took 0.15 to 1.2
-  ns), both charged before they run; and the PikeVM
+  copies, ⌈(n + 1) × (q + 1) × s / 2,048⌉, 8 times over when its search state's
+  projection (below) is larger than 1 MiB (`LARGE_SLOT_TABLE_BYTES`; past the CPU's
+  caches a copy took 0.15 to 1.2 ns), both charged before they run; and the PikeVM
   cache, when a call's first PikeVM search creates it, its slot tables' bytes
   (16 × ((q + 3) × (s + 2) + 2 × (e + 2))) at the string rule, since creating it fills
   them;
@@ -567,7 +568,11 @@ operations.
   each call's search takes about 0.12 ms;
 - a search the lazy DFA can't run is charged the PikeVM's bound from its start to the
   haystack's end, so an iteration over many matches of a pattern with a Unicode word
-  boundary over non-ASCII text is charged quadratically.
+  boundary over non-ASCII text is charged quadratically: `len(re_findall(S, r'\b\w+\b'))`
+  over about 4 KB of mixed text is refused;
+- a PikeVM capture search is charged copies for every NFA state at every position, and
+  8 times over past 1 MiB of search state, though few states are usually active:
+  `re_search('a' * 800, '(a)' * 800)` is refused, though it runs in about 70 ms.
 
 **Not bounded.**
 

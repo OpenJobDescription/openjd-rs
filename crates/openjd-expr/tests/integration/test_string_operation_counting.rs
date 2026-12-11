@@ -1531,7 +1531,7 @@ fn exact_regex_prefilter_ops() {
     // and each of the meta regex's extractions of its prefixes and its
     // suffixes, and this estimate's of its prefixes for the prefilter's
     // memory, 2 × 100 + 200 / 3 + 1 = 268, beside the call, the comparison,
-    // the compile's 66 and its nesting, 79 in all. A built-in function's
+    // and the rest of the compile and its nesting, 79 in all. A built-in function's
     // search uses no prefilter of 100 literals; it computes its start
     // state and the end of input's transition, 8 operations.
     let r = eval_bounded("re_search('', '[a-j]{2}') == null", 100_000_000, 10_000_000).unwrap();
