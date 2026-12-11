@@ -223,10 +223,11 @@ pub(super) fn validate_fs_with(
 }
 
 /// The start of the message [`add_fs_validation_error`] reports, which the
-/// position, `s, e]. `, and the error follow. Job creation rewords the
-/// messages that start with it (`create_job::host_requirements`, and an
-/// Environment parameter value's in `env_params.rs`), so they all read it
-/// from here.
+/// position, `s, e]. `, and the error follow. Two places reword the
+/// messages that start with it, and read it from here: job creation's
+/// `create_job::host_requirements` (`resolution_wording`), and template
+/// validation's check of an Environment parameter value in
+/// `env_params.rs`.
 pub(crate) const FS_ERROR_PREFIX: &str = "Failed to parse interpolation expression at [";
 
 /// Report a failed [`FormatString::validate_expressions`] at `path`, with

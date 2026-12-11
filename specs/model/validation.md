@@ -819,8 +819,9 @@ Consequences of the target types worth naming:
   says an implementation should report an error before the Job is created once it can show
   that Job creation fails with it for every input. With `ENV_PARAMS`, pass 8
   (`validate_host_requirements_fs`) adds four checks that job creation also makes, on a
-  Step's and on an Environment's `hostRequirements`, each when the values it needs are known
-  (a literal, or a static value) and structure has not already made it:
+  Step's and on an Environment's `hostRequirements`, each when what it needs is known here (a
+  bound's value, literal or static; an item's count, which an item of type `string` has even
+  when its value is not known) and structure has not already made it:
   - `min` greater than `max`, unless both are literals: "min (5) > max (2)." at the amount.
     A bound is known when its text, literal or static, parses as a finite number
     (`known_amount_bound`), as job creation reads it, so `'{{5}}.5'` is 5.5;
@@ -845,8 +846,8 @@ Consequences of the target types worth naming:
     resolves to null." (Template Schemas §3.3 item 3). A list written as `[]` is reported
     by structure ("must not be empty.").
 
-  An item or bound that may resolve to something else, such as one that reads an
-  Environment parameter, leaves the check to job creation. Job creation's check of an
+  A bound whose value is not known, or an item whose count may vary, such as
+  `{{Env.Param.P if Env.Param.P != 'x' else null}}`, leaves the check to job creation. Job creation's check of an
   Environment's partially resolved requirements (`check_partially_resolved_host_requirements`)
   runs pass 8 without these four checks and makes them itself (see job-creation.md, "Step 8:
   combined host requirements"). Without `ENV_PARAMS` job creation alone makes them.

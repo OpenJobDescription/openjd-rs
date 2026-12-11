@@ -1460,3 +1460,19 @@ fn every_field_that_reads_job_env_names_resolves_it() {
         assert_eq!(&job(jt_src).steps[0].host_requirements, expected);
     });
 }
+
+/// An Environment's requirements read each of its parameters, not only
+/// the first, in the Step's effective values.
+#[test]
+fn requirements_read_every_parameter_of_their_environment() {
+    let job = job(&jt(&format!(
+        "jobEnvironments:\n- name: E\n  {VARS}\n  envParameterDefinitions:\n  \
+         - {{name: M, type: STRING}}\n  - {{name: N, type: STRING}}\n  hostRequirements:\n    \
+         attributes: [{{name: custom:attr.f, anyOf: [\"{{{{Env.Param.M}}}}\", \"{{{{Env.Param.N}}}}\"]}}]\n\
+         steps:\n- name: S\n  {RUN}\n  dependencies: [{{environment: E, parameters: {{M: m, N: n}}}}]\n"
+    )));
+    assert_eq!(
+        job.steps[0].host_requirements,
+        reqs(vec![], vec![any_of("custom:attr.f", &["m", "n"])])
+    );
+}

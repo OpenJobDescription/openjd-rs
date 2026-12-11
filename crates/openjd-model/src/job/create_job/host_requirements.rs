@@ -357,10 +357,14 @@ pub(super) fn resolve_host_requirements(
                         ) {
                             return Err(site.err(&field_path, Failure::Violation(message)));
                         }
-                        let expression =
-                            matches!(written, template::AttributeValues::Expression(_));
                         check_resolved_attribute_values(
-                            &name, field, values, expression, standard, site, attr_index,
+                            &name,
+                            field,
+                            values,
+                            is_expression(written),
+                            standard,
+                            site,
+                            attr_index,
                         )?;
                     }
                 }
@@ -938,8 +942,10 @@ fn check_partially_resolved(
     // bounds whenever both resolve, so do the same where both resolve here
     // whatever the unresolved values are. Its error follows pass 8's.
     for (i, a) in hr.amounts.iter().flatten().enumerate() {
-        // A bound that fails to evaluate here is not compared: pass 8, just
-        // above, has reported its evaluation error, a budget error included.
+        // A bound that fails to evaluate here is not compared: either it
+        // reads an unresolved value, so whether the bounds conflict depends
+        // on it, or pass 8, just above, has reported its error (a budget
+        // error included).
         let bound = |fs: &Option<openjd_expr::FormatString>| {
             let fs = fs.as_ref()?;
             ranges::resolve_to_f64(fs, &symtab, "", sub.budgets)
@@ -970,8 +976,9 @@ fn check_partially_resolved(
     // Each attribute's name as its errors name it.
     let mut names = Vec::new();
     for (i, a) in hr.attributes.iter().flatten().enumerate() {
-        // A name that fails to evaluate here is named by its template text:
-        // pass 8, above, has reported its evaluation error.
+        // A name whose value is not known here is named by its template
+        // text: it reads an unresolved value, or pass 8, above, has
+        // reported its error.
         let resolved_name = if a.name.is_literal() {
             Some(a.name.raw().to_string())
         } else {
@@ -1459,7 +1466,46 @@ fn combine(
 
 #[cfg(test)]
 mod tests {
-    use super::{resolved_for_steps_note, steps_phrase};
+    use super::{count_wording, resolved_for_steps_note, steps_phrase};
+    use crate::error::PathElement;
+
+    /// Only a count message at an attribute's `anyOf` or `allOf` is
+    /// reworded.
+    #[test]
+    fn count_wording_rewords_only_an_attribute_lists_count() {
+        let names = ["custom:attr.a".to_string()];
+        let tail = |field: &str| {
+            vec![
+                PathElement::Field("attributes".to_string()),
+                PathElement::Index(0),
+                PathElement::Field(field.to_string()),
+            ]
+        };
+        let empty = "resolves to an empty list. An empty list is not allowed; an expression \
+                     that resolves to null omits the field instead (Template Schemas §3.3.2).";
+        assert!(count_wording(&tail("anyOf"), empty, &names, "Environment 'E'").is_some());
+        assert!(count_wording(&tail("allOf"), empty, &names, "Environment 'E'").is_some());
+        assert_eq!(
+            count_wording(&tail("name"), empty, &names, "Environment 'E'"),
+            None
+        );
+        let amounts = [
+            PathElement::Field("amounts".to_string()),
+            PathElement::Index(0),
+            PathElement::Field("anyOf".to_string()),
+        ];
+        assert_eq!(
+            count_wording(&amounts, empty, &names, "Environment 'E'"),
+            None
+        );
+        // An index past the attributes names none.
+        let past = [
+            PathElement::Field("attributes".to_string()),
+            PathElement::Index(1),
+            PathElement::Field("anyOf".to_string()),
+        ];
+        assert_eq!(count_wording(&past, empty, &names, "Environment 'E'"), None);
+    }
 
     #[test]
     fn resolved_for_steps_note_names_one_two_or_many_steps() {

@@ -360,7 +360,7 @@ fn an_environment_templates_host_requirement_values_known_at_validation_are_chec
 /// resolve to, and so does an item whose type is `string`, as job creation
 /// counts it.
 #[test]
-fn an_environment_parameter_leaves_the_count_to_job_creation() {
+fn a_count_that_depends_on_an_environment_parameter_is_left_to_job_creation() {
     for hr in [
         "{attributes: [{name: custom:attr.a, anyOf: [\"{{null}}\", \"{{Env.Param.P}}\"]}]}",
         "{amounts: [{name: amount.worker.vcpu, min: '{{5}}', max: '{{float(len(Env.Param.P))}}'}]}",

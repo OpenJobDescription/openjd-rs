@@ -1131,10 +1131,11 @@ fn an_attribute_list_that_resolves_empty_or_too_long_is_checked_everywhere() {
 /// so a list is reported only when a rule holds whatever that value is. A name
 /// that embeds an unresolved value is named by its template text, and the
 /// single-valued rule is reported once where pass 8 already reports it. A
-/// list known at template validation to hold more than 50 values is
-/// reported there, by pass 8, before the Job is created.
+/// list whose count is known at template validation, an item of type
+/// `string` counting one, is reported there, by pass 8, before the Job is
+/// created.
 #[test]
-fn an_attribute_list_count_that_depends_on_an_unresolved_value_is_not_reported() {
+fn an_attribute_list_count_is_reported_only_where_it_holds_whatever_the_values_are() {
     let os = "attr.worker.os.family";
     let maybe = "\"{{ None if Env.Param.N > 0 else 'z' }}\"";
     let values = |n: usize| {
@@ -1491,5 +1492,73 @@ fn a_shared_superseded_check_is_filed_under_its_first_step() {
          jobEnvironments[2] -> hostRequirements -> attributes[0] -> anyOf:\n\tFormat string \
          error: Index 6 out of bounds for list of length 1. Resolved for Step 'S1'.\n  \
          ['a'][Param.I + 1]\n  ~~~~~^~~~~~~~~~~~~",
+    );
+}
+
+/// A list-form count that only the Job Parameter values decide is checked
+/// with a value unresolved and for the Job, an item of type `string`
+/// counting one value, as pass 8 counts it: template validation does not
+/// know `Param.L`, so it accepts these, and job creation rejects them.
+#[test]
+fn a_count_the_job_parameters_decide_counts_a_string_item_as_one_value() {
+    let fifty: Vec<String> = (0..50).map(|i| format!("v{i}")).collect();
+    let job = |activation: &str, name: &str, field: &str, second: &str| {
+        attribute_job(
+            name,
+            activation,
+            field,
+            &format!("\"{{{{Param.L}}}}\", {second}"),
+        )
+    };
+    let os = "attr.worker.os.family";
+    for (activation, note) in [
+        ("exclusiveGroup: G, ", "Resolved for Step 'S'."),
+        ("exclusiveGroup: G, enableIf: false, ", REQUIREMENTS_NOTE),
+    ] {
+        for second in [
+            "\"{{ 'a' if Env.Param.N > 0 else 'b' }}\"",
+            "\"x{{Env.Param.N}}\"",
+        ] {
+            create_err(
+                &job(activation, "custom:attr.f", "anyOf", second),
+                &[("L", &serde_json::to_string(&fifty).unwrap())],
+                &[&format!(
+                    "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute \
+                     'custom:attr.f' of Environment 'E' has more than 50 anyOf values after \
+                     resolution, exceeding the maximum of 50 (Template Schemas §3.3.2). {note}"
+                )],
+            );
+        }
+        create_err(
+            &job(
+                activation,
+                os,
+                "allOf",
+                "\"{{ 'linux' if Env.Param.N > 0 else 'windows' }}\"",
+            ),
+            &[("L", r#"["linux"]"#)],
+            &[&format!(
+                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> allOf:\n\t\
+                 single-valued attribute cannot have more than 1 element after resolution. {note}"
+            )],
+        );
+    }
+}
+
+/// A reworded count error names the attribute that broke the rule, by its
+/// resolved name.
+#[test]
+fn a_reworded_count_error_names_its_own_attribute() {
+    let b = "hostRequirements: {attributes: [{name: custom:attr.first, anyOf: [a]}, {name: \
+             \"custom:attr.{{ 'sec' + 'ond' }}\", anyOf: \"{{ [] if Param.X > 5 else ['a'] }}\"}]}, ";
+    create_err(
+        &grouped(b, "", "\"{{Param.Many}}\""),
+        &[],
+        &[
+            "jobEnvironments[1] -> hostRequirements -> attributes[1] -> anyOf:\n\tattribute \
+           'custom:attr.second' of Environment 'B' has no anyOf values after resolution. An \
+           empty list is not allowed (Template Schemas §3.3.2); an expression that resolves to \
+           null omits the field instead. Resolved for Step 'S'.",
+        ],
     );
 }

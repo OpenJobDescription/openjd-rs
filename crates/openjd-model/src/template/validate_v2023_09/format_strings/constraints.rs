@@ -506,7 +506,10 @@ fn check_attribute_value(
 
 /// [`ResolvedConstraint::AttributeValueList`]. Only a fully static list can
 /// be checked; `null` omits the field (§3.3.2), and an unknown value is
-/// checked at job creation.
+/// checked at job creation. Job creation's checks with values unresolved
+/// reword the two count messages here into a full resolution's
+/// (`create_job::host_requirements::count_wording`, which parses them), so
+/// a change to their text must change it there too.
 fn check_attribute_value_list(
     sr: &openjd_expr::StaticResolution,
     capability_name: &str,
