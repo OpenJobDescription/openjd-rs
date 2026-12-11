@@ -120,7 +120,8 @@ the pattern against the expression language's regex dialect, then compiles it
 its search engines (a lazy DFA search loop that charges its work as it runs) and what a
 search with them costs. Validation's parse is charged before its expensive steps: the
 AST's memory before parsing, and the translation's estimated operations and memory before
-translating; then the compile's estimate (see [Search Cost](regex.md#search-cost)). The default,
+translating; then the compile's estimate (see [Compile Cost](regex.md#compile-cost));
+what a search costs is in [Search Cost](regex.md#search-cost). The default,
 `PortableRegex::compile`, does all of this on every call; it does not call
 `get_or_compile_regex`, which is for host functions and does not validate. The evaluator
 caches the result; a hit isn't validated, compiled or charged operations again, and is

@@ -2,8 +2,8 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! The built-in regex functions search with `regex_automata::meta::Regex`
-//! without the bounded backtracker, and run their own search loops. These
+//! The built-in regex functions search with their own counted lazy-DFA
+//! search, which follows `regex_automata::meta::Regex`'s. These
 //! tests compare every result and error with what the same functions
 //! compute with `regex::Regex`'s `captures`, `captures_iter`, `find_iter`,
 //! `replace_all` and `split`/`splitn`, over a generated corpus of portable

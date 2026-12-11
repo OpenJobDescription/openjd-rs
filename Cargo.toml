@@ -50,8 +50,8 @@ ryu = "1"
 serde-saphyr = "2"
 thiserror = "2"
 regex = "1"
-# Minimum versions. openjd-expr's literal-prefilter charge and capture-search
-# bound were proved for regex-syntax 0.8.12 and regex-automata 0.4.19 (see
+# Minimum versions. openjd-expr's literal-prefilter charge and search cost
+# were proved for regex-syntax 0.8.12 and regex-automata 0.4.19 (see
 # specs/expr/regex.md), which Cargo.lock holds; a test fails if the lock
 # moves either one. A downstream build may resolve newer releases.
 regex-syntax = "0.8.12"

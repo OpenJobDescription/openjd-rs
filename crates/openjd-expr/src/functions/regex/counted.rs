@@ -79,6 +79,32 @@ pub(crate) const ONEPASS_SIZE_LIMIT: usize = 1 << 20;
 /// `RegexBuilder` gives the meta regex.
 pub(crate) const LAZY_DFA_CACHE_CAPACITY: usize = 2 << 20;
 
+/// The work units of checking `look` at a position: 1, or
+/// [`UNICODE_WORD_LOOK_UNITS`] for a Unicode word boundary, which decodes
+/// the codepoints on each side and looks each up in the word table
+/// (`util/look.rs`, `LookMatcher::is_word_unicode` and its kin).
+fn look_units(look: regex_automata::util::look::Look) -> usize {
+    use regex_automata::util::look::Look;
+    match look {
+        Look::WordUnicode
+        | Look::WordUnicodeNegate
+        | Look::WordStartUnicode
+        | Look::WordEndUnicode
+        | Look::WordStartHalfUnicode
+        | Look::WordEndHalfUnicode => UNICODE_WORD_LOOK_UNITS,
+        _ => 1,
+    }
+}
+
+/// The units a Unicode word boundary check counts as. The one-pass DFA
+/// took about 70 ns a position checking one such boundary at each, about
+/// 32 units of its other work.
+pub(crate) const UNICODE_WORD_LOOK_UNITS: usize = 32;
+
+/// Bytes every prefilter call is charged beside the bytes it reads, for its
+/// fixed cost: a memchr call took about 19 ns.
+pub(crate) const PREFILTER_CALL_BYTES: usize = 32;
+
 /// The most work a transition computation or a PikeVM step on one input
 /// unit can do over an NFA, by unit: [`Work::at`] gives it for a byte, and
 /// [`Work::eoi`] for the end of input.
@@ -111,6 +137,7 @@ impl Work {
             base = base.saturating_add(1).saturating_add(match state {
                 State::Union { alternates } => alternates.len(),
                 State::BinaryUnion { .. } => 2,
+                State::Look { look, .. } => look_units(*look) - 1,
                 _ => 0,
             });
             if let State::Sparse(sparse) = state {
@@ -464,6 +491,17 @@ pub(crate) struct CountedRegex {
     onepass: Option<regex_automata::dfa::onepass::DFA>,
     hybrid: Option<Hybrid>,
     pre: Option<Prefilter>,
+    /// The parts of an operation each byte a prefilter scan reads is
+    /// charged: 1 for one literal or up to three single bytes (memchr,
+    /// memchr2, memchr3, memmem), and otherwise 1 plus the literals' bytes,
+    /// for the candidates a multi-literal prefilter (Teddy) checks at each
+    /// position.
+    scan_units: usize,
+    /// The heap a PikeVM cache allocates and fills when it is created.
+    pikevm_cache_bytes: usize,
+    /// Work units of a one-pass step: 1, its explicit slots, and the
+    /// look-around it may check.
+    onepass_units: usize,
     fwd: Dir,
     rev: Dir,
     /// Whether the forward NFA can only match at the search's start.
@@ -577,7 +615,7 @@ fn nfa_error(e: thompson::BuildError) -> ExpressionError {
 impl CountedRegex {
     /// Build the engines for `compiled`, uncharged, as meta's `Builder`
     /// builds its core strategy: parse with UTF-8 syntax, then the forward
-    /// NFA (every capture group), the reverse NFA (no captures, shrunk),
+    /// NFA (every capture group), the reverse NFA (no captures),
     /// the PikeVM, both lazy DFAs (or neither, when one can't fit its
     /// cache), and, unless the pattern is anchored at the start, a
     /// prefilter of its optimized prefixes. Errors read as the regex
@@ -604,10 +642,27 @@ impl CountedRegex {
             .properties()
             .look_set_prefix()
             .contains(regex_syntax::hir::Look::Start);
-        let pre = if always_anchored {
-            None
+        // `Prefilter::from_hir_prefix`, meta's prefix prefilter, with the
+        // literals it is built from in hand.
+        let (pre, scan_units) = if always_anchored {
+            (None, 1)
         } else {
-            Prefilter::from_hir_prefix(MatchKind::LeftmostFirst, &hir)
+            let mut prefixes = regex_syntax::hir::literal::Extractor::new()
+                .kind(regex_syntax::hir::literal::ExtractKind::Prefix)
+                .extract(&hir);
+            prefixes.optimize_for_prefix_by_preference();
+            match prefixes.literals() {
+                Some(lits) => {
+                    let single =
+                        lits.len() == 1 || (lits.len() <= 3 && lits.iter().all(|l| l.len() == 1));
+                    let bytes = lits.iter().fold(0usize, |n, l| n.saturating_add(l.len()));
+                    (
+                        Prefilter::new(MatchKind::LeftmostFirst, lits),
+                        if single { 1 } else { bytes.saturating_add(1) },
+                    )
+                }
+                None => (None, 1),
+            }
         };
         let props = hir.properties();
         let try_onepass =
@@ -631,6 +686,12 @@ impl CountedRegex {
                     .ok()
             })
             .flatten();
+        let pikevm_cache_bytes = super::cost::pikevm_search_state(&nfa).slot_table_bytes;
+        let onepass_units = nfa
+            .look_set_any()
+            .iter()
+            .fold(1usize, |n, look| n.saturating_add(look_units(look)))
+            .saturating_add(nfa.group_info().explicit_slot_len());
         let fwd = Dir {
             work: Work::of(&nfa),
             utf8_empty: nfa.has_empty() && nfa.is_utf8(),
@@ -660,6 +721,9 @@ impl CountedRegex {
             onepass,
             hybrid,
             pre,
+            scan_units,
+            pikevm_cache_bytes,
+            onepass_units,
             always_anchored,
             universal_start,
         })
@@ -800,13 +864,8 @@ impl CountedRegex {
         caps.set_pattern(None);
         let pid = match (&self.onepass, anchored) {
             (Some(onepass), true) => {
-                let explicit = self.nfa().group_info().explicit_slot_len();
                 meter
-                    .ops(ops_for(
-                        positions,
-                        explicit.saturating_add(1),
-                        ONEPASS_UNITS_PER_OP,
-                    ))
+                    .ops(ops_for(positions, self.onepass_units, ONEPASS_UNITS_PER_OP))
                     .map_err(stop_error)?;
                 let cache = cache.onepass.get_or_insert_with(|| onepass.create_cache());
                 onepass
@@ -828,6 +887,12 @@ impl CountedRegex {
                             .saturating_add(copies),
                     )
                     .map_err(stop_error)?;
+                if cache.pikevm.is_none() {
+                    // Creating the cache fills its slot tables.
+                    meter
+                        .ops(self.pikevm_cache_bytes.div_ceil(SCAN_BYTES_PER_OP))
+                        .map_err(stop_error)?;
+                }
                 let pikevm = cache
                     .pikevm
                     .get_or_insert_with(|| self.pikevm.create_cache());
@@ -956,24 +1021,29 @@ impl CountedRegex {
         input: &Input<'_>,
         meter: &mut Meter<'_>,
     ) -> Result<LazyStateID, Stop> {
-        let clears = side.cache.clear_count();
-        let sid = l
-            .start(&mut side.cache, input, dir.reverse)
-            .ok_or(Stop::Fallback)?;
-        if side.cache.clear_count() != clears {
-            meter.clear()?;
-        }
         let look_behind = if dir.reverse {
             input.haystack().get(input.end()).copied()
         } else {
             input.start().checked_sub(1).map(|i| input.haystack()[i])
         };
         let anchored = input.get_anchored().is_anchored();
-        if side
-            .starts
-            .first(side.cache.clear_count(), anchored, look_behind)
-        {
+        let clears = side.cache.clear_count();
+        if side.starts.first(clears, anchored, look_behind) {
             meter.closures(Closure::Start, 1, dir.work.eoi())?;
+        }
+        let sid = l
+            .start(&mut side.cache, input, dir.reverse)
+            .ok_or(Stop::Fallback)?;
+        if side.cache.clear_count() != clears {
+            // The computation cleared the cache, and computed the start
+            // state again after: charged again.
+            meter.clear()?;
+            if side
+                .starts
+                .first(side.cache.clear_count(), anchored, look_behind)
+            {
+                meter.closures(Closure::Start, 1, dir.work.eoi())?;
+            }
         }
         Ok(sid)
     }
@@ -1095,8 +1165,11 @@ impl CountedRegex {
             }
         }
         // The state a prefilter jump is made from: the search's start
-        // state, or the state the last jump restarted in.
-        let mut start_sid = sid;
+        // state, or the state the last jump restarted in, while the cache
+        // hasn't been cleared since. A clear drops every state, so the ID
+        // can name another state after it, and no jump is made until the
+        // next restart.
+        let mut start_sid = pre.map(|_| (sid, side.cache.clear_count()));
         side.cache.search_start(at);
         while at < end {
             if sid.is_tagged() {
@@ -1108,7 +1181,7 @@ impl CountedRegex {
                 // prefilter, back at the state a jump starts from.
                 let first = at;
                 let last = (end - 1).min(at + (DFA_BYTES_PER_OP - 1));
-                let jump_from = pre.map(|_| start_sid);
+                let jump_from = start_sid.map(|(sid, _)| sid);
                 loop {
                     let next = l.next_untagged(&side.cache, sid, hay[at]);
                     if next.is_tagged() {
@@ -1130,6 +1203,9 @@ impl CountedRegex {
                     at += 1;
                 }
             }
+            if start_sid.is_some_and(|(_, clears)| clears != side.cache.clear_count()) {
+                start_sid = None;
+            }
             if sid.is_tagged() {
                 if sid.is_match() {
                     mat = Some(at);
@@ -1140,7 +1216,9 @@ impl CountedRegex {
                     side.cache.search_finish(at);
                     return Err(Stop::Fallback);
                 }
-            } else if let (Some(pre), true, None) = (pre, sid == start_sid, mat) {
+            } else if let (Some(pre), true, None) =
+                (pre, start_sid.is_some_and(|(start, _)| start == sid), mat)
+            {
                 // A prefilter finds where a new match can start; once a
                 // match is pending, the DFA may still be resolving its
                 // priority, so it doesn't skip then.
@@ -1154,7 +1232,7 @@ impl CountedRegex {
                         if !self.universal_start {
                             sid = self.restart(l, side, input, at, meter)?;
                         }
-                        start_sid = sid;
+                        start_sid = Some((sid, side.cache.clear_count()));
                         continue;
                     }
                     Some(_) => {}
@@ -1198,7 +1276,10 @@ impl CountedRegex {
             None => input.end() - at,
             Some(span) => (span.start - at).saturating_add(pre.max_needle_len()),
         };
-        meter.scan_bytes(read)?;
+        meter.scan_bytes(
+            read.saturating_mul(self.scan_units)
+                .saturating_add(PREFILTER_CALL_BYTES),
+        )?;
         Ok(found.map(|span| span.start))
     }
 
@@ -1708,18 +1789,129 @@ mod tests {
     #[test]
     fn prefilter_scans_are_charged_by_the_string_rule() {
         // `zq[ab]` over 10,000 bytes without a candidate: the start state,
-        // then one scan of every byte, 40 operations at 256 bytes each.
+        // then one scan of every byte and the call's 32, 40 operations at
+        // 256 bytes each with the rest.
         let re = CountedRegex::build("zq[ab]").unwrap();
         let start = closure_ops(Work::of(re.nfa()).eoi());
         let t = tally("zq[ab]", &"x".repeat(10_000));
-        assert_eq!((t.scan_bytes, t.dfa_bytes, t.ops), (10_000, 0, start + 40));
+        assert_eq!(
+            (t.scan_bytes, t.dfa_bytes, t.ops),
+            (10_000 + PREFILTER_CALL_BYTES, 0, start + 40)
+        );
         // With a candidate at 5,000: the bytes skipped and the literal it
         // checks, then the DFA from the candidate, then a scan of the rest.
         let hay = format!("{}zqa{}", "x".repeat(5000), "x".repeat(5000));
         let t = tally("zq[ab]", &hay);
-        // The next search, from the match's end, scans the 5,000 bytes
-        // left after the DFA's dead state was 1 byte past it.
-        assert_eq!(t.scan_bytes, (5000 + 2) + (5000 - 1), "{t:?}");
+        // The prefilter's literal is `z` (its optimized prefixes are
+        // `zq`'s first byte), and the next search, from the match's end,
+        // scans the 5,000 bytes after it; each call adds its 32.
+        assert_eq!(
+            t.scan_bytes,
+            (5000 + 1) + 5000 + 2 * PREFILTER_CALL_BYTES,
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn the_prefilter_jumps_again_from_the_start_state() {
+        // 100 failed candidates `zqx`, each followed by 100 `x`s: after each
+        // failed candidate the DFA is back in its start state, and the
+        // prefilter skips to the next one, so the DFA steps only the
+        // candidates' bytes. Each scan reads the bytes it skips and the
+        // 2-byte literal, and is charged its call's fixed 32 bytes.
+        let hay = format!("{}zqa", format!("zqx{}", "x".repeat(100)).repeat(100));
+        let (t, _) = counted("zq[ab]", &hay);
+        assert!(t.dfa_bytes <= 100 * 3 + 10, "{t:?}");
+        assert!(
+            t.scan_bytes < hay.len() + 103 * (2 + PREFILTER_CALL_BYTES),
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn byte_parts_carry_over_between_charges() {
+        // 300 then 220 scanned bytes are 2 operations and 8 parts left,
+        // which the search's end charges as a third.
+        let mut ctx = Free::default();
+        let mut meter = Meter::new(&mut ctx);
+        meter.scan_bytes(300).unwrap();
+        meter.scan_bytes(220).unwrap();
+        assert_eq!(meter.tally.ops, 2);
+        meter.end().unwrap();
+        assert_eq!(meter.tally.ops, 3);
+    }
+
+    #[test]
+    fn multi_literal_prefilter_scans_are_charged_per_literal_byte() {
+        // One literal, or up to three bytes: 1 part per byte read.
+        for pattern in ["zq[ab]", r"[xyz]\d"] {
+            assert_eq!(
+                CountedRegex::build(pattern).unwrap().scan_units,
+                1,
+                "{pattern}"
+            );
+        }
+        // `rara|crar|...`: a Teddy over 8 four-byte literals, each byte read
+        // charged 1 + their 32 bytes.
+        let lits = [
+            "rara", "crar", "sars", "acsa", "rcra", "srca", "arcs", "casr",
+        ];
+        let re = CountedRegex::build(&lits.join("|")).unwrap();
+        assert_eq!(re.scan_units, 1 + 32);
+        let t = tally(&lits.join("|"), &"bq".repeat(1000));
+        assert_eq!(t.scan_bytes, 2000 * 33 + PREFILTER_CALL_BYTES);
+    }
+
+    #[test]
+    fn unicode_word_boundaries_weigh_more() {
+        // A one-pass step checks its look-around: 1, `^`'s 1, the Unicode
+        // `\B`'s 32 and 2 explicit slots.
+        let re = CountedRegex::build(r"^((?:é\B)*)9").unwrap();
+        assert!(re.onepass.is_some());
+        assert_eq!(re.onepass_units, 1 + 1 + UNICODE_WORD_LOOK_UNITS + 2);
+        let ascii = Work::of(CountedRegex::build("^((?:é(?-u:\\B))*)9").unwrap().nfa());
+        let unicode = Work::of(re.nfa());
+        assert_eq!(
+            unicode.eoi() - ascii.eoi(),
+            2 * (UNICODE_WORD_LOOK_UNITS - 1)
+        );
+    }
+
+    #[test]
+    fn creating_the_pikevm_cache_is_charged() {
+        // `(a*)` 50 times, searched without its lazy DFA over `b`: the
+        // PikeVM cache's slot tables, then its search.
+        let mut re = CountedRegex::build(&"(a*)".repeat(50)).unwrap();
+        re.hybrid = None;
+        let bytes = re.pikevm_cache_bytes;
+        assert_eq!(
+            bytes,
+            super::super::cost::pikevm_search_state(re.nfa()).slot_table_bytes
+        );
+        let mut ctx = Free::default();
+        let mut meter = Meter::new(&mut ctx);
+        let mut cache = re.create_cache();
+        let mut caps = re.create_captures();
+        let copies = super::super::regex_search_cost(re.nfa()).slot_copies_per_byte;
+        re.search(
+            &mut meter,
+            &mut cache,
+            &Input::new("b"),
+            Some(&mut caps),
+            copies,
+        )
+        .unwrap();
+        let first = meter.tally.ops;
+        meter.tally = Tally::default();
+        re.search(
+            &mut meter,
+            &mut cache,
+            &Input::new("b"),
+            Some(&mut caps),
+            copies,
+        )
+        .unwrap();
+        assert_eq!(first - meter.tally.ops, bytes.div_ceil(SCAN_BYTES_PER_OP));
     }
 
     #[test]
@@ -1769,7 +1961,8 @@ mod tests {
         let (with, _, _) = tally_of(&re, &hay, true, None);
         let (without, _, _) = tally_of(&re, &hay, false, None);
         assert_eq!(with.ops - without.ops, (1002 * 5usize).div_ceil(64));
-        // For the PikeVM, its work over the span / 32 and its slot copies.
+        // For the PikeVM, its cache's slot tables, then its work over the
+        // span / 32 and its slot copies.
         let re = CountedRegex::build("(a*)(a*)b").unwrap();
         let (with, _, _) = tally_of(&re, &hay, true, None);
         let (without, _, _) = tally_of(&re, &hay, false, None);
@@ -1777,7 +1970,8 @@ mod tests {
             .pikevm(&Input::new(&hay))
             .div_ceil(PIKEVM_UNITS_PER_OP);
         let copies = super::super::regex_search_cost(re.nfa()).ops(hay.len());
-        assert_eq!(with.ops - without.ops, work + copies);
+        let tables = re.pikevm_cache_bytes.div_ceil(SCAN_BYTES_PER_OP);
+        assert_eq!(with.ops - without.ops, tables + work + copies);
     }
 
     #[test]
@@ -1817,6 +2011,7 @@ mod tests {
         // Two `u32`s, or any other write, can't be read as one ID.
         assert_eq!(only_u32(&(7u32, 8u32)), None);
         assert_eq!(only_u32(&7u64), None);
+        assert_eq!(only_u32(&(7u32, 8u8)), None);
         assert_eq!(only_u32(&"7"), None);
         // regex-automata's IDs read as one, distinct per state.
         let re = CountedRegex::build("[ab]+c").unwrap();
@@ -1834,13 +2029,14 @@ mod tests {
 
     #[test]
     fn every_search_is_charged_at_least_one_operation() {
-        // The first search of `` computes its start state (3); the second
-        // finds it computed and scans nothing, and is charged 1.
+        // The first search of `` computes its start state (3) and calls the
+        // prefilter (32 parts, a fourth operation); the second finds the
+        // start state computed and calls the prefilter, and is charged 1.
         let re = CountedRegex::build("zq").unwrap();
         let mut ctx = Free::default();
         let mut meter = Meter::new(&mut ctx);
         let mut cache = re.create_cache();
-        for ops in [3, 4] {
+        for ops in [4, 5] {
             re.search(&mut meter, &mut cache, &Input::new(""), None, 0)
                 .unwrap();
             assert_eq!(meter.tally.ops, ops);
@@ -1951,6 +2147,57 @@ mod tests {
         assert_eq!(meter.tally.slot_searches, 1, "{:?}", meter.tally);
         assert!(meter.tally.transitions >= done.transitions);
         assert!(meter.tally.tagged >= done.from_match);
+    }
+
+    /// Iterations over inputs large enough that the lazy DFA's cache
+    /// clears during a search, so states built before a clear are gone
+    /// and their IDs reused, agree with meta's: random `a`/`b` (and `c`)
+    /// text against patterns of about 2^15 to 2^17 DFA states, with and
+    /// without a universal start, and with captures.
+    #[test]
+    fn counted_search_agrees_with_meta_through_cache_clears() {
+        let mut state = 0x10ad_u64;
+        let mut next = |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let ab: String = (0..200_000)
+            .map(|_| if next(2) == 0 { 'a' } else { 'b' })
+            .collect();
+        let abc: String = (0..200_000)
+            .map(|_| ['a', 'b', 'c'][next(3) as usize])
+            .collect();
+        let mut clears = 0;
+        for (pattern, hay) in [
+            ("a[ab]{16}b", &ab),
+            ("(?:ab|ba)[ab]{14}a", &ab),
+            ("(a)[ab]{15}(b)", &ab),
+            (r"\ba[abc]{14}", &abc),
+            ("c[abc]{11}a", &abc),
+        ] {
+            let m = meta(pattern).unwrap();
+            let c = CountedRegex::build(pattern).unwrap();
+            let mut mcache = m.create_cache();
+            let mut ccache = c.create_cache();
+            for captures in [false, true] {
+                let mut ours = regex_automata::util::iter::Searcher::new(Input::new(hay));
+                let mut theirs = regex_automata::util::iter::Searcher::new(Input::new(hay));
+                loop {
+                    let a = ours
+                        .advance(|i| Ok(found_match(counted_search(&c, &mut ccache, i, captures))));
+                    let b = theirs
+                        .advance(|i| Ok(found_match(meta_search(&m, &mut mcache, i, captures))));
+                    assert_eq!(a, b, "{pattern:?} captures {captures}");
+                    if a.is_none() {
+                        break;
+                    }
+                }
+            }
+            clears += ccache.fwd.as_ref().unwrap().cache.clear_count();
+        }
+        assert!(clears >= 5, "{clears} clears");
     }
 
     fn found_match(found: Found) -> Option<Match> {

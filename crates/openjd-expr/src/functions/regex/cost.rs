@@ -327,6 +327,12 @@ pub(crate) fn regex_search_cost(nfa: &regex_automata::nfa::thompson::NFA) -> Reg
     if nfa.group_info().explicit_slot_len() == 0 {
         return RegexSearchCost::default();
     }
+    pikevm_search_state(nfa)
+}
+
+/// The PikeVM search state of `nfa`, with or without explicit capture
+/// slots: [`RegexSearchCost::of`] its states, slots and stack-frame edges.
+pub(crate) fn pikevm_search_state(nfa: &regex_automata::nfa::thompson::NFA) -> RegexSearchCost {
     use regex_automata::nfa::thompson::State;
     let edges = nfa.states().iter().fold(0usize, |n, state| {
         n.saturating_add(match state {

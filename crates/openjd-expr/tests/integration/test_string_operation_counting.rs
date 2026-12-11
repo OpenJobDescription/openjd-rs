@@ -307,11 +307,11 @@ fn exact_regex_search() {
     // re_search(haystack, r'b'): dispatch(1) + count_string_ops(500)=2
     //   + compile: 64 base + max(1 unit, len 1) = 65, and the translation's
     //   nesting, ceil(1 / 4) = 1 → 69 ops from re_search
-    // total = 3 + 69 = 72, and the search's 5: its start state, a closure
+    // total = 3 + 69 = 72, and the search's 6: its start state, a closure
     // of 2 + ceil(8 units / 32) = 3, and its prefilter's scan of the 500
-    // bytes, 2 at 256 bytes each
+    // bytes and the call's 32, 3 at 256 bytes each
     let r = eval_bounded("re_search('a' * 500, r'b')", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 77);
+    assert_eq!(r.operation_count, 78);
 }
 #[test]
 fn exact_regex_search_long_pattern() {
@@ -1207,11 +1207,10 @@ fn regex_extraction_work_is_charged_when_no_prefilter_can_be_built() {
 fn regex_case_fold_turned_off_is_not_charged_as_one() {
     // `(?-i:...)` turns case-insensitive matching off, so its classes are
     // charged for their ranges, unions and nesting (2,400 bytes at depth
-    // 1, 1,200), not for folding: 8,620 operations with its search's 165
+    // 1, 1,200), not for folding: 8,621 operations with its search's 166
     // (the start state, the transition on `a` and the end of input it
-    // computes over the 1,606-unit NFA, 53 + 55 + 53, the byte it steps
-    // and the prefilter's scan, 1 + 1, and a match state's transition on
-    // the end of input, 2), where folding them would cost 55,710,553.
+    // computes over the 1,607-unit NFA, 53 + 59 + 53, and the byte it
+    // steps, 1), where folding them would cost 55,710,553.
     let r = eval_bounded(
         r"re_search('a', r'(?-i:[\s\S])' * 200) == null",
         100_000_000,
@@ -1421,9 +1420,9 @@ fn every_search_is_charged_an_operation() {
     };
     // 1,000 more searches that match, each charged at least one
     // operation; 8 more for building and scanning the longer haystack (4
-    // string operations each); and 34 for the transitions and start states
+    // string operations each); and 33 for the transitions and start states
     // the longer haystack's searches compute, and its prefilter scans.
-    assert_eq!(ops(1000) - ops(0), 1000 + 8 + 34);
+    assert_eq!(ops(1000) - ops(0), 1000 + 8 + 33);
 }
 #[test]
 fn exact_regex_nesting_ops_flat_and_deep() {
@@ -1484,14 +1483,14 @@ fn exact_regex_nested_alternation_union_ops() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(nested.operation_count, 12_763);
+    assert_eq!(nested.operation_count, 12_764);
     let flat = eval_bounded(
         "re_search('', '[ab]|[cd]|' * 100 + '[ab]') == null",
         100_000_000,
         10_000_000,
     )
     .unwrap();
-    assert_eq!(flat.operation_count, 21_758);
+    assert_eq!(flat.operation_count, 21_759);
 }
 #[test]
 fn exact_regex_case_insensitive_literal_ops() {
@@ -1514,7 +1513,7 @@ fn exact_regex_case_insensitive_literal_ops() {
     .unwrap();
     assert_eq!(
         (plain.operation_count, folded.operation_count),
-        (2_590, 6_702)
+        (2_591, 6_703)
     );
     assert_eq!(
         folded.operation_count - plain.operation_count,
@@ -1528,9 +1527,10 @@ fn exact_regex_prefilter_ops() {
     // and each of the meta regex's extractions of its prefixes and its
     // suffixes, and this estimate's of its prefixes for the prefilter's
     // memory, 2 × 100 + 200 / 3 + 1 = 268. The search computes its start
-    // state, 3 operations, where the 80 counted a search of 1.
+    // state, 3 operations, and its prefilter call, 1, where the 80 counted
+    // a search of 1.
     let r = eval_bounded("re_search('', '[a-j]{2}') == null", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 80 - 1 + 1264 + 3 * 268 + 3);
+    assert_eq!(r.operation_count, 80 - 1 + 1264 + 3 * 268 + 3 + 1);
     // Anchored at the start, it is charged nothing for its literals, and
     // neither is re_match, which anchors its pattern. Without a prefilter,
     // their searches compute the start state and the end of input's
@@ -1563,7 +1563,7 @@ fn regex_prefilter_compiles_refused_by_operation_budget() {
     .to_string();
     assert_eq!(
         e.lines().next().unwrap(),
-        "Expression operation count (1000340) exceeded limit (1000000)"
+        "Expression operation count (1000738) exceeded limit (1000000)"
     );
 }
 #[test]
@@ -1637,14 +1637,15 @@ fn regex_chains_of_unbranching_elements_are_charged_linearly() {
     // element at most once, so a long chain of elements whose literals
     // can't branch is charged for one such extraction, not one per
     // element: `a\b` repeated 8,000 times compiles in about 18 ms
-    // (release) and fits the default budget.
+    // (release) and fits the default budget. Its search's start state is a
+    // closure over 8,000 Unicode word boundaries, 32 units each.
     let r = eval_bounded(
         r"re_search('zzzz', 'a\\b' * 8000) == null",
         100_000_000,
         10_000_000,
     )
     .unwrap();
-    assert_eq!(r.operation_count, 48_545);
+    assert_eq!(r.operation_count, 64_045);
 }
 
 /// `name` bound to `items` as a list of strings.
@@ -1663,7 +1664,8 @@ fn string_list_symbols(name: &str, items: impl Iterator<Item = String>) -> Symbo
 /// it once: the cache hits are charged nothing beyond each call's own
 /// charges, so these fit the default limits with room to spare. Each call's
 /// search state starts empty, so each call is also charged the states its
-/// search computes: about 47, 85 and 49 operations a call here.
+/// search computes and its prefilter's scans: about 62, 94 and 47
+/// operations a call here, of about 70, 113 and 50 in all.
 #[test]
 fn comprehensions_over_one_pattern_pay_its_compile_once() {
     let exts = ["exr", "png", "jpg", "tif", "txt", "json", "EXR"];
@@ -1682,7 +1684,7 @@ fn comprehensions_over_one_pattern_pay_its_compile_once() {
                     )
                 }),
             ),
-            167_310usize,
+            244_310usize,
         ),
         (
             "[re_search(h, '(?i)linux|windows|macos') for h in hosts]",
@@ -1690,7 +1692,7 @@ fn comprehensions_over_one_pattern_pay_its_compile_once() {
                 "hosts",
                 (0..1000).map(|i| format!("render-node-{i:04}.farm.example.com-{}", oses[i % 3])),
             ),
-            85_132,
+            113_465,
         ),
         (
             "[re_search(f, '[0-9]{4}') for f in names]",
@@ -1698,7 +1700,7 @@ fn comprehensions_over_one_pattern_pay_its_compile_once() {
                 "names",
                 (0..5000).map(|i| format!("shot_{}_frame{i:04}.exr", i % 50)),
             ),
-            247_144,
+            252_144,
         ),
     ] {
         let r = ParsedExpression::new(expr)

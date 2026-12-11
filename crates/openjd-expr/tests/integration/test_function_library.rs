@@ -1112,8 +1112,8 @@ impl EvalContext for CachingCtx {
 }
 
 /// A cache that follows the contract charges a miss exactly what the
-/// default charges every call, and this one a hit the same, though each pattern,
-/// with the capture search's automaton for `(a)(b)`, is compiled once. The built-in
+/// default charges every call, and this one a hit the same, though each pattern
+/// is compiled once. The built-in
 /// functions use the cache through the portable hook, and never call the
 /// host hook.
 #[test]

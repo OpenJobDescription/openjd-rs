@@ -383,10 +383,14 @@ anchored search, and otherwise an anchored reverse search for the start) and
 `hybrid/dfa.rs` (`try_search_fwd`, `try_search_rev`, with `util/empty.rs`'s
 `skip_splits_fwd` and `skip_splits_rev` for empty matches that split a codepoint). It
 jumps with the prefilter at the search's start and whenever the forward DFA is back in
-the state it started or last jumped from with no match pending, which `find_fwd_imp`
-does at any start state. For a pattern with an explicit capture group, a search for the
-groups then finds them anchored on the match's span (`Core::search_slots`): with the
-one-pass DFA when it is built, and otherwise the PikeVM. When the lazy DFA quits (a
+the state it started or last jumped from with no match pending and no cache clear since,
+which `find_fwd_imp` does at any start state (a clear drops every state, so a saved ID
+can name another state after it). For a pattern with an explicit capture group, a
+search for the groups then finds them anchored on the match's span
+(`Core::search_slots`): with the one-pass DFA when it is built, and otherwise the
+PikeVM. Meta runs the one-pass DFA over an anchored search's whole input without the
+lazy DFA first; the counted search runs the lazy DFA first there too, with the same
+result. When the lazy DFA quits (a
 Unicode word boundary next to a non-ASCII byte), gives up, or didn't build, the search
 runs meta's `search_nofail` instead, over the whole input: the one-pass DFA for an
 anchored search when it is built, and otherwise the PikeVM. The built-ins run
@@ -396,8 +400,9 @@ anchored search when it is built, and otherwise the PikeVM. The built-ins run
 `NoExpand`) and meta `Split`/`SplitN` do. `counted_search_agrees_with_meta` compares every
 search with meta's over a generated corpus (from every start position, to several ends,
 anchored and not, with and without captures, as `re_match` compiles it, and with every
-fourth pattern's lazy DFA removed), and `test_regex_equivalence.rs` compares all five
-functions with `regex::Regex`.
+fourth pattern's lazy DFA removed), `counted_search_agrees_with_meta_through_cache_clears`
+compares iterations over 200,000-byte inputs during which the cache clears, and
+`test_regex_equivalence.rs` compares all five functions with `regex::Regex`.
 
 **Charges.** Each search is charged, to `count_ops`, as its work happens:
 
@@ -406,19 +411,28 @@ functions with `regex::Regex`.
   are stepped and charged at least every 64 bytes, so a search stops within an
   operation of the budget;
 - each byte a prefilter scan skips, and the longest literal it may check at its
-  candidate, at 256 per operation (`SCAN_BYTES_PER_OP`, the string rule), charged
-  after the scan returns;
+  candidate, at 256 per operation (`SCAN_BYTES_PER_OP`, the string rule), times 1 + the
+  bytes of its literals for a prefilter of more than one literal other than up to three
+  single bytes (Teddy, a byte set or Aho-Corasick, which can check every literal at
+  each position), plus 32 bytes per call (`PREFILTER_CALL_BYTES`), charged after the
+  scan returns;
 - each transition the lazy DFA computes, and each start state, 2 + w / 32 operations
   (`CLOSURE_BASE_OPS`, `CLOSURE_UNITS_PER_OP`), where w is the most work the computation
-  can do over that direction's NFA (`Work`): its states and epsilon edges, doubled
-  when it has look-around, plus, on a byte b, the sparse-transition ranges that start at
-  or below b;
+  can do over that direction's NFA (`Work`): its states and epsilon edges, with 32 for
+  each Unicode word boundary state (`UNICODE_WORD_LOOK_UNITS`), doubled when it has
+  look-around, plus, on a byte b, the sparse-transition ranges that start at or below b.
+  A transition is charged before it is computed, and a start state before it is looked
+  up (and again if the lookup cleared the cache);
 - each clear of a lazy-DFA cache, 8,192 operations (`CACHE_CLEAR_OPS`, its 2 MiB
   capacity at the string rule);
-- a one-pass search over a span of n bytes, (n + 1) × (1 + the explicit slots) / 64
+- a one-pass search over a span of n bytes, (n + 1) × (1 + the explicit slots + 1 for
+  each look-around assertion the NFA has, 32 for a Unicode word boundary) / 64
   (`ONEPASS_UNITS_PER_OP`), and a PikeVM search, the sum of w over its positions / 32
-  (`PIKEVM_UNITS_PER_OP`) plus its slot copies, ⌈(n + 1) × (q + 1) × s / 2,048⌉, both
-  charged before they run;
+  (`PIKEVM_UNITS_PER_OP`), plus, for a pattern with an explicit capture group, its slot
+  copies, ⌈(n + 1) × (q + 1) × s / 2,048⌉, both charged before they run; and the PikeVM
+  cache, when a call's first PikeVM search creates it, its slot tables' bytes
+  (16 × ((q + 3) × (s + 2) + 2 × (e + 2))) at the string rule, since creating it fills
+  them;
 - the rest of the bytes as one operation when the search ends, and at least one
   operation for every search, so the operation budget bounds how many searches an
   iteration runs.
@@ -440,8 +454,13 @@ runs, against the evaluator's 0.2 to 0.3 µs per operation:
   base charges, and the costliest computations 3.5 to 5.4 ns per unit for NFAs of 85 to
   1,612 units;
 - the PikeVM took up to 4.2 ns per unit per position, for NFAs of 9 to 26 units, and the
-  one-pass DFA up to 1.8 ns per position per unit of (1 + its explicit slots);
-- a memchr, memmem or Teddy scan runs well under 1 ns per byte.
+  one-pass DFA up to 1.8 ns per position per unit, where checking one Unicode word
+  boundary at each position took about 70 ns a position;
+- a memchr or memmem scan runs well under 1 ns per byte, and a call about 19 ns; a Teddy
+  scan over 64 four-byte literals ran at about 150 ns per byte on input where every
+  position was a false candidate, against 257 / 256 operations charged per byte;
+- creating a PikeVM cache whose slot tables held 82 MB took about 44 ms, 0.54 ns per
+  byte.
 
 Measured whole, `len(re_sub('a' * 100000, 'a*b|a', ''))` is refused after 1.6 to 2.4 s
 at the 10,000,000-operation default, and ordinary searches ran at 0.07 to 0.28 µs per
@@ -475,19 +494,21 @@ The bound rests on these facts about regex-automata 0.4.19.
    closure into the next set (`epsilon_closure`), and makes a second closure pass first
    when the NFA has look-around; matching a byte against a sparse state scans its ranges
    in order until one starts past the byte (`nfa/thompson/nfa.rs`
-   `SparseTransitions::matches_byte`). So its work is at most w. A start state is one
+   `SparseTransitions::matches_byte`), and checking a Unicode word boundary decodes the
+   codepoints on each side and looks each up in the word table (`util/look.rs`,
+   `LookMatcher::is_word_unicode`). So its work is at most w. A start state is one
    closure (`start`), at most w on the end of input. A PikeVM step (`nfa/thompson/pikevm.rs`,
    `nexts` and `epsilon_closure`) is the same over its active states, and copies at most
    one row of s slots per state it enters; a one-pass step (`dfa/onepass.rs`,
-   `search_imp`) reads one transition and applies its epsilons, at most every explicit
-   slot.
+   `search_imp`) reads one transition, checks its look-around, at most every assertion
+   the NFA has, and applies its epsilons, at most every explicit slot.
 3. **Allocation.** A PikeVM cache (`nfa/thompson/pikevm.rs`, `Cache`) has two
    `ActiveStates`, each a `SlotTable` of (q × s + s) `Option<NonMaxUsize>`, 8 bytes each,
    and a `SparseSet` of two `Vec<StateID>` of q 4-byte entries; and a stack of
    `FollowEpsilon`, 16 bytes, of at most e + 1 frames, whose capacity is at most twice
    that. With the search's own `Captures` (s slots), the total is within the projection;
    the difference is 16q + 24s + 128 or more. The PikeVM cache is created at its first
-   search, after that search is charged, so a search the budget refuses never allocates
+   search, after that search and the cache's tables are charged, so a search the budget refuses never allocates
    it; `regex_cache_heap.rs` measures it for `(a)` repeated 1,000 times, and checks that a
    refused search allocates under a tenth of it.
 4. **Fixed search state.** A call's search state holds the two lazy-DFA caches, each
@@ -519,7 +540,7 @@ operations.
   search is charged 604 operations for three computations, and each call's search state
   starts empty, so a comprehension's calls each pay for the states their searches
   compute: `[re_search(f, r'(\w+)_(\w+)\.(\w+)') for f in names]` over 5,000 names like
-  `shot_3_frame0003.exr` is charged about 2,000 operations a call and refused, though
+  `shot_3_frame0003.exr` is charged about 4,400 operations a call and refused, though
   each call's search takes about 0.12 ms;
 - a search the lazy DFA can't run is charged the PikeVM's bound from its start to the
   haystack's end, so an iteration over many matches of a pattern with a Unicode word
@@ -527,11 +548,10 @@ operations.
 
 **Not bounded.**
 
-- A prefilter's work beyond the bytes it is charged: a scan's vector loads past its
-  candidate, a constant per scan, and Teddy's verification of false candidates, at most
-  its literals' bytes per candidate position.
-- A prefilter scan is charged after it returns, so one scan can pass the budget by up
-  to the haystack's length at the string rule, which the call already charged once.
+- A prefilter scan's vector loads past its candidate, a constant per scan.
+- A prefilter scan is charged after it returns, so one scan can pass the budget by its
+  charge, at most the haystack's length at its rate. A cache clear is charged after it
+  runs, so one clear can pass the budget.
 
 ### Proved Versions
 
