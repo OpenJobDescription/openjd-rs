@@ -2651,9 +2651,10 @@ fn regex_operation_counts_are_the_same_on_every_run() {
     let y0 = eval_bounded("re_search('x', 'y0') == null", 100_000_000)
         .unwrap()
         .operation_count;
-    // y0's compile: its standalone count less the call (2), the search (1)
-    // and the comparison (2).
-    assert_eq!(tight - ample, y0 - 5);
+    // y0's compile: its standalone count less the call (2), the search (4:
+    // its start state, 3, and its prefilter's scan, 1) and the comparison
+    // (2).
+    assert_eq!(tight - ample, y0 - 8);
 }
 
 /// A larger memory limit can raise the operation count: at 46,000,000
@@ -2680,7 +2681,7 @@ fn a_larger_memory_limit_can_raise_the_regex_operation_count() {
         .unwrap()
         .operation_count;
     let (small, large) = (ops(46_000_000), ops(100_000_000));
-    assert_eq!(large - small, y0 - 5, "{small} {large}");
+    assert_eq!(large - small, y0 - 8, "{small} {large}");
     assert_eq!(ops(50_000_000), large);
 }
 
@@ -2694,7 +2695,7 @@ fn a_regex_evicted_by_the_entry_cap_is_charged_its_compile_again() {
     let hit = run(&format!("{fill} + [re_search('x', 'y1') == null]"));
     let miss = run(&format!("{fill} + [re_search('x', 'y0') == null]"));
     let y0 = run("re_search('x', 'y0') == null");
-    assert_eq!(miss - hit, y0 - 5);
+    assert_eq!(miss - hit, y0 - 8);
     // The same on every run.
     assert_eq!(
         run(&format!("{fill} + [re_search('x', 'y0') == null]")),

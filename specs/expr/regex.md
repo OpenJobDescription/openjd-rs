@@ -17,8 +17,8 @@ function calls within a single evaluation. The built-in regex functions (`re_mat
 `EvalContext::get_or_compile_portable_regex`, which checks the cache before validating
 or compiling: a hit is neither validated nor compiled again, and is charged no
 operations (see item 4). It returns a
-`PortableRegex`, which holds the compiled `regex_automata::meta::Regex` and its search
-cost (see [Capture Search](#capture-search)) behind an `Arc` the cache shares. Its entries are keyed
+`PortableRegex`, which holds the pattern's search engines (`CountedRegex`) and their search
+cost (see [Search Cost](#search-cost)) behind an `Arc` the cache shares. Its entries are keyed
 `Portable { pattern, anchored }`, by the pattern as given and whether it is compiled as
 `^(?:pattern)` (`re_match`), so `re_match` never finds an entry another function
 compiled for the string `^(?:pattern)`. `get_or_compile_regex`, for host functions,
@@ -149,10 +149,8 @@ the budgets can't pay for never starts:
    `check_memory` (`build_bytes`: `entry_bytes` plus `REGEX_BUILD_BYTES_PER_COST_UNIT`,
    200, per unit, for the compiler's working state beside the finished programs;
    `[ab]{0,8193}` peaked at 2,812,869 bytes in its build for a 1,311,052-byte entry),
-   before building the regex.
-5. For a built-in function's pattern with an explicit capture group, its program units
-   again, to `count_ops`, before building the NFA its search cost is read from (see
-   [Capture Search](#capture-search)).
+   before building the regex. A built-in function's search cost is read from the
+   forward NFA its engines are built with (see [Search Cost](#search-cost)).
 
 For a built-in function, the dialect checks on the AST come right after parsing,
 before step 3, and those on the HIR right after translating, so a pattern the dialect
@@ -203,7 +201,16 @@ From the units, with crate-internal constants in `functions/regex/`:
   before the literal). The program cap is those three programs at `REGEX_SIZE_LIMIT`
   each. The compiled pattern length pays for the cache key (the pattern as given, no
   longer than the compiled one). The 1 MiB floor covers what a small compiled regex
-  keeps beside its program.
+  keeps beside its program. A built-in function's engines (see [Search Cost](#search-cost))
+  are a subset of what the meta regex builds for a host regex, the same forward and
+  reverse NFAs and one-pass DFA and the meta regex's prefix prefilter, without the
+  reverse program of the part before an inner literal, so the estimate covers them:
+  over 24 patterns measured (program-heavy repetitions, captures, Unicode classes,
+  large literal alternations and prefilters, compiled as `re_search` and `re_match`
+  compile them), a built-in function's compiled regex kept at most 0.95 of its
+  `entry_bytes` and its build peaked at most 0.95 of its largest memory check; for 8
+  of them timed best of 5 on a loaded host, the build took 0.12 to 0.50 µs per
+  operation charged, about meta's build time or less for program-heavy patterns.
 - **The one-pass part** is charged when the HIR has an explicit capture group or a
   Unicode word boundary, the patterns for which the regex crate tries to build a
   one-pass DFA (it keeps none when the program isn't one-pass):
@@ -213,10 +220,9 @@ From the units, with crate-internal constants in `functions/regex/`:
   each byte range of a class splits the 256 byte values, and a word boundary splits
   them at the ASCII word bytes and at 0x80.
 
-What an entry holds is the compiled regex as built. A built-in function searches with a
-`regex_automata::meta::Cache` it creates for the call, so the entry's own search caches
-stay empty; what a search allocates is charged per call (see
-[Capture Search](#capture-search)). A host regex's hit returns a clone of the
+What an entry holds is the compiled regex as built. A built-in function searches with
+search state it creates for the call (`CountedCache`), so the entry holds no search
+state; what a search allocates is charged per call (see [Search Cost](#search-cost)). A host regex's hit returns a clone of the
 `regex::Regex`, whose search caches are likewise the clone's.
 
 `regex::Regex` does not report its heap size, so `entry_bytes` is an estimate, not a
@@ -236,8 +242,10 @@ against 0.4 ms without prefilters.
 
 `functions::regex::prefilter::charge_prefilters` charges this after the program's units and before
 the build's memory projection, for regex-automata 0.4.19's meta regex and regex-syntax
-0.8.12's literal extractor (see [Proved Versions](#proved-versions)), which both the built-in functions' regexes and the regex crate's
-`Regex` use. The charge is an upper bound from the HIR alone of every extraction and
+0.8.12's literal extractor (see [Proved Versions](#proved-versions)), which the regex crate's
+`Regex` uses. A built-in function's regex extracts and builds only the meta regex's
+prefix prefilter (item 6's prefixes), so for it the rest of the charge is an
+overcharge, kept because one function charges both. The charge is an upper bound from the HIR alone of every extraction and
 build the meta regex can make; it doesn't follow the meta regex's choices among them:
 
 1. A pattern anchored at the start is charged nothing: the meta regex extracts no
@@ -339,150 +347,204 @@ Anchoring such a pattern at the start removes its literal charge, as `re_match` 
 operations. (The dialect allows `(?i)` only at the pattern's start, and `(?i)^linux|...`
 anchors only the first alternative.)
 
-### Capture Search
+### Search Cost
 
-A search can allocate far more than its regex's compiled program. The search state is
-bounded and charged as follows, for regex-automata 0.4.19 (see
-[Proved Versions](#proved-versions)). Let H be the HIR of the pattern as compiled (`^(?:P)` for `re_match`), N the
-forward Thompson NFA compiled from H with `regex_search_cost`'s configuration, q =
-`N.states().len()`, s = `N.group_info().slot_len()` (2 per group, with the whole match),
-e the number of stack-frame edges (each union alternate, 2 per binary union, and 1 per
-capture state), and h the haystack's length in bytes.
+A search is charged for the work it does, as it does it. The built-ins search with
+`functions::regex::counted::CountedRegex`, a leftmost-first search that drives
+regex-automata 0.4.19's lazy DFA (`hybrid::dfa::DFA`) one transition at a time (see
+[Proved Versions](#proved-versions)), so each byte it steps and each transition and start
+state the lazy DFA computes is charged when it happens. Let N be the forward Thompson NFA
+of the pattern as compiled (`^(?:P)` for `re_match`), q = `N.states().len()`, s =
+`N.group_info().slot_len()` (2 per group, with the whole match), e the stack-frame edges
+(each union alternate, 2 per binary union, and 1 per capture state), and h the haystack's
+length.
 
-**Charges.** These bound a search's capture state and capture-slot copies. Before its searches, a call projects `check_memory` the search state,
-16 × ((q + 3) × (s + 2) + 2 × (e + 2)) bytes. Before each search, including each search
-an iteration runs after a match or an empty match, it charges `count_ops` the slot
-copies of the positions from the search's start p to its end,
-⌈(h − p + 1) × (q + 1) × s / 2048⌉, for every search, including `re_sub`'s and
-`re_split`'s, which look for the whole match but run the PikeVM with all s slots. A
-pattern without an explicit capture group has no slot copies (see lemma 4). Every
-search is charged at least one operation, so the operation budget bounds how many
-searches an iteration runs. The
-projection saturates at `usize::MAX`, and the copy count is computed in 128 bits, so
-only an operation count past `usize::MAX` saturates, on any target. The search state's
-projection is held, added to every later memory check of the call, until the call
-returns, so the call's output is charged beside it. The
-2,048 copies per operation are a fixed constant, not a host measurement: a copy is an
-8-byte move, and on an aarch64 Linux host a search that copied 3.8 × 10¹¹ slots ran at
-0.073 ns per copy, about 3,400 per 0.25 µs evaluator operation.
+**The engines.** `CountedRegex::build` builds, from the pattern string, what meta's
+`Builder` builds for its core strategy with the configuration the regex crate's
+`RegexBuilder` gives it, and no more: it parses with UTF-8 syntax; builds N
+(`thompson::Compiler` with `utf8(true)`, `shrink(false)`, every capture group and the
+per-regex size limit, as `meta/regex.rs` `Config::to_thompson_config` does) and the
+reverse NFA (no captures, reversed, as `meta/strategy.rs` `Core::new` does); the PikeVM
+over N; the one-pass DFA when the HIR has an explicit capture group or a Unicode word
+boundary and N is one-pass (`meta/wrappers.rs` `OnePassEngine::new`, 1 MiB size limit);
+both lazy DFAs with `meta/wrappers.rs` `HybridEngine::new`'s configuration (a 2 MiB cache
+each, Unicode word boundaries as quit bytes, the give-up heuristic of 3 clears below 10
+bytes per state), or neither when one doesn't fit its cache; and, unless the pattern is
+anchored at the start, the prefilter of its optimized prefixes
+(`util::prefilter::Prefilter::from_hir_prefix`, which is meta's prefix prefilter). It
+builds none of meta's literal strategies (`Pre`, reverse anchored, reverse suffix,
+reverse inner) or the bounded backtracker. Build errors read as the regex crate's do.
 
-The built-ins compile with `regex_automata::meta::Regex` and the configuration the
-regex crate's `RegexBuilder` gives it (`portable_meta_config`: the per-regex size limit,
-a 2 MiB lazy-DFA cache, leftmost-first, UTF-8 empty matches, UTF-8 syntax), with the
-bounded backtracker disabled. With the backtracker on, a 21-state, one-group pattern,
-`((?:a|a?a|a??a|[ab]|[ac]|[ad]|[ae]|[af])*)`, allocated 21 MB of backtracking stack on
-99,000 `a`s: its stack holds a frame per union alternate per visited (state, position)
-pair, and only the visits are capped (2²¹ pairs). The built-ins run their own
-`regex_automata::util::iter::Searcher` loops, the loops the regex crate's `captures_iter`
-and `find_iter` are (meta `CapturesMatches`, `FindMatches`), with the charge inside
-them, and build `re_sub` and `re_split` from the matches as the regex crate's
-`replacen` (with `NoExpand`) and meta `Split`/`SplitN` do.
-`test_regex_equivalence.rs` compares all five functions with `regex::Regex` over a
-generated corpus and chosen cases.
+**The search.** `CountedRegex::search` follows `meta/strategy.rs` `Core::search` and
+`Core::search_slots`, with the loops of `hybrid/search.rs` (`find_fwd_imp`, `find_rev_imp`,
+`eoi_fwd`, `eoi_rev`, `prefilter_restart`), `hybrid/regex.rs` (`Regex::try_search`: the
+forward search for the end, skipped reverse search for an empty match at the start or an
+anchored search, and otherwise an anchored reverse search for the start) and
+`hybrid/dfa.rs` (`try_search_fwd`, `try_search_rev`, with `util/empty.rs`'s
+`skip_splits_fwd` and `skip_splits_rev` for empty matches that split a codepoint). It
+jumps with the prefilter at the search's start and whenever the forward DFA is back in
+the state it started or last jumped from with no match pending, which `find_fwd_imp`
+does at any start state. For a pattern with an explicit capture group, a search for the
+groups then finds them anchored on the match's span (`Core::search_slots`): with the
+one-pass DFA when it is built, and otherwise the PikeVM. When the lazy DFA quits (a
+Unicode word boundary next to a non-ASCII byte), gives up, or didn't build, the search
+runs meta's `search_nofail` instead, over the whole input: the one-pass DFA for an
+anchored search when it is built, and otherwise the PikeVM. The built-ins run
+`regex_automata::util::iter::Searcher` loops over it, the loops the regex crate's
+`captures_iter` and `find_iter` are (meta `CapturesMatches`, `FindMatches`), and build
+`re_sub` and `re_split` from the matches as the regex crate's `replacen` (with
+`NoExpand`) and meta `Split`/`SplitN` do. `counted_search_agrees_with_meta` compares every
+search with meta's over a generated corpus (from every start position, to several ends,
+anchored and not, with and without captures, as `re_match` compiles it, and with every
+fourth pattern's lazy DFA removed), and `test_regex_equivalence.rs` compares all five
+functions with `regex::Regex`.
 
-The bound rests on four lemmas about regex-automata 0.4.19.
+**Charges.** Each search is charged, to `count_ops`, as its work happens:
 
-1. **NFA identity.** The PikeVM searches the forward NFA meta's `Core` builds
-   (`meta/strategy.rs`, `Core::new`: `thompson::Compiler` configured by
-   `Config::to_thompson_config`, `meta/regex.rs`: `utf8(utf8_empty)`, `reverse(false)`,
-   `nfa_size_limit`, `shrink(false)`, `which_captures`, the look matcher). With the
-   configuration above these are `utf8(true)`, the per-regex size limit, and
-   `WhichCaptures::All`, which is what `regex_search_cost` uses, from the same HIR: meta
-   parses the pattern with regex-syntax's default translation, as validation does, and
-   `Hir::concat` builds `re_match`'s `^(?:P)` as its parse would.
-   The slot-copy operation tests (`test_string_operation_counting.rs`) compare the
-   charges with an NFA regex-automata builds from the pattern string.
-2. **Allocation.** A PikeVM cache (`nfa/thompson/pikevm.rs`, `Cache`) has two
-   `ActiveStates`, each a `SlotTable` of (q × s + s) `Option<NonMaxUsize>`, 8 bytes
-   each (`SlotTable::reset`: a row per state plus `slots_for_captures` = s of scratch),
+- each byte a lazy DFA steps, forward or reverse, including the byte past each end
+  that look-around reads, at 64 per operation (`DFA_BYTES_PER_OP`), added up as they
+  are stepped and charged at least every 64 bytes, so a search stops within an
+  operation of the budget;
+- each byte a prefilter scan skips, and the longest literal it may check at its
+  candidate, at 256 per operation (`SCAN_BYTES_PER_OP`, the string rule), charged
+  after the scan returns;
+- each transition the lazy DFA computes, and each start state, 2 + w / 32 operations
+  (`CLOSURE_BASE_OPS`, `CLOSURE_UNITS_PER_OP`), where w is the most work the computation
+  can do over that direction's NFA (`Work`): its states and epsilon edges, doubled
+  when it has look-around, plus, on a byte b, the sparse-transition ranges that start at
+  or below b;
+- each clear of a lazy-DFA cache, 8,192 operations (`CACHE_CLEAR_OPS`, its 2 MiB
+  capacity at the string rule);
+- a one-pass search over a span of n bytes, (n + 1) × (1 + the explicit slots) / 64
+  (`ONEPASS_UNITS_PER_OP`), and a PikeVM search, the sum of w over its positions / 32
+  (`PIKEVM_UNITS_PER_OP`) plus its slot copies, ⌈(n + 1) × (q + 1) × s / 2,048⌉, both
+  charged before they run;
+- the rest of the bytes as one operation when the search ends, and at least one
+  operation for every search, so the operation budget bounds how many searches an
+  iteration runs.
+
+The arithmetic saturates, and the PikeVM's products are computed in 128 bits. Before
+its searches, a call projects `check_memory` the capture search state for a pattern
+with an explicit capture group, 16 × ((q + 3) × (s + 2) + 2 × (e + 2)) bytes, and holds
+it, added to every later memory check of the call, until the call returns, so the call's
+output is charged beside it. A pattern without one is projected nothing.
+
+**Rates.** The rates were measured on an aarch64 Linux host (32 cores, shared, its load
+average 50 to 100 during the runs) in release builds, by timing each kind of work
+against the counts a counting wrapper of the lazy-DFA calls recorded, best of 3 to 7
+runs, against the evaluator's 0.2 to 0.3 µs per operation:
+
+- the step loop ran at 2.2 to 2.4 ns per byte, within 10% of meta's lazy-DFA search
+  over the same bytes, so 64 bytes take about 0.15 µs;
+- computing a transition took 0.22 to 0.47 µs for NFAs of 22 to 137 units, which the
+  base charges, and the costliest computations 3.5 to 5.4 ns per unit for NFAs of 85 to
+  1,612 units;
+- the PikeVM took up to 4.2 ns per unit per position, for NFAs of 9 to 26 units, and the
+  one-pass DFA up to 1.8 ns per position per unit of (1 + its explicit slots);
+- a memchr, memmem or Teddy scan runs well under 1 ns per byte.
+
+Measured whole, `len(re_sub('a' * 100000, 'a*b|a', ''))` is refused after 1.6 to 2.4 s
+at the 10,000,000-operation default, and ordinary searches ran at 0.07 to 0.28 µs per
+operation charged.
+
+The bound rests on these facts about regex-automata 0.4.19.
+
+1. **The charge covers every transition computed.** A lazy DFA computes a transition
+   only inside `next_state` or `next_eoi_state` (`hybrid/dfa.rs`), when the cache's
+   transition table holds the unknown state there (`Lazy::cache_next_state`), and then
+   writes it, so it computes each transition at most once until the cache is cleared
+   (`Lazy::clear_cache` resets the table, and the clear count). For an untagged state,
+   `next_state_untagged` reads the table without computing, so the search sees an
+   unknown transition before computing it, and charges it. A tagged state's
+   transitions (a match state's, and the end of input's from any state) can't be read
+   that way: the search records, per cache and since its last clear, the transition
+   table offset of each one it has made the cache compute (the state's untagged ID plus
+   the class), and charges one the first time. The untagged ID is read through
+   `LazyStateID`'s derived `Hash`, which writes its one `u32` (`hybrid/id.rs`); the ID's
+   bits below its tags are the state's offset in the table, a multiple of the stride, so
+   the offsets of distinct transitions differ. An ID that can't be read that way is
+   charged every time. A start state is computed at most once per anchoring and
+   look-behind class between clears (`start_state`, `StartByteMap`), and is charged on
+   the first lookup of each anchoring and look-behind byte since the last clear.
+   `charges_cover_the_lazy_dfa_work` checks, for every haystack of up to 5 characters
+   over `a`, `b`, `é` and `\n` and 120 small patterns, that the charges in each of the
+   three kinds are at least what a counting wrapper of the lazy-DFA calls saw computed,
+   and `cache_clears_are_charged_and_a_thrashing_dfa_gives_up` the same through clears.
+2. **The work of a computation.** `util/determinize/mod.rs` `next` inserts the DFA
+   state's NFA states into a sparse set, follows each epsilon edge at most once per
+   closure into the next set (`epsilon_closure`), and makes a second closure pass first
+   when the NFA has look-around; matching a byte against a sparse state scans its ranges
+   in order until one starts past the byte (`nfa/thompson/nfa.rs`
+   `SparseTransitions::matches_byte`). So its work is at most w. A start state is one
+   closure (`start`), at most w on the end of input. A PikeVM step (`nfa/thompson/pikevm.rs`,
+   `nexts` and `epsilon_closure`) is the same over its active states, and copies at most
+   one row of s slots per state it enters; a one-pass step (`dfa/onepass.rs`,
+   `search_imp`) reads one transition and applies its epsilons, at most every explicit
+   slot.
+3. **Allocation.** A PikeVM cache (`nfa/thompson/pikevm.rs`, `Cache`) has two
+   `ActiveStates`, each a `SlotTable` of (q × s + s) `Option<NonMaxUsize>`, 8 bytes each,
    and a `SparseSet` of two `Vec<StateID>` of q 4-byte entries; and a stack of
-   `FollowEpsilon`, 16 bytes. `epsilon_closure_explore` pushes a frame per union
-   alternate after the first, per binary union, and per capture state it enters, and
-   enters each state at most once per closure, so the stack holds at most e + 1 frames,
-   and its capacity at most twice that. With the meta cache's `capmatches` and the
-   one-pass cache's explicit slots (s each), the total is at most
-   16(q + 1)s + 16q + 32(e + 1) + 24s ≤ 16((q + 3)(s + 2) + 2(e + 2)), with the
-   search's own `Captures` (s more); the difference is 16q + 8s + 128, which holds
-   even for slots with no capture state, as a group repeated `{0}` has. The slot table
-   is allocated on the PikeVM's first use (`meta/wrappers.rs`, `PikeVMCache::get`).
-   `regex_cache_heap.rs` measures it for `(a)` repeated 1,000 times.
-3. **Work.** `search_imp` steps `at` from the search's start to its end inclusive,
-   h − p + 1 positions. At each, each state enters the set for that position at most
-   once (`SparseSet::insert`); entering a byte-consuming or match state copies one
-   thread's s slots (`epsilon_closure_explore`), a capture state writes one slot and
-   its restore frame another, and a match copies s slots once. So a search copies at
-   most (h − p + 1)(q + 1)s slots. A search for the whole match only still copies all
-   s: when the lazy DFA is unavailable or gives up, meta's `Core::search` runs the
-   PikeVM through `search_nofail` with `capmatches`, which holds every slot
-   (`meta/strategy.rs`). One-pass DFA and lazy-DFA searches copy at most s
-   slots per position. Iteration runs one search per match from the previous match's
-   end, each up to the haystack's end, which the per-search charge covers
-   (`capture_search_iterations_are_charged_per_search`). After an empty match, the next search
-   starts one byte later (`util/iter.rs`), which can be inside a codepoint; when the
-   PikeVM finds an empty match there, `skip_splits_fwd` (`util/empty.rs`) searches again
-   from each next byte, up to the next codepoint boundary, at most 3 more times. A
-   re-search finds the empty match at its start: every thread that could make a longer
-   match must consume the continuation byte there, which no admitted pattern's UTF-8
-   automaton can (`-u` is rejected), and the unanchored prefix's lower-priority threads
-   are cut by the match. So each re-search is one position, within the h − p + 1 the
-   search is charged.
-4. **Engine coverage.** With the backtracker disabled, a meta cache (`meta/strategy.rs`,
-   `Core::create_cache`) holds `capmatches`, the PikeVM cache, the one-pass cache, and
-   the forward, reverse and reverse-inner lazy-DFA caches. Each lazy-DFA cache is
-   bounded by `hybrid_cache_capacity`, 2 MiB, as its `memory_usage` measures it, which
-   counts its tables' lengths rather than their capacities, so its heap can reach
-   twice that: 12 MiB for the three. They are not charged, as fixed-size state like
-   the parse's stack. The one-pass DFA itself is built at compile and charged in
-   `entry_bytes`. For a pattern without an explicit capture group, s = 2 and q is
-   bounded by the size limit (a pattern of 30,005 states compiled; 40,005 didn't), so
-   its PikeVM state, with its stack, measured up to 3.42 MiB, also uncharged. Where
-   `dfa-build` is enabled (in this workspace, only in workspace test builds, through a
-   dev-dependency of openjd-snapshots), `Core`
-   also builds a full DFA for an NFA of up to 30 states, at most 40 KiB, at compile;
-   it has no search cache.
+   `FollowEpsilon`, 16 bytes, of at most e + 1 frames, whose capacity is at most twice
+   that. With the search's own `Captures` (s slots), the total is within the projection;
+   the difference is 16q + 24s + 128 or more. The PikeVM cache is created at its first
+   search, after that search is charged, so a search the budget refuses never allocates
+   it; `regex_cache_heap.rs` measures it for `(a)` repeated 1,000 times, and checks that a
+   refused search allocates under a tenth of it.
+4. **Fixed search state.** A call's search state holds the two lazy-DFA caches, each
+   bounded by its 2 MiB capacity as its `memory_usage` measures it, which counts its
+   tables' lengths rather than their capacities, so its heap can reach twice that, 8 MiB
+   for both; the record of computed tagged transitions, a bit per transition table
+   entry, at most 64 KiB per cache; and the one-pass cache, s slots. They are not
+   charged, as fixed-size state like the parse's stack. The one-pass DFA itself is
+   built at compile and charged in `entry_bytes`. For a pattern without an explicit
+   capture group, s = 2 and q is bounded by the size limit, so the PikeVM state a
+   fallback allocates, which isn't projected, measured up to 3.42 MiB.
+   `regex_cache_heap.rs` checks a generated set of capture patterns: each search's heap
+   stays within the projection plus 8 MiB and 128 KiB.
 
-**False positives of the per-search charge.** Each search is charged as if the PikeVM
-ran to the haystack's end, so iterating over many matches of a capture pattern is
-charged quadratically, even when the lazy DFA confines each search to its match:
-`len(re_findall('k=v;' * 2000, '(\w+)=(\w+)'))`, an 8 KB key=value list that the
-engine scans in about 3 ms, is refused with "Expression operation count (10002145)
-exceeded limit (10000000)"; `len(re_sub('ab' * 20000, '(a)', 'x'))` is charged
-7,042,657 operations, and `'ab' * 24000` is refused.
+Because every step is charged as it runs, a leftmost-first search that reads from its
+start to the haystack's end before it settles on a short match is charged those bytes:
+in `a*b|a` over `'a' * n`, the `a*b` branch needs a `b`, so each search of
+`len(re_sub('a' * 100000, 'a*b|a', ''))` reads the rest of the input, about 5 × 10⁹
+bytes in all, and the call is refused. A search the lazy DFA gives up on is charged its
+PikeVM search before it runs: `re_search(('a' * 11999 + 'b') * 8, 'a{12000}')` is refused
+in about 0.14 s. A capture pattern's groups are charged per match span, not per
+remaining haystack: `len(re_findall('k=v;' * 40000, '(\w+)=(\w+)'))` is charged 96,401
+operations.
 
-**Not bounded: the PikeVM's per-state work.** The charges bound a search's capture
-state and capture-slot copies. They don't charge the PikeVM's stepping of each active
-state at each position, which meta falls back to when the lazy DFA is unavailable (an
-NFA past its cache's minimum capacity) or gives up: with one capture group,
-`(c)?[ab]*a[ab]{4000}` on 500,000 random `a`/`b` bytes took 12 s; with none, `a`
-repeated 12,000 times on a 100,000-byte near miss took 4.5 s. That work, states ×
-positions, is outside the operation budget, with or without capture groups.
+**False positives.** The charges are bounds, not measurements of time:
 
-**Not bounded: the rescan of a pattern without a capture group.** Such a pattern has
-no slot copies, so each search of an iteration is charged one operation. A
-leftmost-first search can still read from its start to the haystack's end before it
-reports a short match: in `a*b|a` over `'a' * n`, the `a*b` branch needs a `b`, so each
-search reads the rest of the input before it settles for `a`, and the iteration reads
-about n²/2 bytes. In a release build with the default limits,
-`len(re_sub('a' * 100000, 'a*b|a', ''))` is charged 100,987 operations and runs 10.6 s,
-and `'a' * 300000` 302,549 operations and 95 s. A capture pattern pays for the rescan
-in its slot copies, so `(a*b|a)` over the 100,000 `a`s is refused. That rescan, up to
-the input's length per search, is outside the operation budget for a pattern without
-a capture group.
+- a computation is charged for every NFA state the DFA state could hold, so a large
+  Unicode class is charged far more than its usual work: `re_search('a', r'\w{20}')`'s
+  search is charged 604 operations for three computations, and each call's search state
+  starts empty, so a comprehension's calls each pay for the states their searches
+  compute: `[re_search(f, r'(\w+)_(\w+)\.(\w+)') for f in names]` over 5,000 names like
+  `shot_3_frame0003.exr` is charged about 2,000 operations a call and refused, though
+  each call's search takes about 0.12 ms;
+- a search the lazy DFA can't run is charged the PikeVM's bound from its start to the
+  haystack's end, so an iteration over many matches of a pattern with a Unicode word
+  boundary over non-ASCII text is charged quadratically.
 
-`regex_cache_heap.rs` also checks a generated set of capture patterns: each search's
-heap stays within the projection plus the 12 MiB of lazy-DFA caches.
+**Not bounded.**
+
+- A prefilter's work beyond the bytes it is charged: a scan's vector loads past its
+  candidate, a constant per scan, and Teddy's verification of false candidates, at most
+  its literals' bytes per candidate position.
+- A prefilter scan is charged after it returns, so one scan can pass the budget by up
+  to the haystack's length at the string rule, which the call already charged once.
 
 ### Proved Versions
 
 The literal-prefilter charge follows regex-syntax 0.8.12's literal extractor and
-regex-automata 0.4.19's meta regex, and the capture-search bound's lemmas cite
-regex-automata 0.4.19's source. `Cargo.toml` requires at least these versions, not
+regex-automata 0.4.19's meta regex, and the search cost's facts cite regex-automata
+0.4.19's source, including the layout of `LazyStateID` that the record of computed
+transitions reads. `Cargo.toml` requires at least these versions, not
 exactly them, so a downstream build that depends on openjd-expr may resolve newer
 releases, for which the bounds are not proved, and whose error messages, which
 `translate_parse_error` matches by substring, may be worded differently. This workspace's `Cargo.lock` holds
 the proved versions, and `regex_automata_version_is_the_one_the_search_bound_was_proved_for`
 and `regex_syntax_version_is_the_one_the_prefilter_bound_follows` fail if it
-holds any other, so a lock bump fails CI until the lemmas and the extractor bound are
+holds any other, so a lock bump fails CI until those facts and the extractor bound are
 rechecked against the new release and the tests updated.
 
 ### Translation Cost

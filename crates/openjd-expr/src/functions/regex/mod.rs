@@ -10,6 +10,7 @@ use crate::types::ExprType;
 use crate::value::ExprValue;
 
 mod cost;
+pub(crate) mod counted;
 mod portable;
 mod prefilter;
 mod translate;
@@ -19,6 +20,7 @@ use cost::{
     REGEX_COMPILE_BASE_OPS,
 };
 pub(crate) use cost::{PortableEntry, RegexSearchCost};
+use counted::CountedRegex;
 use portable::validate_regex_source;
 use prefilter::charge_prefilters;
 use translate::parse_charged;
@@ -50,17 +52,15 @@ fn get_two_strings(a: &[ExprValue], name: &str) -> Result<(String, String), Expr
 /// `length_ops` already charged, then its literal extraction and
 /// prefilters ([`charge_prefilters`]), then project the build's estimated memory
 /// ([`RegexCompileCost::build_bytes`], with the kept prefilters' memory
-/// added to it and to `entry_bytes`) to `check_memory`, then, with
-/// `search`, the search cost's
-/// automaton ([`regex_search_cost`]). The HIR is dropped before returning,
-/// so it is not live while the regex builder translates the pattern again.
+/// added to it and to `entry_bytes`) to `check_memory`. The HIR is dropped
+/// before returning, so it is not live while the build translates the
+/// pattern again.
 fn charge_compile<C: EvalContext + ?Sized>(
     ctx: &mut C,
     compiled: &str,
     hir: Option<regex_syntax::hir::Hir>,
     length_ops: usize,
-    search: bool,
-) -> Result<(RegexCompileCost, RegexSearchCost), ExpressionError> {
+) -> Result<RegexCompileCost, ExpressionError> {
     let mut cost = regex_compile_cost(hir.as_ref(), compiled.len());
     ctx.count_ops(cost.ops.saturating_sub(length_ops))?;
     if let Some(hir) = &hir {
@@ -69,11 +69,7 @@ fn charge_compile<C: EvalContext + ?Sized>(
         cost.build_bytes = cost.build_bytes.saturating_add(prefilter);
     }
     ctx.check_memory(cost.build_bytes)?;
-    let search = match (&hir, search) {
-        (Some(hir), true) => regex_search_cost(ctx, hir, cost.units)?,
-        _ => RegexSearchCost::default(),
-    };
-    Ok((cost, search))
+    Ok(cost)
 }
 
 /// Compile `compiled` with the per-regex `REGEX_SIZE_LIMIT`, uncharged.
@@ -82,40 +78,6 @@ fn build_regex(compiled: &str) -> Result<regex::Regex, ExpressionError> {
         .size_limit(crate::eval::evaluator::REGEX_SIZE_LIMIT)
         .build()
         .map_err(|e| ExpressionError::new(format!("Invalid regex: {e}")))
-}
-
-/// The configuration the regex crate's `RegexBuilder` gives the meta regex
-/// it builds for a pattern string (regex 1.13 `builders.rs`: a 10 MiB NFA
-/// size limit, which `size_limit` replaces, a 2 MiB lazy-DFA cache,
-/// leftmost-first matching and UTF-8 empty matches), with the per-regex
-/// `REGEX_SIZE_LIMIT` and without the bounded backtracker, whose stack is
-/// not bounded by the slot table (see the Capture Search section of
-/// `specs/expr/regex.md`).
-pub(crate) fn portable_meta_config() -> regex_automata::meta::Config {
-    regex_automata::meta::Config::new()
-        .nfa_size_limit(Some(crate::eval::evaluator::REGEX_SIZE_LIMIT))
-        .hybrid_cache_capacity(2 * (1 << 20))
-        .match_kind(regex_automata::MatchKind::LeftmostFirst)
-        .utf8_empty(true)
-        .backtrack(false)
-}
-
-/// Compile `compiled` for a built-in function, uncharged, with
-/// [`portable_meta_config`] and the syntax configuration `RegexBuilder`
-/// uses (UTF-8). Errors read as the regex crate's do.
-fn build_portable(compiled: &str) -> Result<regex_automata::meta::Regex, ExpressionError> {
-    regex_automata::meta::Builder::new()
-        .configure(portable_meta_config())
-        .syntax(regex_automata::util::syntax::Config::new().utf8(true))
-        .build(compiled)
-        .map_err(|e| {
-            let message = match (e.size_limit(), e.syntax_error()) {
-                (Some(limit), _) => format!("Compiled regex exceeds size limit of {limit} bytes."),
-                (None, Some(syntax)) => syntax.to_string(),
-                (None, None) => e.to_string(),
-            };
-            ExpressionError::new(format!("Invalid regex: {message}"))
-        })
 }
 
 /// Compile `pattern` with the per-regex `REGEX_SIZE_LIMIT`, charging the
@@ -141,7 +103,7 @@ pub(crate) fn compile_regex<C: EvalContext + ?Sized>(
     let length_ops = REGEX_COMPILE_BASE_OPS.saturating_add(pattern.len());
     ctx.count_ops(length_ops)?;
     let hir = parse_charged(&mut ctx, pattern, false, None)?;
-    let (cost, _) = charge_compile(&mut ctx, pattern, hir, length_ops, false)?;
+    let cost = charge_compile(&mut ctx, pattern, hir, length_ops)?;
     let charges = CompileCharges {
         ops: ctx.ops,
         peak_bytes: ctx.peak.get(),
@@ -220,8 +182,9 @@ fn compiled_hir(
 /// Validate and compile `pattern` for a built-in regex function: the
 /// source checks, then [`REGEX_COMPILE_BASE_OPS`] plus the compiled
 /// pattern's length, then the charged, dialect-checked parse, then the
-/// rest of [`regex_compile_cost`]'s estimate and [`charge_prefilters`], then the search cost's
-/// automaton ([`regex_search_cost`]), then the compile. The evaluator's
+/// rest of [`regex_compile_cost`]'s estimate and [`charge_prefilters`],
+/// then the build of its engines ([`CountedRegex::build`]), whose forward
+/// NFA gives the search cost ([`regex_search_cost`]). The evaluator's
 /// `get_or_compile_portable_regex` compiles through here only on a cache
 /// miss, so a hit is neither validated, compiled nor charged again; the
 /// public
@@ -246,12 +209,13 @@ pub(crate) fn compile_portable_regex<C: EvalContext + ?Sized>(
         validated_hir(&mut ctx, pattern, length_ops, wrapper_len)?,
         anchored,
     );
-    let (cost, search) = charge_compile(&mut ctx, &compiled, hir, length_ops, true)?;
-    let regex = build_portable(&compiled)?;
+    let cost = charge_compile(&mut ctx, &compiled, hir, length_ops)?;
+    let engine = CountedRegex::build(&compiled)?;
+    let search = regex_search_cost(engine.nfa());
     Ok((
         PortableRegex::new(
             compiled.into_owned(),
-            regex,
+            engine,
             search,
             cost.entry_bytes,
             CompileCharges {
@@ -411,7 +375,8 @@ pub fn re_findall_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     // keeps a group repeated `{0}`, which the HIR drops.
     let num_groups = portable
         .entry()
-        .regex
+        .engine
+        .nfa()
         .group_info()
         .group_len(regex_automata::PatternID::ZERO)
         .saturating_sub(1);
@@ -650,11 +615,20 @@ mod tests {
         assert_eq!(crate::eval::evaluator::REGEX_SIZE_LIMIT, 1_048_576);
         assert_eq!(PIKEVM_BYTES_PER_STATE_SLOT, 16);
         assert_eq!(REGEX_SLOT_COPIES_PER_OP, 2048);
-        let config = portable_meta_config();
-        assert_eq!(config.get_hybrid_cache_capacity(), 2 << 20);
+        assert_eq!(counted::DFA_BYTES_PER_OP, 64);
+        assert_eq!(counted::SCAN_BYTES_PER_OP, 256);
+        assert_eq!(counted::CLOSURE_UNITS_PER_OP, 32);
+        assert_eq!(counted::CLOSURE_BASE_OPS, 2);
+        assert_eq!(counted::PIKEVM_UNITS_PER_OP, 32);
+        assert_eq!(counted::ONEPASS_UNITS_PER_OP, 64);
+        assert_eq!(counted::ONEPASS_SIZE_LIMIT, 1 << 20);
+        assert_eq!(counted::LAZY_DFA_CACHE_CAPACITY, 2 << 20);
+        assert_eq!(counted::CACHE_CLEAR_OPS, 8192);
+        let config = counted::thompson_config();
         assert_eq!(config.get_nfa_size_limit(), Some(1 << 20));
-        assert!(!config.get_backtrack());
-        assert!(config.get_utf8_empty());
+        assert!(config.get_utf8());
+        assert!(!config.get_shrink());
+        assert!(!config.get_reverse());
     }
 
     /// A context that records the operations it is charged.

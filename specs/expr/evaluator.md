@@ -96,7 +96,8 @@ a full cache evicts its oldest releasable entry for a new pattern, and a regex t
 can't be cached is charged while the function that asked for it runs, so every live
 compiled regex is charged; a check that would
 exceed the limit first evicts the entries it can release. A built-in regex search
-also projects the capture state it can allocate. See [regex.md](regex.md).
+also projects the capture state it can allocate, and is charged operations for the work
+it does as it runs. See [regex.md](regex.md).
 
 ### Operation Counting
 
@@ -107,8 +108,8 @@ Every function call increments the operation counter:
 | Function/operator call | 1 |
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
-| Regex search, by a built-in function | max(1, its slot copies) per search; a pattern without a capture group has no slot copies (see [Capture Search](regex.md#capture-search)) |
-| Regex compile (a cache miss; a hit is charged nothing) | +64 + max(min(program units, 65,536), compiled pattern length) + k² / 128 for k named groups + the translation (see [Translation Cost](regex.md#translation-cost)) + the literal extraction and prefilters (see [Literal Prefilters](regex.md#literal-prefilters)), + the program units again for a built-in function's pattern with a capture group (see [Capture Search](regex.md#capture-search)) |
+| Regex search, by a built-in function | per search, at least 1: the bytes its lazy DFA steps (64 per operation) and its prefilter scans (256), 2 + w / 32 for each transition and start state it computes, 8,192 per cache clear, and a one-pass or PikeVM search over a match's span or, when the lazy DFA can't run, the whole input (see [Search Cost](regex.md#search-cost)) |
+| Regex compile (a cache miss; a hit is charged nothing) | +64 + max(min(program units, 65,536), compiled pattern length) + k² / 128 for k named groups + the translation (see [Translation Cost](regex.md#translation-cost)) + the literal extraction and prefilters (see [Literal Prefilters](regex.md#literal-prefilters)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.
@@ -963,7 +964,7 @@ as written (Template Schemas §7.3), so validation without EXPR uses
 The evaluator caches compiled regexes for one evaluation and charges them, their
 compiles and the built-in functions' searches to the memory and operation budgets.
 [regex.md](regex.md) describes the cache, its bounding and eviction, the compile cost
-estimate, the capture-search bound, and the translation cost.
+estimate, the search cost, and the translation cost.
 
 ## Divergence from Python
 

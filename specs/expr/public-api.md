@@ -1944,7 +1944,7 @@ merely recommendations:
 2. **Memory-bounded evaluation** — every `ExprValue` has a computable
    `memory_size()`; the evaluator tracks current and peak memory and
    raises `MemoryLimitExceeded` before the limit is breached. A regex
-   search can also hold up to about 12 MiB of lazy-DFA caches, and the
+   search can also hold up to about 8 MiB of lazy-DFA caches, and the
    engine state of a pattern without capture groups, that are not charged
    (see `specs/expr/regex.md`).
 3. **Operation-bounded evaluation** — each function call counts as 1

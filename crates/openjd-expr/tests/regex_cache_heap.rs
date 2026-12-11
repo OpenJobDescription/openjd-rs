@@ -197,9 +197,10 @@ impl EvalContext for SearchHeapCtx {
     }
 }
 
-/// The lazy-DFA caches a search can fill, which the projection leaves out:
-/// three caches of 2 MiB, each of whose heap can be up to twice that.
-const LAZY_DFA_CACHES: usize = 12 << 20;
+/// The search state a call holds that the projection leaves out: two
+/// lazy-DFA caches of 2 MiB, each of whose heap can be up to twice that,
+/// and a record of computed transitions of at most 64 KiB beside each.
+const LAZY_DFA_CACHES: usize = (8 << 20) + (128 << 10);
 
 /// A deterministic generator of capture patterns.
 fn capture_patterns() -> Vec<String> {

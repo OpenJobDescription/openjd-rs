@@ -117,11 +117,10 @@ and the cost estimate.
 `get_or_compile_portable_regex` is what the built-in regex functions call. It validates
 the pattern against the expression language's regex dialect, then compiles it
 (`^(?:pattern)` when `anchored`, for `re_match`) into a `PortableRegex`, which carries
-the compiled `regex_automata::meta::Regex` and what a search with it costs. Validation's
-parse is charged before its expensive steps: the AST's memory before parsing, and the
-translation's estimated operations and memory before translating; then the compile's
-estimate, and for a pattern with a capture group the automaton its search cost is read
-from (see [Capture Search](regex.md#capture-search)). The default,
+its search engines (a lazy DFA search loop that charges its work as it runs) and what a
+search with them costs. Validation's parse is charged before its expensive steps: the
+AST's memory before parsing, and the translation's estimated operations and memory before
+translating; then the compile's estimate (see [Search Cost](regex.md#search-cost)). The default,
 `PortableRegex::compile`, does all of this on every call; it does not call
 `get_or_compile_regex`, which is for host functions and does not validate. The evaluator
 caches the result; a hit isn't validated, compiled or charged operations again, and is

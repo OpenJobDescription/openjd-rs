@@ -260,7 +260,7 @@ impl PortableRegex {
 
     pub(crate) fn new(
         pattern: String,
-        regex: regex_automata::meta::Regex,
+        engine: crate::functions::regex::counted::CountedRegex,
         search: crate::functions::regex::RegexSearchCost,
         entry_bytes: usize,
         charges: crate::functions::regex::CompileCharges,
@@ -268,7 +268,7 @@ impl PortableRegex {
         PortableRegex {
             entry: Arc::new(crate::functions::regex::PortableEntry {
                 pattern,
-                regex,
+                engine,
                 search,
                 entry_bytes,
                 charges,

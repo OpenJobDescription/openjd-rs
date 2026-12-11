@@ -55,6 +55,6 @@ regex = "1"
 # specs/expr/regex.md), which Cargo.lock holds; a test fails if the lock
 # moves either one. A downstream build may resolve newer releases.
 regex-syntax = "0.8.12"
-regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "meta", "nfa-thompson", "nfa-pikevm"] }
+regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "meta", "nfa-thompson", "nfa-pikevm", "hybrid", "dfa-onepass"] }
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
