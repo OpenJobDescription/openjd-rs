@@ -818,8 +818,9 @@ considered here, so its `enableIf` is not evaluated for the Step.
   template validation, a constant expression such as `"false"` included (§7.6 rule 5), is
   rejected there.
 
-An `enableIf` that no Step evaluates is not evaluated. Job creation does not apply an
-Environment's `exclusiveGroup` (§4 item 7).
+Job creation doesn't yet evaluate an `enableIf` that no Step evaluates. Template Schemas §4
+item 6 says it is evaluated once for the Job, so until then an error in it isn't reported. It
+doesn't yet apply an Environment's `exclusiveGroup` (§4 item 7).
 
 #### Step 7: value checks and the single-layer rule
 
