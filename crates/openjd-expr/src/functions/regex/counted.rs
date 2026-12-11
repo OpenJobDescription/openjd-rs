@@ -36,10 +36,28 @@ use crate::function_library::EvalContext;
 /// to 0.3 µs per operation.
 pub(crate) const DFA_BYTES_PER_OP: usize = 64;
 
-/// Haystack bytes a prefilter scan reads per operation: the string rule
-/// (`count_string_ops`), since a memchr, memmem or Teddy scan runs well
-/// under 1 ns per byte.
+/// Haystack bytes a memchr scan reads per operation: the string rule
+/// (`count_string_ops`), since it runs well under 1 ns per byte. A memmem
+/// or Aho-Corasick scan is charged more per byte (see
+/// [`CountedRegex::search`]).
 pub(crate) const SCAN_BYTES_PER_OP: usize = 256;
+
+/// The bytes a step from a tagged state (a match state) is charged as: it
+/// goes through `next_state` and the record of computed transitions, and
+/// took up to 31 ns, against about 2.4 ns for a step between untagged
+/// states, so 16 of them take about 0.12 µs.
+pub(crate) const TAGGED_STEP_BYTES: usize = 16;
+
+/// Parts of an operation ([`SCAN_BYTES_PER_OP`] to one) charged per byte an
+/// Aho-Corasick search reads, for a pattern that is an alternation of at
+/// least [`MIN_ALTERNATION_LITERALS`] literals: it took up to 18 ns a byte
+/// (10,000 literals of 10 bytes), and 64 parts are about 62 ns.
+pub(crate) const LITERAL_SCAN_PARTS: usize = 64;
+
+/// The fewest literals an alternation of plain literals has for meta to
+/// search it with Aho-Corasick alone (`meta/literal.rs`,
+/// `alternation_literals`).
+pub(crate) const MIN_ALTERNATION_LITERALS: usize = 3000;
 
 /// NFA units ([`Work`]) one operation pays for when a transition or
 /// a start state is computed, beside [`CLOSURE_BASE_OPS`]: the
@@ -61,10 +79,11 @@ pub(crate) const CLOSURE_BASE_OPS: usize = 2;
 /// 26 units, so 32 take at most about 0.13 µs.
 pub(crate) const PIKEVM_UNITS_PER_OP: usize = 32;
 
-/// One-pass DFA positions × (1 + explicit capture slots) per operation: a
-/// one-pass step reads one transition and writes at most every explicit
-/// slot. It took at most 1.8 ns per position per such unit, so 64 take
-/// about 0.12 µs.
+/// One-pass DFA positions × units per operation, where a step's units are
+/// 1, its explicit capture slots, and its look-around assertions (see
+/// [`look_units`]): a one-pass step reads one transition, checks its
+/// look-around, and writes at most every explicit slot. It took at most
+/// 1.8 ns per position per unit, so 64 take about 0.12 µs.
 pub(crate) const ONEPASS_UNITS_PER_OP: usize = 64;
 
 /// Operations charged for each clear of a lazy-DFA cache: a clear frees
@@ -98,8 +117,8 @@ fn look_units(look: regex_automata::util::look::Look) -> usize {
 
 /// The units a Unicode word boundary check counts as. The one-pass DFA
 /// took about 70 ns a position checking one such boundary at each, about
-/// 32 units of its other work.
-pub(crate) const UNICODE_WORD_LOOK_UNITS: usize = 32;
+/// 39 units at its 1.8 ns per unit.
+pub(crate) const UNICODE_WORD_LOOK_UNITS: usize = 40;
 
 /// Bytes every prefilter call is charged beside the bytes it reads, for its
 /// fixed cost: a memchr call took about 19 ns.
@@ -202,9 +221,9 @@ fn raw_id(sid: LazyStateID) -> Option<u32> {
 /// The `u32` `value`'s `Hash` writes, when it writes exactly one `u32` and
 /// nothing else.
 fn only_u32<T: std::hash::Hash>(value: &T) -> Option<u32> {
-    /// The `u32`s and other writes a `Hash` makes.
+    /// The first `u32` a `Hash` writes, and whether it wrote anything else.
     struct Grab {
-        u32s: Vec<u32>,
+        first: Option<u32>,
         other: bool,
     }
     impl std::hash::Hasher for Grab {
@@ -215,16 +234,23 @@ fn only_u32<T: std::hash::Hash>(value: &T) -> Option<u32> {
             self.other = true;
         }
         fn write_u32(&mut self, n: u32) {
-            self.u32s.push(n);
+            if self.first.is_some() {
+                self.other = true;
+            } else {
+                self.first = Some(n);
+            }
         }
     }
     let mut grab = Grab {
-        u32s: Vec::new(),
+        first: None,
         other: false,
     };
     value.hash(&mut grab);
-    match (grab.u32s.as_slice(), grab.other) {
-        (&[raw], false) => Some(raw),
+    match grab {
+        Grab {
+            first: Some(raw),
+            other: false,
+        } => Some(raw),
         _ => None,
     }
 }
@@ -321,6 +347,8 @@ pub(crate) enum Stop {
 pub(crate) struct Tally {
     /// Bytes the lazy DFA stepped, both directions.
     pub(crate) dfa_bytes: usize,
+    /// Of them, the steps from tagged states.
+    pub(crate) tagged_steps: usize,
     /// Bytes prefilter scans read.
     pub(crate) scan_bytes: usize,
     /// Closures charged: transitions from untagged states the cache
@@ -416,6 +444,15 @@ impl<'c> Meter<'c> {
         Ok(())
     }
 
+    /// One byte the lazy DFA stepped from a tagged state, charged as
+    /// [`TAGGED_STEP_BYTES`] bytes.
+    fn tagged_byte(&mut self) -> Result<(), Stop> {
+        self.flush_dfa()?;
+        self.tally.dfa_bytes = self.tally.dfa_bytes.saturating_add(1);
+        self.tally.tagged_steps = self.tally.tagged_steps.saturating_add(1);
+        self.parts(TAGGED_STEP_BYTES * PARTS_PER_DFA_BYTE)
+    }
+
     /// Adds the DFA bytes stepped so far to the charge.
     fn flush_dfa(&mut self) -> Result<(), Stop> {
         let n = std::mem::take(&mut self.dfa_pending);
@@ -492,11 +529,17 @@ pub(crate) struct CountedRegex {
     hybrid: Option<Hybrid>,
     pre: Option<Prefilter>,
     /// The parts of an operation each byte a prefilter scan reads is
-    /// charged: 1 for one literal or up to three single bytes (memchr,
-    /// memchr2, memchr3, memmem), and otherwise 1 plus the literals' bytes,
-    /// for the candidates a multi-literal prefilter (Teddy) checks at each
-    /// position.
+    /// charged: 1 for up to three single bytes (memchr, memchr2, memchr3),
+    /// and 1 + min(n, 32) / 2 for one literal of n bytes (memmem, which for
+    /// a needle of up to 32 bytes compares the needle at each position its
+    /// rare pair of bytes matches: a 32-byte needle over a haystack of its
+    /// own bytes took 5 to 14 ns a byte).
     scan_units: usize,
+    /// For an alternation of at least [`MIN_ALTERNATION_LITERALS`] plain
+    /// literals, the Aho-Corasick searcher of its literals, which searches
+    /// alone, as meta's `Pre` strategy does; the NFAs are then those of the
+    /// empty pattern, which has the same groups.
+    literals: Option<Prefilter>,
     /// The heap a PikeVM cache allocates and fills when it is created.
     pikevm_cache_bytes: usize,
     /// Work units of a one-pass step: 1, its explicit slots, and the
@@ -573,6 +616,42 @@ impl StartsSeen {
     }
 }
 
+/// The literals of `hir` when it is an alternation of at least
+/// [`MIN_ALTERNATION_LITERALS`] plain literals with no look-around or
+/// capture group, which meta searches with Aho-Corasick alone
+/// (`meta/literal.rs`, `alternation_literals`; `meta/strategy.rs`,
+/// `Pre::from_alternation_literals`).
+fn alternation_literals(hir: &regex_syntax::hir::Hir) -> Option<Vec<Vec<u8>>> {
+    use regex_syntax::hir::{HirKind, Literal};
+    let props = hir.properties();
+    if !props.look_set().is_empty()
+        || props.explicit_captures_len() > 0
+        || !props.is_alternation_literal()
+    {
+        return None;
+    }
+    let HirKind::Alternation(alts) = hir.kind() else {
+        return None;
+    };
+    if alts.len() < MIN_ALTERNATION_LITERALS {
+        return None;
+    }
+    alts.iter()
+        .map(|alt| match alt.kind() {
+            HirKind::Literal(Literal(bytes)) => Some(bytes.to_vec()),
+            HirKind::Concat(subs) => subs
+                .iter()
+                .map(|e| match e.kind() {
+                    HirKind::Literal(Literal(bytes)) => Some(bytes.to_vec()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|parts| parts.concat()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The lazy-DFA configuration meta's `HybridEngine::new` gives each
 /// direction for the regex crate's defaults, without the prefilter, which
 /// the search loop runs itself, and without special start states.
@@ -626,6 +705,13 @@ impl CountedRegex {
             &regex_automata::util::syntax::Config::new().utf8(true),
         )
         .map_err(|e| invalid(e.to_string()))?;
+        let literals = alternation_literals(&hir)
+            .and_then(|lits| Prefilter::new(MatchKind::LeftmostFirst, &lits));
+        let hir = if literals.is_some() {
+            regex_syntax::hir::Hir::empty()
+        } else {
+            hir
+        };
         let nfa = thompson::Compiler::new()
             .configure(thompson_config())
             .build_from_hir(&hir)
@@ -642,8 +728,11 @@ impl CountedRegex {
             .properties()
             .look_set_prefix()
             .contains(regex_syntax::hir::Look::Start);
-        // `Prefilter::from_hir_prefix`, meta's prefix prefilter, with the
-        // literals it is built from in hand.
+        // meta's prefix prefilter (`Prefilter::from_hir_prefix`), when it is
+        // a memchr, memchr2, memchr3 or memmem: one literal, or up to three
+        // single bytes. A prefilter over more literals (Teddy, a byte set,
+        // Aho-Corasick) can check every literal at each position, so it is
+        // not used, and the lazy DFA searches those bytes instead.
         let (pre, scan_units) = if always_anchored {
             (None, 1)
         } else {
@@ -652,16 +741,18 @@ impl CountedRegex {
                 .extract(&hir);
             prefixes.optimize_for_prefix_by_preference();
             match prefixes.literals() {
-                Some(lits) => {
-                    let single =
-                        lits.len() == 1 || (lits.len() <= 3 && lits.iter().all(|l| l.len() == 1));
-                    let bytes = lits.iter().fold(0usize, |n, l| n.saturating_add(l.len()));
-                    (
-                        Prefilter::new(MatchKind::LeftmostFirst, lits),
-                        if single { 1 } else { bytes.saturating_add(1) },
-                    )
+                Some([one]) => (
+                    Prefilter::new(MatchKind::LeftmostFirst, &[one]),
+                    if one.len() == 1 {
+                        1
+                    } else {
+                        1 + one.len().min(32) / 2
+                    },
+                ),
+                Some(lits) if lits.len() <= 3 && lits.iter().all(|l| l.len() == 1) => {
+                    (Prefilter::new(MatchKind::LeftmostFirst, lits), 1)
                 }
-                None => (None, 1),
+                _ => (None, 1),
             }
         };
         let props = hir.properties();
@@ -722,6 +813,7 @@ impl CountedRegex {
             hybrid,
             pre,
             scan_units,
+            literals,
             pikevm_cache_bytes,
             onepass_units,
             always_anchored,
@@ -766,6 +858,10 @@ impl CountedRegex {
         caps: Option<&mut Captures>,
         slot_copies_per_byte: usize,
     ) -> Result<Option<Match>, ExpressionError> {
+        if let Some(literals) = &self.literals {
+            meter.begin();
+            return self.literal_search(literals, meter, input, caps);
+        }
         match &self.hybrid {
             Some(h) => self.search_with(
                 &h.fwd,
@@ -903,6 +999,52 @@ impl CountedRegex {
         Ok(pid)
     }
 
+    /// meta's `Pre` strategy for an alternation of literals: Aho-Corasick's
+    /// leftmost-first match (anchored at the start for an anchored search),
+    /// charged [`LITERAL_SCAN_PARTS`] per byte from the search's start to
+    /// the match's end plus the longest literal, or to the input's end,
+    /// and the call's [`PREFILTER_CALL_BYTES`], after it runs.
+    fn literal_search(
+        &self,
+        literals: &Prefilter,
+        meter: &mut Meter<'_>,
+        input: &Input<'_>,
+        caps: Option<&mut Captures>,
+    ) -> Result<Option<Match>, ExpressionError> {
+        let found = if input.is_done() {
+            None
+        } else if input.get_anchored().is_anchored() {
+            literals.prefix(input.haystack(), input.get_span())
+        } else {
+            literals.find(input.haystack(), input.get_span())
+        };
+        let read = found
+            .map_or(input.end(), |span| {
+                span.end
+                    .saturating_add(literals.max_needle_len())
+                    .min(input.end())
+            })
+            .saturating_sub(input.start());
+        meter
+            .scan_bytes(
+                read.saturating_mul(LITERAL_SCAN_PARTS)
+                    .saturating_add(PREFILTER_CALL_BYTES),
+            )
+            .map_err(stop_error)?;
+        let found = found.map(|span| Match::new(PatternID::ZERO, span.start..span.end));
+        if let Some(caps) = caps {
+            caps.set_pattern(None);
+            if let Some(m) = found {
+                let slots = caps.slots_mut();
+                slots[0] = NonMaxUsize::new(m.start());
+                slots[1] = NonMaxUsize::new(m.end());
+                caps.set_pattern(Some(m.pattern()));
+            }
+        }
+        meter.end().map_err(stop_error)?;
+        Ok(found)
+    }
+
     /// meta's `search_nofail`: [`Self::slots_nofail`] over the whole input,
     /// with every slot.
     fn pikevm_search(
@@ -1035,15 +1177,12 @@ impl CountedRegex {
             .start(&mut side.cache, input, dir.reverse)
             .ok_or(Stop::Fallback)?;
         if side.cache.clear_count() != clears {
-            // The computation cleared the cache, and computed the start
-            // state again after: charged again.
+            // The lookup cleared the cache to add the state it computed
+            // (`cache_start_one`, `add_state`): the clear is charged, and the
+            // lookup is recorded under the new clear count.
             meter.clear()?;
-            if side
-                .starts
-                .first(side.cache.clear_count(), anchored, look_behind)
-            {
-                meter.closures(Closure::Start, 1, dir.work.eoi())?;
-            }
+            side.starts
+                .first(side.cache.clear_count(), anchored, look_behind);
         }
         Ok(sid)
     }
@@ -1113,13 +1252,14 @@ impl CountedRegex {
         at: Option<usize>,
         meter: &mut Meter<'_>,
     ) -> Result<LazyStateID, Stop> {
-        meter.dfa_byte()?;
         if sid.is_tagged() {
+            meter.tagged_byte()?;
             if let Some(at) = at {
                 side.cache.search_update(at);
             }
             return self.tagged(l, side, dir, sid, Some(byte), meter);
         }
+        meter.dfa_byte()?;
         let next = l.next_untagged(&side.cache, sid, byte);
         if !next.is_unknown() {
             return Ok(next);
@@ -1842,30 +1982,109 @@ mod tests {
     }
 
     #[test]
-    fn multi_literal_prefilter_scans_are_charged_per_literal_byte() {
-        // One literal, or up to three bytes: 1 part per byte read.
-        for pattern in ["zq[ab]", r"[xyz]\d"] {
-            assert_eq!(
-                CountedRegex::build(pattern).unwrap().scan_units,
-                1,
-                "{pattern}"
-            );
+    fn prefilters_are_single_literals_charged_by_their_length() {
+        // Up to three single bytes, and one literal: memchr or memmem,
+        // memmem charged 1 + min(n, 32) / 2 parts per byte it reads.
+        for (pattern, units) in [
+            (r"[xyz]\d", 1),
+            ("zq[ab]", 1),
+            ("zzzzq[ab]", 1 + 5 / 2),
+            (&format!("{}[ab]", "z".repeat(40)), 1 + 16),
+        ] {
+            let re = CountedRegex::build(pattern).unwrap();
+            assert!(re.pre.is_some(), "{pattern}");
+            assert_eq!(re.scan_units, units, "{pattern}");
         }
-        // `rara|crar|...`: a Teddy over 8 four-byte literals, each byte read
-        // charged 1 + their 32 bytes.
+        // More literals (a Teddy, a byte set or Aho-Corasick) give no
+        // prefilter: the lazy DFA reads those bytes.
         let lits = [
             "rara", "crar", "sars", "acsa", "rcra", "srca", "arcs", "casr",
         ];
-        let re = CountedRegex::build(&lits.join("|")).unwrap();
-        assert_eq!(re.scan_units, 1 + 32);
-        let t = tally(&lits.join("|"), &"bq".repeat(1000));
-        assert_eq!(t.scan_bytes, 2000 * 33 + PREFILTER_CALL_BYTES);
+        assert!(CountedRegex::build(&lits.join("|")).unwrap().pre.is_none());
+        assert!(CountedRegex::build("[a-j]{2}").unwrap().pre.is_none());
+        let t = tally("zzzzq[ab]", &"x".repeat(1000));
+        assert_eq!(t.scan_bytes, 1000 * 3 + PREFILTER_CALL_BYTES);
+    }
+
+    #[test]
+    fn alternations_of_many_literals_search_with_aho_corasick() {
+        // 3,000 literals: meta's `Pre` strategy, the same matches, and no
+        // NFA past the size limit; 2,999 literals: the lazy DFA.
+        let mut state = 9u64;
+        let mut word = || -> String {
+            (0..10)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    char::from(b'a' + u8::try_from((state >> 33) % 3).unwrap())
+                })
+                .collect()
+        };
+        let words: Vec<String> = (0..10_000).map(|_| word()).collect();
+        let hay: String = (0..300).map(|_| word() + " ").collect();
+        for n in [2_999, 3_000, 10_000] {
+            let pattern = words[..n].join("|");
+            let Ok(c) = CountedRegex::build(&pattern) else {
+                assert_eq!(n, 10_000, "{n} literals build");
+                panic!("10,000 literals don't build");
+            };
+            assert_eq!(c.literals.is_some(), n >= 3_000, "{n}");
+            let m = meta(&pattern).unwrap();
+            let mut mcache = m.create_cache();
+            let mut ccache = c.create_cache();
+            for captures in [false, true] {
+                let mut ours = regex_automata::util::iter::Searcher::new(Input::new(&hay));
+                let mut theirs = regex_automata::util::iter::Searcher::new(Input::new(&hay));
+                loop {
+                    let a = ours
+                        .advance(|i| Ok(found_match(counted_search(&c, &mut ccache, i, captures))));
+                    let b = theirs
+                        .advance(|i| Ok(found_match(meta_search(&m, &mut mcache, i, captures))));
+                    assert_eq!(a, b, "{n} literals");
+                    if a.is_none() {
+                        break;
+                    }
+                }
+            }
+            for start in [0, 5, 11] {
+                for anchored in [Anchored::No, Anchored::Yes] {
+                    let input = Input::new(&hay).span(start..hay.len()).anchored(anchored);
+                    assert_eq!(
+                        counted_search(&c, &mut ccache, &input, false),
+                        meta_search(&m, &mut mcache, &input, false),
+                        "{n} {start} {anchored:?}"
+                    );
+                }
+            }
+        }
+        // Charged per byte it reads, 64 parts each.
+        let c = CountedRegex::build(&words[..3_000].join("|")).unwrap();
+        let t = tally_of(&c, &"d".repeat(1000), false, None).0;
+        assert_eq!(
+            t.scan_bytes,
+            1000 * LITERAL_SCAN_PARTS + PREFILTER_CALL_BYTES
+        );
+    }
+
+    #[test]
+    fn steps_from_match_states_are_charged_more() {
+        // `a+` over 1,000 `a`s: after the first `a` the DFA is in a match
+        // state for the rest, each step charged 16 bytes.
+        let (t, done) = counted("a+", &"a".repeat(1000));
+        assert_eq!(t.dfa_bytes, done[0], "{t:?}");
+        // Forward, the 999 steps after the first `a` and the end of input;
+        // reverse, the steps from the match state its first byte reaches.
+        assert!(t.tagged_steps >= 998 + 998, "{t:?}");
+        let (u, _) = counted("a+b", &"a".repeat(1000));
+        assert_eq!(u.tagged_steps, 0, "{u:?}");
+        let parts = (t.dfa_bytes - t.tagged_steps) * PARTS_PER_DFA_BYTE
+            + t.tagged_steps * TAGGED_STEP_BYTES * PARTS_PER_DFA_BYTE;
+        assert!(t.ops * SCAN_BYTES_PER_OP >= parts, "{t:?}");
     }
 
     #[test]
     fn unicode_word_boundaries_weigh_more() {
         // A one-pass step checks its look-around: 1, `^`'s 1, the Unicode
-        // `\B`'s 32 and 2 explicit slots.
+        // `\B`'s 40 and 2 explicit slots.
         let re = CountedRegex::build(r"^((?:é\B)*)9").unwrap();
         assert!(re.onepass.is_some());
         assert_eq!(re.onepass_units, 1 + 1 + UNICODE_WORD_LOOK_UNITS + 2);

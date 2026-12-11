@@ -203,8 +203,9 @@ From the units, with crate-internal constants in `functions/regex/`:
   longer than the compiled one). The 1 MiB floor covers what a small compiled regex
   keeps beside its program. A built-in function's engines (see [Search Cost](#search-cost))
   are a subset of what the meta regex builds for a host regex, the same forward and
-  reverse NFAs and one-pass DFA and the meta regex's prefix prefilter, without the
-  reverse program of the part before an inner literal, so the estimate covers them:
+  reverse NFAs and one-pass DFA (or, for an alternation of at least 3,000 literals, the
+  same Aho-Corasick automaton) and at most the meta regex's prefix prefilter, without
+  the reverse program of the part before an inner literal, so the estimate covers them:
   over 24 patterns measured (program-heavy repetitions, captures, Unicode classes,
   large literal alternations and prefilters, compiled as `re_search` and `re_match`
   compile them), a built-in function's compiled regex kept at most 0.95 of its
@@ -243,9 +244,10 @@ against 0.4 ms without prefilters.
 `functions::regex::prefilter::charge_prefilters` charges this after the program's units and before
 the build's memory projection, for regex-automata 0.4.19's meta regex and regex-syntax
 0.8.12's literal extractor (see [Proved Versions](#proved-versions)), which the regex crate's
-`Regex` uses. A built-in function's regex extracts and builds only the meta regex's
-prefix prefilter (item 6's prefixes), so for it the rest of the charge is an
-overcharge, kept because one function charges both. The charge is an upper bound from the HIR alone of every extraction and
+`Regex` uses. A built-in function's regex builds only the meta regex's prefix
+prefilter when it is one literal or up to three single bytes, and the Aho-Corasick
+automaton of an alternation of at least 3,000 literals (item 5), so for it the rest of
+the charge is an overcharge, kept because one function charges both. The charge is an upper bound from the HIR alone of every extraction and
 build the meta regex can make; it doesn't follow the meta regex's choices among them:
 
 1. A pattern anchored at the start is charged nothing: the meta regex extracts no
@@ -370,10 +372,18 @@ boundary and N is one-pass (`meta/wrappers.rs` `OnePassEngine::new`, 1 MiB size 
 both lazy DFAs with `meta/wrappers.rs` `HybridEngine::new`'s configuration (a 2 MiB cache
 each, Unicode word boundaries as quit bytes, the give-up heuristic of 3 clears below 10
 bytes per state), or neither when one doesn't fit its cache; and, unless the pattern is
-anchored at the start, the prefilter of its optimized prefixes
-(`util::prefilter::Prefilter::from_hir_prefix`, which is meta's prefix prefilter). It
-builds none of meta's literal strategies (`Pre`, reverse anchored, reverse suffix,
-reverse inner) or the bounded backtracker. Build errors read as the regex crate's do.
+anchored at the start, meta's prefix prefilter (`util::prefilter::Prefilter::from_hir_prefix`)
+when its optimized prefixes are one literal or up to three single bytes (memchr,
+memchr2, memchr3 or memmem). A prefilter of more literals (Teddy, a byte set or
+Aho-Corasick) can check every literal at each position, so it isn't built, and the lazy
+DFA reads those bytes. For an alternation of at least 3,000 plain literals with no
+look-around or capture group, it builds what meta's `Pre` strategy does instead
+(`meta/literal.rs` `alternation_literals`, `meta/strategy.rs`
+`Pre::from_alternation_literals`): an Aho-Corasick searcher of the literals, which
+searches alone, so no NFA is held to the size limit; its NFAs are the empty pattern's,
+which has the same groups. It builds none of meta's other literal strategies (`Pre`
+from exact prefixes, reverse anchored, reverse suffix, reverse inner) or the bounded
+backtracker. Build errors read as the regex crate's do.
 
 **The search.** `CountedRegex::search` follows `meta/strategy.rs` `Core::search` and
 `Core::search_slots`, with the loops of `hybrid/search.rs` (`find_fwd_imp`, `find_rev_imp`,
@@ -407,26 +417,30 @@ compares iterations over 200,000-byte inputs during which the cache clears, and
 **Charges.** Each search is charged, to `count_ops`, as its work happens:
 
 - each byte a lazy DFA steps, forward or reverse, including the byte past each end
-  that look-around reads, at 64 per operation (`DFA_BYTES_PER_OP`), added up as they
-  are stepped and charged at least every 64 bytes, so a search stops within an
-  operation of the budget;
+  that look-around reads, at 64 per operation (`DFA_BYTES_PER_OP`), and a step from a
+  tagged state (a match state), which goes through `next_state` and the record of
+  computed transitions, as 16 bytes (`TAGGED_STEP_BYTES`), added up as they are stepped
+  and charged at least every 64 bytes, so a search stops within an operation of the
+  budget;
 - each byte a prefilter scan skips, and the longest literal it may check at its
-  candidate, at 256 per operation (`SCAN_BYTES_PER_OP`, the string rule), times 1 + the
-  bytes of its literals for a prefilter of more than one literal other than up to three
-  single bytes (Teddy, a byte set or Aho-Corasick, which can check every literal at
-  each position), plus 32 bytes per call (`PREFILTER_CALL_BYTES`), charged after the
-  scan returns;
+  candidate, at 256 per operation (`SCAN_BYTES_PER_OP`, the string rule) for memchr,
+  memchr2 and memchr3, and times 1 + min(n, 32) / 2 for memmem with an n-byte literal,
+  which for a literal of up to 32 bytes compares it at each position where its rare pair
+  of bytes matches, plus 32 bytes per call (`PREFILTER_CALL_BYTES`), charged after the
+  scan returns; and for an alternation of many literals, the bytes its Aho-Corasick
+  search reads to the match's end and the longest literal past it, at 4 per operation
+  (`LITERAL_SCAN_PARTS`), and 32 more per call;
 - each transition the lazy DFA computes, and each start state, 2 + w / 32 operations
   (`CLOSURE_BASE_OPS`, `CLOSURE_UNITS_PER_OP`), where w is the most work the computation
-  can do over that direction's NFA (`Work`): its states and epsilon edges, with 32 for
+  can do over that direction's NFA (`Work`): its states and epsilon edges, with 40 for
   each Unicode word boundary state (`UNICODE_WORD_LOOK_UNITS`), doubled when it has
   look-around, plus, on a byte b, the sparse-transition ranges that start at or below b.
   A transition is charged before it is computed, and a start state before it is looked
-  up (and again if the lookup cleared the cache);
+  up;
 - each clear of a lazy-DFA cache, 8,192 operations (`CACHE_CLEAR_OPS`, its 2 MiB
   capacity at the string rule);
 - a one-pass search over a span of n bytes, (n + 1) × (1 + the explicit slots + 1 for
-  each look-around assertion the NFA has, 32 for a Unicode word boundary) / 64
+  each look-around assertion the NFA has, 40 for a Unicode word boundary) / 64
   (`ONEPASS_UNITS_PER_OP`), and a PikeVM search, the sum of w over its positions / 32
   (`PIKEVM_UNITS_PER_OP`), plus, for a pattern with an explicit capture group, its slot
   copies, ⌈(n + 1) × (q + 1) × s / 2,048⌉, both charged before they run; and the PikeVM
@@ -448,17 +462,19 @@ average 50 to 100 during the runs) in release builds, by timing each kind of wor
 against the counts a counting wrapper of the lazy-DFA calls recorded, best of 3 to 7
 runs, against the evaluator's 0.2 to 0.3 µs per operation:
 
-- the step loop ran at 2.2 to 2.4 ns per byte, within 10% of meta's lazy-DFA search
-  over the same bytes, so 64 bytes take about 0.15 µs;
+- the step loop between untagged states ran at 2.2 to 2.4 ns per byte, within 10% of
+  meta's lazy-DFA search over the same bytes, so 64 bytes take about 0.15 µs; a step from
+  a match state took up to 31 ns, and a greedy match, which steps through match states
+  for its length, runs 3 to 7 times slower than meta's;
 - computing a transition took 0.22 to 0.47 µs for NFAs of 22 to 137 units, which the
   base charges, and the costliest computations 3.5 to 5.4 ns per unit for NFAs of 85 to
   1,612 units;
 - the PikeVM took up to 4.2 ns per unit per position, for NFAs of 9 to 26 units, and the
   one-pass DFA up to 1.8 ns per position per unit, where checking one Unicode word
   boundary at each position took about 70 ns a position;
-- a memchr or memmem scan runs well under 1 ns per byte, and a call about 19 ns; a Teddy
-  scan over 64 four-byte literals ran at about 150 ns per byte on input where every
-  position was a false candidate, against 257 / 256 operations charged per byte;
+- a memchr scan runs well under 1 ns per byte, and a call about 19 ns; a memmem scan for
+  a 32-byte literal over a haystack of its own bytes ran at 5 to 14 ns per byte; an
+  Aho-Corasick search of 3,000 to 10,000 literals ran at up to 18 ns per byte;
 - creating a PikeVM cache whose slot tables held 82 MB took about 44 ms, 0.54 ns per
   byte.
 
@@ -540,7 +556,7 @@ operations.
   search is charged 604 operations for three computations, and each call's search state
   starts empty, so a comprehension's calls each pay for the states their searches
   compute: `[re_search(f, r'(\w+)_(\w+)\.(\w+)') for f in names]` over 5,000 names like
-  `shot_3_frame0003.exr` is charged about 4,400 operations a call and refused, though
+  `shot_3_frame0003.exr` is charged about 5,000 operations a call and refused, though
   each call's search takes about 0.12 ms;
 - a search the lazy DFA can't run is charged the PikeVM's bound from its start to the
   haystack's end, so an iteration over many matches of a pattern with a Unicode word

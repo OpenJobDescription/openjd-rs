@@ -1232,7 +1232,7 @@ fn regex_case_fold_charges_only_cased_ranges() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(r.operation_count, 7_518);
+    assert_eq!(r.operation_count, 7_519);
     let r = eval_bounded(
         r"[re_search('Shot' + string(i), r'(?i)[^\W_]+' + string(i)) == null for i in range(41)]",
         100_000_000,
@@ -1374,7 +1374,9 @@ fn capture_search_iterations_are_charged_per_search() {
         assert!(charged >= bytes(n) / 64, "{n} x's: {charged}");
         assert!(charged <= bytes(n) / 64 + 8 * n, "{n} x's: {charged}");
     }
-    assert!(ops(3000) - ops(0) > 8 * (ops(1000) - ops(0)));
+    // Three times the haystack, more than five times the charge: the
+    // bytes read grow with its square (a linear charge would triple).
+    assert!(ops(3000) - ops(0) > 5 * (ops(1000) - ops(0)));
 }
 
 /// Many matches of a capture pattern are charged for the bytes each
@@ -1483,14 +1485,14 @@ fn exact_regex_nested_alternation_union_ops() {
         10_000_000,
     )
     .unwrap();
-    assert_eq!(nested.operation_count, 12_764);
+    assert_eq!(nested.operation_count, 12_766);
     let flat = eval_bounded(
         "re_search('', '[ab]|[cd]|' * 100 + '[ab]') == null",
         100_000_000,
         10_000_000,
     )
     .unwrap();
-    assert_eq!(flat.operation_count, 21_759);
+    assert_eq!(flat.operation_count, 21_761);
 }
 #[test]
 fn exact_regex_case_insensitive_literal_ops() {
@@ -1526,11 +1528,12 @@ fn exact_regex_prefilter_ops() {
     // two-byte literals, for a multi-literal prefilter: 64 + 6 × 200 = 1,264,
     // and each of the meta regex's extractions of its prefixes and its
     // suffixes, and this estimate's of its prefixes for the prefilter's
-    // memory, 2 × 100 + 200 / 3 + 1 = 268. The search computes its start
-    // state, 3 operations, and its prefilter call, 1, where the 80 counted
-    // a search of 1.
+    // memory, 2 × 100 + 200 / 3 + 1 = 268. A built-in function's search
+    // uses no prefilter of 100 literals; it computes its start state and
+    // the end of input's transition, 6 operations, where the 80 counted a
+    // search of 1.
     let r = eval_bounded("re_search('', '[a-j]{2}') == null", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 80 - 1 + 1264 + 3 * 268 + 3 + 1);
+    assert_eq!(r.operation_count, 80 - 1 + 1264 + 3 * 268 + 6);
     // Anchored at the start, it is charged nothing for its literals, and
     // neither is re_match, which anchors its pattern. Without a prefilter,
     // their searches compute the start state and the end of input's
@@ -1563,7 +1566,7 @@ fn regex_prefilter_compiles_refused_by_operation_budget() {
     .to_string();
     assert_eq!(
         e.lines().next().unwrap(),
-        "Expression operation count (1000738) exceeded limit (1000000)"
+        "Expression operation count (1001834) exceeded limit (1000000)"
     );
 }
 #[test]
@@ -1638,14 +1641,14 @@ fn regex_chains_of_unbranching_elements_are_charged_linearly() {
     // can't branch is charged for one such extraction, not one per
     // element: `a\b` repeated 8,000 times compiles in about 18 ms
     // (release) and fits the default budget. Its search's start state is a
-    // closure over 8,000 Unicode word boundaries, 32 units each.
+    // closure over 8,000 Unicode word boundaries, 40 units each.
     let r = eval_bounded(
         r"re_search('zzzz', 'a\\b' * 8000) == null",
         100_000_000,
         10_000_000,
     )
     .unwrap();
-    assert_eq!(r.operation_count, 64_045);
+    assert_eq!(r.operation_count, 68_045);
 }
 
 /// `name` bound to `items` as a list of strings.
@@ -1664,8 +1667,8 @@ fn string_list_symbols(name: &str, items: impl Iterator<Item = String>) -> Symbo
 /// it once: the cache hits are charged nothing beyond each call's own
 /// charges, so these fit the default limits with room to spare. Each call's
 /// search state starts empty, so each call is also charged the states its
-/// search computes and its prefilter's scans: about 62, 94 and 47
-/// operations a call here, of about 70, 113 and 50 in all.
+/// search computes and the bytes it steps: about 114, 120 and 49
+/// operations a call here, of about 122, 139 and 52 in all.
 #[test]
 fn comprehensions_over_one_pattern_pay_its_compile_once() {
     let exts = ["exr", "png", "jpg", "tif", "txt", "json", "EXR"];
@@ -1684,7 +1687,7 @@ fn comprehensions_over_one_pattern_pay_its_compile_once() {
                     )
                 }),
             ),
-            244_310usize,
+            425_810usize,
         ),
         (
             "[re_search(h, '(?i)linux|windows|macos') for h in hosts]",
@@ -1692,7 +1695,7 @@ fn comprehensions_over_one_pattern_pay_its_compile_once() {
                 "hosts",
                 (0..1000).map(|i| format!("render-node-{i:04}.farm.example.com-{}", oses[i % 3])),
             ),
-            113_465,
+            139_465,
         ),
         (
             "[re_search(f, '[0-9]{4}') for f in names]",
@@ -1700,7 +1703,7 @@ fn comprehensions_over_one_pattern_pay_its_compile_once() {
                 "names",
                 (0..5000).map(|i| format!("shot_{}_frame{i:04}.exr", i % 50)),
             ),
-            252_144,
+            262_144,
         ),
     ] {
         let r = ParsedExpression::new(expr)
