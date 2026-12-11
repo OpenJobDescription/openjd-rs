@@ -429,8 +429,8 @@ compares iterations over 200,000-byte inputs during which the cache clears, and
   of bytes matches, plus 32 bytes per call (`PREFILTER_CALL_BYTES`), charged after the
   scan returns; and for an alternation of many literals, the bytes its Aho-Corasick
   search reads to the match's end and the longest literal past it, at 4 per operation
-  (`LITERAL_SCAN_PARTS`), and 32 more per call;
-- each transition the lazy DFA computes, and each start state, 2 + w / 32 operations
+  (`LITERAL_SCAN_PARTS`), and 32 parts more per call;
+- each transition the lazy DFA computes, and each start state, 2 + w / 8 operations
   (`CLOSURE_BASE_OPS`, `CLOSURE_UNITS_PER_OP`), where w is the most work the computation
   can do over that direction's NFA (`Work`): its states and epsilon edges, with 40 for
   each Unicode word boundary state (`UNICODE_WORD_LOOK_UNITS`), doubled when it has
@@ -467,9 +467,11 @@ runs, against the evaluator's 0.2 to 0.3 µs per operation:
   a match state took up to 31 ns, and a greedy match, which steps through match states
   for its length, runs 3 to 7 times slower than meta's;
 - computing a transition took 0.22 to 0.47 µs for NFAs of 22 to 137 units, which the
-  base charges, and the costliest computations 3.5 to 5.4 ns per unit for NFAs of 85 to
+  base charges, and the costliest, each building a DFA state that held most of the NFA,
+  up to 25 ns per unit for NFAs of 25 to 333 units, so 8 units take about 0.2 µs; others
+  measured 3.5 to 5.4 ns per unit for NFAs of 85 to
   1,612 units;
-- the PikeVM took up to 4.2 ns per unit per position, for NFAs of 9 to 26 units, and the
+- the PikeVM took up to 7.5 ns per unit per position, for NFAs of 9 to 110 units, and the
   one-pass DFA up to 1.8 ns per position per unit, where checking one Unicode word
   boundary at each position took about 70 ns a position;
 - a memchr scan runs well under 1 ns per byte, and a call about 19 ns; a memmem scan for
@@ -546,17 +548,17 @@ in `a*b|a` over `'a' * n`, the `a*b` branch needs a `b`, so each search of
 bytes in all, and the call is refused. A search the lazy DFA gives up on is charged its
 PikeVM search before it runs: `re_search(('a' * 11999 + 'b') * 8, 'a{12000}')` is refused
 in about 0.14 s. A capture pattern's groups are charged per match span, not per
-remaining haystack: `len(re_findall('k=v;' * 40000, '(\w+)=(\w+)'))` is charged 96,401
+remaining haystack: `len(re_findall('k=v;' * 40000, '(\w+)=(\w+)'))` is charged 100,206
 operations.
 
 **False positives.** The charges are bounds, not measurements of time:
 
 - a computation is charged for every NFA state the DFA state could hold, so a large
   Unicode class is charged far more than its usual work: `re_search('a', r'\w{20}')`'s
-  search is charged 604 operations for three computations, and each call's search state
+  search is charged 2,393 operations for three computations, and each call's search state
   starts empty, so a comprehension's calls each pay for the states their searches
   compute: `[re_search(f, r'(\w+)_(\w+)\.(\w+)') for f in names]` over 5,000 names like
-  `shot_3_frame0003.exr` is charged about 5,000 operations a call and refused, though
+  `shot_3_frame0003.exr` is charged about 15,700 operations a call and refused, though
   each call's search takes about 0.12 ms;
 - a search the lazy DFA can't run is charged the PikeVM's bound from its start to the
   haystack's end, so an iteration over many matches of a pattern with a Unicode word

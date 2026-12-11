@@ -39,13 +39,13 @@ pub(crate) const DFA_BYTES_PER_OP: usize = 64;
 /// Haystack bytes a memchr scan reads per operation: the string rule
 /// (`count_string_ops`), since it runs well under 1 ns per byte. A memmem
 /// or Aho-Corasick scan is charged more per byte (see
-/// [`CountedRegex::search`]).
+/// `CountedRegex::scan_units` and [`LITERAL_SCAN_PARTS`]).
 pub(crate) const SCAN_BYTES_PER_OP: usize = 256;
 
 /// The bytes a step from a tagged state (a match state) is charged as: it
 /// goes through `next_state` and the record of computed transitions, and
 /// took up to 31 ns, against about 2.4 ns for a step between untagged
-/// states, so 16 of them take about 0.12 µs.
+/// states, so 4 of them, an operation's worth, take about 0.12 µs.
 pub(crate) const TAGGED_STEP_BYTES: usize = 16;
 
 /// Parts of an operation ([`SCAN_BYTES_PER_OP`] to one) charged per byte an
@@ -56,16 +56,19 @@ pub(crate) const LITERAL_SCAN_PARTS: usize = 64;
 
 /// The fewest literals an alternation of plain literals has for meta to
 /// search it with Aho-Corasick alone (`meta/literal.rs`,
-/// `alternation_literals`).
+/// `alternation_literals`). The compile's prefilter charge
+/// (`prefilter::charge_prefilters`) charges that automaton's build for the
+/// same alternations.
 pub(crate) const MIN_ALTERNATION_LITERALS: usize = 3000;
 
 /// NFA units ([`Work`]) one operation pays for when a transition or
 /// a start state is computed, beside [`CLOSURE_BASE_OPS`]: the
 /// computation is an epsilon closure over the NFA states the DFA state
 /// holds, at most every state, alternate and sparse transition of the
-/// NFA. The costliest computations measured took 3.5 to 5.4 ns per unit
-/// for NFAs of 85 to 1,612 units, so 32 units take at most about 0.17 µs.
-pub(crate) const CLOSURE_UNITS_PER_OP: usize = 32;
+/// NFA. The costliest computations measured, each building a DFA state
+/// that held most of the NFA, took up to 25 ns per unit (for NFAs of 25 to
+/// 333 units, on a loaded host), so 8 units take at most about 0.2 µs.
+pub(crate) const CLOSURE_UNITS_PER_OP: usize = 8;
 
 /// Operations every computed transition or start state is charged beside
 /// its units: building and looking up a DFA state took 0.22 to 0.47 µs for
@@ -75,8 +78,8 @@ pub(crate) const CLOSURE_BASE_OPS: usize = 2;
 /// PikeVM positions × NFA units per operation (see
 /// [`CountedRegex::search`]): the PikeVM steps every active NFA state at
 /// every position, and follows each epsilon edge at most once per
-/// position. It took up to 4.2 ns per unit per position, for NFAs of 9 to
-/// 26 units, so 32 take at most about 0.13 µs.
+/// position. It took up to 7.5 ns per unit per position, for NFAs of 9 to
+/// 110 units, so 32 take at most about 0.24 µs.
 pub(crate) const PIKEVM_UNITS_PER_OP: usize = 32;
 
 /// One-pass DFA positions × units per operation, where a step's units are
@@ -290,6 +293,9 @@ impl Computed {
         };
         let (word, bit) = (i / 64, 1u64 << (i % 64));
         if word >= self.bits.len() {
+            // Exactly as long as the table up to the entry, so the record
+            // stays a bit per table entry.
+            self.bits.reserve_exact(word + 1 - self.bits.len());
             self.bits.resize(word + 1, 0);
         }
         let first = self.bits[word] & bit == 0;
@@ -655,14 +661,14 @@ fn alternation_literals(hir: &regex_syntax::hir::Hir) -> Option<Vec<Vec<u8>>> {
 /// The lazy-DFA configuration meta's `HybridEngine::new` gives each
 /// direction for the regex crate's defaults, without the prefilter, which
 /// the search loop runs itself, and without special start states.
-fn dfa_config(kind: MatchKind) -> regex_automata::hybrid::dfa::Config {
+fn dfa_config(kind: MatchKind, cache_capacity: usize) -> regex_automata::hybrid::dfa::Config {
     regex_automata::hybrid::dfa::Config::new()
         .match_kind(kind)
         .starts_for_each_pattern(true)
         .byte_classes(true)
         .unicode_word_boundary(true)
         .specialize_start_states(false)
-        .cache_capacity(LAZY_DFA_CACHE_CAPACITY)
+        .cache_capacity(cache_capacity)
         .skip_cache_capacity_check(false)
         .minimum_cache_clear_count(Some(3))
         .minimum_bytes_per_state(Some(10))
@@ -700,6 +706,11 @@ impl CountedRegex {
     /// prefilter of its optimized prefixes. Errors read as the regex
     /// crate's do.
     pub(crate) fn build(compiled: &str) -> Result<CountedRegex, ExpressionError> {
+        Self::build_with(compiled, LAZY_DFA_CACHE_CAPACITY)
+    }
+
+    /// [`Self::build`] with lazy-DFA caches of `cache_capacity` bytes.
+    fn build_with(compiled: &str, cache_capacity: usize) -> Result<CountedRegex, ExpressionError> {
         let hir = regex_automata::util::syntax::parse_with(
             compiled,
             &regex_automata::util::syntax::Config::new().utf8(true),
@@ -795,12 +806,12 @@ impl CountedRegex {
         };
         let universal_start = nfa.look_set_prefix_any().is_empty();
         let hybrid = DFA::builder()
-            .configure(dfa_config(MatchKind::LeftmostFirst))
+            .configure(dfa_config(MatchKind::LeftmostFirst, cache_capacity))
             .build_from_nfa(nfa)
             .ok()
             .and_then(|fwd| {
                 DFA::builder()
-                    .configure(dfa_config(MatchKind::All))
+                    .configure(dfa_config(MatchKind::All, cache_capacity))
                     .build_from_nfa(nfa_rev)
                     .ok()
                     .map(|rev| Hybrid { fwd, rev })
@@ -2056,13 +2067,21 @@ mod tests {
                 }
             }
         }
-        // Charged per byte it reads, 64 parts each.
+        // Charged per byte it reads, 64 parts each, and 32 per call: 1,000
+        // bytes without a match, 64,032 parts.
         let c = CountedRegex::build(&words[..3_000].join("|")).unwrap();
         let t = tally_of(&c, &"d".repeat(1000), false, None).0;
-        assert_eq!(
-            t.scan_bytes,
-            1000 * LITERAL_SCAN_PARTS + PREFILTER_CALL_BYTES
-        );
+        assert_eq!(t.scan_bytes, 64_032);
+        // A match at 100 is read to its end and the longest literal past
+        // it, 120 bytes; the next search, from 110 to the end, reads 90.
+        let hay = format!("{}{}{}", "d".repeat(100), words[7], "d".repeat(90));
+        let t = tally_of(&c, &hay, false, None).0;
+        assert_eq!(t.scan_bytes, (120 + 90) * 64 + 2 * 32);
+        // A match near the end is read to the end only: from 0, 198 bytes;
+        // then the empty rest, 0.
+        let hay = format!("{}{}", "d".repeat(188), words[7]);
+        let t = tally_of(&c, &hay, false, None).0;
+        assert_eq!(t.scan_bytes, 198 * 64 + 2 * 32);
     }
 
     #[test]
@@ -2248,14 +2267,15 @@ mod tests {
 
     #[test]
     fn every_search_is_charged_at_least_one_operation() {
-        // The first search of `` computes its start state (3) and calls the
-        // prefilter (32 parts, a fourth operation); the second finds the
+        // The first search of `` computes its start state and calls the
+        // prefilter (32 parts, one more operation); the second finds the
         // start state computed and calls the prefilter, and is charged 1.
         let re = CountedRegex::build("zq").unwrap();
         let mut ctx = Free::default();
         let mut meter = Meter::new(&mut ctx);
         let mut cache = re.create_cache();
-        for ops in [4, 5] {
+        let start = closure_ops(Work::of(re.nfa()).eoi());
+        for ops in [start + 1, start + 2] {
             re.search(&mut meter, &mut cache, &Input::new(""), None, 0)
                 .unwrap();
             assert_eq!(meter.tally.ops, ops);
@@ -2417,6 +2437,62 @@ mod tests {
             clears += ccache.fwd.as_ref().unwrap().cache.clear_count();
         }
         assert!(clears >= 5, "{clears} clears");
+    }
+
+    /// With lazy-DFA caches small enough to clear every few hundred bytes,
+    /// a search revisits states after a clear, under IDs that named other
+    /// states before it, and still agrees with meta, with and without a
+    /// prefilter and a universal start.
+    #[test]
+    fn counted_search_agrees_with_meta_with_small_caches() {
+        let mut state = 0x5ca1e_u64;
+        let mut next = |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let hay: String = (0..60_000)
+            .map(|_| ['a', 'b', 'c', 'x', 'z', 'q'][next(6) as usize])
+            .collect();
+        let mut clears = 0;
+        let mut compared = 0;
+        for pattern in [
+            "a[ab]{3}c",
+            "zq[abc]{2}",
+            "x[abc]{4}a",
+            r"\bz[abcq]{3}",
+            "(a)[abx]{2}(c)",
+            "[abc]{5}x",
+            "z(?:a|bc|q)+x",
+        ] {
+            let m = meta(pattern).unwrap();
+            // The smallest capacity that builds, doubled.
+            let c = (10..20)
+                .map(|k| CountedRegex::build_with(pattern, 1 << k).unwrap())
+                .find(|c| c.hybrid.is_some())
+                .unwrap();
+            let mut mcache = m.create_cache();
+            let mut ccache = c.create_cache();
+            for captures in [false, true] {
+                let mut ours = regex_automata::util::iter::Searcher::new(Input::new(&hay));
+                let mut theirs = regex_automata::util::iter::Searcher::new(Input::new(&hay));
+                loop {
+                    let a = ours
+                        .advance(|i| Ok(found_match(counted_search(&c, &mut ccache, i, captures))));
+                    let b = theirs
+                        .advance(|i| Ok(found_match(meta_search(&m, &mut mcache, i, captures))));
+                    assert_eq!(a, b, "{pattern:?} captures {captures}");
+                    compared += 1;
+                    if a.is_none() {
+                        break;
+                    }
+                }
+            }
+            clears += ccache.fwd.as_ref().unwrap().cache.clear_count();
+        }
+        assert!(clears >= 20, "{clears} clears");
+        assert!(compared > 4_000, "{compared}");
     }
 
     fn found_match(found: Found) -> Option<Match> {

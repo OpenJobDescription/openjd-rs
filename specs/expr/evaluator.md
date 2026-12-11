@@ -108,7 +108,7 @@ Every function call increments the operation counter:
 | Function/operator call | 1 |
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
-| Regex search, by a built-in function | per search, at least 1: the bytes its lazy DFA steps (64 per operation, a step from a match state as 16 bytes), the bytes its prefilter or literal search reads (256 per operation for memchr, fewer for memmem and Aho-Corasick) and 32 bytes per call, 2 + w / 32 for each transition and start state it computes, 8,192 per cache clear, a one-pass or PikeVM search over a match's span or, when the lazy DFA can't run, the whole input, and a call's PikeVM cache tables (see [Search Cost](regex.md#search-cost)) |
+| Regex search, by a built-in function | per search, at least 1: the bytes its lazy DFA steps (64 per operation, a step from a match state as 16 bytes), the bytes its prefilter or literal search reads (256 per operation for memchr, fewer for memmem and Aho-Corasick) and 32 bytes per call, 2 + w / 8 for each transition and start state it computes, 8,192 per cache clear, a one-pass or PikeVM search over a match's span or, when the lazy DFA can't run, the whole input, and a call's PikeVM cache tables (see [Search Cost](regex.md#search-cost)) |
 | Regex compile (a cache miss; a hit is charged nothing) | +64 + max(min(program units, 65,536), compiled pattern length) + k² / 128 for k named groups + the translation (see [Translation Cost](regex.md#translation-cost)) + the literal extraction and prefilters (see [Literal Prefilters](regex.md#literal-prefilters)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list

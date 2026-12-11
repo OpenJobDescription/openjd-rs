@@ -493,7 +493,7 @@ pub(super) fn charge_prefilters<C: EvalContext + ?Sized>(
     let candidates: Vec<(&ExtractBound, &ExtractBound)> =
         elements.iter().zip(&rests).skip(1).collect();
     let alternation = props.is_alternation_literal()
-        && matches!(hir.kind(), HirKind::Alternation(subs) if subs.len() >= 3000);
+        && matches!(hir.kind(), HirKind::Alternation(subs) if subs.len() >= super::counted::MIN_ALTERNATION_LITERALS);
     if !prefixes.may_branch()
         && !suffixes.may_branch()
         && !alternation

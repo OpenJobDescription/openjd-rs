@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(REGEX_SLOT_COPIES_PER_OP, 2048);
         assert_eq!(counted::DFA_BYTES_PER_OP, 64);
         assert_eq!(counted::SCAN_BYTES_PER_OP, 256);
-        assert_eq!(counted::CLOSURE_UNITS_PER_OP, 32);
+        assert_eq!(counted::CLOSURE_UNITS_PER_OP, 8);
         assert_eq!(counted::CLOSURE_BASE_OPS, 2);
         assert_eq!(counted::PIKEVM_UNITS_PER_OP, 32);
         assert_eq!(counted::ONEPASS_UNITS_PER_OP, 64);
