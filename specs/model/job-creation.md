@@ -979,8 +979,7 @@ every Step keeps its own.
   them (pass 8, `check_partially_resolved_host_requirements`), less pass 8's whole-requirement
   checks of known values (bounds compared, values counted), so an error is reported only where
   it holds whatever that value is, with the same note. In place of those, an amount's `min` and
-  `max` are compared where both resolve, and a list-form `anyOf` or `allOf` whose elements all
-  evaluate is held to the count rules of a full resolution (no values, more than 50, and more
+  `max` are compared where both resolve, and a list-form `anyOf` or `allOf` is held to the count rules of a full resolution (no values, more than 50, and more
   than one in the `allOf` of a single-valued attribute whose name resolves, unless pass 8
   reports it), counting a single-expression element whose value is not known as any number of
   values unless its type is `string` (one value), and a multi-segment element as one value, so a
@@ -989,8 +988,10 @@ every Step keeps its own.
   8 counts it (`helpers::list_item_value_count`). Pass 8's own count errors for an `anyOf` or
   `allOf` written as one expression whose value is known ("resolves to an empty list",
   "resolves to a list of 51 elements") read as a full resolution's, naming the attribute
-  and the Environment. A field past the maximum gets that one count error, as in a full
-  resolution, and pass 8's errors at its items are dropped. Those errors follow pass 8's,
+  and the Environment. A list-form field past the maximum gets that one count error, as in a
+  full resolution, whatever its items read: pass 8's errors of the values at its items are
+  dropped, and each item's evaluation error, at most one per item, is kept, as are pass 8's
+  errors at the field itself (such as the single-valued rule for a name known here). Those errors follow pass 8's,
   so more errors may be reported than a full resolution reports, which stops at the first. Pass
   8 words an evaluation error "Failed to parse interpolation expression at [s, e]. ..."; here it
   reads as a full resolution words it, "Format string error: " and, for an amount's bound or a

@@ -1648,3 +1648,100 @@ fn a_list_past_the_maximum_gets_one_error_whatever_its_elements() {
         ],
     );
 }
+
+/// A list-form field past the maximum gets its count error whatever its
+/// items read, an item that fails to evaluate keeping its own error; a
+/// field within the maximum keeps every value's error; and another
+/// attribute's errors are kept beside a field past the maximum.
+#[test]
+fn only_a_list_past_the_maximum_drops_its_values_errors() {
+    let head = HEAD.replace("EXPR]", "EXPR, FEATURE_BUNDLE_1]");
+    let jt = |b: &str, attrs: &str| {
+        format!(
+            "{head}parameterDefinitions:\n- {{name: N, type: INT, default: 5000}}\n\
+             - {{name: Many, type: STRING, default: many}}\n\
+             - {{name: Two, type: INT, default: 2}}\n\
+             - {{name: Bad, type: STRING, default: 'bad value!'}}\n\
+             jobEnvironments:\n- {{name: A, exclusiveGroup: G, variables: {{V: a}}}}\n\
+             - {{name: B, exclusiveGroup: G, {b}hostRequirements: {{attributes: [{attrs}]}}, \
+             envParameterDefinitions: [{{name: P, type: INT}}], variables: {{V: b}}}}\n\
+             steps:\n- name: S\n  dependencies: [{{environment: B, parameters: {{P: \
+             \"{{{{Param.Many}}}}\"}}}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    let at = |path: &str, message: &str, note: &str| {
+        format!("jobEnvironments[1] -> hostRequirements -> attributes[{path}:\n\t{message} {note}")
+    };
+    let count = |name: &str, field: &str| {
+        format!(
+            "attribute '{name}' of Environment 'B' has more than 50 {field} values after \
+             resolution, exceeding the maximum of 50 (Template Schemas §3.3.2)."
+        )
+    };
+    for (b, note) in [
+        ("", "Resolved for Step 'S'."),
+        ("enableIf: false, ", REQUIREMENTS_NOTE),
+    ] {
+        // An item that fails to evaluate, before one that flattens to
+        // 5,000 bad values: its error and the count error.
+        create_err(
+            &jt(
+                b,
+                "{name: custom:attr.f, anyOf: [\"{{ ['a'][Param.Two] }}\", \
+                 \"{{ [string(x) for x in range(Param.N)] }}\"]}",
+            ),
+            &[],
+            &[
+                &at(
+                    "0] -> anyOf[0]",
+                    "Format string error: Index 2 out of bounds for list of length 1.",
+                    note,
+                ),
+                &at("0] -> anyOf", &count("custom:attr.f", "anyOf"), note),
+            ],
+        );
+        // Another attribute's error beside a field past the maximum.
+        create_err(
+            &jt(
+                b,
+                "{name: custom:attr.g, anyOf: [\"{{ Param.Bad }}\"]}, {name: custom:attr.f, \
+                 anyOf: [\"{{ ['v' + string(x) for x in range(Param.N)] }}\"]}",
+            ),
+            &[],
+            &[
+                &at(
+                    "0] -> anyOf[0]",
+                    "value 'bad value!' contains invalid characters.",
+                    note,
+                ),
+                &at("1] -> anyOf", &count("custom:attr.f", "anyOf"), note),
+            ],
+        );
+        // A single-valued allOf of exactly 50 bad values is within the
+        // maximum: every value's error, then the single-valued rule.
+        let mut expected: Vec<String> = (0..50)
+            .map(|_| {
+                at(
+                    "0] -> allOf[0]",
+                    "value 'bad!' is not valid for attr.worker.os.family.",
+                    note,
+                )
+            })
+            .collect();
+        expected.push(at(
+            "0] -> allOf",
+            "single-valued attribute cannot have more than 1 element after resolution.",
+            note,
+        ));
+        let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+        create_err(
+            &jt(
+                b,
+                "{name: attr.worker.os.family, allOf: [\"{{ ['bad!' for x in range(Param.N - \
+                 4950)] }}\"]}",
+            ),
+            &[],
+            &expected,
+        );
+    }
+}

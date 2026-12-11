@@ -912,8 +912,9 @@ pub(super) fn combine_step_host_requirements(
 /// less its whole-requirement checks of known values, and with those checks
 /// as a full resolution makes them in their place: an amount's `min` and
 /// `max` compared where both resolve, and the count rules
-/// ([`attribute_count_violation`]) on a list-form `anyOf` or `allOf` whose
-/// items all resolve. Each error has `note` added. The result is
+/// ([`attribute_count_violation`]) on a list-form `anyOf` or `allOf`; a
+/// field past the maximum keeps only its count error and its items'
+/// evaluation errors. Each error has `note` added. The result is
 /// discarded.
 #[allow(clippy::too_many_arguments)]
 fn check_partially_resolved(
@@ -1001,9 +1002,7 @@ fn check_partially_resolved(
             let Some(template::AttributeValues::List(items)) = vals else {
                 continue;
             };
-            let Some(count) = count_list_values(items, &symtab, &opts, &item_target) else {
-                continue;
-            };
+            let count = count_list_values(items, &symtab, &opts, &item_target);
             let single_valued = field == "allOf"
                 && resolved_name.as_deref().is_some_and(is_single_valued)
                 && single_value_element_count(items) <= 1;
@@ -1023,11 +1022,14 @@ fn check_partially_resolved(
     }
     // So a field past the maximum gets the one count error, as in a full
     // resolution, however many values its items flatten to: pass 8's
-    // errors at its items are dropped.
+    // errors of the values at its items are dropped. An item's evaluation
+    // error, at most one per item, is kept.
+    let prefix = crate::template::validate_v2023_09::format_strings::FS_ERROR_PREFIX;
     found.errors.retain(|e| {
-        !past_max
-            .iter()
-            .any(|p| e.path.len() > p.len() && e.path.starts_with(p))
+        e.message.starts_with(prefix)
+            || !past_max
+                .iter()
+                .any(|p| e.path.len() > p.len() && e.path.starts_with(p))
     });
     errors.errors.extend(found.errors.into_iter().map(|mut e| {
         let tail = &e.path[hr_path.len().min(e.path.len())..];
@@ -1114,14 +1116,14 @@ fn resolution_wording(tail: &[PathElement], message: &str) -> Option<String> {
 /// ([`list_item_value_count`](crate::template::validate_v2023_09::helpers::list_item_value_count)):
 /// an element whose count is not known (one that may be `null` or a list)
 /// makes the count [`ValueCount::AtLeast`]. Counting stops past
-/// [`MAX_ATTRIBUTE_VALUES`].
-/// `None` when an element fails to evaluate, which pass 8 reports.
+/// [`MAX_ATTRIBUTE_VALUES`]. An element that fails to evaluate, which pass
+/// 8 reports, adds a count not known too.
 fn count_list_values(
     items: &[openjd_expr::FormatString],
     symtab: &SymbolTable,
     opts: &openjd_expr::FormatStringOptions<'_>,
     target: &openjd_expr::ExprType,
-) -> Option<ValueCount> {
+) -> ValueCount {
     let mut n = 0usize;
     let mut exact = true;
     for item in items {
@@ -1132,20 +1134,24 @@ fn count_list_values(
             n += 1;
             continue;
         }
-        let sr = item
-            .validate_expressions(symtab, &opts.clone().with_target_type(target))
-            .ok()?;
+        // An element that fails to evaluate, which pass 8 reports, adds a
+        // count not known, so the elements after it still count.
+        let Ok(sr) = item.validate_expressions(symtab, &opts.clone().with_target_type(target))
+        else {
+            exact = false;
+            continue;
+        };
         // As template validation's pass 8 counts it.
         match crate::template::validate_v2023_09::helpers::list_item_value_count(&sr) {
             Some(k) => n = n.saturating_add(k),
             None => exact = false,
         }
     }
-    Some(if exact && n <= MAX_ATTRIBUTE_VALUES {
+    if exact && n <= MAX_ATTRIBUTE_VALUES {
         ValueCount::Exactly(n)
     } else {
         ValueCount::AtLeast(n)
-    })
+    }
 }
 
 /// Environment `source`'s requirements `hr` resolved for the Steps named
