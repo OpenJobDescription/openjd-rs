@@ -3,11 +3,51 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 //! What job creation decided about each Step's Environments (`ENV_PARAMS`),
-//! kept on the Job: [`Step::environment_statuses`](super::Step::environment_statuses).
+//! kept on the Job: [`Step::environment_statuses`](super::Step::environment_statuses)
+//! and [`Step::discarded_host_requirements`](super::Step::discarded_host_requirements).
 
 use serde::{Deserialize, Serialize};
 
-use super::Document;
+use super::{Document, EnvironmentRef};
+
+/// A host requirement that resolved to nothing for a Step and was
+/// discarded (`ENV_PARAMS`, Template Schemas §3.3): an amount whose `min`
+/// and `max` both resolved to `null`, or an attribute whose `anyOf` and
+/// `allOf`, each written as one expression, resolved to `null`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardedHostRequirement {
+    /// The Environment whose `hostRequirements` held it, by `(document,
+    /// environment)`; `None` for the Step's own. Not serialized when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<EnvironmentRef>,
+    /// Whether it was an amount or an attribute requirement.
+    pub kind: HostRequirementKind,
+    /// Its resolved capability name.
+    pub name: String,
+}
+
+/// The kind of a `hostRequirements` entry (Template Schemas §3.3): the
+/// two lists a `<HostRequirements>` has. Serialized as `"AMOUNT"` or
+/// `"ATTRIBUTE"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum HostRequirementKind {
+    /// An `amounts` entry (§3.3.1).
+    Amount,
+    /// An `attributes` entry (§3.3.2).
+    Attribute,
+}
+
+impl From<crate::template::validate_v2023_09::helpers::CapabilityKind> for HostRequirementKind {
+    fn from(kind: crate::template::validate_v2023_09::helpers::CapabilityKind) -> Self {
+        use crate::template::validate_v2023_09::helpers::CapabilityKind;
+        match kind {
+            CapabilityKind::Amount => Self::Amount,
+            CapabilityKind::Attribute => Self::Attribute,
+        }
+    }
+}
 
 /// What job creation decided about one Environment a Step considered:
 /// whether the Step's Sessions enter it, and if not, which decision of
@@ -42,7 +82,9 @@ pub enum EnvironmentStatus {
     /// in the Step's set (§7.4.1 step 6), which
     /// [`StepEnvironmentStatus::superseded_by`] names. Its own `enableIf`
     /// is still evaluated for the Step, unless it reads a missing value,
-    /// only so that its errors are reported.
+    /// and its `hostRequirements` resolved, unless that `enableIf` is
+    /// `false` or a value is missing, only so that their errors are
+    /// reported.
     Superseded,
     /// A status this version does not know, decoded from JSON that a later
     /// version wrote: for a row of a scope other than
@@ -204,6 +246,39 @@ mod tests {
             exclusive_group: None,
             superseded_by: None,
         }
+    }
+
+    /// The persisted JSON of a discarded requirement, the Step's own and an
+    /// Environment's, and its round trip.
+    #[test]
+    fn discarded_host_requirements_serialize_as_documented_and_round_trip() {
+        let own = DiscardedHostRequirement {
+            environment: None,
+            kind: HostRequirementKind::Amount,
+            name: "amount.worker.gpu".to_string(),
+        };
+        let environment = DiscardedHostRequirement {
+            environment: Some(EnvironmentRef {
+                document: Document::JobTemplate,
+                environment: "E".to_string(),
+            }),
+            kind: HostRequirementKind::Attribute,
+            name: "custom:attr.a".to_string(),
+        };
+        for (discarded, json) in [
+            (own, r#"{"kind":"AMOUNT","name":"amount.worker.gpu"}"#),
+            (
+                environment,
+                r#"{"environment":{"document":{"kind":"JobTemplate"},"environment":"E"},"kind":"ATTRIBUTE","name":"custom:attr.a"}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&discarded).unwrap(), json);
+            assert_eq!(
+                serde_json::from_str::<DiscardedHostRequirement>(json).unwrap(),
+                discarded
+            );
+        }
+        assert!(serde_json::from_str::<HostRequirementKind>(r#""amount""#).is_err());
     }
 
     /// The persisted JSON of each status shape, and its round trip.

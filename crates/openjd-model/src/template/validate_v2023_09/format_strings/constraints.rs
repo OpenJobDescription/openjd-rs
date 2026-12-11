@@ -341,7 +341,7 @@ impl ResolvedConstraint<'_> {
 /// The fully static resolved text, exactly as job creation's
 /// `resolve_string_with` would produce it: the display form, with a
 /// whole-field `null` interpolating as unset (`None` here).
-fn static_text(sr: &openjd_expr::StaticResolution) -> Option<String> {
+pub(super) fn static_text(sr: &openjd_expr::StaticResolution) -> Option<String> {
     match &sr.resolved_value {
         None | Some(ExprValue::Null) => None,
         Some(v) => Some(v.to_display_string()),

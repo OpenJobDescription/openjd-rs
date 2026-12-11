@@ -41,8 +41,8 @@ use serde::{Deserialize, Serialize};
 use crate::types::{EndOfLine, FileType};
 
 pub use environment_status::{
-    EnvironmentScope, EnvironmentStatus, OptionalEntryNotFound, StepEnvironmentStatus,
-    StepEnvironmentStatuses, SupersedingEnvironment,
+    DiscardedHostRequirement, EnvironmentScope, EnvironmentStatus, HostRequirementKind,
+    OptionalEntryNotFound, StepEnvironmentStatus, StepEnvironmentStatuses, SupersedingEnvironment,
 };
 
 use crate::template::RangeConstraint;
@@ -135,6 +135,19 @@ pub struct Step {
     /// it as `Disabled`.
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
+    /// The Step's resolved `hostRequirements`. When a Job Environment the
+    /// Step's Sessions enter has `hostRequirements` (`ENV_PARAMS`), these
+    /// are its **combined** host requirements (Template Schemas §3.3.3):
+    /// its own and those of every Job Environment its Sessions enter, each
+    /// Environment's resolved with this Step's effective values,
+    /// normalized per capability (names compared ignoring case). A
+    /// scheduler reads the combined set here; the Environments' own
+    /// requirements are not stored. A Step none of whose entered
+    /// Environments has requirements keeps its own. In a Job Template that
+    /// lists `ENV_PARAMS`, a requirement that resolved to nothing was
+    /// discarded first (§3.3), so this is `None` when none are left; the
+    /// discarded ones are listed in
+    /// [`discarded_host_requirements`](Self::discarded_host_requirements).
     pub host_requirements: Option<HostRequirements>,
     pub dependencies: Option<Vec<StepDependency>>,
     /// The step-scope symbols that the `let` bindings and host-side format
@@ -178,6 +191,13 @@ pub struct Step {
     /// [`Job::entered_job_environments`] read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_statuses: Option<StepEnvironmentStatuses>,
+    /// The host requirements that resolved to nothing for this Step and
+    /// were discarded (`ENV_PARAMS`, Template Schemas §3.3): the Step's own
+    /// first, then each entered Job Environment's, in the Job's Environment
+    /// order, each in written order with amounts first. Empty for a Step
+    /// with none, and then not serialized.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discarded_host_requirements: Vec<DiscardedHostRequirement>,
 }
 
 impl Job {
@@ -434,7 +454,13 @@ impl EnvironmentParameterValues {
     /// [`Step::environment_parameters_equal`] for the rule.
     #[must_use]
     pub fn values_equal(&self, other: &EnvironmentParameterValues) -> bool {
-        equality_key(self.values.as_value()) == equality_key(other.values.as_value())
+        self.equality_key() == other.equality_key()
+    }
+
+    /// The key two tables share exactly when they hold equal values
+    /// (§3.2.2); see [`equality_key`].
+    pub(crate) fn equality_key(&self) -> String {
+        equality_key(self.values.as_value())
     }
 }
 
@@ -501,7 +527,8 @@ pub type MapPath<'a, E> = &'a mut dyn FnMut(&str) -> Result<ExprValue, E>;
 /// same string form for each value, which is its transport form (for a
 /// list, the transport forms of its elements), except that a `range_expr`
 /// compares by the integers it denotes, its canonical form. Job creation
-/// groups Steps' evaluations of an Environment's own `enableIf` by it, and
+/// groups Steps' evaluations of an Environment's own `enableIf` and
+/// resolutions of its `hostRequirements` by it, and
 /// [`EnvironmentParameterValues::values_equal`] compares with it. A table
 /// that is not an array (not one `create_job` makes) is keyed by its JSON,
 /// and an entry by its `name`, `type` and `value` alone.
@@ -1019,6 +1046,13 @@ pub struct ResolvedChunks {
 }
 
 /// Resolved host requirements — no FormatStrings.
+///
+/// Within one source names are unique. In a Step's combined set
+/// (`ENV_PARAMS`, §3.3.3 item 2.2) an attribute name other than
+/// `attr.worker.os.family` and `attr.worker.cpu.arch` may appear more than
+/// once, when more than one source names it: an `allOf` entry when any
+/// source requires a value outright, then any number of `anyOf` entries of
+/// two or more values each; a host must satisfy every one.
 #[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(

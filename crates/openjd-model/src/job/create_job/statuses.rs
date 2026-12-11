@@ -2,10 +2,10 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! Each Step's Environment statuses and effective Environment parameter
-//! values on the Job that [`create_job`](super::create_job) returns, and the
-//! last checks of §7.4.1 over each Step's set of Environments as job creation
-//! decides it.
+//! Each Step's Environment statuses, effective Environment parameter
+//! values and discarded host requirements on the Job that
+//! [`create_job`](super::create_job) returns, and the last checks of §7.4.1
+//! over each Step's set of Environments as job creation decides it.
 
 use crate::error::ModelError;
 use crate::job;
@@ -16,22 +16,41 @@ use super::env_params::StepState;
 use super::staged::{Stage, StagedErrors, NO_SINGLE_INDEX};
 
 /// The Job of `sub`, from `job` and every Step's `states`, after §7.4.1
-/// steps 1–6 and 7's value checks: each Step's values, Environments and
-/// statuses, then the
+/// steps 1–6 and 7's value checks: each Step's values, then the
 /// `WRAP_ACTIONS` single-layer rule over each Step's set (RFC 0008, step
-/// 7). Every error in `staged` is reported in one `ModelValidation`
-/// error ([`StagedErrors::finish`]); the caller limits only when there is
-/// no other.
+/// 7), then each Step's combined host requirements over the Job
+/// Environments `envs` (step 8), then each Step's statuses and discarded
+/// host requirements. Every error in `staged` is reported in one
+/// `ModelValidation` error ([`StagedErrors::finish`]); the caller limits
+/// only when there is no other, measured before step 8, on the Steps and
+/// Environments it does not change.
 pub(super) fn created_job(
     sub: &super::Submission<'_>,
+    envs: &super::env_params::Environments<'_>,
     mut job: job::Job,
-    states: Vec<StepState<'_>>,
+    mut states: Vec<StepState<'_>>,
     mut staged: StagedErrors,
 ) -> Result<job::Job, ModelError> {
     // The caller limits abort job creation alone, and only when no other
     // error was found, so they are reported after every other check.
     let limits = super::check_caller_limits(&job.steps, job.job_environments.as_deref(), sub.ctx);
+    for (step, state) in job.steps.iter_mut().zip(&mut states) {
+        // The values in the Job's Environment order.
+        let values: Vec<_> = state
+            .envs
+            .iter_mut()
+            .filter_map(|e| e.values.take())
+            .collect();
+        step.environment_parameters = (!values.is_empty()).then_some(values);
+    }
     check_wrap_layers(sub, &states, &mut staged);
+    super::host_requirements::combine_step_host_requirements(
+        &mut job,
+        sub,
+        envs,
+        &mut states,
+        &mut staged,
+    );
     staged.finish("JobTemplate")?;
     limits?;
 
@@ -40,13 +59,7 @@ pub(super) fn created_job(
         .profile()
         .has_extension(crate::types::ModelExtension::EnvParams);
     for (step, mut state) in job.steps.iter_mut().zip(states) {
-        // The values in the Job's Environment order.
-        let values: Vec<_> = state
-            .envs
-            .iter_mut()
-            .filter_map(|e| e.values.take())
-            .collect();
-        step.environment_parameters = (!values.is_empty()).then_some(values);
+        step.discarded_host_requirements = std::mem::take(&mut state.discarded_host_requirements);
         step.environment_statuses = lists_env_params.then(|| step_statuses(sub, state));
     }
     Ok(job)

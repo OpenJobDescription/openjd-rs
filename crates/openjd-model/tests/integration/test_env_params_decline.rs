@@ -67,9 +67,10 @@ const TYPED_AT_CREATION: &str = "steps[0] -> dependencies[0] -> parameters -> Pr
                                  not be resolved as a value of type INT: Cannot convert 'x' to \
                                  int: invalid digit found in string";
 
-/// Pass 8's error for `"{{ 'x' }}"` supplied to an INT parameter.
-const TYPED_ERROR: &str = "steps[0] -> dependencies[0] -> parameters -> Product:\n\tFailed to \
-                           parse interpolation expression at [0, 9]. Cannot convert 'x' to int: \
+/// Pass 8's error for `"{{ 'x' }}"` supplied to an INT parameter, in job
+/// creation's wording.
+const TYPED_ERROR: &str = "steps[0] -> dependencies[0] -> parameters -> Product:\n\tcould not \
+                           be resolved as a value of type INT: Cannot convert 'x' to int: \
                            invalid digit found in string";
 
 // ── §3.2 item 3.2: a disabled entry declines a BY_DEFAULT Environment ───

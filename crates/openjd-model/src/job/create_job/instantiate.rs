@@ -152,19 +152,33 @@ pub(super) fn instantiate_step<'a>(
         return Ok(None);
     }
 
-    let host_requirements = st
-        .host_requirements
-        .as_ref()
-        .map(|hr| {
-            super::host_requirements::resolve_host_requirements(
+    // With ENV_PARAMS, requirements that resolve to nothing are discarded,
+    // and a Step left with none has none (§3.3).
+    let (host_requirements, discarded_host_requirements) = match &st.host_requirements {
+        None => (None, Vec::new()),
+        Some(hr) => {
+            let resolved = super::host_requirements::resolve_host_requirements(
                 hr,
                 &step_symtab,
                 ctx,
-                step_index,
+                &super::host_requirements::Site::step(step_index, &st.name),
                 budgets,
-            )
-        })
-        .transpose()?;
+                sub.job_template
+                    .profile()
+                    .has_extension(crate::types::ModelExtension::EnvParams),
+            )?;
+            let discarded = resolved
+                .discarded
+                .into_iter()
+                .map(|(kind, name)| crate::job::DiscardedHostRequirement {
+                    environment: None,
+                    kind: kind.into(),
+                    name,
+                })
+                .collect();
+            (resolved.requirements, discarded)
+        }
+    };
 
     let parameter_space = st
         .parameter_space
@@ -223,8 +237,15 @@ pub(super) fn instantiate_step<'a>(
         // Set once the Environments are decided.
         environment_parameters: None,
         environment_statuses: None,
+        discarded_host_requirements: Vec::new(),
     };
-    let state = super::env_params::StepState::new(sub, step_index, st, step_symtab);
+    let state = super::env_params::StepState::new(
+        sub,
+        step_index,
+        st,
+        step_symtab,
+        discarded_host_requirements,
+    );
     Ok(Some((step, state)))
 }
 

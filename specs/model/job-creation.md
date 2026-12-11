@@ -196,7 +196,9 @@ Before any Step, job creation checks the context and the Job Parameter values, r
 Job name, builds the symbol tables, and runs the Job Environments' carried-forward checks. Then
 each Step in turn is instantiated, its Environments and their values are decided by §7.4.1
 steps 2–7 (see [Environments and their values](#environments-and-their-values-env_params)),
-and it is finished, which drops its template scope before the next Step's is built.
+and it is finished, which drops its template scope before the next Step's is built. Once every
+Step is decided, step 8 gives each Step its combined host requirements ([Step 8: combined host
+requirements](#step-8-combined-host-requirements)).
 
 1. Build symbol table from parameter values
 2. Resolve template-scope fields:
@@ -271,15 +273,33 @@ and it is finished, which drops its template scope before the next Step's is bui
      the cap's message is not shown. Attribute `anyOf`/`allOf` values get the same
      list-item treatment in `instantiate`, with their §3.3.2 maximum of 50 values
      applied the same way: resolution stops at the element that takes the list past
-     50 (`... -> anyOf: exceeds 50 elements after resolution`). An `anyOf` or `allOf`
-     written as one expression (`AttributeValues::Expression`, which template validation
-     accepts only with ENV_PARAMS) resolves with the target type `list[string]?`: a list
-     has the same 50-value maximum (`... -> anyOf: exceeds 50 elements after resolution`),
-     a bad element is reported at the field with `list element <k>: `, an evaluation error
-     reads `Format string error: <field path>: <error>`, and `null` omits the field (§3.3.2).
-     The specification then discards an attribute left with neither field (§3.3 item 2);
-     `create_job` does not discard yet and reports `... -> attributes[j]: must have at
-     least one of anyOf or allOf after resolution.`
+     50. An `anyOf` or `allOf` written as one expression (`AttributeValues::Expression`,
+     which template validation accepts only with ENV_PARAMS) resolves with the target
+     type `list[string]?`: a list has the same 50-value maximum, a bad element is
+     reported at the field with `list element <k>: `, an evaluation error reads `Format
+     string error: <field path>: <error>`, and `null` omits the field (§3.3.2). A list
+     item's evaluation error keeps its own form, without the field path. In a Job
+     Template without ENV_PARAMS the count rules keep their base messages: `... ->
+     anyOf: exceeds 50 elements after resolution` and `... -> anyOf: has no elements
+     after resolution`. With it (§3.3 item 3), they name the Step and the attribute:
+     "attribute 'X' of Step 'S' has more than 50 anyOf values after resolution,
+     exceeding the maximum of 50 (Template Schemas §3.3.2)" (for the expression form,
+     which resolves as one value, the count: "has 51 anyOf values"), and "attribute
+     'X' of Step 'S' has no anyOf values after resolution. An empty list is not allowed
+     (Template Schemas §3.3.2)" followed by a hint: for the list form, that an
+     expression resolving to `null` has no requirement; for the expression form, that
+     its `null` omits the field.
+
+     With ENV_PARAMS in the Job Template, a requirement that resolves to nothing is
+     discarded (§3.3): an amount whose `min` and `max` both resolve to `null`, and an
+     attribute left with neither `anyOf` nor `allOf`. The resolved names are then
+     compared for uniqueness among the requirements left, and a Step left with no
+     requirements has none (`None`). Each discarded requirement is recorded in
+     `job::Step::discarded_host_requirements`. Without ENV_PARAMS nothing is discarded:
+     the names are compared before any other check, an amount with no bound left is
+     `... -> amounts[j]: must have at least one of min or max after resolution.`, and an
+     attribute with neither field (only in a template edited in code) is `... ->
+     attributes[j]: must have at least one of anyOf or allOf after resolution.`
 
      Without EXPR an INT, CHUNK[INT] or FLOAT element is the base 2023-09
      `<TaskParameterStringValue>` and resolves to a string. A base format string
@@ -605,8 +625,9 @@ Environments from their `activation` and the Step's entries, and computes and ch
 effective values for those that declare `envParameterDefinitions`, then each Environment's own
 `enableIf`, which may disable it for the Step, and its `exclusiveGroup`, which may supersede it.
 It also binds each parameter's `Env.Param.<name>` and `Env.RawParam.<name>` as unresolved for an
-Environment's carried-forward checks ([create_job](#create_job)). It does not read an
-Environment's `hostRequirements`.
+Environment's carried-forward checks ([create_job](#create_job)). Once every Step is decided, it
+resolves each Job Environment's `hostRequirements` for the Steps that enter it and combines them
+with each Step's own (step 8).
 
 Steps 4 and 6 decide each Job Environment's status for a Step with one rule,
 `decide_job_environments`, which template validation also decides with, from what it knows
@@ -845,7 +866,9 @@ considered here, so its `enableIf` is not evaluated for the Step.
   reads a missing value is not evaluated, as for any Environment. Steps with equal values of the
   parameters it reads, and the same ones unresolved, share one evaluation with the Steps that
   evaluate it as not superseded, and a failure is reported as above. A literal `enableIf` has
-  nothing to report.
+  nothing to report. Unless the `enableIf` is `false` for the Step (a failed or unresolved
+  result is not) or a value is missing, the Environment's `hostRequirements` are resolved for
+  the Step at step 8, also only so that their errors are reported.
 - **Evaluated for the Job** (§4 item 6): once every Step is decided, a Job Environment's
   `enableIf` expression that no Step evaluated, whatever the reason (an `ON_REQUEST` one no Step
   requests, a `BY_DEFAULT` one every Step declines, one that reads a missing value for every
@@ -872,7 +895,10 @@ considered here, so its `enableIf` is not evaluated for the Step.
   departure can only leave out an extra error. In a Job Template that does not list
   `ENV_PARAMS` neither is evaluated.
 - **Budgets on these evaluations:** each evaluation for the Job, a superseded Environment's, and
-  a stopped Step's Step Environment's, runs under the caller's evaluation budgets. With a value
+  a stopped Step's Step Environment's, runs under the caller's evaluation budgets, and so does
+  each check of a Job Environment's `hostRequirements` with a value unresolved at step 8, of a
+  superseded Environment's or once for the Job, whose budget error is worded as a full
+  resolution's (`Format string error: ...`). With a value
   unresolved the evaluator also evaluates what a concrete value would skip: both branches of a
   conditional, `and` and `or` operands, a comprehension's body over an unresolved list, and the
   later links of a chained comparison. Their operations add to the count and their values to
@@ -900,11 +926,90 @@ from steps 4 and 6, so this check also covers an `enableIf` known only at job cr
 entry or an Environment, and an `exclusiveGroup`, which template validation leaves to job
 creation: job creation checks the final set, without a disabled or superseded Environment.
 
+#### Step 8: combined host requirements
+
+Once every Step is decided, each Step gets its combined host requirements (§3.3.3), the last
+stage of §7.4.1. In a Job Template that does not list `ENV_PARAMS` an Environment has no
+`hostRequirements` (§4), so one that a template built or edited in code carries is not read, and
+every Step keeps its own.
+
+- **Resolution.** Each Job Environment with `hostRequirements` is resolved for the Steps that
+  enter it. Steps whose effective values for it are equal (§3.2.2, the equality
+  `EnvironmentParameterValues::values_equal` uses) share one resolution, so an error is reported
+  once, naming them; FLOAT `1.0` and `1.00` are different values, whose text an expression can
+  read, so they resolve separately. A Step whose values for an Environment that declares
+  parameters were rejected (a failed or missing value, already reported) is skipped for it, so it
+  gets no extra "Undefined variable" error. The table is the Job Parameters, `Job.Name`,
+  `Job.EnvNames` (only when a format string of the requirements reads it, so the cost of copying
+  the table does not grow with the number of Job Environments), and the Environment's
+  `Env.RawParam.*` of any type and non-PATH `Env.Param.*` from the Step's effective values.
+  Resolution and its checks are those of a Step's own requirements in a document that lists
+  `ENV_PARAMS` ([create_job](#create_job) item 2), naming the Environment where those name the
+  Step. A failure is an error at the Environment's field (for example `jobEnvironments[0] ->
+  hostRequirements -> amounts[0] -> min`) with "Resolved for Step 'A'." (or "Steps 'A' and
+  'B'") appended to its first line. A requirement that resolves to nothing for a Step is
+  discarded (§3.3) and recorded for that Step; an Environment left with no requirements for a
+  Step takes no part in its combination.
+- **Combination.** The sources are the Step's own requirements, then each entered Environment's
+  in Job order, and the requirements on one capability combine to the forms of §3.3.3 items 1,
+  2.1 and 2.2. Where §3.3.3 leaves the presentation open, the combined set keeps first
+  appearance: an entry has the name spelling of the first source that names the capability,
+  capabilities keep the order they first appear in, and attribute values keep the order and
+  spelling of their first appearance (a source's `anyOf` before its `allOf`); an item 2.2
+  `anyOf` that is kept is kept as written, in source order, and equal ones are each kept. A
+  capability only one source names is kept as written, so a lone `anyOf [a]` stays an `anyOf`,
+  and a requirement with both `anyOf` and `allOf` stays one entry. A capability's own minimum
+  (1 for `amount.worker.vcpu`) is not checked against a `max`, as for a Step's own
+  requirements.
+- **Conflicts.** The conflicts of items 1 and 2.1 are errors at `steps[i]` naming the Step, the
+  capability, and the sources: for an amount, the first with the greatest `min` and the first
+  with the least `max`; for an attribute, every source that names it, each as its `... ->
+  hostRequirements` path with the Environment's name, the list capped as the other job-creation
+  lists are. The §3.3 list-length and duplicate-name limits are not applied to the combined set,
+  and the number of its capabilities is not limited: §3.3.3 lets an implementation document such
+  a limit, and openjd-rs has none. A combined set has at most 50 requirements from each source,
+  one source per Job Environment the Step enters and its own.
+- **Superseded.** A Job Environment superseded for a Step whose `enableIf` is not `false` for
+  it, and that has no missing value (step 6), is resolved for that Step too, only so that an
+  error is reported (§4 item 7): with every value converting, in the same resolution as the
+  entering Steps with equal values; with some value that fails to resolve or does not convert,
+  that value is `unresolved[T]` and the requirements are checked as template validation checks
+  them (pass 8, `check_partially_resolved_host_requirements`), less pass 8's whole-requirement
+  checks of known values (bounds compared, values counted), so an error is reported only where
+  it holds whatever that value is, with the same note. In place of those, an amount's `min` and
+  `max` are compared where both resolve, and a list-form `anyOf` or `allOf` whose elements all
+  evaluate is held to the count rules of a full resolution (no values, more than 50, and more
+  than one in the `allOf` of a single-valued attribute whose name resolves, unless pass 8
+  reports it), counting a single-expression element whose value is not known as any number of
+  values unless its type is `string` (one value), and a multi-segment element as one value, so a
+  rule is reported only where it holds whatever the unknown values are, in its wording and
+  naming the attribute by its resolved name where that resolves. Those errors follow pass 8's,
+  so more errors may be reported than a full resolution reports, which stops at the first. Pass
+  8 words an evaluation error "Failed to parse interpolation expression at [s, e]. ..."; here it
+  reads as a full resolution words it, "Format string error: " and, for an amount's bound or a
+  capability name, the field ("hostRequirements amount min: "), then the error, at pass 8's
+  path (a list element's, such as `anyOf[0]`). The result is not combined, and the requirements
+  it discards are not recorded.
+- **Resolved for the Job.** A Job Environment's `hostRequirements` that no Step resolved,
+  whatever the reason (an `ON_REQUEST` one no Step requests, a `BY_DEFAULT` one every Step
+  declines, one every Step disables or reads a missing value for, one named like an earlier one,
+  or one whose only Steps are stopped), are checked once for the Job (§4 item 5), only so that an
+  error is reported: in the scope above with every `Env.Param.<name>` and `Env.RawParam.<name>`
+  bound as `unresolved[T]` of its parameter's type, the `default`s unused, as for a superseded
+  Environment above, each error at its field with "Resolved once for the Job, since no Step
+  resolved them, with every Env.Param.* and Env.RawParam.* unresolved." appended. So `1 / 0`, an
+  undefined name, and `Param.X // Param.Y` with `Y` of `0` are errors, and `10 // Env.Param.N`
+  is not. The results are discarded.
+- **Result.** The combined set replaces `job::Step::host_requirements`, in the same shape. A Step
+  none of whose entered Environments has requirements left keeps its own unchanged (`None` when
+  it has none).
+
 #### The result
 
 `create_job` returns the Job, and reports no warnings. The Job's `extensions` are the Job
 Template's. Each Step records what steps 3 to 6 decided (see
-[job-types.md](job-types.md#environment-statuses-env_params)):
+[job-types.md](job-types.md#environment-statuses-env_params)), and its `host_requirements` are
+step 8's:
 
 - `environment_parameters` are its values, one entry for each Job Environment it enters that
   declares parameters, in the Job's Environment order, or `None` when there are none (see
@@ -936,9 +1041,14 @@ Template's. Each Step records what steps 3 to 6 decided (see
   and `Step::enters_same_job_environments` compares two Steps (see
   [job-types.md](job-types.md#step)).
 
-The statuses are built from the same decisions the single-layer rule of step 7 reads, so the
-Environments they mark `Entered` are the ones it counts. A Step that is stopped fails job
-creation, so no status of it is returned.
+- `discarded_host_requirements` gives the requirements that resolved to nothing and were
+  discarded (`DiscardedHostRequirement`, §3.3): the Step's own first, then each entered Job
+  Environment's in the Job's Environment order, each in written order with amounts first.
+  Empty for a Step with none.
+
+The statuses are built from the same decisions the single-layer rule of step 7 and step 8
+read, so the Environments they mark `Entered` are the ones those steps count. A Step that is
+stopped fails job creation, so no status of it is returned.
 
 #### Error order
 
@@ -956,13 +1066,14 @@ so the order across keys does not depend on the order the checks run in. Templat
 | Step 5 | an entry's undeclared key (constraint 5); constraint 7, for every Environment that applies to the Step, disabled included (by the first Environment the message names) | the Environment's place in the Job's Environment order (from step 5 on, an error is about an Environment, so it is ordered by the Environment, not by the entry that names it) |
 | Step 6 | a Job Environment's own `enableIf` that fails, superseded or not, or an `ALWAYS` one's that is `false` (by the first Step it names); a Step Environment's `enableIf` that fails; then, after every Step's, the `enableIf`s evaluated once for the Job | as for step 5, Step Environments after every Job Environment; for the Job, each Job Environment's in the Job's Environment order, then each stopped Step's Step Environments, by Step and then entry |
 | Step 7 | the value checks (constraint 6); the single-layer rule | as for step 5; the single-layer rule after the Step's Environments |
+| Step 8 | a Job Environment's resolved `hostRequirements` (superseded included); a combination's conflict; then, after every Step's, the `hostRequirements` resolved once for the Job | as for step 5; the conflict after the Step's Environments; for the Job, in the Job's Environment order |
 
-An error that names several Steps (a failed `enableIf`, shared by Steps with equal values; an
-`ALWAYS` Environment's `enableIf` that is `false`; the single-layer rule for one list of layers)
-is filed under the first of them.
+An error that names several Steps (a failed `enableIf` or `hostRequirements` resolution,
+shared by Steps with equal values; an `ALWAYS` Environment's `enableIf` that is `false`; the
+single-layer rule for one list of layers) is filed under the first of them.
 
-A stopped Step's errors under steps 5–7 are dropped, so its value, constraint 7 and
-single-layer errors appear once its step 1–4 errors are fixed; the other Steps are checked in
+A stopped Step's errors under steps 5–8 are dropped, so its value, constraint 7, single-layer
+and host-requirement errors appear once its step 1–4 errors are fixed; the other Steps are checked in
 full. A Step-level `let`
 binding that fails leaves its Step uninstantiable. The other Steps are still instantiated, but
 only the Validation errors and step 2's are reported for them. These abort job creation at once
@@ -998,11 +1109,13 @@ constraint 7.)
 ##### Without ENV_PARAMS
 
 A Job Template that does not list `ENV_PARAMS` follows the same rule. One that template
-validation accepts has no `environment:` entries, no Environment parameters and no `enableIf`,
-so steps 1–6 file nothing for it, and no Step is stopped. (A template built or edited in code can
+validation accepts has no `environment:` entries, no Environment parameters, no `enableIf` and
+no Environment `hostRequirements`, so steps 1–6 and 8 file nothing for it, and no Step is
+stopped. (A template built or edited in code can
 still carry entries; they are resolved and checked as with `ENV_PARAMS`, and a Step with a step
 1–4 error is stopped, except that a disabled entry has no effect, since every Job Environment
-behaves as `ALWAYS`. An Environment's own `enableIf` is not read, step 6.) What does apply is filed under the same keys: the template-validation-style
+behaves as `ALWAYS`. An Environment's own `enableIf` is not read, step 6, nor its
+`hostRequirements`, step 8.) What does apply is filed under the same keys: the template-validation-style
 re-checks (Validation) and the single-layer rule over each Step's set (Step 7). So a template that
 template validation accepts gets the errors of its own checks, for `JobTemplate`, in the order
 they were found, and a caller limit only when there are none.

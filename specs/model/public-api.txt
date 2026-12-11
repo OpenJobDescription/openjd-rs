@@ -333,6 +333,24 @@ impl serde_core::ser::Serialize for openjd_model::job::EnvironmentStatus
 pub fn openjd_model::job::EnvironmentStatus::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::EnvironmentStatus
 pub fn openjd_model::job::EnvironmentStatus::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub enum openjd_model::job::HostRequirementKind
+pub openjd_model::job::HostRequirementKind::Amount
+pub openjd_model::job::HostRequirementKind::Attribute
+impl core::clone::Clone for openjd_model::job::HostRequirementKind
+pub fn openjd_model::job::HostRequirementKind::clone(&self) -> openjd_model::job::HostRequirementKind
+impl core::cmp::Eq for openjd_model::job::HostRequirementKind
+impl core::cmp::PartialEq for openjd_model::job::HostRequirementKind
+pub fn openjd_model::job::HostRequirementKind::eq(&self, &openjd_model::job::HostRequirementKind) -> bool
+impl core::fmt::Debug for openjd_model::job::HostRequirementKind
+pub fn openjd_model::job::HostRequirementKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::HostRequirementKind
+pub fn openjd_model::job::HostRequirementKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for openjd_model::job::HostRequirementKind
+impl core::marker::StructuralPartialEq for openjd_model::job::HostRequirementKind
+impl serde_core::ser::Serialize for openjd_model::job::HostRequirementKind
+pub fn openjd_model::job::HostRequirementKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::HostRequirementKind
+pub fn openjd_model::job::HostRequirementKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub enum openjd_model::job::TaskParamRange<T: serde_core::ser::Serialize>
 pub openjd_model::job::TaskParamRange::List(alloc::vec::Vec<T>)
 pub openjd_model::job::TaskParamRange::RangeExpr(openjd_expr::range_expr::RangeExpr)
@@ -429,6 +447,24 @@ impl serde_core::ser::Serialize for openjd_model::job::AttributeRequirement
 pub fn openjd_model::job::AttributeRequirement::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::AttributeRequirement
 pub fn openjd_model::job::AttributeRequirement::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::job::DiscardedHostRequirement
+pub openjd_model::job::DiscardedHostRequirement::environment: core::option::Option<openjd_model::job::EnvironmentRef>
+pub openjd_model::job::DiscardedHostRequirement::kind: openjd_model::job::HostRequirementKind
+pub openjd_model::job::DiscardedHostRequirement::name: alloc::string::String
+impl core::clone::Clone for openjd_model::job::DiscardedHostRequirement
+pub fn openjd_model::job::DiscardedHostRequirement::clone(&self) -> openjd_model::job::DiscardedHostRequirement
+impl core::cmp::Eq for openjd_model::job::DiscardedHostRequirement
+impl core::cmp::PartialEq for openjd_model::job::DiscardedHostRequirement
+pub fn openjd_model::job::DiscardedHostRequirement::eq(&self, &openjd_model::job::DiscardedHostRequirement) -> bool
+impl core::fmt::Debug for openjd_model::job::DiscardedHostRequirement
+pub fn openjd_model::job::DiscardedHostRequirement::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::DiscardedHostRequirement
+pub fn openjd_model::job::DiscardedHostRequirement::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::DiscardedHostRequirement
+impl serde_core::ser::Serialize for openjd_model::job::DiscardedHostRequirement
+pub fn openjd_model::job::DiscardedHostRequirement::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::DiscardedHostRequirement
+pub fn openjd_model::job::DiscardedHostRequirement::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct openjd_model::job::EmbeddedFile
 pub openjd_model::job::EmbeddedFile::data: core::option::Option<openjd_expr::format_string::FormatString>
 pub openjd_model::job::EmbeddedFile::end_of_line: core::option::Option<openjd_model::types::EndOfLine>
@@ -642,6 +678,7 @@ pub fn openjd_model::job::ResolvedChunks::deserialize<__D>(__D) -> core::result:
 pub struct openjd_model::job::Step
 pub openjd_model::job::Step::dependencies: core::option::Option<alloc::vec::Vec<openjd_model::job::StepDependency>>
 pub openjd_model::job::Step::description: core::option::Option<alloc::string::String>
+pub openjd_model::job::Step::discarded_host_requirements: alloc::vec::Vec<openjd_model::job::DiscardedHostRequirement>
 pub openjd_model::job::Step::environment_parameters: core::option::Option<alloc::vec::Vec<openjd_model::job::EnvironmentParameterValues>>
 pub openjd_model::job::Step::environment_statuses: core::option::Option<openjd_model::job::StepEnvironmentStatuses>
 pub openjd_model::job::Step::host_requirements: core::option::Option<openjd_model::job::HostRequirements>

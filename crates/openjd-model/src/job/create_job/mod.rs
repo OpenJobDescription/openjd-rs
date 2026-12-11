@@ -96,9 +96,13 @@ impl EvalBudgets {
 /// Job creation takes the steps of Template Schemas §7.4.1 over the Job
 /// Template, and records on each Step what it decided about the Step's
 /// Environments (with `ENV_PARAMS`, [`job::Step::environment_statuses`],
-/// which [`job::Job::entered_job_environments`] reads) and the Step's
+/// which [`job::Job::entered_job_environments`] reads), the Step's
 /// effective Environment parameter values
-/// ([`job::Step::environment_parameters`]). Every check failure
+/// ([`job::Step::environment_parameters`]), and, with `ENV_PARAMS`, the
+/// host requirements that resolved to nothing and were discarded
+/// ([`job::Step::discarded_host_requirements`]); a Step's
+/// `host_requirements` are its combined host requirements (§3.3.3) when a
+/// Job Environment it enters has requirements. Every check failure
 /// is reported in one `ModelError::ModelValidation` for `JobTemplate`, in
 /// the order of §7.4.1's steps; a failure that makes a Step
 /// uninstantiable (resolving its host requirements or parameter space)
@@ -145,12 +149,12 @@ pub fn create_job(
     }
     env_params::report_enable_if_errors(&sub, &envs, &mut staged);
     let job = sub.job(steps);
-    statuses::created_job(&sub, job, states, staged)
+    statuses::created_job(&sub, &envs, job, states, staged)
 }
 
-/// §7.4.1 steps 2–7 for one Step. A Step with an error from steps 2–4 has
-/// no fixed set of Environments (it is stopped), so steps 5–7 are not
-/// taken for it; its Step Environments' `enableIf`s are evaluated once for
+/// §7.4.1 steps 2–7 for one Step (step 8 is taken once every Step is
+/// decided). A Step with an error from steps 2–4 has no fixed set of
+/// Environments (it is stopped), so steps 5–8 are not taken for it; its Step Environments' `enableIf`s are evaluated once for
 /// the Job instead
 /// ([`env_params::evaluate_step_environment_enable_ifs_for_job`]).
 fn take_job_creation_steps<'a>(

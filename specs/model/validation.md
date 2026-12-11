@@ -203,7 +203,9 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   amount `min`/`max`
   that is a format string skips the non-negative, positive and `min <= max` bound checks
   here, and job creation re-applies all three on the resolved value
-  (`check_resolved_amount_bounds`). The same holds for `chunks.defaultTaskCount` and
+  (`check_resolved_amount_bounds`). With ENV_PARAMS, pass 8 makes the count rules and the
+  `min <= max` check earlier where the values they need are known (see "Host requirement
+  checks over values known in pass 8" below). The same holds for `chunks.defaultTaskCount` and
   `chunks.targetRuntimeSeconds`: decode reads `as_i64()`, which is `None` for a format
   string, and job creation rejects a resolved value below the §3.4.1.5 minimum rather than
   clamping it.
@@ -215,16 +217,13 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   §3.3 constraint 1 does not apply, so `hostRequirements: {}` and empty `amounts` and
   `attributes` lists are valid. An amount with neither `min` nor `max` ("must have at least
   one of min or max.") and a literal `anyOf: []` or `allOf: []` ("must not be empty.") stay
-  errors. Since the specification discards at job creation a requirement that resolves to
-  nothing and applies constraints 3 and 4 to the requirements left (§3.3), the duplicate-name
-  check here
-  skips a requirement that may be discarded, judged from its text: an amount whose every
+  errors. Since job creation discards a requirement that resolves to nothing and applies
+  constraints 3 and 4 to the requirements left (§3.3), the duplicate-name check here skips a requirement that may be discarded, judged from its text: an amount whose every
   bound is a format string with expressions, or an attribute whose every field is written as
   one expression. Pass 8 also compares such a requirement when one of those fields is
   certainly present: fully static and not `null`, or of a static type, after coercion to the
-  field's target type, with no `nulltype` member (`{{Param.F}}` for a FLOAT `F`). The rest are
-  compared at job creation, after discarding; this crate's `create_job` does not discard yet,
-  so it compares them all. So a duplicate is reported early exactly when it holds
+  field's target type, with no `nulltype` member (`{{Param.F}}` for a FLOAT `F`). Job creation
+  compares the rest after discarding. So a duplicate is reported early exactly when it holds
   whatever the unknown values are (§7.6 rule 6). Without ENV_PARAMS nothing is discarded, and
   every literal duplicate is reported.
 
@@ -411,6 +410,15 @@ as it does for any EXPR-typed field. A value check that depends on what the expr
 made. A `default` has its target type, and so does an entry value for a Job
 Environment's parameter. An entry value for an external Environment has none, since that
 Environment's definitions are not known before the Job is created.
+
+**Wording of a value's error.** A value with a target type that fails reads as job creation
+reports the same failure: "could not be resolved as a value of type INT: Index 5 out of bounds
+for list of length 1", followed by the expression and its caret, in place of pass 8's usual
+"Failed to parse interpolation expression at [0, 12]. ...". So one failing value, such as
+`{{ [1][5] }}` here and `{{ [1][Param.I] }}` with `I` of `5` at job creation, reads alike at both
+stages. A name that resolves nowhere (an undefined symbol, an unknown function or a member no
+type has) keeps pass 8's wording, since a template with one never reaches job creation, and so
+does a value without a target type.
 
 **A value that may not be evaluated** (Template Schemas §7.4.2, as the RFC 0011 change to the
 specification proposes it). Job creation may never evaluate a value, or may not
@@ -760,7 +768,9 @@ Consequences of the target types worth naming:
   per path between the literals. The per-element constraints apply to
   each flattened element. Because null-skips can empty a list whose
   non-emptiness was checked on field presence at decode, job creation
-  re-checks after resolution ("has no elements after resolution"). A
+  re-checks after resolution ("... has no anyOf values after resolution", naming the
+  attribute and the Step or Environment, with ENV_PARAMS; "has no elements after resolution"
+  without it, and for a range). A
   range that is entirely one expression can also, with EXPR, use the whole-field
   `<ListExpressionString>` form (Expression Language §1.3.12 "Task
   Parameter Range Field Extensions").
@@ -802,7 +812,41 @@ Consequences of the target types worth naming:
   other items, so a list item that is a list of lists, with or without `ENV_PARAMS`, passes
   template validation and fails at job creation only when it is not empty. Action `args` are
   not checked: they resolve with no target type, so a list of lists becomes one argument per
-  inner list, in its display form.
+  inner list, in its display form. Job creation's check of an Environment's partially resolved
+  requirements (`check_partially_resolved_host_requirements`) runs pass 8, so it reports such an
+  expression too where it resolves the requirements for a superseded Step or once for the Job.
+- **Host requirement checks over values known in pass 8.** Template Schemas §7.6 rule 6
+  says an implementation should report an error before the Job is created once it can show
+  that Job creation fails with it for every input. With `ENV_PARAMS`, pass 8
+  (`validate_host_requirements_fs`) adds four checks that job creation also makes, on a
+  Step's and on an Environment's `hostRequirements`, each when the values it needs are known
+  (a literal, or a static value) and structure has not already made it:
+  - `min` greater than `max`, unless both are literals: "min (5) > max (2)." at the amount.
+    A bound is known when its text, literal or static, parses as a finite number
+    (`known_amount_bound`), as job creation reads it, so `'{{5}}.5'` is 5.5;
+  - an `allOf` of a single-valued attribute (`attr.worker.os.family`,
+    `attr.worker.cpu.arch`) written as a list whose items add more than one value
+    (`known_value_count`; a literal or text with interpolations adds one, `null` none,
+    and a list its length), unless two or more items are literals or text with
+    interpolations, which structure reports for a literal name and pass 8's
+    `check_values_for_static_name` for a static one: "single-valued attribute cannot have
+    more than 1 element.";
+  - an `anyOf` or `allOf` written as a list of at most 50 items whose items add more
+    than 50 values, counted the same way: "resolves to at least 61 values, exceeding the
+    maximum of 50 (Template Schemas §3.3.2)." Structure reports a list of more than 50
+    items as written ("exceeds 50 elements.");
+  - an `anyOf` or `allOf` written as a non-empty list whose items are each known to
+    resolve to `null` or an empty list (`resolves_to_no_values`): "resolves to no values:
+    every item resolves to null or an empty list. An empty list is not allowed (Template
+    Schemas §3.3.2); to have no requirement, write the field as one expression that
+    resolves to null." (Template Schemas §3.3 item 3). A list written as `[]` is reported
+    by structure ("must not be empty.").
+
+  An item or bound that may resolve to something else, such as one that reads an
+  Environment parameter, leaves the check to job creation. Job creation's check of an
+  Environment's partially resolved requirements (`check_partially_resolved_host_requirements`)
+  runs pass 8 without these four checks and makes them itself (see job-creation.md, "Step 8:
+  combined host requirements"). Without `ENV_PARAMS` job creation alone makes them.
 - The length bound for list-item fields only applies when the resolution
   is certainly a string (`StaticResolution::resolved_type` is `string`):
   a list-valued resolution distributes its characters across elements,

@@ -11,7 +11,8 @@
 //! [`step3_resolve_entries`], [`step4_environment_set`], then, for a Step
 //! with no error from those, [`step5_effective_values`],
 //! [`step6_enable_ifs_and_groups`] and [`step7_value_checks`]; then
-//! [`report_enable_if_errors`]. Each Job Environment, in the Job's
+//! [`report_enable_if_errors`]. Step 8, the Environments' `hostRequirements`
+//! and each Step's combined set, is in `host_requirements.rs`. Each Job Environment, in the Job's
 //! Environment order ([`Environments`]), is a [`DeclaringEnvironment`],
 //! whose values convert and are checked the same way (§4.5). Steps 4 and 6
 //! decide each Job Environment's status with
@@ -44,7 +45,7 @@ use crate::types::{JobParameterType, ValidationContext};
 use super::parameters::coerce_from_str;
 use super::staged::{Stage, StagedErrors, NO_SINGLE_INDEX};
 use super::{EvalBudgets, Submission};
-use crate::job::{EnvironmentStatus, OptionalEntryNotFound};
+use crate::job::{DiscardedHostRequirement, EnvironmentStatus, OptionalEntryNotFound};
 
 /// The values one `environment:` entry supplies to one Environment.
 pub(crate) struct Supplied<'s> {
@@ -521,18 +522,32 @@ impl<'a> DeclaringEnvironment<'a> {
     /// evaluation, as for any Environment (§3.2.2 item 2). The result does
     /// not change the Step's set; a literal `enableIf` evaluates to itself,
     /// with nothing to report.
-    pub(crate) fn evaluate_superseded_enable_if(
+    ///
+    /// Returns whether the Environment's `hostRequirements` are resolved for
+    /// the Step (§4 item 7, §7.4.1 step 8): unless the `enableIf` is
+    /// `false`, which an unresolved or failed result is not, and unless a
+    /// value is missing, which is already an error (as for an entered
+    /// Environment whose values were rejected).
+    pub(crate) fn superseded_requirements_resolved(
         &self,
         pending: &PendingValues<'_>,
         step_name: &str,
         base: &SymbolTable,
         ctx: &ValidationContext,
-    ) {
+    ) -> bool {
         // Only a Job Template that lists ENV_PARAMS has groups, so only its
         // Environments are superseded.
-        if let Some(field) = self.env.enable_if.as_ref() {
-            self.evaluate_enable_if(field, pending, step_name, base, ctx, true);
-        }
+        let not_false = match self.env.enable_if.as_ref() {
+            None => true,
+            Some(field) => match field.as_bool() {
+                Some(b) => b,
+                None => !matches!(
+                    self.evaluate_enable_if(field, pending, step_name, base, ctx, true),
+                    Some(Ok(Some(false)))
+                ),
+            },
+        };
+        not_false && pending.missing.is_empty()
     }
 
     /// Evaluate the expression `field`, this Environment's `enableIf`, for
@@ -734,9 +749,10 @@ const STEP_ENABLE_IF_FOR_THE_JOB_NOTE: &str = "Evaluated once for the Job, since
                                                an earlier error, with the Step's let bindings \
                                                unresolved.";
 
-/// `message` with `note` after its first line, so an expression error's
-/// source and caret lines stay last.
-fn with_note(message: &str, note: &str) -> String {
+/// `message` with the sentence `note` (such as "Resolved for Step 'A'.")
+/// after its first line, so an expression error's source and caret lines
+/// stay last.
+pub(super) fn with_note(message: &str, note: &str) -> String {
     let (first, rest) = match message.split_once('\n') {
         Some((first, rest)) => (first, Some(rest)),
         None => (message, None),
@@ -1080,9 +1096,25 @@ pub(crate) struct StepState<'a> {
     /// Its enabled `required: false` entries that named no Environment
     /// (step 3).
     pub(crate) not_found: Vec<OptionalEntryNotFound>,
+    /// Its own host requirements that resolved to nothing and were
+    /// discarded (§3.3), in written order with amounts first, then each
+    /// entered Job Environment's (step 8).
+    pub(crate) discarded_host_requirements: Vec<DiscardedHostRequirement>,
     /// Whether it has an error from steps 2–4, so that it has no fixed set
-    /// of Environments and steps 5–7 are not taken for it.
+    /// of Environments and steps 5–8 are not taken for it.
     pub(crate) stopped: bool,
+}
+
+/// A Step's values for a Job Environment superseded for it, with which its
+/// `hostRequirements` are resolved for the Step
+/// ([`StepState::superseded_values`]).
+pub(crate) struct SupersededValues<'d> {
+    /// The values that convert; `None` for an Environment that declares
+    /// no parameters.
+    pub(crate) values: Option<job::EnvironmentParameterValues>,
+    /// The name and type of each parameter whose value fails to resolve or
+    /// does not convert, read as `unresolved[T]`.
+    pub(crate) unresolved: Vec<(&'d str, JobParameterType)>,
 }
 
 /// One `environment:` entry of a Step.
@@ -1113,6 +1145,10 @@ pub(crate) struct EnvState<'a> {
     /// For a superseded one, the member of its group the Step's Sessions
     /// enter (step 6).
     pub(crate) superseded_by: Option<usize>,
+    /// For a superseded one, whether its `hostRequirements` are resolved
+    /// for the Step, only to report their errors (step 6,
+    /// [`DeclaringEnvironment::superseded_requirements_resolved`]).
+    resolves_superseded_requirements: bool,
     /// The Step's checked values for it (step 7).
     pub(crate) values: Option<job::EnvironmentParameterValues>,
 }
@@ -1125,6 +1161,7 @@ impl<'a> StepState<'a> {
         index: usize,
         template: &'a template::StepTemplate,
         symtab: SymbolTable,
+        discarded_host_requirements: Vec<DiscardedHostRequirement>,
     ) -> Self {
         Self {
             index,
@@ -1138,6 +1175,7 @@ impl<'a> StepState<'a> {
                     status: None,
                     pending: None,
                     superseded_by: None,
+                    resolves_superseded_requirements: false,
                     values: None,
                 })
                 .collect(),
@@ -1146,6 +1184,7 @@ impl<'a> StepState<'a> {
                 template.step_environments.iter().flatten().count()
             ],
             not_found: Vec::new(),
+            discarded_host_requirements,
             stopped: false,
         }
     }
@@ -1154,6 +1193,47 @@ impl<'a> StepState<'a> {
     /// [`stopped`](Self::stopped) Step.
     pub(crate) fn enters(&self, c: usize) -> bool {
         !self.stopped && self.envs[c].status == Some(EnvironmentStatus::Entered)
+    }
+
+    /// For Job Environment `c` (`de`), superseded for the Step, when its
+    /// `hostRequirements` are resolved for the Step (step 8,
+    /// [`EnvState::resolves_superseded_requirements`]): the Step's values
+    /// for it that convert, whether or not they meet the other constraints,
+    /// and the name and type of each of the others, which fail to resolve
+    /// or do not convert, and are read as `unresolved[T]` (§4 item 7).
+    /// `None` when they are not resolved for the Step.
+    pub(crate) fn superseded_values<'d>(
+        &self,
+        c: usize,
+        de: &DeclaringEnvironment<'d>,
+    ) -> Option<SupersededValues<'d>> {
+        // Step 6, which a stopped Step does not take, sets this only for an
+        // Environment it supersedes.
+        let env = &self.envs[c];
+        if !env.resolves_superseded_requirements {
+            return None;
+        }
+        let pending = env.pending.as_ref()?;
+        let mut table = SymbolTable::new();
+        let mut unresolved = Vec::new();
+        for ((_, def), value) in de.defs.iter().zip(&pending.known) {
+            match value {
+                // A definition's name is an `<Identifier>`, so `set`
+                // cannot fail on it.
+                Some(v) => {
+                    let _ = table.set(def.name(), v.clone());
+                }
+                None => unresolved.push((def.name(), def.job_param_type())),
+            }
+        }
+        let values = de
+            .declares_parameters()
+            .then(|| job::EnvironmentParameterValues {
+                document: job::Document::JobTemplate,
+                environment: de.name.to_string(),
+                values: openjd_expr::SerializedSymbolTable::from_symtab(&table),
+            });
+        Some(SupersededValues { values, unresolved })
     }
 
     /// What the Step's enabled entry for Job Environment `c` supplies, if
@@ -1372,8 +1452,9 @@ pub(crate) fn step5_effective_values<'a>(
 /// order, by [`template::decide_job_environments`] with every document
 /// known: one whose `exclusiveGroup` an earlier one that remains in the
 /// Step's set already has is `Superseded`, and its own `enableIf` is still
-/// evaluated with the Step's values, only to report an error
-/// ([`DeclaringEnvironment::evaluate_superseded_enable_if`]); any other's is
+/// evaluated with the Step's values, only to report an error, which also
+/// decides whether its `hostRequirements` are resolved for the Step at step
+/// 8 ([`DeclaringEnvironment::superseded_requirements_resolved`]); any other's is
 /// decided with the Step's values ([`DeclaringEnvironment::decide_enable_if`]),
 /// so one whose `enableIf` is `false` is `Disabled`, and one it does not
 /// disable takes its group. A Job Environment whose name an earlier one has
@@ -1421,6 +1502,9 @@ pub(crate) fn step6_enable_ifs_and_groups(
         envs.get(c)
             .enable_if_base(&sub.symtab, &sub.env_check_symtab, sub.ctx)
     };
+    // Per Job Environment: for a superseded one, whether its
+    // `hostRequirements` are resolved for the Step (step 8).
+    let mut resolves_requirements = vec![false; envs.len()];
     let decisions = template::decide_job_environments(
         (0..envs.len()).map(|c| {
             let env = &state.envs[c];
@@ -1437,8 +1521,12 @@ pub(crate) fn step6_enable_ifs_and_groups(
             Some(de.decide_enable_if(pending(c), &st.name, base(c), sub.ctx) != EnableIf::Disabled)
         },
         |c| {
-            envs.get(c)
-                .evaluate_superseded_enable_if(pending(c), &st.name, base(c), sub.ctx);
+            resolves_requirements[c] = envs.get(c).superseded_requirements_resolved(
+                pending(c),
+                &st.name,
+                base(c),
+                sub.ctx,
+            );
         },
     );
     for (c, decision) in decisions.into_iter().enumerate() {
@@ -1450,6 +1538,7 @@ pub(crate) fn step6_enable_ifs_and_groups(
             env.status = Some(status);
         }
         env.superseded_by = decision.superseded_by;
+        env.resolves_superseded_requirements = resolves_requirements[c];
     }
     // A Job Environment whose name an earlier one has, which step 4 enters,
     // follows the first's decision: no entry reaches it, so it has no values

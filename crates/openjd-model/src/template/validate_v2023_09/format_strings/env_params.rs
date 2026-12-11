@@ -180,9 +180,18 @@ pub(crate) fn known_environment_template_enable_if(
 
 /// Pass-8 check of one format-string Environment parameter value against
 /// `symtab`: the default scope for a `default`, the entry-value scope for
-/// an `environment:` entry value. `target` is the parameter's expression
-/// type, which a single `{{ }}` expression resolves with (§3.2, §4.5 item
-/// 1), or `None` when the parameter is not known here.
+/// an `environment:` entry value. `param_type` is the parameter's type,
+/// whose expression type a single `{{ }}` expression resolves with (§3.2,
+/// §4.5 item 1), or `None` when the parameter is not known here.
+///
+/// An error of a value whose type is known, which job creation can report
+/// too, is worded as job creation words it
+/// (`create_job::env_params::resolve_format_string`): `could not be
+/// resolved as a value of type T: ` and the evaluation error, in place of
+/// pass 8's `Failed to parse interpolation expression at [s, e]. `, so one
+/// failing value reads the same at both stages. A name that resolves
+/// nowhere keeps pass 8's wording: a template with one is rejected here, so
+/// job creation never reports it.
 ///
 /// `full` says whether job creation certainly evaluates the value and
 /// reports its failures. Where it may not (`false`), an error is reported
@@ -196,7 +205,7 @@ pub(crate) fn known_environment_template_enable_if(
 /// reports them where it evaluates the value.
 fn validate_env_param_value_fs(
     fs: &FormatString,
-    target: Option<&ExprType>,
+    param_type: Option<crate::types::JobParameterType>,
     full: bool,
     symtab: &SymbolTable,
     ev: &FsEval,
@@ -206,15 +215,49 @@ fn validate_env_param_value_fs(
     if fs.is_literal() {
         return;
     }
-    if let Err(e) = fs.validate_expressions(symtab, &ev.options(target)) {
+    let target = param_type.map(|t| t.expr_type());
+    if let Err(e) = fs.validate_expressions(symtab, &ev.options(target.as_ref())) {
         let reported = full
             || e.expression_error
                 .as_deref()
                 .is_none_or(openjd_expr::ExpressionError::is_independent_of_values);
-        if reported {
-            add_fs_validation_error(&e, path, errors);
+        if !reported {
+            return;
+        }
+        let before = errors.len();
+        add_fs_validation_error(&e, path, errors);
+        let Some(param_type) = param_type else {
+            return;
+        };
+        if e.expression_error
+            .as_deref()
+            .is_none_or(names_resolve_nowhere)
+        {
+            return;
+        }
+        let prefix = format!(
+            "Failed to parse interpolation expression at [{}, {}]. ",
+            e.start, e.end
+        );
+        for error in &mut errors.errors[before..] {
+            if let Some(rest) = error.message.strip_prefix(&prefix) {
+                error.message = format!(
+                    "could not be resolved as a value of type {}: {rest}",
+                    param_type.as_spec_str()
+                );
+            }
         }
     }
+}
+
+/// Whether `e` is, or contains, a name that resolves nowhere: an undefined
+/// symbol, an unknown function, or a member no type has.
+fn names_resolve_nowhere(e: &openjd_expr::ExpressionError) -> bool {
+    use openjd_expr::ExpressionErrorKind as K;
+    matches!(
+        e.kind(),
+        K::UndefinedVariable { .. } | K::UnknownFunction { .. } | K::UnknownMember { .. }
+    ) || e.sub_errors().iter().any(names_resolve_nowhere)
 }
 
 /// Pass-8 checks of a Step's format-string `environment:` entry values
@@ -255,13 +298,13 @@ pub(super) fn validate_env_entry_values(
             let EnvironmentParameterValue::FormatString(fs) = value else {
                 continue;
             };
-            let target = job_env
+            let param_type = job_env
                 .and_then(|e| e.defs.get(key.as_str()))
-                .map(|d| d.job_param_type().expr_type());
+                .map(|d| d.job_param_type());
             let full = resolved.as_ref().is_some_and(|r| r(key));
             validate_env_param_value_fs(
                 fs,
-                target.as_ref(),
+                param_type,
                 full,
                 symtab,
                 &f.template,
@@ -351,7 +394,7 @@ pub(super) fn validate_env_param_defaults(
         };
         validate_env_param_value_fs(
             fs,
-            Some(&def.job_param_type().expr_type()),
+            Some(def.job_param_type()),
             taken(def.name()),
             default_symtab,
             ev,

@@ -47,10 +47,11 @@ fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<Job, ModelError> {
     // ENV_PARAMS: without it the entry has no effect (§4 item 4). Likewise
     // an Environment's own enableIf is read only with ENV_PARAMS: without it
     // every Job Environment behaves as ALWAYS with no enableIf (§4 item 4),
-    // so it gives no step 6 error. So for a template with either, the twin
-    // reports every other error, in the same order, and neither; the Step
-    // the entry is in may then report later checks that its step 4 error
-    // stopped.
+    // so it gives no step 6 error, and with no hostRequirements (§4), so it
+    // gives no step 8 error. So for a template with any of these, the twin
+    // reports every other error, in the same order, and none of these; the
+    // Step the entry is in may then report later checks that its step 4
+    // error stopped.
     if let Err(e) = &result {
         if lists_env_params(&sub.jt) {
             let mut plain = sub.jt.clone();
@@ -68,13 +69,15 @@ fn create(jt_src: &str, params: &[(&str, &str)]) -> Result<Job, ModelError> {
             .map(|e| e.to_string());
             let declines = |b: &String| {
                 b.contains("would decline Environment")
-                    || (b.starts_with("jobEnvironments[") && b.contains("] -> enableIf:"))
+                    || (b.starts_with("jobEnvironments[")
+                        && (b.contains("] -> enableIf:") || b.contains("] -> hostRequirements")))
+                    || b.contains("no host can satisfy the combined host requirements")
             };
             if blocks(&e.to_string()).iter().any(declines) {
                 let twin = blocks(twin.as_deref().unwrap_or(""));
                 assert!(
                     !twin.iter().any(declines),
-                    "the same Job Template without ENV_PARAMS reports a step 4 or 6 error: {twin:?}"
+                    "the same Job Template without ENV_PARAMS reports a step 4, 6 or 8 error: {twin:?}"
                 );
                 let others: Vec<String> = blocks(&e.to_string())
                     .into_iter()
@@ -344,6 +347,88 @@ fn errors_are_reported_by_step_then_by_step() {
              ['{{{{Param.L[4]}}}}']}}}}}}\n"
         );
         rows.push(("stages within one Step", case(&jt, "Model validation error: 4 validation errors for JobTemplate\nsteps[0] -> script -> actions -> onRun -> args[0]:\n\tFailed to parse interpolation expression at [0, 14]. Index 4 out of bounds for list of length 1\n  Param.L[4]\n  ~~~~~~~^~~\nsteps[0] -> dependencies[0] -> parameters -> Z:\n\tStep 'S' supplies parameter 'Z' to Environment 'J', which declares no such parameter. Declared: P.\nsteps[0]:\n\tStep 'S' does not supply required parameter 'P' of Environment 'J'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.\njobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1. Evaluated for Step 'S'.\n  Param.L[4] == 1\n  ~~~~~~~^~~")));
+    }
+    create_errs(&rows);
+}
+
+// ── Step 8: host requirements ───────────────────────────────────────
+
+/// Step 8's errors, an Environment's `hostRequirements` that fail to
+/// resolve and a combination's conflict, come after every Step's errors of
+/// the earlier steps, by Step, then by the Environment's place; one shared
+/// by Steps with equal values is reported once, under the first.
+#[test]
+fn step_8_errors_come_last_by_step_then_by_environment() {
+    let mut rows: Vec<(&str, Case)> = Vec::new();
+    {
+        // S0 has two wrapping Step Environments (the second's enableIf is an
+        // expression) and a conflict with E's requirement; S1 misses P of the
+        // ON_REQUEST Q it requests, and E1's requirement fails to resolve for
+        // it. By §7.4.1 step, then Step: S1's missing P (step 5), S0's single
+        // layer error (step 7), then S0's conflict and S1's requirement (step
+        // 8).
+        let jt =
+            "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, WRAP_ACTIONS, \
+                  EXPR, FEATURE_BUNDLE_1]\nname: J\n\
+                  parameterDefinitions: [{name: L, type: 'LIST[INT]', default: [1]}, {name: B, \
+                  type: BOOL, default: true}]\n\
+                  jobEnvironments:\n\
+                  - {name: E, hostRequirements: {amounts: [{name: amount.custom, min: 4}]}, \
+                  variables: {V: e}}\n\
+                  - {name: Q, activation: ON_REQUEST, envParameterDefinitions: [{name: P, type: \
+                  STRING}], variables: {V: q}}\n\
+                  - {name: E1, activation: ON_REQUEST, hostRequirements: {amounts: [{name: \
+                  amount.other, min: \"{{Param.L[4]}}\"}]}, variables: {V: e1}}\nsteps:\n\
+                  - name: S0\n  hostRequirements: {amounts: [{name: amount.custom, max: 2}]}\n  \
+                  stepEnvironments:\n  - {name: W1, script: {actions: {onWrapEnvEnter: {command: x}, \
+                  onWrapTaskRun: {command: x}, onWrapEnvExit: {command: x}}}}\n  - {name: W2, \
+                  enableIf: \"Job.Name == 'J'\", script: {actions: {onWrapEnvEnter: {command: x}, \
+                  onWrapTaskRun: {command: x}, onWrapEnvExit: {command: x}}}}\n  script: {actions: \
+                  {onRun: {command: x}}}\n\
+                  - name: S1\n  dependencies: [{environment: Q, enableIf: \"Param.B\"}, \
+                  {environment: E1}]\n  hostRequirements: {amounts: [{name: amount.custom, max: \
+                  9}]}\n  script: {actions: {onRun: {command: x}}}\n";
+        rows.push(("the single-layer and conflict errors under their Step", case(jt, "Model validation error: 4 validation errors for JobTemplate\nsteps[1]:\n\tStep 'S1' does not supply required parameter 'P' of Environment 'Q'. In an 'environment:' dependency, a Step must supply every parameter without a default of each Environment that applies to it (every jobEnvironments entry with activation ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each one with activation ON_REQUEST that the Step requests; Template Schemas §3.2 constraint 7), whatever that Environment's own enableIf is.\nsteps[0]:\n\tits Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'W1' (stepEnvironments), 'W2' (stepEnvironments). A Session may have at most one Environment defining wrap hooks (RFC 0008).\nsteps[0]:\n\tStep 'S0': no host can satisfy the combined host requirements for amount 'amount.custom': jobEnvironments[0] -> hostRequirements (Environment 'E') requires min 4, and steps[0] -> hostRequirements requires max 2. Template Schemas §3.3.3.\njobEnvironments[2] -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Index 4 out of bounds for list of length 1. Resolved for Step 'S1'.\n  Param.L[4]\n  ~~~~~~~^~~")));
+    }
+    {
+        // In Step S: J's value below its minimum (step 7, at J's place), the
+        // single-layer rule over W1 and W2 (step 7, after the Environments),
+        // and H's requirements failing to resolve (step 8).
+        let jt = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, WRAP_ACTIONS, \
+                  EXPR, FEATURE_BUNDLE_1]\nname: J\n\
+                  parameterDefinitions: [{name: L, type: 'LIST[INT]', default: [1]}]\n\
+                  jobEnvironments:\n\
+                  - {name: W1, script: {actions: {onWrapEnvEnter: {command: x}, onWrapTaskRun: \
+                  {command: x}, onWrapEnvExit: {command: x}}}}\n\
+                  - {name: W2, enableIf: \"Job.Name == 'J'\", script: {actions: {onWrapEnvEnter: \
+                  {command: x}, onWrapTaskRun: {command: x}, onWrapEnvExit: {command: x}}}}\n\
+                  - {name: J, envParameterDefinitions: [{name: N, type: INT, minValue: 5}], variables: \
+                  {V: j}}\n\
+                  - {name: H, hostRequirements: {amounts: [{name: amount.custom, min: \
+                  \"{{Param.L[4]}}\"}]}, variables: {V: h}}\nsteps:\n\
+                  - name: S\n  dependencies: [{environment: J, parameters: {N: \"{{Param.L[0]}}\"}}]\n  \
+                  script: {actions: {onRun: {command: x}}}\n";
+        rows.push(("the single-layer rule after the Step's values, before step 8", case(jt, "Model validation error: 3 validation errors for JobTemplate\nsteps[0] -> dependencies[0] -> parameters -> N:\n\tParameter 'N': value 1 is less than minimum 5\nsteps[0]:\n\tits Sessions would enter 2 Environments that define wrap hooks (onWrapEnvEnter, onWrapTaskRun, onWrapEnvExit): 'W1', 'W2'. A Session may have at most one Environment defining wrap hooks (RFC 0008).\njobEnvironments[3] -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Index 4 out of bounds for list of length 1. Resolved for Step 'S'.\n  Param.L[4]\n  ~~~~~~~^~~")));
+    }
+    {
+        // E1's requirements fail to resolve, for S0 and S1 alike (one error,
+        // filed under S0); E0's conflict with each Step's own. S0's errors, then
+        // S1's.
+        let jt = String::from(
+            "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+             FEATURE_BUNDLE_1]\nname: J\n\
+             parameterDefinitions: [{name: L, type: 'LIST[INT]', default: [1]}]\n\
+             jobEnvironments:\n\
+             - {name: E0, hostRequirements: {amounts: [{name: amount.custom, min: 4}]}, \
+             variables: {V: a}}\n\
+             - {name: E1, hostRequirements: {amounts: [{name: amount.other, min: \
+             \"{{Param.L[4]}}\"}]}, variables: {V: b}}\nsteps:\n\
+             - name: S0\n  hostRequirements: {amounts: [{name: amount.custom, max: 2}]}\n  \
+             script: {actions: {onRun: {command: x}}}\n\
+             - name: S1\n  hostRequirements: {amounts: [{name: amount.custom, max: 2}]}\n  \
+             script: {actions: {onRun: {command: x}}}\n",
+        );
+        rows.push(("step 8 by Step, then Environment", case(&jt, "Model validation error: 3 validation errors for JobTemplate\njobEnvironments[1] -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: hostRequirements amount min: Index 4 out of bounds for list of length 1. Resolved for Steps 'S0' and 'S1'.\n  Param.L[4]\n  ~~~~~~~^~~\nsteps[0]:\n\tStep 'S0': no host can satisfy the combined host requirements for amount 'amount.custom': jobEnvironments[0] -> hostRequirements (Environment 'E0') requires min 4, and steps[0] -> hostRequirements requires max 2. Template Schemas §3.3.3.\nsteps[1]:\n\tStep 'S1': no host can satisfy the combined host requirements for amount 'amount.custom': jobEnvironments[0] -> hostRequirements (Environment 'E0') requires min 4, and steps[1] -> hostRequirements requires max 2. Template Schemas §3.3.3.")));
     }
     create_errs(&rows);
 }

@@ -36,7 +36,8 @@ use env_params::{
     validate_env_param_defaults,
 };
 use eval::{validate_fs_with, validate_int_range_fs};
-use host_requirements::validate_host_requirements_fs;
+pub(crate) use host_requirements::check_partially_resolved_host_requirements;
+use host_requirements::{validate_host_requirements_fs, HostRequirementsRules};
 pub(crate) use lets::let_name_strs;
 use lets::let_names;
 pub(crate) use scope::{add_params, env_param_names_and_types, unresolve_template_paths};
@@ -103,7 +104,17 @@ pub fn validate_format_strings(
         let scope = f.step_let_scope(step, &step_path, errors);
         let clean = errors.len() == before;
         let hr_path = path_field(&step_path, "hostRequirements");
-        validate_host_requirements_fs(&f, hr, &scope.symtab, &hr_path, f.env_params, errors);
+        validate_host_requirements_fs(
+            &f,
+            hr,
+            &scope.symtab,
+            &hr_path,
+            HostRequirementsRules {
+                env_params: f.env_params,
+                known_value_checks: true,
+            },
+            errors,
+        );
         if let Some(kept) = clean
             .then(|| RetainedBindings::from_scope(i, scope))
             .flatten()
@@ -176,7 +187,17 @@ fn validate_environment(
         validate_env_enable_if(f, env, &hr_scope, env_path, errors);
         if let Some(hr) = &env.host_requirements {
             let hr_path = path_field(env_path, "hostRequirements");
-            validate_host_requirements_fs(f, hr, &hr_scope, &hr_path, true, errors);
+            validate_host_requirements_fs(
+                f,
+                hr,
+                &hr_scope,
+                &hr_path,
+                HostRequirementsRules {
+                    env_params: true,
+                    known_value_checks: true,
+                },
+                errors,
+            );
         }
         validate_env_param_defaults(env, taken, default_scope, &f.template, env_path, errors);
     }
