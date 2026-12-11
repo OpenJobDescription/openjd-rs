@@ -1563,9 +1563,10 @@ fn a_reworded_count_error_names_its_own_attribute() {
     );
 }
 
-/// An `anyOf` written as one expression whose list is past the maximum gets
-/// the one count error, not one per element, wherever it is checked: so a
-/// Job Parameter cannot make the error grow with the list.
+/// An `anyOf` whose values are past the maximum gets the one count error,
+/// not one per value, wherever job creation checks it, written as one
+/// expression or as a list item that flattens: so a Job Parameter cannot
+/// make the error grow with the list.
 #[test]
 fn a_list_past_the_maximum_gets_one_error_whatever_its_elements() {
     let head = HEAD.replace("EXPR]", "EXPR, FEATURE_BUNDLE_1]");
@@ -1590,4 +1591,60 @@ fn a_list_past_the_maximum_gets_one_error_whatever_its_elements() {
     };
     create_err(&jt(""), &[], &[&error("Resolved for Step 'S'.")]);
     create_err(&jt("enableIf: false, "), &[], &[&error(REQUIREMENTS_NOTE)]);
+    // The list form: one item that flattens to 60 values.
+    let list = |b: &str| {
+        jt(b).replace(
+            "anyOf: \"{{ [string(x) for x in range(Param.N)] }}\"",
+            "anyOf: [\"{{ [string(x) for x in range(Param.N)] }}\"]",
+        )
+    };
+    let list_error = |note: &str| {
+        format!(
+            "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute \
+             'custom:attr.f' of Environment 'B' has more than 50 anyOf values after \
+             resolution, exceeding the maximum of 50 (Template Schemas §3.3.2). {note}"
+        )
+    };
+    assert!(list("").contains("anyOf: [\""));
+    create_err(&list(""), &[], &[&list_error("Resolved for Step 'S'.")]);
+    create_err(
+        &list("enableIf: false, "),
+        &[],
+        &[&list_error(REQUIREMENTS_NOTE)],
+    );
+    // A single-valued allOf of 60 valid values: the count error alone, as
+    // in a full resolution, not the single-valued rule too.
+    let os = |b: &str| {
+        jt(b).replace(
+            "name: custom:attr.f, anyOf: \"{{ [string(x) for x in range(Param.N)] }}\"",
+            "name: attr.worker.os.family, allOf: \"{{ ['linux' for x in range(Param.N)] }}\"",
+        )
+    };
+    let os_error = |note: &str| {
+        format!(
+            "jobEnvironments[1] -> hostRequirements -> attributes[0] -> allOf:\n\tattribute \
+             'attr.worker.os.family' of Environment 'B' has 60 allOf values after resolution, \
+             exceeding the maximum of 50 (Template Schemas §3.3.2). {note}"
+        )
+    };
+    assert!(os("").contains("allOf: \"{{ ['linux'"));
+    create_err(&os(""), &[], &[&os_error("Resolved for Step 'S'.")]);
+    create_err(
+        &os("enableIf: false, "),
+        &[],
+        &[&os_error(REQUIREMENTS_NOTE)],
+    );
+    // At template validation with the list known: the count error alone.
+    let step = format!(
+        "{head}steps:\n- name: S\n  hostRequirements: {{attributes: [{{name: \
+         attr.worker.os.family, allOf: \"{{{{ ['linux' for x in range(60)] }}}}\"}}]}}\n  \
+         script: {{actions: {{onRun: {{command: x}}}}}}\n"
+    );
+    job_err(
+        &step,
+        &[
+            "steps[0] -> hostRequirements -> attributes[0] -> allOf:\n\tresolves to a list of 60 \
+           elements, exceeding the maximum of 50.",
+        ],
+    );
 }

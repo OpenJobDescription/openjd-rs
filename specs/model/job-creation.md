@@ -989,7 +989,8 @@ every Step keeps its own.
   8 counts it (`helpers::list_item_value_count`). Pass 8's own count errors for an `anyOf` or
   `allOf` written as one expression whose value is known ("resolves to an empty list",
   "resolves to a list of 51 elements") read as a full resolution's, naming the attribute
-  and the Environment. Those errors follow pass 8's,
+  and the Environment. A field past the maximum gets that one count error, as in a full
+  resolution, and pass 8's errors at its items are dropped. Those errors follow pass 8's,
   so more errors may be reported than a full resolution reports, which stops at the first. Pass
   8 words an evaluation error "Failed to parse interpolation expression at [s, e]. ..."; here it
   reads as a full resolution words it, "Format string error: " and, for an amount's bound or a

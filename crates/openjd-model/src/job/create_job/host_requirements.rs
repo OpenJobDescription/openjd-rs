@@ -975,6 +975,9 @@ fn check_partially_resolved(
     let item_target = crate::types::string_list_item_target();
     // Each attribute's name as its errors name it.
     let mut names = Vec::new();
+    // The list-form fields past the maximum, whose values a full resolution
+    // does not check, since it stops there.
+    let mut past_max: Vec<Vec<PathElement>> = Vec::new();
     for (i, a) in hr.attributes.iter().flatten().enumerate() {
         // A name whose value is not known here is named by its template
         // text: it reads an unresolved value, or pass 8, above, has
@@ -1008,10 +1011,24 @@ fn check_partially_resolved(
                 attribute_count_violation(name, &owner, field, count, false, true, single_valued)
             {
                 let path = path_field(&path_index(&path_field(hr_path, "attributes"), i), field);
+                let n = match count {
+                    ValueCount::Exactly(n) | ValueCount::AtLeast(n) => n,
+                };
+                if n > MAX_ATTRIBUTE_VALUES {
+                    past_max.push(path.clone());
+                }
                 found.add(&path, format!("{message}."));
             }
         }
     }
+    // So a field past the maximum gets the one count error, as in a full
+    // resolution, however many values its items flatten to: pass 8's
+    // errors at its items are dropped.
+    found.errors.retain(|e| {
+        !past_max
+            .iter()
+            .any(|p| e.path.len() > p.len() && e.path.starts_with(p))
+    });
     errors.errors.extend(found.errors.into_iter().map(|mut e| {
         let tail = &e.path[hr_path.len().min(e.path.len())..];
         let message = resolution_wording(tail, &e.message)
