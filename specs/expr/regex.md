@@ -411,7 +411,9 @@ anchored search when it is built, and otherwise the PikeVM. The built-ins run
 search with meta's over a generated corpus (from every start position, to several ends,
 anchored and not, with and without captures, as `re_match` compiles it, and with every
 fourth pattern's lazy DFA removed), `counted_search_agrees_with_meta_through_cache_clears`
-compares iterations over 200,000-byte inputs during which the cache clears, and
+compares iterations over 200,000-byte inputs during which the cache clears,
+`counted_search_agrees_with_meta_with_small_caches` iterations with caches small enough
+to clear every few hundred bytes, so states are revisited under reused IDs, and
 `test_regex_equivalence.rs` compares all five functions with `regex::Regex`.
 
 **Charges.** Each search is charged, to `count_ops`, as its work happens:
@@ -443,7 +445,9 @@ compares iterations over 200,000-byte inputs during which the cache clears, and
   each look-around assertion the NFA has, 40 for a Unicode word boundary) / 64
   (`ONEPASS_UNITS_PER_OP`), and a PikeVM search, the sum of w over its positions / 32
   (`PIKEVM_UNITS_PER_OP`), plus, for a pattern with an explicit capture group, its slot
-  copies, ⌈(n + 1) × (q + 1) × s / 2,048⌉, both charged before they run; and the PikeVM
+  copies, ⌈(n + 1) × (q + 1) × s / 2,048⌉, 8 times over when the slot tables are larger
+  than 1 MiB (`LARGE_SLOT_TABLE_BYTES`; past the CPU's caches a copy took 0.15 to 1.2
+  ns), both charged before they run; and the PikeVM
   cache, when a call's first PikeVM search creates it, its slot tables' bytes
   (16 × ((q + 3) × (s + 2) + 2 × (e + 2))) at the string rule, since creating it fills
   them;
@@ -537,7 +541,8 @@ The bound rests on these facts about regex-automata 0.4.19.
    charged, as fixed-size state like the parse's stack. The one-pass DFA itself is
    built at compile and charged in `entry_bytes`. For a pattern without an explicit
    capture group, s = 2 and q is bounded by the size limit, so the PikeVM state a
-   fallback allocates, which isn't projected, measured up to 3.42 MiB.
+   fallback allocates, which isn't projected, measured up to 3.42 MiB: such a search
+   holds at most about 8 MiB + 128 KiB + 3.42 MiB beyond what is charged.
    `regex_cache_heap.rs` checks a generated set of capture patterns: each search's heap
    stays within the projection plus 8 MiB and 128 KiB.
 

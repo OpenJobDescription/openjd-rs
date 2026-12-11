@@ -313,6 +313,7 @@ fn regex_cache_and_search_heap() {
     PEAK.store(base, Relaxed);
     let r = parsed
         .with_memory_limit(usize::MAX)
+        .with_operation_limit(usize::MAX)
         .evaluate_with_metrics(&[&st])
         .unwrap();
     let peak = PEAK.load(Relaxed) - base;

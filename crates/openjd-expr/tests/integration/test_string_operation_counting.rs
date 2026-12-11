@@ -308,7 +308,7 @@ fn exact_regex_search() {
     //   + compile: 64 base + max(1 unit, len 1) = 65, and the translation's
     //   nesting, ceil(1 / 4) = 1 → 69 ops from re_search
     // total = 3 + 69 = 72, and the search's 6: its start state, a closure
-    // of 2 + ceil(8 units / 32) = 3, and its prefilter's scan of the 500
+    // of 2 + ceil(8 units / 8) = 3, and its prefilter's scan of the 500
     // bytes and the call's 32, 3 at 256 bytes each
     let r = eval_bounded("re_search('a' * 500, r'b')", 100_000_000, 10_000_000).unwrap();
     assert_eq!(r.operation_count, 78);
@@ -1530,12 +1530,12 @@ fn exact_regex_prefilter_ops() {
     // two-byte literals, for a multi-literal prefilter: 64 + 6 × 200 = 1,264,
     // and each of the meta regex's extractions of its prefixes and its
     // suffixes, and this estimate's of its prefixes for the prefilter's
-    // memory, 2 × 100 + 200 / 3 + 1 = 268. A built-in function's search
-    // uses no prefilter of 100 literals; it computes its start state and
-    // the end of input's transition, 8 operations, where the 80 counted a
-    // search of 1.
+    // memory, 2 × 100 + 200 / 3 + 1 = 268, beside the call, the comparison,
+    // the compile's 66 and its nesting, 79 in all. A built-in function's
+    // search uses no prefilter of 100 literals; it computes its start
+    // state and the end of input's transition, 8 operations.
     let r = eval_bounded("re_search('', '[a-j]{2}') == null", 100_000_000, 10_000_000).unwrap();
-    assert_eq!(r.operation_count, 80 - 1 + 1264 + 3 * 268 + 8);
+    assert_eq!(r.operation_count, 79 + 1264 + 3 * 268 + 8);
     // Anchored at the start, it is charged nothing for its literals, and
     // neither is re_match, which anchors its pattern. Without a prefilter,
     // their searches compute the start state and the end of input's

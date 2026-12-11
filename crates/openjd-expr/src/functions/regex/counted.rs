@@ -54,6 +54,17 @@ pub(crate) const TAGGED_STEP_BYTES: usize = 16;
 /// (10,000 literals of 10 bytes), and 64 parts are about 62 ns.
 pub(crate) const LITERAL_SCAN_PARTS: usize = 64;
 
+/// PikeVM slot tables of more than this many bytes are charged their slot
+/// copies [`LARGE_SLOT_TABLE_COPY_FACTOR`] times over: past the CPU's
+/// caches, a copy took 0.15 to 1.2 ns (tables of 10 to 40 MB, with
+/// thousands of active states), against the 0.073 ns
+/// `REGEX_SLOT_COPIES_PER_OP` is calibrated on.
+pub(crate) const LARGE_SLOT_TABLE_BYTES: usize = 1 << 20;
+
+/// See [`LARGE_SLOT_TABLE_BYTES`]: 2,048 copies at 1.2 ns are 2.5 µs, and
+/// an eighth of that 0.3 µs.
+pub(crate) const LARGE_SLOT_TABLE_COPY_FACTOR: usize = 8;
+
 /// The fewest literals an alternation of plain literals has for meta to
 /// search it with Aho-Corasick alone (`meta/literal.rs`,
 /// `alternation_literals`). The compile's prefilter charge
@@ -706,11 +717,14 @@ impl CountedRegex {
     /// prefilter of its optimized prefixes. Errors read as the regex
     /// crate's do.
     pub(crate) fn build(compiled: &str) -> Result<CountedRegex, ExpressionError> {
-        Self::build_with(compiled, LAZY_DFA_CACHE_CAPACITY)
+        Self::build_with_cache_capacity(compiled, LAZY_DFA_CACHE_CAPACITY)
     }
 
     /// [`Self::build`] with lazy-DFA caches of `cache_capacity` bytes.
-    fn build_with(compiled: &str, cache_capacity: usize) -> Result<CountedRegex, ExpressionError> {
+    fn build_with_cache_capacity(
+        compiled: &str,
+        cache_capacity: usize,
+    ) -> Result<CountedRegex, ExpressionError> {
         let hir = regex_automata::util::syntax::parse_with(
             compiled,
             &regex_automata::util::syntax::Config::new().utf8(true),
@@ -985,6 +999,12 @@ impl CountedRegex {
                     slot_copies_per_byte,
                 }
                 .ops(len);
+                // Slot tables past the CPU's cache copy from memory.
+                let copies = if self.pikevm_cache_bytes > LARGE_SLOT_TABLE_BYTES {
+                    copies.saturating_mul(LARGE_SLOT_TABLE_COPY_FACTOR)
+                } else {
+                    copies
+                };
                 meter
                     .ops(
                         self.fwd
@@ -1885,7 +1905,7 @@ mod tests {
         assert_eq!(done, [1000, 2, 1, 1]);
         // 1,000 bytes are 15 operations and 40 bytes, so 16 with the rest;
         // the prefilter scan reads nothing, the candidate being at 0; and
-        // each closure is 2 + its work / 32.
+        // each closure is 2 + its work / 8.
         let re = CountedRegex::build("[ab]*[cd]*e").unwrap();
         let work = Work::of(re.nfa());
         let closure = |w| closure_ops(w);
@@ -2116,6 +2136,38 @@ mod tests {
     }
 
     #[test]
+    fn slot_copies_over_large_tables_are_charged_more() {
+        // 300 empty groups in a branch not taken, then a chain: slot tables
+        // past 1 MiB, so the PikeVM's copies are charged 8 times over.
+        let pattern = format!("(?:{}z)?[ab]*[ab]{{20}}", "()".repeat(300));
+        let mut re = CountedRegex::build(&pattern).unwrap();
+        re.hybrid = None;
+        assert!(re.pikevm_cache_bytes > LARGE_SLOT_TABLE_BYTES);
+        let copies_per_byte = super::super::regex_search_cost(re.nfa()).slot_copies_per_byte;
+        let hay = "ab".repeat(50);
+        let mut ctx = Free::default();
+        let mut meter = Meter::new(&mut ctx);
+        let mut cache = re.create_cache();
+        let mut caps = re.create_captures();
+        let search = |meter: &mut Meter<'_>, cache: &mut CountedCache, caps: &mut Captures| {
+            re.search(meter, cache, &Input::new(&hay), Some(caps), copies_per_byte)
+                .unwrap();
+        };
+        search(&mut meter, &mut cache, &mut caps);
+        meter.tally = Tally::default();
+        search(&mut meter, &mut cache, &mut caps);
+        let work = Work::of(re.nfa())
+            .pikevm(&Input::new(&hay))
+            .div_ceil(PIKEVM_UNITS_PER_OP);
+        let copies = super::super::RegexSearchCost {
+            slot_table_bytes: 0,
+            slot_copies_per_byte: copies_per_byte,
+        }
+        .ops(hay.len());
+        assert_eq!(meter.tally.ops, work + 8 * copies);
+    }
+
+    #[test]
     fn creating_the_pikevm_cache_is_charged() {
         // `(a*)` 50 times, searched without its lazy DFA over `b`: the
         // PikeVM cache's slot tables, then its search.
@@ -2335,8 +2387,9 @@ mod tests {
         assert!(computed.first(0, sid, class));
         assert!(!computed.first(0, sid, class));
         // One bit at the entry's offset: the record is as long as the
-        // table up to it, and no longer.
+        // table up to it, and no longer, nor is its allocation.
         assert_eq!(computed.bits.len(), offset / 64 + 1);
+        assert_eq!(computed.bits.capacity(), offset / 64 + 1);
         assert_eq!(computed.bits[offset / 64], 1 << (offset % 64));
         // Another class of the same state is another bit.
         assert!(computed.first(0, sid, class + 1));
@@ -2469,7 +2522,7 @@ mod tests {
             let m = meta(pattern).unwrap();
             // The smallest capacity that builds, doubled.
             let c = (10..20)
-                .map(|k| CountedRegex::build_with(pattern, 1 << k).unwrap())
+                .map(|k| CountedRegex::build_with_cache_capacity(pattern, 1 << k).unwrap())
                 .find(|c| c.hybrid.is_some())
                 .unwrap();
             let mut mcache = m.create_cache();

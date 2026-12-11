@@ -2569,34 +2569,50 @@ fn capture_search_state_is_charged_to_the_memory_limit() {
     }
 }
 
-/// The first number of `(a)` groups the default budgets refuse, searching
-/// as many `a`s: 1,013, when the compiled regex's charge and its search
-/// state's projection pass 100,000,000 bytes. Some refused inputs are ones the lazy DFA searches
-/// in a few milliseconds, as the projection is the PikeVM's bound: 1,000
-/// groups of `([a-z]+-)` are refused, and `re_sub` and `re_split` searched
-/// them with 2.5 MB before the projection.
+/// The first number of `(a)` groups the default memory budget refuses,
+/// searching as many `a`s: 1,013, when the compiled regex's charge and its
+/// search state's projection pass 100,000,000 bytes. Some refused inputs
+/// are ones the lazy DFA searches in a few milliseconds, as the projection
+/// is the PikeVM's bound: 1,000 groups of `([a-z]+-)` are refused, and
+/// `re_sub` and `re_split` searched them with 2.5 MB before the
+/// projection. The operation budget refuses the capture searches sooner:
+/// past 1 MiB of slot tables the PikeVM's copies are charged 8 times
+/// over, so 800 groups are refused and 700 accepted.
 #[test]
 fn capture_search_default_budget_boundary() {
-    let refused = |groups: usize, expr: &str| {
-        eval_search(
-            expr,
-            &"(a)".repeat(groups),
-            &"a".repeat(groups),
-            openjd_expr::DEFAULT_MEMORY_LIMIT,
-        )
-        .map_err(|e| {
-            assert!(
-                e.to_string().starts_with("Expression memory usage ("),
-                "{expr}: {e}"
-            );
+    let run = |groups: usize, expr: &str, ops: usize| {
+        let mut st = SymbolTable::new();
+        st.set("P", "(a)".repeat(groups)).unwrap();
+        st.set("S", "a".repeat(groups)).unwrap();
+        ParsedExpression::new(expr).and_then(|p| {
+            p.with_memory_limit(openjd_expr::DEFAULT_MEMORY_LIMIT)
+                .with_operation_limit(ops)
+                .evaluate_with_metrics(&[&st])
         })
-        .is_err()
+    };
+    let refused = |groups: usize, expr: &str| {
+        run(groups, expr, usize::MAX)
+            .map_err(|e| {
+                assert!(
+                    e.to_string().starts_with("Expression memory usage ("),
+                    "{expr}: {e}"
+                );
+            })
+            .is_err()
     };
     for expr in SEARCHES {
         assert!(!refused(1012, expr), "{expr} with 1,012 groups");
         for groups in [1013, 1014, 1100] {
             assert!(refused(groups, expr), "{expr} with {groups} groups");
         }
+    }
+    for expr in ["re_search(S, P)", "re_match(S, P)", "re_findall(S, P)"] {
+        assert!(run(700, expr, DEFAULT_OPERATION_LIMIT).is_ok(), "{expr}");
+        let e = run(800, expr, DEFAULT_OPERATION_LIMIT).unwrap_err();
+        assert!(
+            e.to_string().starts_with("Expression operation count ("),
+            "{expr}: {e}"
+        );
     }
     let ascii = "([a-z]+-)".repeat(1000);
     let subject = "ab-".repeat(1000);
