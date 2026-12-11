@@ -149,16 +149,6 @@ fn resolves_to_no_values(sr: &openjd_expr::StaticResolution) -> bool {
     }
 }
 
-/// How many values a list item of an `anyOf` or `allOf` written as one
-/// expression is known to add (§3.3.2): none for `null` or an unknown
-/// value, a list's length, and one for any other value.
-fn known_value_count(sr: &openjd_expr::StaticResolution) -> usize {
-    match &sr.resolved_value {
-        None | Some(ExprValue::Null) => 0,
-        Some(v) => v.list_len().unwrap_or(1),
-    }
-}
-
 /// An amount bound's value when it is known here, and whether it is
 /// literal: a literal, or a static value, whose text parses as a finite
 /// number, as [`check_float`](super::constraints::check_float) and job creation read it. A static value is
@@ -592,8 +582,10 @@ pub(super) fn validate_host_requirements_fs(
                                 certain += 1;
                                 known_count = known_count.saturating_add(1);
                             } else {
-                                known_count = known_count
-                                    .saturating_add(sr.as_ref().map_or(0, known_value_count));
+                                // An item whose count is not known adds
+                                // none it is known to add.
+                                let known = sr.as_ref().and_then(helpers::list_item_value_count);
+                                known_count = known_count.saturating_add(known.unwrap_or(0));
                             }
                         }
                         // §3.3 item 3: every item is known to resolve to

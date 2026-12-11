@@ -355,19 +355,32 @@ fn an_environment_templates_host_requirement_values_known_at_validation_are_chec
 }
 
 /// An item or bound that reads an Environment parameter is not known at
-/// template validation, so the check is left to job creation. Text with
-/// interpolations adds one value whatever they resolve to.
+/// template validation, so a check that depends on its value is left to
+/// job creation. Text with interpolations adds one value whatever they
+/// resolve to, and so does an item whose type is `string`, as job creation
+/// counts it.
 #[test]
 fn an_environment_parameter_leaves_the_count_to_job_creation() {
     for hr in [
         "{attributes: [{name: custom:attr.a, anyOf: [\"{{null}}\", \"{{Env.Param.P}}\"]}]}",
         "{amounts: [{name: amount.worker.vcpu, min: '{{5}}', max: '{{float(len(Env.Param.P))}}'}]}",
         "{attributes: [{name: attr.worker.os.family, allOf: [\"{{'linux'}}\", \
-         \"{{Env.Param.P}}\"]}]}",
+         \"{{Env.Param.P if Env.Param.P != 'x' else null}}\"]}]}",
     ] {
         job_ok(&job_env_hr(hr));
         env_ok(&env_template_hr(hr));
     }
+    // A STRING parameter is one value whatever it is, so two items of a
+    // single-valued allOf are two values.
+    let hr = "{attributes: [{name: attr.worker.os.family, allOf: [\"{{'linux'}}\", \
+              \"{{Env.Param.P}}\"]}]}";
+    job_err(
+        &job_env_hr(hr),
+        &[
+            "jobEnvironments[0] -> hostRequirements -> attributes[0] -> allOf:\n\tsingle-valued \
+           attribute cannot have more than 1 element.",
+        ],
+    );
     // 48 literals, a known list of two, and text with interpolations: 50
     // items as written that add 51 values whatever `P` is.
     let hr = format!(

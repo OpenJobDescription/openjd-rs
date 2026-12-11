@@ -235,10 +235,7 @@ fn validate_env_param_value_fs(
         {
             return;
         }
-        let prefix = format!(
-            "Failed to parse interpolation expression at [{}, {}]. ",
-            e.start, e.end
-        );
+        let prefix = format!("{}{}, {}]. ", super::eval::FS_ERROR_PREFIX, e.start, e.end);
         for error in &mut errors.errors[before..] {
             if let Some(rest) = error.message.strip_prefix(&prefix) {
                 error.message = format!(

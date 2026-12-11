@@ -826,8 +826,11 @@ Consequences of the target types worth naming:
     (`known_amount_bound`), as job creation reads it, so `'{{5}}.5'` is 5.5;
   - an `allOf` of a single-valued attribute (`attr.worker.os.family`,
     `attr.worker.cpu.arch`) written as a list whose items add more than one value
-    (`known_value_count`; a literal or text with interpolations adds one, `null` none,
-    and a list its length), unless two or more items are literals or text with
+    (`helpers::list_item_value_count`, which job creation counts with too: a literal or
+    text with interpolations adds one, `null` none, a list its length, and an item whose
+    value is not known one when its type is `string`, such as `{{Env.Param.S}}` for a
+    STRING `S`, or none here when it may be `null` or a list), unless two or more items
+    are literals or text with
     interpolations, which structure reports for a literal name and pass 8's
     `check_values_for_static_name` for a static one: "single-valued attribute cannot have
     more than 1 element.";

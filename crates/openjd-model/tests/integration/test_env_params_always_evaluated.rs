@@ -1185,35 +1185,34 @@ fn an_attribute_list_count_that_depends_on_an_unresolved_value_is_not_reported()
                at least 51 values, exceeding the maximum of 50 (Template Schemas §3.3.2).",
             ],
         );
-        // One certain value, and one string whatever N is.
+        // One certain value, and one string whatever N is: two values,
+        // which template validation's pass 8 counts as job creation does,
+        // so it reports this before the Job is created.
         for second in [
             "\"{{ 'linux' if Env.Param.N > 0 else 'windows' }}\"",
             "\"{{Env.RawParam.N}}\"",
         ] {
-            create_err(
+            job_err(
                 &attribute_job(os, activation, "allOf", &format!("linux, {second}")),
-                &[],
-                &[&format!(
+                &[
                     "jobEnvironments[1] -> hostRequirements -> attributes[0] -> allOf:\n\t\
-                     single-valued attribute cannot have more than 1 element after resolution. \
-                     {note}"
-                )],
+                   single-valued attribute cannot have more than 1 element.",
+                ],
             );
         }
-        // Fifty values, and one INT, so one string, whatever N is.
-        create_err(
+        // Fifty values, and one INT, so one string, whatever N is: pass 8
+        // reports it too.
+        job_err(
             &attribute_job(
                 "custom:attr.f",
                 activation,
                 "anyOf",
                 &format!("{}, \"{{{{Env.Param.N}}}}\"", values(50)),
             ),
-            &[],
-            &[&format!(
-                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute \
-                 'custom:attr.f' of Environment 'E' has more than 50 anyOf values after \
-                 resolution, exceeding the maximum of 50 (Template Schemas §3.3.2). {note}"
-            )],
+            &[
+                "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tresolves to \
+               at least 51 values, exceeding the maximum of 50 (Template Schemas §3.3.2).",
+            ],
         );
         // Fifty-one values whatever the other one is, which pass 8 also
         // reports before the Job is created.
@@ -1387,4 +1386,110 @@ fn both_branches_of_host_requirements_with_values_unresolved_count_against_the_b
             assert_errors(&err.to_string(), "JobTemplate", &expected);
         }
     });
+}
+
+/// An `anyOf` written as one expression whose value breaks a count rule
+/// whatever the unresolved values are reads as a full resolution words it,
+/// naming the attribute and the Environment, where it is checked with a
+/// value unresolved or for the Job, as where it is resolved for a Step.
+#[test]
+fn an_expression_list_that_breaks_a_count_rule_reads_alike_on_every_path() {
+    let fifty_one: Vec<String> = (0..51).map(|i| format!("'v{i}'")).collect();
+    let expr_hr = |expr: &str| {
+        format!(
+            "hostRequirements: {{attributes: [{{name: custom:attr.f, anyOf: \"{{{{ {expr} }}}}\"}}]}}, "
+        )
+    };
+    let empty = |note: &str| {
+        format!(
+            "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute \
+             'custom:attr.f' of Environment 'B' has no anyOf values after resolution. An empty \
+             list is not allowed (Template Schemas §3.3.2); an expression that resolves to null \
+             omits the field instead. {note}"
+        )
+    };
+    let too_many = |note: &str| {
+        format!(
+            "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute \
+             'custom:attr.f' of Environment 'B' has 51 anyOf values after resolution, exceeding \
+             the maximum of 50 (Template Schemas §3.3.2). {note}"
+        )
+    };
+    let step = "Resolved for Step 'S'.";
+    let long = format!("[{}] if Param.X > 5 else ['a']", fifty_one.join(", "));
+    // The expression, and its error for a note.
+    type Row<'a> = (&'a str, &'a dyn Fn(&str) -> String);
+    let rows: [Row; 2] = [("[] if Param.X > 5 else ['a']", &empty), (&long, &too_many)];
+    for (expr, expected) in rows {
+        let b = expr_hr(expr);
+        // Superseded with a value that converts, so resolved in full.
+        create_err(&grouped(&b, "", "5"), &[], &[&expected(step)]);
+        // Superseded with a value that does not convert.
+        create_err(
+            &grouped(&b, "", "\"{{Param.Many}}\""),
+            &[],
+            &[&expected(step)],
+        );
+        // Resolved for no Step, so once for the Job.
+        create_err(
+            &grouped(&format!("enableIf: false, {b}"), "", "5"),
+            &[],
+            &[&expected(REQUIREMENTS_NOTE)],
+        );
+    }
+}
+
+/// A failing amount `max` checked for the Job names its field as a full
+/// resolution names it.
+#[test]
+fn a_failing_max_checked_for_the_job_names_its_field() {
+    let head = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+                FEATURE_BUNDLE_1]\nname: J\n";
+    let b = "hostRequirements: {amounts: [{name: amount.custom, max: \"{{ [1][Param.X] }}\"}]}, ";
+    create_err(
+        &grouped(&format!("enableIf: false, {b}"), "", "5").replacen(HEAD, head, 1),
+        &[],
+        &[
+            "jobEnvironments[1] -> hostRequirements -> amounts[0] -> max:\n\tFormat string error: \
+           hostRequirements amount max: Index 10 out of bounds for list of length 1. Resolved \
+           once for the Job, since no Step resolved them, with every Env.Param.* and \
+           Env.RawParam.* unresolved.",
+        ],
+    );
+}
+
+/// The errors of a superseded Environment checked with a value unresolved
+/// are filed under the first of the Steps that share them, so they come
+/// before a later Step's step 8 error.
+#[test]
+fn a_shared_superseded_check_is_filed_under_its_first_step() {
+    let head = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+                FEATURE_BUNDLE_1]\nname: J\n";
+    let jt = format!(
+        "{head}parameterDefinitions: [{{name: Many, type: STRING, default: many}}, {{name: I, \
+         type: INT, default: 5}}]\n\
+         jobEnvironments:\n- {{name: A, exclusiveGroup: G, variables: {{V: a}}}}\n\
+         - {{name: B, activation: ON_REQUEST, exclusiveGroup: G, envParameterDefinitions: \
+         [{{name: N, type: INT}}], {}variables: {{V: b}}}}\n\
+         - {{name: C, activation: ON_REQUEST, {}variables: {{V: c}}}}\n\
+         steps:\n\
+         - name: S0\n  dependencies: [{{environment: B, parameters: {{N: \"{{{{Param.Many}}}}\"}}}}]\n  \
+         script: {{actions: {{onRun: {{command: x}}}}}}\n\
+         - name: S1\n  dependencies: [{{environment: C}}]\n  \
+         script: {{actions: {{onRun: {{command: x}}}}}}\n\
+         - name: S2\n  dependencies: [{{environment: B, parameters: {{N: \"{{{{Param.Many}}}}\"}}}}]\n  \
+         script: {{actions: {{onRun: {{command: x}}}}}}\n",
+        requires("{{ ['a'][Param.I] }}"),
+        requires("{{ ['a'][Param.I + 1] }}"),
+    );
+    assert_message(
+        create(&jt, &[]),
+        "Model validation error: 2 validation errors for JobTemplate\n\
+         jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf[0]:\n\tFormat string \
+         error: Index 5 out of bounds for list of length 1. Resolved for Steps 'S0' and 'S2'.\n  \
+         ['a'][Param.I]\n  ~~~~~^~~~~~~~~\n\
+         jobEnvironments[2] -> hostRequirements -> attributes[0] -> anyOf:\n\tFormat string \
+         error: Index 6 out of bounds for list of length 1. Resolved for Step 'S1'.\n  \
+         ['a'][Param.I + 1]\n  ~~~~~^~~~~~~~~~~~~",
+    );
 }

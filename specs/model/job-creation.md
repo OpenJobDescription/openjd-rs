@@ -968,7 +968,9 @@ every Step keeps its own.
   lists are. The §3.3 list-length and duplicate-name limits are not applied to the combined set,
   and the number of its capabilities is not limited: §3.3.3 lets an implementation document such
   a limit, and openjd-rs has none. A combined set has at most 50 requirements from each source,
-  one source per Job Environment the Step enters and its own.
+  one source per Job Environment the Step enters and its own. Each Step stores its own combined
+  set, so the Job's size grows with the number of Steps times the size of the requirements of
+  the Environments they enter, and no caller limit bounds that total.
 - **Superseded.** A Job Environment superseded for a Step whose `enableIf` is not `false` for
   it, and that has no missing value (step 6), is resolved for that Step too, only so that an
   error is reported (§4 item 7): with every value converting, in the same resolution as the
@@ -983,7 +985,11 @@ every Step keeps its own.
   reports it), counting a single-expression element whose value is not known as any number of
   values unless its type is `string` (one value), and a multi-segment element as one value, so a
   rule is reported only where it holds whatever the unknown values are, in its wording and
-  naming the attribute by its resolved name where that resolves. Those errors follow pass 8's,
+  naming the attribute by its resolved name where that resolves; an item is counted as pass
+  8 counts it (`helpers::list_item_value_count`). Pass 8's own count errors for an `anyOf` or
+  `allOf` written as one expression whose value is known ("resolves to an empty list",
+  "resolves to a list of 51 elements") read as a full resolution's, naming the attribute
+  and the Environment. Those errors follow pass 8's,
   so more errors may be reported than a full resolution reports, which stops at the first. Pass
   8 words an evaluation error "Failed to parse interpolation expression at [s, e]. ..."; here it
   reads as a full resolution words it, "Format string error: " and, for an amount's bound or a

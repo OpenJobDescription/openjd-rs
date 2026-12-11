@@ -305,7 +305,7 @@ pub(super) fn resolve_host_requirements(
                                     &site.owner,
                                     field,
                                     ValueCount::AtLeast(MAX_ATTRIBUTE_VALUES + 1),
-                                    vals,
+                                    is_expression(vals),
                                     env_params,
                                     false,
                                 )
@@ -351,7 +351,7 @@ pub(super) fn resolve_host_requirements(
                             &site.owner,
                             field,
                             ValueCount::Exactly(values.len()),
-                            written,
+                            is_expression(written),
                             env_params,
                             is_single_valued,
                         ) {
@@ -578,7 +578,8 @@ enum ValueCount {
 }
 
 /// The §3.3.2 count rules on what attribute `name`'s `field` (`anyOf` or
-/// `allOf`, written as `written`) of `owner` resolved to, `count` values:
+/// `allOf`, written as one expression when `expression`) of `owner`
+/// resolved to, `count` values:
 /// the resolved list may not be empty or hold more than
 /// [`MAX_ATTRIBUTE_VALUES`] values, and the `allOf` of a single-valued
 /// attribute (`single_valued`) may not hold more than one. A rule is
@@ -592,13 +593,14 @@ enum ValueCount {
 /// after resolution`. [`resolve_host_requirements`] applies the rules
 /// through this function, and so does [`check_partially_resolved`] for a
 /// list form whose elements resolve with a value unresolved; an expression
-/// form there is checked by template validation's pass 8, in its wording.
+/// form there is checked by template validation's pass 8, whose message
+/// [`count_wording`] rewords through this function.
 fn attribute_count_violation(
     name: &str,
     owner: &str,
     field: &str,
     count: ValueCount,
-    written: &template::AttributeValues,
+    expression: bool,
     env_params: bool,
     single_valued: bool,
 ) -> Option<String> {
@@ -617,14 +619,10 @@ fn attribute_count_violation(
         }
     }
     if exact && n == 0 {
-        let hint = match written {
-            template::AttributeValues::Expression(_) => {
-                "; an expression that resolves to null omits the field instead"
-            }
-            template::AttributeValues::List(_) => {
-                "; to have no requirement, write the field as one expression that resolves to \
-                 null"
-            }
+        let hint = if expression {
+            "; an expression that resolves to null omits the field instead"
+        } else {
+            "; to have no requirement, write the field as one expression that resolves to null"
         };
         return Some(format!(
             "attribute '{name}' of {owner} has no {field} values after resolution. An empty \
@@ -650,6 +648,11 @@ fn attribute_count_violation(
         );
     }
     None
+}
+
+/// Whether `vals` is written as one expression (`ENV_PARAMS`).
+fn is_expression(vals: &template::AttributeValues) -> bool {
+    matches!(vals, template::AttributeValues::Expression(_))
 }
 
 /// What an attribute's `anyOf` or `allOf` resolved to.
@@ -935,6 +938,8 @@ fn check_partially_resolved(
     // bounds whenever both resolve, so do the same where both resolve here
     // whatever the unresolved values are. Its error follows pass 8's.
     for (i, a) in hr.amounts.iter().flatten().enumerate() {
+        // A bound that fails to evaluate here is not compared: pass 8, just
+        // above, has reported its evaluation error, a budget error included.
         let bound = |fs: &Option<openjd_expr::FormatString>| {
             let fs = fs.as_ref()?;
             ranges::resolve_to_f64(fs, &symtab, "", sub.budgets)
@@ -962,7 +967,11 @@ fn check_partially_resolved(
     let opts = sub.budgets.fs_options();
     let name_target = openjd_expr::ExprType::STRING;
     let item_target = crate::types::string_list_item_target();
+    // Each attribute's name as its errors name it.
+    let mut names = Vec::new();
     for (i, a) in hr.attributes.iter().flatten().enumerate() {
+        // A name that fails to evaluate here is named by its template text:
+        // pass 8, above, has reported its evaluation error.
         let resolved_name = if a.name.is_literal() {
             Some(a.name.raw().to_string())
         } else {
@@ -977,8 +986,9 @@ fn check_partially_resolved(
             }
         };
         let name = resolved_name.as_deref().unwrap_or(a.name.raw());
+        names.push(name.to_string());
         for (field, vals) in [("anyOf", &a.any_of), ("allOf", &a.all_of)] {
-            let Some(vals @ template::AttributeValues::List(items)) = vals else {
+            let Some(template::AttributeValues::List(items)) = vals else {
                 continue;
             };
             let Some(count) = count_list_values(items, &symtab, &opts, &item_target) else {
@@ -988,7 +998,7 @@ fn check_partially_resolved(
                 && resolved_name.as_deref().is_some_and(is_single_valued)
                 && single_value_element_count(items) <= 1;
             if let Some(message) =
-                attribute_count_violation(name, &owner, field, count, vals, true, single_valued)
+                attribute_count_violation(name, &owner, field, count, false, true, single_valued)
             {
                 let path = path_field(&path_index(&path_field(hr_path, "attributes"), i), field);
                 found.add(&path, format!("{message}."));
@@ -996,10 +1006,53 @@ fn check_partially_resolved(
         }
     }
     errors.errors.extend(found.errors.into_iter().map(|mut e| {
-        let message = resolution_wording(&e.path[hr_path.len().min(e.path.len())..], &e.message);
+        let tail = &e.path[hr_path.len().min(e.path.len())..];
+        let message = resolution_wording(tail, &e.message)
+            .or_else(|| count_wording(tail, &e.message, &names, &owner));
         e.message = with_note(message.as_deref().unwrap_or(&e.message), note);
         e
     }));
+}
+
+/// Pass 8's message `message` for a count rule broken by an `anyOf` or
+/// `allOf` written as one expression whose value is known
+/// (`constraints::check_attribute_value_list`), at `tail` (its path below
+/// the `hostRequirements` object), in the wording a full resolution reports
+/// it with ([`attribute_count_violation`]), naming attribute
+/// `names[i]` of `owner`. The single-valued rule's wording is already a
+/// full resolution's. `None` for another message.
+fn count_wording(
+    tail: &[PathElement],
+    message: &str,
+    names: &[String],
+    owner: &str,
+) -> Option<String> {
+    let [PathElement::Field(attributes), PathElement::Index(i), PathElement::Field(field)] = tail
+    else {
+        return None;
+    };
+    if attributes != "attributes" || !matches!(field.as_str(), "anyOf" | "allOf") {
+        return None;
+    }
+    let n = if message.starts_with("resolves to an empty list.") {
+        0
+    } else {
+        message
+            .strip_prefix("resolves to a list of ")?
+            .strip_suffix(" elements, exceeding the maximum of 50.")?
+            .parse()
+            .ok()?
+    };
+    attribute_count_violation(
+        names.get(*i)?,
+        owner,
+        field,
+        ValueCount::Exactly(n),
+        true,
+        true,
+        false,
+    )
+    .map(|m| format!("{m}."))
 }
 
 /// Pass 8's message `message` for an evaluation error of the format string
@@ -1007,11 +1060,13 @@ fn check_partially_resolved(
 /// wording a full resolution reports it with
 /// ([`resolve_host_requirements`]): `Format string error: ` and, for an
 /// amount's bound or a capability name, the field (`hostRequirements
-/// amount min: `), then the evaluation error. Job creation reports only a
-/// template that decoded, so every such error pass 8 reports here is an
-/// evaluation error, not a parse failure. `None` for another message.
+/// amount min: `), then the evaluation error. Every such message pass 8
+/// reports here is an evaluation error, not a parse failure: a format
+/// string that does not parse fails to decode (`FormatString::new`), so it
+/// never reaches job creation. `None` for another message.
 fn resolution_wording(tail: &[PathElement], message: &str) -> Option<String> {
-    let rest = message.strip_prefix("Failed to parse interpolation expression at [")?;
+    let rest = message
+        .strip_prefix(crate::template::validate_v2023_09::format_strings::FS_ERROR_PREFIX)?;
     let (_, reason) = rest.split_once("]. ")?;
     let field = |i: usize| match tail.get(i) {
         Some(PathElement::Field(f)) => Some(f.as_str()),
@@ -1030,14 +1085,12 @@ fn resolution_wording(tail: &[PathElement], message: &str) -> Option<String> {
 /// How many values the list-form `anyOf` or `allOf` elements `items`
 /// resolve to with `symtab`, whose unresolved values are `unresolved[T]`,
 /// each element statically evaluated as pass 8 evaluates it, with the
-/// target `target` ([`string_list_item_target`](crate::types::string_list_item_target)):
-/// a `null` contributes none, a list its length, and any other value one.
-/// An element whose value is not known is one value when its type after
-/// the target's coercion is `string`, which a multi-segment element's
-/// always is, whatever it reads. Any other single expression whose value
-/// is not known (one that may be `null` or a list, including a list with a
-/// member not known, whose length is not known either) makes the count
-/// [`ValueCount::AtLeast`]. Counting stops past [`MAX_ATTRIBUTE_VALUES`].
+/// target `target` ([`string_list_item_target`](crate::types::string_list_item_target)),
+/// and counted as pass 8 counts it
+/// ([`list_item_value_count`](crate::template::validate_v2023_09::helpers::list_item_value_count)):
+/// an element whose count is not known (one that may be `null` or a list)
+/// makes the count [`ValueCount::AtLeast`]. Counting stops past
+/// [`MAX_ATTRIBUTE_VALUES`].
 /// `None` when an element fails to evaluate, which pass 8 reports.
 fn count_list_values(
     items: &[openjd_expr::FormatString],
@@ -1058,11 +1111,9 @@ fn count_list_values(
         let sr = item
             .validate_expressions(symtab, &opts.clone().with_target_type(target))
             .ok()?;
-        match sr.resolved_value {
-            Some(ExprValue::Null) => {}
-            Some(v) if v.is_list() => n = n.saturating_add(v.list_len().unwrap_or_default()),
-            Some(_) => n += 1,
-            None if sr.resolved_type == openjd_expr::ExprType::STRING => n += 1,
+        // As template validation's pass 8 counts it.
+        match crate::template::validate_v2023_09::helpers::list_item_value_count(&sr) {
+            Some(k) => n = n.saturating_add(k),
             None => exact = false,
         }
     }
@@ -1349,8 +1400,9 @@ fn combine(
                 let min = bound(|a| a.min, |x, best| x > best);
                 let max = bound(|a| a.max, |x, best| x < best);
                 if let (Some((min, min_k)), Some((max, max_k))) = (min, max) {
-                    // Each source has `min` <= `max` (checked per source),
-                    // so the two bounds come from different sources.
+                    // Each source has `min` <= `max`
+                    // (`check_resolved_amount_bounds`, per source), so the
+                    // two bounds come from different sources.
                     if min > max {
                         conflict(
                             format!("amount '{name}'"),

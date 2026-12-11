@@ -138,6 +138,25 @@ pub fn is_single_value_element(v: &openjd_expr::FormatString) -> bool {
     v.is_literal() || v.segment_count() > 1
 }
 
+/// How many values one list item of an attribute's `anyOf` or `allOf` that
+/// is not a literal adds once resolved (§3.3.2), from its static resolution
+/// `sr` under the list-item target
+/// ([`string_list_item_target`](crate::types::string_list_item_target)): a
+/// `null` none, a list its length, and any other value one; a value not
+/// known one when its type after the target's coercion is `string`, which a
+/// multi-segment item's always is. `None` when the count is not known: a
+/// value not known that may be `null` or a list (one with a member not
+/// known included). Template validation's pass 8 and job creation's check
+/// with values unresolved both count with it.
+pub(crate) fn list_item_value_count(sr: &openjd_expr::StaticResolution) -> Option<usize> {
+    match &sr.resolved_value {
+        Some(openjd_expr::ExprValue::Null) => Some(0),
+        Some(v) => Some(v.list_len().unwrap_or(1)),
+        None if sr.resolved_type == openjd_expr::ExprType::STRING => Some(1),
+        None => None,
+    }
+}
+
 /// Check if a capability name uses a reserved scope without being a standard capability.
 pub fn check_capability_reserved_scope(
     name: &str,
