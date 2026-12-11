@@ -1562,3 +1562,32 @@ fn a_reworded_count_error_names_its_own_attribute() {
         ],
     );
 }
+
+/// An `anyOf` written as one expression whose list is past the maximum gets
+/// the one count error, not one per element, wherever it is checked: so a
+/// Job Parameter cannot make the error grow with the list.
+#[test]
+fn a_list_past_the_maximum_gets_one_error_whatever_its_elements() {
+    let head = HEAD.replace("EXPR]", "EXPR, FEATURE_BUNDLE_1]");
+    let jt = |b: &str| {
+        format!(
+            "{head}parameterDefinitions:\n- {{name: N, type: INT, default: 60}}\n\
+             - {{name: Many, type: STRING, default: many}}\n\
+             jobEnvironments:\n- {{name: A, exclusiveGroup: G, variables: {{V: a}}}}\n\
+             - {{name: B, exclusiveGroup: G, {b}hostRequirements: {{attributes: [{{name: \
+             custom:attr.f, anyOf: \"{{{{ [string(x) for x in range(Param.N)] }}}}\"}}]}}, \
+             envParameterDefinitions: [{{name: P, type: INT}}], variables: {{V: b}}}}\n\
+             steps:\n- name: S\n  dependencies: [{{environment: B, parameters: {{P: \
+             \"{{{{Param.Many}}}}\"}}}}]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        )
+    };
+    let error = |note: &str| {
+        format!(
+            "jobEnvironments[1] -> hostRequirements -> attributes[0] -> anyOf:\n\tattribute \
+             'custom:attr.f' of Environment 'B' has 60 anyOf values after resolution, exceeding \
+             the maximum of 50 (Template Schemas §3.3.2). {note}"
+        )
+    };
+    create_err(&jt(""), &[], &[&error("Resolved for Step 'S'.")]);
+    create_err(&jt("enableIf: false, "), &[], &[&error(REQUIREMENTS_NOTE)]);
+}

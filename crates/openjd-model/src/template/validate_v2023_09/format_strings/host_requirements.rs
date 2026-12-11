@@ -417,9 +417,9 @@ pub(super) struct HostRequirementsRules {
     /// `anyOf` and `allOf` may be one expression (§3.3.2), and the checks
     /// of a whole requirement's resolved values, an amount's `min` and
     /// `max` compared and an attribute's `anyOf` or `allOf` values
-    /// counted, are made where what they need is known here: a bound's
-    /// value, or an item's count, which an item of type `string` has
-    /// whatever its value (§7.6 rule 6).
+    /// counted, are made, with `known_value_checks`, where what they need
+    /// is known here: a bound's value, or an item's count, which an item of
+    /// type `string` has whatever its value (§7.6 rule 6).
     pub(super) env_params: bool,
     /// Make the checks of known values. Job creation's check of an
     /// Environment's partially resolved `hostRequirements`

@@ -6,10 +6,11 @@
 //! validation (Template Schemas §7.6 rule 6): pass 8 compares an amount's
 //! `min` and `max`, and counts the values of a list-form `anyOf` or `allOf`
 //! (no values, more than 50, and more than one in the `allOf` of a
-//! single-valued attribute), when the values it needs are known and
-//! structure has not already made the check. A value that may resolve otherwise
-//! leaves the check to job creation, and without `ENV_PARAMS` job creation
-//! alone makes them.
+//! single-valued attribute), when what it needs is known (a bound's value;
+//! an item's count, which an item of type `string` has even when its value
+//! is not known) and structure has not already made the check. A bound or
+//! an item whose count may vary leaves the check to job creation, and
+//! without `ENV_PARAMS` job creation alone makes them.
 
 use crate::env_params_common::{
     create_err, env_err, env_ok, job_err, job_err_with, job_ok, jt_with, ALLOW,

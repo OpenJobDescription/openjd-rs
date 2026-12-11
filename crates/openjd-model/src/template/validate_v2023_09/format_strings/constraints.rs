@@ -506,7 +506,8 @@ fn check_attribute_value(
 
 /// [`ResolvedConstraint::AttributeValueList`]. Only a fully static list can
 /// be checked; `null` omits the field (§3.3.2), and an unknown value is
-/// checked at job creation. Job creation's checks with values unresolved
+/// checked at job creation. A list of more than 50 elements gets the one
+/// count error. Job creation's checks with values unresolved
 /// reword the two count messages here into a full resolution's
 /// (`create_job::host_requirements::count_wording`, which parses them), so
 /// a change to their text must change it there too.
@@ -534,6 +535,9 @@ fn check_attribute_value_list(
         return;
     }
     if elements.len() > 50 {
+        // As a full resolution does at job creation, the elements of a list
+        // past the maximum are not checked, so the errors stay bounded
+        // however long the list is.
         errors.add(
             path,
             format!(
@@ -541,6 +545,7 @@ fn check_attribute_value_list(
                 elements.len()
             ),
         );
+        return;
     }
     if single_valued && elements.len() > 1 {
         errors.add(

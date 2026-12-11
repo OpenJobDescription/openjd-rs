@@ -204,7 +204,8 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   that is a format string skips the non-negative, positive and `min <= max` bound checks
   here, and job creation re-applies all three on the resolved value
   (`check_resolved_amount_bounds`). With ENV_PARAMS, pass 8 makes the count rules and the
-  `min <= max` check earlier where the values they need are known (see "Host requirement
+  `min <= max` check earlier where what they need is known, a bound's value or an item's
+  count, which an item of type `string` has whatever its value (see "Host requirement
   checks over values known in pass 8" below). The same holds for `chunks.defaultTaskCount` and
   `chunks.targetRuntimeSeconds`: decode reads `as_i64()`, which is `None` for a format
   string, and job creation rejects a resolved value below the §3.4.1.5 minimum rather than
