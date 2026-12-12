@@ -18,7 +18,7 @@ fn conditional_test_of_unknown_type_can_be_a_boolean() {
     // be a boolean, got T1", though the run's value is a bool.
     let [p8, g2, mut rt] = states();
     rt.set("Task.Param.C", ExprValue::Bool(false)).unwrap();
-    let expr = "1 if flatten([x for x in (Param.Z if Task.Param.C else [[True]])])[0] else 2";
+    let expr = "1 if flatten([x for x in (Task.Param.U if Task.Param.C else [[True]])])[0] else 2";
     for st in [&p8, &g2] {
         assert_eq!(eval(expr, st).expr_type(), tp("unresolved[int]"), "{expr}");
     }
@@ -115,7 +115,7 @@ fn union_index_with_a_member_that_can_be_an_int() {
     // an integer", though a run that takes the int succeeds.
     let [p8, g2, mut rt] = states();
     rt.set("Task.Param.C", ExprValue::Bool(false)).unwrap();
-    let t1 = "flatten([x for x in (Param.Z if Task.Param.C else [[1]])])[0]";
+    let t1 = "flatten([x for x in (Task.Param.U if Task.Param.C else [[1]])])[0]";
     for (expr, value) in [
         (format!("[1, 2][{t1} if Task.Param.C else 0]"), "1"),
         (format!("'ab'[{t1} if Task.Param.C else 0]"), "a"),

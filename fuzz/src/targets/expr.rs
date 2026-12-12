@@ -351,6 +351,15 @@ fn is_value_independent_error(e: &ExpressionError) -> bool {
     ) || e.sub_errors().iter().any(is_value_independent_error)
 }
 
+/// Is `e` (or a compound sub-error of it) an expression or type nested past
+/// its depth limit?
+fn is_depth_error(e: &ExpressionError) -> bool {
+    matches!(
+        e.kind(),
+        ExpressionErrorKind::ExpressionTooDeep { .. } | ExpressionErrorKind::TypeTooDeep { .. }
+    ) || e.sub_errors().iter().any(is_depth_error)
+}
+
 /// Is `e` (or a compound sub-error of it) a memory or operation budget
 /// exceedance?
 fn is_budget_error(e: &ExpressionError) -> bool {
@@ -546,6 +555,89 @@ fn static_type(v: &ExprValue) -> ExprType {
     }
 }
 
+/// A comprehension over an expression that static checking accepts as `sv`
+/// is rejected statically, with the run's error `Cannot iterate over T`,
+/// exactly when the expression's type cannot be iterated (2026-02
+/// Expression Language §1.3.7): a concrete value that is not a list or a
+/// `range_expr`, or an unresolved one whose type has no member that is a
+/// list, a `range_expr`, or of unknown type (`nulltype` cannot be iterated
+/// either). The library decides this in
+/// `openjd_expr::types::comprehension_var` (crate-private) and the
+/// evaluator's `eval_listcomp`; this oracle classifies the type on its own,
+/// so a change to either side alone fails here. Whether the static type is
+/// right is the `fits` oracle's concern.
+pub fn check_comprehension_rejects_exactly_non_iterable_types(
+    src: &str,
+    sv: &ExprValue,
+    env: &Env,
+    lib: &FunctionLibrary,
+) {
+    let st = static_type(sv);
+    let iterable = |t: &ExprType| matches!(t.code(), TypeCode::List | TypeCode::RangeExpr);
+    let cannot_iterate = if sv.is_unresolved() {
+        let members = if st.code() == TypeCode::Union {
+            st.params().to_vec()
+        } else {
+            vec![st.clone()]
+        };
+        members.iter().all(|m| match m.code() {
+            TypeCode::NullType
+            | TypeCode::Bool
+            | TypeCode::Int
+            | TypeCode::Float
+            | TypeCode::String
+            | TypeCode::Path
+            | TypeCode::Signature => true,
+            TypeCode::List
+            | TypeCode::RangeExpr
+            | TypeCode::Any
+            | TypeCode::Union
+            | TypeCode::NoReturn
+            | TypeCode::Unresolved
+            | TypeCode::TypeVarT
+            | TypeCode::TypeVarT1
+            | TypeCode::TypeVarT2
+            | TypeCode::TypeVarT3 => false,
+            // `TypeCode` is `#[non_exhaustive]`: a code added later is not
+            // classified here, so no rejection is expected of it.
+            _ => false,
+        })
+    } else {
+        !iterable(&st)
+    };
+    let probe = format!("[fz_item for fz_item in ({src})]");
+    // `src` parses, so the probe does, unless wrapping it makes it too deep
+    // or too long, which says nothing about iteration.
+    let Ok(parsed) = ParsedExpression::new(&probe) else {
+        return;
+    };
+    let result = parsed
+        .with_library(lib)
+        .with_memory_limit(MEMORY_LIMIT)
+        .with_operation_limit(OP_LIMIT)
+        .with_path_format(PathFormat::host())
+        .evaluate(&[&env.unresolved]);
+    let refused = match &result {
+        // A budget error, or the probe's own nesting past a depth limit,
+        // says nothing about iteration.
+        Err(e) if is_budget_error(e) || is_depth_error(e) => return,
+        Err(e) => matches!(
+            e.kind(),
+            ExpressionErrorKind::TypeError { message } if message.starts_with("Cannot iterate over ")
+        ),
+        Ok(_) => false,
+    };
+    oracle!(
+        refused == cannot_iterate,
+        "{src:?} is statically {sv:?} (type {st}), but a comprehension over it {}: {result:?}",
+        if refused {
+            "is rejected as not iterable"
+        } else {
+            "is not rejected as not iterable"
+        }
+    );
+}
+
 /// Every oracle that applies to one parsed expression in one environment.
 /// `generated` is `Some` for generator output, which is well-typed by
 /// construction, and says whether the generator used a signature with an
@@ -575,6 +667,9 @@ pub fn check_expression(
         .with_operation_limit(OP_LIMIT)
         .with_path_format(PathFormat::host())
         .evaluate(&[&env.unresolved]);
+    if let Ok(sv) = &static_result {
+        check_comprehension_rejects_exactly_non_iterable_types(src, sv, env, &validation);
+    }
 
     for fmt in [PathFormat::Posix, PathFormat::Windows] {
         let table = env.concrete_in(fmt);
@@ -1688,9 +1783,8 @@ pub fn function_call(data: &[u8]) {
             // overload run-time dispatch picks first.
             Ok(Some(rt))
                 if !fits(&v, &rt)
-                    && ((name == "__add__"
-                        && arg_types.first().is_some_and(|t| t.to_string().contains("path")))
-                        || name == "re_findall") =>
+                    && name == "__add__"
+                    && arg_types.first().is_some_and(|t| t.to_string().contains("path")) =>
             {
                 known_issue!(
                     "expr-dispatch-derive-mismatch",
