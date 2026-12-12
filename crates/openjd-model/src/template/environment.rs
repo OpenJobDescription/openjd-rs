@@ -78,7 +78,8 @@ pub struct Environment {
     /// Template validation checks that the value is an `<Identifier>`
     /// (§7.1), and rejects the field without `ENV_PARAMS`, on a
     /// `stepEnvironments` entry, and on an Environment with `activation:
-    /// ALWAYS` (constraint 1). Job creation does not read it.
+    /// ALWAYS` (constraint 1). Job creation decides each Step's group at
+    /// §7.4.1 step 6 (`Superseded`).
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub exclusive_group: Option<String>,
     pub script: Option<EnvironmentScript>,
