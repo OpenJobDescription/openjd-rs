@@ -5,6 +5,22 @@ All notable changes to this crate are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-sessions-v0.12.1...openjd-sessions-v0.13.0) - 2026-12-12
+
+### Bug fixes
+
+- Time out and cancel a cross-user action that floods its output ([#660](https://github.com/OpenJobDescription/openjd-rs/pull/660)) ([#660](https://github.com/OpenJobDescription/openjd-rs/pull/660))
+
+- Classify a cross-user helper exit after a cancel as Canceled ([#654](https://github.com/OpenJobDescription/openjd-rs/pull/654)) ([#654](https://github.com/OpenJobDescription/openjd-rs/pull/654))
+
+- Shorten the helper build's paths for Windows MAX_PATH ([#652](https://github.com/OpenJobDescription/openjd-rs/pull/652)) ([#652](https://github.com/OpenJobDescription/openjd-rs/pull/652))
+
+
+### Miscellaneous
+
+- [**breaking**] Raise MSRV to 1.98.0; dep sweep (ruff 0.0.23, windows 0.101) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647)) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647))
+
+
 ## [0.12.1](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-sessions-v0.12.0...openjd-sessions-v0.12.1) - 2026-12-02
 
 ### Bug fixes
