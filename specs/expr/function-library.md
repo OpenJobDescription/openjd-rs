@@ -74,21 +74,82 @@ pub trait EvalContext {
     /// limit. Call before large allocations to avoid temporarily exceeding
     /// the limit.
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+        // Default: check only; the evaluator keeps the charge until the
+        // running function returns
+        self.check_memory(bytes)
+    }
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
-        // Default: compile without caching
-        regex::RegexBuilder::new(pattern)
-            .size_limit(1 << 20)
-            .build()
-            .map_err(|e| ExpressionError::new(format!("Invalid regex: {e}")))
+        // Default: charge the compile's estimated cost, then compile
+        // without caching
+        compile_regex(self, pattern)
+    }
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<PortableRegex, ExpressionError> {
+        // Default: validate and compile, charging as it goes
+        PortableRegex::compile(self, pattern, anchored)
     }
 }
 ```
 
 `get_or_compile_regex` has a default implementation that compiles the pattern on every
 call via `RegexBuilder` with a **1 MiB compiled-program size limit** (to defend against
-adversarial NFA patterns). The evaluator overrides it with a caching version that charges
-each cached entry to the memory budget and caps the cache at 32 entries — see the
-evaluator spec's Regex Cache section for the full bounding design.
+adversarial NFA patterns). Before compiling, it charges `count_ops` and `check_memory`
+for the parse (see [Translation Cost](regex.md#translation-cost)), then `count_ops` an estimate
+of the compile's cost from the pattern's HIR: 64 plus the size of the program the
+pattern compiles to (capped at 65,536, and never less than the compiled pattern's length), so
+counted repetition such as `(?:a{100}){100}` costs far more than its length, and the
+literal extraction and prefilters the regex crate builds for it (see
+[Literal Prefilters](regex.md#literal-prefilters)). It then projects the build's memory
+(the compiled regex's estimated size, at least 1 MiB, with the prefilters it may keep,
+plus the compiler's working state) with `check_memory`. After building it, it holds the
+regex's size with `hold_call_memory` for the rest of the running
+function. The
+evaluator overrides it with a caching version that charges a miss as the default does
+and a hit no operations, checks a hit against its miss's largest memory check, charges
+every live compiled regex's estimated size (at least 1 MiB) to the
+memory budget, cached or not, evicts what it can release under pressure, and caps the cache at 32 entries — see [regex.md](regex.md) for the full bounding design
+and the cost estimate.
+
+`get_or_compile_portable_regex` is what the built-in regex functions call. It validates
+the pattern against the expression language's regex dialect, then compiles it
+(`^(?:pattern)` when `anchored`, for `re_match`) into a `PortableRegex`, which carries
+its search engines (a lazy DFA search loop that charges its work as it runs) and what a
+search with them costs. Validation's parse is charged before its expensive steps: the
+AST's memory before parsing, and the translation's estimated operations and memory before
+translating; then the compile's estimate (see [Compile Cost](regex.md#compile-cost));
+what a search costs is in [Search Cost](regex.md#search-cost). The default,
+`PortableRegex::compile`, does all of this on every call; it does not call
+`get_or_compile_regex`, which is for host functions and does not validate. The evaluator
+caches the result; a hit isn't validated, compiled or charged operations again, and is
+checked against its miss's largest memory check, so it fits exactly when a miss would.
+The errors are "Empty
+regex pattern is not allowed", the dialect's "Unsupported regex feature" and "Invalid
+regex pattern" errors, an "Invalid regex" error from the compile, or a budget error.
+
+The two hooks cache different things. An implementer that caches host functions'
+regexes overrides `get_or_compile_regex`, compiles each miss with `compile_regex`, and
+charges nothing on a hit, as the evaluator charges its own host hits no operations; its
+entries are its own memory,
+outside the expression's
+memory budget, since no estimate of a host regex's size is public. One that caches the
+built-in functions' regexes overrides `get_or_compile_portable_regex`, keys its entries
+by both the pattern and `anchored` (which compile different regexes), compiles each miss
+with `PortableRegex::compile`, and returns a clone of the cached `PortableRegex` on a
+hit, checking `compile_memory() - estimated_entry_bytes()` with `check_memory`, so a hit
+fits exactly when a miss would. It charges a hit no operations, as the evaluator does,
+or, to keep its operation count independent of what it caches,
+`PortableRegex::compile_ops` with `count_ops`. To keep its entries within the memory limit, it charges each entry's
+`PortableRegex::estimated_entry_bytes` while it keeps the entry, admits an entry only
+when that fits, and releases the charge when it drops one, only between function
+calls, since a built-in holds the regex and makes further memory checks for the rest of
+its call.
+`PortableRegex::compile` is its only constructor, so an override can't return a regex
+that skipped validation; a miss compiled against some other context is not charged to
+this one, which the contract rules out.
 
 The evaluator implements `EvalContext` directly. This trait boundary prevents function
 implementations from calling evaluation methods (like `evaluate` or `dispatch`),
@@ -788,7 +849,10 @@ sections 2.1 (Operators) and 2.2 (Built-in Functions). Key implementation choice
   strips them, Python VERBOSE keeps them as literals), and Rust-only word
   boundary spellings (`\b{start}`, `\b{end}`, `\b{start-half}`,
   `\b{end-half}`, `\<`, `\>` — Python reads these as `\b` plus literal
-  characters, silently diverging). The AST is then translated to HIR for a
+  characters, silently diverging). It also rejects groups nested more than
+  64 deep ("Unsupported regex feature: groups nested more than 64 deep"),
+  which Python accepts: a Rust implementation limit that bounds translation
+  work (see [Translation Cost](regex.md#translation-cost)). The AST is then translated to HIR for a
   belt-and-braces walk over the remaining constructs.
   **Known accepted divergence:** plain `$` without MULTILINE matches before
   a trailing newline in Python but is end-of-haystack only in Rust

@@ -456,14 +456,22 @@ impl Eq for ExprValue {}
 impl ExprValue {
     /// Create a list, promoting elements as needed. Produces old List variant for compatibility.
     fn make_list_string(v: Vec<String>) -> Self {
-        let heap =
-            v.len() * std::mem::size_of::<String>() + v.iter().map(|s| s.len()).sum::<usize>();
+        let (v, heap) = Self::string_list_heap(v);
         Self::ListString(v, heap)
     }
     fn make_list_path(v: Vec<String>, fmt: PathFormat) -> Self {
-        let heap =
-            v.len() * std::mem::size_of::<String>() + v.iter().map(|s| s.len()).sum::<usize>();
+        let (v, heap) = Self::string_list_heap(v);
         Self::ListPath(v, fmt, heap)
+    }
+    /// `v` with no spare capacity, and the heap it holds: its buffer and
+    /// each string's allocation. A `Vec<String>` collected from a
+    /// `Vec<ExprValue>` can keep the larger source buffer, so it is shrunk
+    /// to its length first.
+    fn string_list_heap(mut v: Vec<String>) -> (Vec<String>, usize) {
+        v.shrink_to_fit();
+        let heap = v.capacity() * std::mem::size_of::<String>()
+            + v.iter().map(|s| s.capacity()).sum::<usize>();
+        (v, heap)
     }
     /// Build a `ListList` whose element type is `elem_type` — for a
     /// non-empty list, the join of the element types computed by
@@ -530,7 +538,23 @@ impl ExprValue {
         elements: Vec<ExprValue>,
         hint_type: ExprType,
     ) -> Result<Self, crate::error::ExpressionError> {
-        ctx.check_memory(Self::estimate_list_heap_size(&elements))?;
+        // The list is built in `elements`' buffer, which can be larger than
+        // its length; a list of strings or paths is then shrunk into a
+        // buffer of its own, and a list of bools collected into one (which
+        // can grow to twice its length), with both live while it is copied.
+        let spare = elements.capacity().saturating_sub(elements.len());
+        let shrunk = match elements.first() {
+            Some(Self::String(_) | Self::Path { .. }) => {
+                elements.len().saturating_mul(std::mem::size_of::<String>())
+            }
+            Some(Self::Bool(_)) => elements.len().saturating_mul(2),
+            _ => 0,
+        };
+        ctx.check_memory(
+            Self::estimate_list_heap_size(&elements)
+                .saturating_add(spare.saturating_mul(std::mem::size_of::<ExprValue>()))
+                .saturating_add(shrunk),
+        )?;
         Self::make_list(elements, hint_type)
     }
 

@@ -16,6 +16,7 @@ implementation in Rust.
 | [symbol-table.md](symbol-table.md) | Hierarchical symbol table with dotted path lookup |
 | [parser.md](parser.md) | ruff_python_parser integration, AST validation, keyword renaming |
 | [evaluator.md](evaluator.md) | AST-walking evaluator, resource bounding, dispatch flow |
+| [regex.md](regex.md) | Regex cache, eviction, compile cost, search cost and translation bounds |
 | [function-library.md](function-library.md) | FunctionLibrary, signature dispatch, sub-library composition |
 | [format-string.md](format-string.md) | FormatString parsing, resolution, serde integration |
 | [error-formatting.md](error-formatting.md) | Caret error messages with smart positioning |

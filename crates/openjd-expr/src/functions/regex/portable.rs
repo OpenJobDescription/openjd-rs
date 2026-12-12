@@ -2,37 +2,11 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! Regex function implementations.
-
+use super::translate::MAX_REGEX_GROUP_DEPTH;
 use crate::error::ExpressionError;
-use crate::function_library::EvalContext;
-use crate::types::ExprType;
-use crate::value::ExprValue;
 
-type R = Result<ExprValue, ExpressionError>;
-type Ctx<'a> = &'a mut dyn EvalContext;
-
-fn get_two_strings(a: &[ExprValue], name: &str) -> Result<(String, String), ExpressionError> {
-    let s = match &a[0] {
-        ExprValue::String(s) => s.clone(),
-        _ => {
-            return Err(ExpressionError::new(format!(
-                "{name}() requires string arguments"
-            )))
-        }
-    };
-    let p = match &a[1] {
-        ExprValue::String(s) => s.clone(),
-        _ => {
-            return Err(ExpressionError::new(format!(
-                "{name}() requires string arguments"
-            )))
-        }
-    };
-    Ok((s, p))
-}
-
-fn validate_regex_pattern(pattern: &str) -> Result<(), ExpressionError> {
+/// The checks on the pattern's source that come before parsing it.
+pub(super) fn validate_regex_source(pattern: &str) -> Result<(), ExpressionError> {
     if pattern.is_empty() {
         return Err(ExpressionError::new("Empty regex pattern is not allowed"));
     }
@@ -50,29 +24,7 @@ fn validate_regex_pattern(pattern: &str) -> Result<(), ExpressionError> {
     // unescaped `\`). This correctly handles escape parity — e.g.,
     // `\\z` contains a literal backslash followed by a `z`, not the `\z`
     // anchor — without re-implementing the full regex grammar.
-    reject_rust_only_features(pattern)?;
-
-    // Parse the pattern into its AST first and walk it. Several Rust-only
-    // constructs are erased (or normalized away) by the AST→HIR translation
-    // — `(?<name>...)` vs `(?P<name>...)`, POSIX classes, `\p{...}`, and
-    // character class set operators all become plain captures/classes in
-    // HIR — so they can only be rejected at the AST level. Using
-    // `regex_syntax` (instead of a pure substring scan) means we correctly
-    // ignore lookaround-shaped sequences inside character classes, escapes,
-    // or regex comments. `regex_syntax` rejects lookaround, backreferences,
-    // and `\Z` at parse time.
-    let ast = regex_syntax::ast::parse::Parser::new()
-        .parse(pattern)
-        .map_err(|e| translate_parse_error(e.into()))?;
-    check_ast_portability(pattern, &ast)?;
-
-    // Translate the already-parsed AST to HIR (equivalent to
-    // `regex_syntax::Parser::new().parse(pattern)` but without re-parsing)
-    // for the belt-and-braces HIR walk below.
-    let hir = regex_syntax::hir::translate::Translator::new()
-        .translate(pattern, &ast)
-        .map_err(|e| translate_parse_error(e.into()))?;
-    check_hir_portability(&hir)
+    reject_rust_only_features(pattern)
 }
 
 /// Walk the pattern AST and reject constructs that Rust's `regex` crate
@@ -110,7 +62,7 @@ fn validate_regex_pattern(pattern: &str) -> Result<(), ExpressionError> {
 /// - `\b{start}`, `\b{end}`, `\b{start-half}`, `\b{end-half}`, `\<`, `\>` —
 ///   Rust-only word boundary spellings (Python reads `\b{start}` as `\b`
 ///   followed by the literal `{start}`, silently diverging)
-fn check_ast_portability(
+pub(super) fn check_ast_portability(
     pattern: &str,
     ast: &regex_syntax::ast::Ast,
 ) -> Result<(), ExpressionError> {
@@ -128,6 +80,8 @@ fn check_ast_portability(
         class_spans: Vec<ast::Span>,
         /// Source spans of every bare `(?flags)` group.
         bare_flag_spans: Vec<ast::Span>,
+        /// Open groups during the walk.
+        groups: usize,
     }
 
     impl ast::Visitor for PortabilityVisitor<'_> {
@@ -190,22 +144,38 @@ fn check_ast_portability(
                     Ok(())
                 }
                 ast::Ast::Assertion(a) => check_assertion(&a.kind),
-                ast::Ast::Group(g) => match &g.kind {
-                    ast::GroupKind::CaptureName {
-                        starts_with_p: false,
-                        ..
-                    } => Err(ExpressionError::new(
-                        "Unsupported regex feature: (?<name>...) capture group; use (?P<name>...)",
-                    )),
-                    ast::GroupKind::CaptureName { name, .. } => check_capture_name(&name.name),
-                    ast::GroupKind::NonCapturing(flags) => {
-                        self.uses_verbose |= check_flags(flags, true)?;
-                        Ok(())
+                ast::Ast::Group(g) => {
+                    self.groups += 1;
+                    if self.groups > MAX_REGEX_GROUP_DEPTH {
+                        return Err(ExpressionError::new(format!(
+                            "Unsupported regex feature: groups nested more than \
+                             {MAX_REGEX_GROUP_DEPTH} deep"
+                        )));
                     }
-                    _ => Ok(()),
-                },
+                    match &g.kind {
+                        ast::GroupKind::CaptureName {
+                            starts_with_p: false,
+                            ..
+                        } => Err(ExpressionError::new(
+                            "Unsupported regex feature: (?<name>...) capture group; use (?P<name>...)",
+                        )),
+                        ast::GroupKind::CaptureName { name, .. } => check_capture_name(&name.name),
+                        ast::GroupKind::NonCapturing(flags) => {
+                            self.uses_verbose |= check_flags(flags, true)?;
+                            Ok(())
+                        }
+                        _ => Ok(()),
+                    }
+                }
                 _ => Ok(()),
             }
+        }
+
+        fn visit_post(&mut self, node: &ast::Ast) -> Result<(), ExpressionError> {
+            if let ast::Ast::Group(_) = node {
+                self.groups -= 1;
+            }
+            Ok(())
         }
 
         fn visit_class_set_item_pre(
@@ -319,7 +289,7 @@ fn check_ast_portability(
     /// the Python implementation. The IDENT_START/IDENT_CONTINUE tables are
     /// generated from CPython's `str.isidentifier()` itself.
     fn check_capture_name(name: &str) -> Result<(), ExpressionError> {
-        use super::unicode_tables::{in_table, IDENT_CONTINUE, IDENT_START};
+        use super::super::unicode_tables::{in_table, IDENT_CONTINUE, IDENT_START};
         let valid = name.chars().enumerate().all(|(i, c)| {
             if i == 0 {
                 in_table(IDENT_START, c)
@@ -383,6 +353,7 @@ fn check_ast_portability(
             uses_verbose: false,
             class_spans: Vec::new(),
             bare_flag_spans: Vec::new(),
+            groups: 0,
         },
     )
 }
@@ -433,12 +404,14 @@ fn reject_rust_only_features(pattern: &str) -> Result<(), ExpressionError> {
 
 /// Translate a `regex_syntax` parse error into a stable user-facing message
 /// that names the offending feature where possible.
-fn translate_parse_error(err: regex_syntax::Error) -> ExpressionError {
+pub(super) fn translate_parse_error(err: regex_syntax::Error) -> ExpressionError {
     let msg = err.to_string();
     let lower = msg.to_lowercase();
     // Detect specific unsupported features and use canonical names. The
-    // substring checks are on the formatted error message; message text is
-    // stable given the regex-syntax version pin in Cargo.toml.
+    // substring checks are on the formatted error message, as regex-syntax
+    // 0.8.12 writes it, the version Cargo.lock holds and
+    // `regex_syntax_version_is_the_one_the_prefilter_bound_follows` checks;
+    // a newer release a downstream build resolves may word it differently.
     let feature = if lower.contains("look-around") || lower.contains("lookaround") {
         // regex-syntax reports all four lookaround variants as "look-around";
         // distinguish via the pattern flavor surfaced in the message.
@@ -481,7 +454,7 @@ fn translate_parse_error(err: regex_syntax::Error) -> ExpressionError {
 /// intersection dialect allows `$`, so it stays accepted here even though
 /// results differ on newline-terminated input. This is the same divergence
 /// family as `\Z` vs `\z`, both of which are rejected outright.
-fn check_hir_portability(hir: &regex_syntax::hir::Hir) -> Result<(), ExpressionError> {
+pub(super) fn check_hir_portability(hir: &regex_syntax::hir::Hir) -> Result<(), ExpressionError> {
     use regex_syntax::hir::{HirKind, Look};
     match hir.kind() {
         HirKind::Look(l) => match l {
@@ -521,242 +494,4 @@ fn check_hir_portability(hir: &regex_syntax::hir::Hir) -> Result<(), ExpressionE
         }
         HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) => Ok(()),
     }
-}
-
-#[allow(
-    missing_docs,
-    reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
-)]
-pub fn re_escape_fn(ctx: Ctx, a: &[ExprValue]) -> R {
-    let s = match &a[0] {
-        ExprValue::String(s) => s.clone(),
-        _ => return Err(ExpressionError::new("re_escape() requires string")),
-    };
-    ctx.count_string_ops(s.len())?;
-    Ok(ExprValue::String(regex::escape(&s)))
-}
-
-#[allow(
-    missing_docs,
-    reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
-)]
-pub fn re_match_fn(ctx: Ctx, a: &[ExprValue]) -> R {
-    let (s, pat) = get_two_strings(a, "re_match")?;
-    ctx.count_string_ops(s.len())?;
-    validate_regex_pattern(&pat)?;
-    let re = ctx.get_or_compile_regex(&format!("^(?:{})", pat))?;
-    match re.captures(&s) {
-        None => Ok(ExprValue::Null),
-        Some(caps) => {
-            let groups: Vec<ExprValue> = (0..caps.len())
-                .map(|i| {
-                    ExprValue::String(
-                        caps.get(i)
-                            .map(|m| m.as_str().to_string())
-                            .unwrap_or_default(),
-                    )
-                })
-                .collect();
-            Ok(ExprValue::make_list_checked(ctx, groups, ExprType::STRING)?)
-        }
-    }
-}
-
-#[allow(
-    missing_docs,
-    reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
-)]
-pub fn re_search_fn(ctx: Ctx, a: &[ExprValue]) -> R {
-    let (s, pat) = get_two_strings(a, "re_search")?;
-    ctx.count_string_ops(s.len())?;
-    validate_regex_pattern(&pat)?;
-    let re = ctx.get_or_compile_regex(&pat)?;
-    match re.captures(&s) {
-        None => Ok(ExprValue::Null),
-        Some(caps) => {
-            let groups: Vec<ExprValue> = (0..caps.len())
-                .map(|i| {
-                    ExprValue::String(
-                        caps.get(i)
-                            .map(|m| m.as_str().to_string())
-                            .unwrap_or_default(),
-                    )
-                })
-                .collect();
-            Ok(ExprValue::make_list_checked(ctx, groups, ExprType::STRING)?)
-        }
-    }
-}
-
-#[allow(
-    missing_docs,
-    reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
-)]
-pub fn re_findall_fn(ctx: Ctx, a: &[ExprValue]) -> R {
-    let (s, pat) = get_two_strings(a, "re_findall")?;
-    ctx.count_string_ops(s.len())?;
-    validate_regex_pattern(&pat)?;
-    let re = ctx.get_or_compile_regex(&pat)?;
-    let num_groups = re.captures_len() - 1;
-    if num_groups == 0 {
-        let matches: Vec<ExprValue> = re
-            .find_iter(&s)
-            .map(|m| ExprValue::String(m.as_str().to_string()))
-            .collect();
-        Ok(ExprValue::make_list_checked(
-            ctx,
-            matches,
-            ExprType::STRING,
-        )?)
-    } else if num_groups == 1 {
-        let matches: Vec<ExprValue> = re
-            .captures_iter(&s)
-            .map(|c| {
-                ExprValue::String(c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default())
-            })
-            .collect();
-        Ok(ExprValue::make_list_checked(
-            ctx,
-            matches,
-            ExprType::STRING,
-        )?)
-    } else {
-        // Build inner lists without per-element ctx-checking: each captures
-        // row has a bounded number of groups (num_groups, fixed by the
-        // pattern), so the inner allocations are small. The outer list is
-        // the one that scales with the input; check memory on it.
-        let matches: Result<Vec<ExprValue>, _> = re
-            .captures_iter(&s)
-            .map(|c| {
-                let groups: Vec<ExprValue> = (1..=num_groups)
-                    .map(|i| {
-                        ExprValue::String(
-                            c.get(i).map(|m| m.as_str().to_string()).unwrap_or_default(),
-                        )
-                    })
-                    .collect();
-                ExprValue::make_list(groups, ExprType::STRING)
-            })
-            .collect();
-        Ok(ExprValue::make_list_checked(
-            ctx,
-            matches?,
-            ExprType::fixed(ExprType::list(ExprType::STRING)),
-        )?)
-    }
-}
-
-#[allow(
-    missing_docs,
-    reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
-)]
-pub fn re_replace_fn(ctx: Ctx, a: &[ExprValue]) -> R {
-    if a.len() != 3 {
-        return Err(ExpressionError::new("re_replace() takes 3 arguments"));
-    }
-    let s = match &a[0] {
-        ExprValue::String(s) => s.clone(),
-        _ => return Err(ExpressionError::new("re_replace() requires strings")),
-    };
-    ctx.count_string_ops(s.len())?;
-    let pat = match &a[1] {
-        ExprValue::String(s) => s.clone(),
-        _ => return Err(ExpressionError::new("re_replace() requires strings")),
-    };
-    let repl = match &a[2] {
-        ExprValue::String(s) => s.clone(),
-        _ => return Err(ExpressionError::new("re_replace() requires strings")),
-    };
-    validate_regex_pattern(&pat)?;
-    validate_regex_replacement(&repl)?;
-    let re = ctx.get_or_compile_regex(&pat)?;
-    let result = re.replace_all(&s, regex::NoExpand(&repl));
-    Ok(ExprValue::String(result.into_owned()))
-}
-
-/// Reject what `re_sub` doesn't support in a replacement (Expression
-/// Language §2.2.5): a group reference (`\1`, `\g<...>`, `$1`, `${...}`),
-/// and then a control character.
-///
-/// A control character is one in Unicode general category `Cc` (U+0000 to
-/// U+001F and U+007F to U+009F) other than tab, newline and carriage return.
-/// The point is a group reference written in a non-raw string: `'\1'`
-/// decodes to U+0001 before it gets here, so the group-reference scan
-/// can't see it (#311). Tab, newline and carriage return are allowed because
-/// replacements commonly need them.
-fn validate_regex_replacement(repl: &str) -> Result<(), ExpressionError> {
-    let bytes = repl.as_bytes();
-    for i in 0..bytes.len() {
-        // Check for \1-\9 and \g<...> backreferences
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            if bytes[i + 1].is_ascii_digit() {
-                return Err(ExpressionError::new(
-                    "Group references in replacement strings are not supported",
-                ));
-            }
-            if bytes[i + 1] == b'g' && i + 2 < bytes.len() && bytes[i + 2] == b'<' {
-                return Err(ExpressionError::new(
-                    "Group references in replacement strings are not supported",
-                ));
-            }
-        }
-        // Check for $1, $2, ${1}, ${name} references
-        if bytes[i] == b'$'
-            && i + 1 < bytes.len()
-            && (bytes[i + 1].is_ascii_digit() || bytes[i + 1] == b'{')
-        {
-            return Err(ExpressionError::new(
-                "Group references in replacement strings are not supported",
-            ));
-        }
-    }
-    if let Some(c) = repl
-        .chars()
-        .find(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-    {
-        return Err(ExpressionError::new(format!(
-            "Control characters in replacement strings are not supported (U+{:04X})",
-            u32::from(c)
-        )));
-    }
-    Ok(())
-}
-
-#[allow(
-    missing_docs,
-    reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
-)]
-pub fn re_split_fn(ctx: Ctx, a: &[ExprValue]) -> R {
-    if a.len() < 2 || a.len() > 3 {
-        return Err(ExpressionError::new("re_split() takes 2-3 arguments"));
-    }
-    let (s, pat) = get_two_strings(a, "re_split")?;
-    ctx.count_string_ops(s.len())?;
-    validate_regex_pattern(&pat)?;
-    let maxsplit = a.get(2).and_then(|v| match v {
-        ExprValue::Int(n) => Some(*n),
-        _ => None,
-    });
-    let re = ctx.get_or_compile_regex(&pat)?;
-    // Python re.split semantics (unlike str.split): negative maxsplit means
-    // no splits at all; 0 means unlimited.
-    // The `i64 -> usize` conversion saturates rather than casting: on 32-bit
-    // targets a plain `as` cast would wrap a large maxsplit down to a small one
-    // (or to 0) and silently split too few times. See `maxsplit_arg` in
-    // `functions/string.rs`.
-    let parts: Vec<ExprValue> = match maxsplit {
-        Some(n) if n < 0 => vec![ExprValue::String(s.clone())],
-        Some(n) if n > 0 => re
-            .splitn(
-                &s,
-                usize::try_from(n).unwrap_or(usize::MAX).saturating_add(1),
-            )
-            .map(|p| ExprValue::String(p.to_string()))
-            .collect(),
-        _ => re
-            .split(&s)
-            .map(|p| ExprValue::String(p.to_string()))
-            .collect(),
-    };
-    ExprValue::make_list_checked(ctx, parts, ExprType::STRING)
 }

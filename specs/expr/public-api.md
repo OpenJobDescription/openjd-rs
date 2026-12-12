@@ -382,10 +382,86 @@ pub trait EvalContext {
     /// memory-bounded evaluator fails cleanly rather than temporarily
     /// exceeding the limit.
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
-    /// Default implementation compiles each regex from scratch. Custom
-    /// `EvalContext` impls (including the built-in evaluator) cache
-    /// compiled regexes to amortize cost across reused patterns.
+    /// Charge `bytes` until the running function returns, failing as
+    /// `check_memory` does. `compile_regex` and `PortableRegex::compile`
+    /// call it with the compiled regex's estimated size. The evaluator keeps
+    /// the charge for the call; the default only checks, so a custom context
+    /// that accounts memory implements it. It doesn't track what a host
+    /// keeps after its function returns, which is the host's memory.
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError>;
+    /// Compile `pattern` for a host function, unvalidated. The default is
+    /// `compile_regex`. The hook for host functions' regexes; the built-in
+    /// regex functions don't call it. An override that caches compiles
+    /// each miss with `compile_regex` and charges nothing on a hit; the
+    /// entries it keeps are its own memory, outside the budget.
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError>;
+    /// Validate `pattern` against the expression language's regex dialect
+    /// and compile it (as `^(?:pattern)` with `anchored`). The built-in
+    /// regex functions call this. The default is `PortableRegex::compile`;
+    /// the evaluator caches the result and does not validate, compile or
+    /// charge a cache hit again. An override that caches keys by `pattern`
+    /// and `anchored`, compiles each miss with `PortableRegex::compile` and
+    /// returns a clone of the cached value on a hit, checking
+    /// `compile_memory() - estimated_entry_bytes()` with `check_memory`; it
+    /// charges a hit no operations, as the evaluator does, or its
+    /// `compile_ops()`, to keep its count independent of what it caches.
+    /// Errors: an empty pattern, the dialect's
+    /// "Unsupported regex feature" and "Invalid regex pattern" errors, an
+    /// "Invalid regex" compile error, or a budget error.
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<PortableRegex, ExpressionError>;
+}
+
+/// Compile `pattern` for a host function with a 1 MiB compiled-program
+/// size limit, charging `count_ops` and `check_memory` for its parse,
+/// `count_ops` an estimate of the compile's cost from the pattern's HIR
+/// (64 plus its compiled program size, capped at 65,536 and at least the
+/// pattern's length, plus its literal extraction and prefilters), and
+/// `check_memory` the build's memory (the compiled
+/// regex's estimated size, at least 1 MiB, with the literal prefilters it
+/// may keep, plus the compiler's working state) first. The default `get_or_compile_regex`.
+pub fn compile_regex<C: EvalContext + ?Sized>(ctx: &mut C, pattern: &str)
+    -> Result<regex::Regex, ExpressionError>;
+
+/// A regex for the built-in regex functions: a validated pattern compiled
+/// for them, with what a search with it costs the budgets (see
+/// `specs/expr/regex.md`). Opaque; clones share the compiled regex. The
+/// built-in functions charge each search before running it.
+#[derive(Debug, Clone)]
+pub struct PortableRegex { /* private */ }
+
+impl PortableRegex {
+    /// Validate and compile `pattern` (as `^(?:pattern)` with `anchored`),
+    /// charging `ctx` for the parse, the compile, and, for a pattern with a
+    /// capture group, the automaton the search cost is read from, before
+    /// each step. The only constructor, and the default
+    /// `get_or_compile_portable_regex`.
+    pub fn compile<C: EvalContext + ?Sized>(ctx: &mut C, pattern: &str, anchored: bool)
+        -> Result<PortableRegex, ExpressionError>;
+    /// The pattern as compiled: the validated pattern, or `^(?:pattern)`.
+    pub fn as_str(&self) -> &str;
+    /// The memory to charge while the regex is retained: an estimate of its
+    /// heap, at least 1 MiB, with the literal prefilters it may keep, plus
+    /// the pattern. `compile` projects it, with the
+    /// compiler's working state, before
+    /// building; a custom portable cache charges it per kept entry, admits
+    /// an entry only when it fits, and releases it on dropping the entry.
+    /// `compile` also holds it for the rest of the call, so a cache that
+    /// keeps the entry takes that hold over as the entry's charge, rather
+    /// than charging the entry beside it.
+    pub fn estimated_entry_bytes(&self) -> usize;
+    /// The operations `compile` charged. The evaluator's cache charges a
+    /// hit none; a custom cache whose count must not depend on what it
+    /// caches charges them on a hit.
+    pub fn compile_ops(&self) -> usize;
+    /// The largest memory check `compile` made; a custom cache checks
+    /// `compile_memory() - estimated_entry_bytes()` on a hit, beside its
+    /// charged entry, so a hit fits exactly when a miss of the same
+    /// pattern would.
+    pub fn compile_memory(&self) -> usize;
 }
 
 /// Arc-boxed function implementation. `Arc` (rather than `Box`) keeps
@@ -1867,14 +1943,29 @@ merely recommendations:
    caller-supplied path-mapping rules.
 2. **Memory-bounded evaluation** — every `ExprValue` has a computable
    `memory_size()`; the evaluator tracks current and peak memory and
-   raises `MemoryLimitExceeded` before the limit is breached.
+   raises `MemoryLimitExceeded` before the limit is breached. A regex
+   search can also hold up to about 8 MiB of lazy-DFA caches, and the
+   engine state of a pattern without capture groups, that are not charged
+   (see `specs/expr/regex.md`).
 3. **Operation-bounded evaluation** — each function call counts as 1
    op; iterating a list adds `n` ops; processing a string adds
-   `ceil(len / 256)` ops. `OperationLimitExceeded` surfaces at the
-   first op that crosses the limit.
+   `ceil(len / 256)` ops; compiling a regex adds 64 plus its estimated
+   program size (capped at 65,536, and at least the compiled pattern's
+   length, which for `re_match` includes its `^(?:...)` wrapper)
+   plus its translation's, literal extraction's and prefilters' estimated cost; and a
+   built-in function's search adds the work it does as it runs: the bytes
+   its lazy DFA steps and its prefilter reads, the states it computes, and
+   its capture search over each match's span (see `specs/expr/regex.md`).
+   `OperationLimitExceeded` surfaces at the first op that crosses the
+   limit.
 4. **Deterministic evaluation** — no mutable globals in the dispatch
    path; regex caches are local to each `Evaluator` instance, bounded to
-   32 entries, and charged to the memory budget.
+   32 entries, and charged to the memory budget. Every compiled regex a
+   built-in or host function holds is charged while the function runs, at
+   least 1 MiB and more for the literal prefilters it may keep, so a regex
+   function needs a memory limit above that. A
+   regex a host function keeps after it returns stays charged only while
+   the evaluator's cache holds it; otherwise it is the host's memory.
 5. **No user-defined functions** — `FunctionLibrary::register` exists
    but is a *host-side* API for building custom libraries; the language
    itself has no function-definition syntax. The OpenJD subset of

@@ -59,7 +59,7 @@ src/
     ├── string.rs           String methods and operations
     ├── path.rs             Path properties and methods
     ├── path_parse.rs       Format-aware path parsing (sep, split, parts, etc.)
-    ├── regex.rs            re_match, re_search, re_findall, re_sub, re_escape, re_split
+    ├── regex/              re_match, re_search, re_findall, re_sub, re_escape, re_split (see regex.md)
     ├── repr.rs             repr_sh, repr_cmd, repr_pwsh, repr_py, repr_json
     ├── list.rs             List operations (sorted, reversed, unique, flatten, etc.)
     ├── math.rs             abs, min, max, sum, floor, ceil, round
@@ -156,7 +156,9 @@ pub const DEFAULT_OPERATION_LIMIT: usize = 10_000_000;  // 10M ops
 | `ruff_python_parser` | Python expression parsing | crates.io (Astral's `ruff_python_parser` =0.0.23 with the `stacker` feature, exact pin — see [parser.md](parser.md)) |
 | `ruff_python_ast` | Python AST types | crates.io (Astral's `ruff_python_ast` =0.0.23, exact pin) |
 | `unicode-normalization` | NFKC-normalizes non-ASCII names to match the parser when choosing keyword placeholders | crates.io (requirement `0.1.23`, `std` feature only). Already a transitive dependency through `ruff_python_parser`, which uses it for the same NFKC step; the direct entry uses the same requirement and features and adds no package to `Cargo.lock` |
-| `regex` | Regular expression evaluation | crates.io |
+| `regex` | Host functions' regexes (`get_or_compile_regex`) and `re_escape` (`regex::escape`) | crates.io |
+| `regex-automata` | The engine `regex` wraps; the built-in regex functions build its NFAs, lazy DFAs, one-pass DFA, PikeVM and prefilter and drive the lazy DFA one transition at a time, charging the work (see [regex.md](regex.md#search-cost)) | crates.io (requirement `0.4.19`, features `std`, `syntax`, `meta`, `nfa-thompson`, `nfa-pikevm`, `hybrid`, `dfa-onepass`). Already a transitive dependency through `regex`, which enables the same features, so it adds no package to `Cargo.lock`. `Cargo.lock` holds 0.4.19, the version the search cost is proved for, and a test fails if it moves; a downstream build may resolve a newer one |
+| `regex-syntax` | Regex parsing for validation and cost estimates | crates.io (requirement `0.8.12`; `Cargo.lock` holds 0.8.12, the version whose literal extractor the prefilter charge bounds, and a test fails if it moves; a downstream build may resolve a newer one; see [regex.md](regex.md#literal-prefilters)) |
 | `xxhash-rust` | Fast hashing (internal) | crates.io |
 | `serde` | Serialization (FormatString, PathMappingRule) | crates.io |
 

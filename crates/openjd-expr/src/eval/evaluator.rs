@@ -196,19 +196,241 @@ pub const DEFAULT_OPERATION_LIMIT: usize = 10_000_000;
 
 /// Maximum number of distinct regex patterns that may be cached per evaluation.
 ///
-/// When the cap is reached, new patterns are compiled but not cached — they
-/// still work, they just pay the compile cost each time.  Thirty-two entries
+/// When the cap is reached, a miss first evicts the releasable entry cached
+/// first (in insertion order, not by use); only when every entry is leased
+/// or lent is the new regex used uncached, charged until its function
+/// returns (see `RegexCache`).  Thirty-two entries
 /// is generous for any legitimate template (most use 1–3 distinct patterns)
-/// while bounding cache memory to at most 32 × `REGEX_SIZE_LIMIT` (32 MiB
-/// at the current 1 MiB limit).
+/// while bounding the number of compiled regexes an evaluation holds; their
+/// memory is charged to the memory budget (see
+/// `functions::regex::cost::regex_compile_cost`).
 const MAX_REGEX_CACHE_ENTRIES: usize = 32;
 
 /// Per-regex compiled-program size limit passed to `RegexBuilder::size_limit`.
-/// Set to 1 MiB — the same default the `regex` crate uses.  The memory
+/// Set to 1 MiB, a tenth of the `regex` crate's default.  The memory
 /// budget (not the per-regex limit) is the primary defense against cache
-/// growth; this limit exists only to reject adversarial NFA patterns that
-/// would consume excessive compile time.
+/// growth; this limit rejects adversarial NFA patterns, and stops their
+/// compile, before they consume excessive compile time and memory. It does
+/// not bound a multi-literal prefilter, which the crate can build without a
+/// program (see `functions::regex::prefilter::charge_prefilters`).
 pub(crate) const REGEX_SIZE_LIMIT: usize = 1 << 20; // 1 MiB
+
+/// The key of a compiled regex in the evaluator's cache.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RegexKey {
+    /// A pattern `get_or_compile_regex` compiled as given, unvalidated.
+    Host(String),
+    /// A pattern `get_or_compile_portable_regex` validated and compiled,
+    /// as given (`anchored` false) or as `^(?:pattern)` (`anchored` true).
+    /// Keyed by the pattern as given, so `re_match('x', P)` never hits an
+    /// entry another function compiled for the string `^(?:P)`.
+    Portable { pattern: String, anchored: bool },
+}
+
+/// A cache key's parts, which lookups borrow: its kind (0 for a host
+/// pattern, 1 and 2 for a portable one, unanchored and anchored) and its
+/// pattern. The cache's map is looked up through it, so a lookup allocates
+/// nothing; only a miss makes the owned [`RegexKey`] it inserts.
+trait RegexKeyView {
+    fn parts(&self) -> (u8, &str);
+}
+
+impl RegexKeyView for RegexKey {
+    fn parts(&self) -> (u8, &str) {
+        match self {
+            RegexKey::Host(pattern) => (0, pattern),
+            RegexKey::Portable { pattern, anchored } => (1 + u8::from(*anchored), pattern),
+        }
+    }
+}
+
+/// A borrowed [`RegexKeyView`] of a pattern being looked up.
+struct RegexKeyRef<'a>(u8, &'a str);
+
+impl RegexKeyView for RegexKeyRef<'_> {
+    fn parts(&self) -> (u8, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl RegexKeyRef<'_> {
+    fn host(pattern: &str) -> RegexKeyRef<'_> {
+        RegexKeyRef(0, pattern)
+    }
+
+    fn portable(pattern: &str, anchored: bool) -> RegexKeyRef<'_> {
+        RegexKeyRef(1 + u8::from(anchored), pattern)
+    }
+}
+
+impl std::hash::Hash for dyn RegexKeyView + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialEq for dyn RegexKeyView + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn RegexKeyView + '_ {}
+
+/// Hashed as its [`RegexKeyView`] parts, so a borrowed view finds it.
+impl std::hash::Hash for RegexKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn RegexKeyView + 'a> for RegexKey {
+    fn borrow(&self) -> &(dyn RegexKeyView + 'a) {
+        self
+    }
+}
+
+/// A compiled regex the evaluator's cache keeps.
+#[derive(Debug)]
+enum CachedRegex {
+    /// From `get_or_compile_regex`, with its compile's largest memory
+    /// check, which each hit makes again. Each hit returns a clone of the
+    /// regex, which shares its compiled program, and the cache cannot tell
+    /// when a host function drops a clone.
+    Host(regex::Regex, usize),
+    /// From `get_or_compile_portable_regex`. Each hit returns a
+    /// [`PortableRegex`](crate::function_library::PortableRegex) holding
+    /// this `Arc`, and the built-in functions search only through one, so
+    /// the cache owns the entry's compiled program alone exactly when it
+    /// holds the last reference.
+    Portable(std::sync::Arc<crate::functions::regex::PortableEntry>),
+}
+
+/// The evaluator's cache of compiled regexes and the memory charged for
+/// them.
+///
+/// The charge is part of the evaluation's memory use, but the cache is
+/// reclaimable: a charge that would exceed the memory limit with entries
+/// cached first evicts the entries it can release (see
+/// [`Self::evict_releasable`]). Every compiled regex a function holds is
+/// charged, cached or not (see `Evaluator::regex_lent_bytes`), so whether
+/// an evaluation fits its memory limit does not depend on what it cached.
+///
+/// `check_memory` takes `&self`, so the map and the byte count are behind
+/// a mutex and an atomic, which keep the evaluator `Send` and `Sync`.
+#[derive(Debug, Default)]
+struct RegexCache {
+    entries: std::sync::Mutex<std::collections::HashMap<RegexKey, (CachedRegex, usize, u64)>>,
+    bytes: std::sync::atomic::AtomicUsize,
+    /// The insertion count, which orders the entries for
+    /// [`Self::evict_oldest_releasable`].
+    inserted: std::sync::atomic::AtomicU64,
+}
+
+impl RegexCache {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<RegexKey, (CachedRegex, usize, u64)>>
+    {
+        // The lock is held only for map lookups, inserts and `retain` with
+        // the releasable predicate (an `Arc::strong_count` and a
+        // `HashSet::contains`), none of which panic, so a poisoned lock
+        // still holds a consistent map.
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The memory charged for the cached entries.
+    fn bytes(&self) -> usize {
+        self.bytes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// The host entry under `key`: a clone of its regex, its compile's
+    /// largest memory check, its charge and its insertion order.
+    fn get_host(&self, key: &RegexKeyRef<'_>) -> Option<(regex::Regex, usize, usize, u64)> {
+        match self.lock().get(key as &dyn RegexKeyView) {
+            Some((CachedRegex::Host(re, peak_bytes), bytes, order)) => {
+                Some((re.clone(), *peak_bytes, *bytes, *order))
+            }
+            _ => None,
+        }
+    }
+
+    fn get_portable(
+        &self,
+        key: &RegexKeyRef<'_>,
+    ) -> Option<crate::function_library::PortableRegex> {
+        match self.lock().get(key as &dyn RegexKeyView) {
+            Some((CachedRegex::Portable(entry), _, _)) => Some(
+                crate::function_library::PortableRegex::from_entry(entry.clone()),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Insert an entry, and return its insertion order.
+    fn insert(&self, key: RegexKey, value: CachedRegex, bytes: usize) -> u64 {
+        let order = self
+            .inserted
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.lock().insert(key, (value, bytes, order));
+        self.bytes
+            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        order
+    }
+
+    /// Drop the entries `release` selects and release their charge.
+    fn evict(&self, release: impl Fn(&CachedRegex, u64) -> bool) {
+        let mut entries = self.lock();
+        let mut released = 0usize;
+        entries.retain(|_, (value, bytes, order)| {
+            let drop = release(value, *order);
+            if drop {
+                released = released.saturating_add(*bytes);
+            }
+            !drop
+        });
+        self.bytes
+            .fetch_sub(released, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Drop the entries whose compiled program dropping them frees, and
+    /// release their charge: a portable entry when the cache holds the
+    /// last reference to it (the built-in functions search only through a
+    /// `PortableRegex` they hold), and a host entry whose insertion order is
+    /// not in `lent`, the host regexes `get_or_compile_regex` gave a clone
+    /// of to the running function. A clone a host function stores past its own
+    /// call is the host's memory, like anything else it allocates.
+    fn evict_releasable(&self, lent: &std::collections::HashSet<u64>) {
+        self.evict(|value, order| Self::releasable(value, order, lent));
+    }
+
+    fn releasable(value: &CachedRegex, order: u64, lent: &std::collections::HashSet<u64>) -> bool {
+        match value {
+            CachedRegex::Portable(entry) => std::sync::Arc::strong_count(entry) == 1,
+            CachedRegex::Host(..) => !lent.contains(&order),
+        }
+    }
+
+    /// Drop the releasable entry (see [`Self::evict_releasable`]) cached
+    /// first, if there is one, and release its charge.
+    fn evict_oldest_releasable(&self, lent: &std::collections::HashSet<u64>) {
+        let oldest = self
+            .lock()
+            .values()
+            .filter(|(value, _, order)| Self::releasable(value, *order, lent))
+            .map(|(_, _, order)| *order)
+            .min();
+        if let Some(oldest) = oldest {
+            self.evict(|_, order| order == oldest);
+        }
+    }
+}
 
 /// Result of expression evaluation.
 #[derive(Debug)]
@@ -270,15 +492,23 @@ pub struct Evaluator<'a> {
     /// target explicitly through `eval_node` so a caller's target can never
     /// leak into operand evaluation (RFC 0005 propagation rules).
     target_type: Option<crate::types::ExprType>,
-    regex_cache: std::collections::HashMap<String, regex::Regex>,
+    /// Compiled regexes, charged to the memory budget on top of
+    /// `current_memory` (see [`RegexCache`]).
+    regex_cache: RegexCache,
+    /// The insertion orders of the cached host regexes
+    /// `get_or_compile_regex` has given the running function a clone of,
+    /// which keeps an entry's compiled program alive. Cleared when each
+    /// function returns.
+    regex_lent: std::collections::HashSet<u64>,
+    /// The charge for the compiled regexes the running function holds that
+    /// are not cached, and anything else it holds with `hold_call_memory`,
+    /// released when it returns.
+    regex_lent_bytes: usize,
     /// The failure typing the last comprehension over unknown elements
     /// absorbed (2026-02 §1.3.7), keyed by the comprehension node's
     /// address. Indexing that comprehension directly names it as the
     /// reason the list is always empty.
     absorbed_listcomp_failure: Option<(usize, ExpressionError)>,
-    /// Running total of estimated bytes consumed by `regex_cache` entries.
-    /// Charged to `current_memory` so the memory budget covers compiled regexes.
-    regex_cache_bytes: usize,
 }
 
 static EMPTY_KEYWORD_RENAMES: std::sync::LazyLock<std::collections::HashMap<String, String>> =
@@ -323,9 +553,10 @@ impl<'a> Evaluator<'a> {
             // `ExprProfile::current()` profile anyway.
             library: &crate::default_library::DEFAULT_LIBRARY,
             target_type: None,
-            regex_cache: std::collections::HashMap::new(),
+            regex_cache: RegexCache::default(),
+            regex_lent: std::collections::HashSet::new(),
+            regex_lent_bytes: 0,
             absorbed_listcomp_failure: None,
-            regex_cache_bytes: 0,
         }
     }
 
@@ -644,13 +875,14 @@ impl<'a> Evaluator<'a> {
             }
         }
         self.current_memory += value.memory_size();
-        if self.current_memory > self.peak_memory {
-            self.peak_memory = self.current_memory;
+        if over_budget(self.charged_memory(), self.memory_limit) {
+            self.regex_cache.evict_releasable(&self.regex_lent);
         }
-        if self.current_memory > self.memory_limit {
+        self.note_peak();
+        if over_budget(self.charged_memory(), self.memory_limit) {
             Err(ExpressionError::from_kind(
                 ExpressionErrorKind::MemoryLimitExceeded {
-                    used: self.current_memory,
+                    used: self.charged_memory(),
                     limit: self.memory_limit,
                 },
             ))
@@ -684,6 +916,7 @@ impl<'a> Evaluator<'a> {
         let input_size: usize = args.iter().map(|a| a.memory_size()).sum();
         let lib = self.library;
         let result = lib.call(name, &args, self);
+        self.release_lent_regexes();
         self.current_memory = self.current_memory.saturating_sub(input_size);
         self.track(result?)
     }
@@ -1593,6 +1826,7 @@ impl<'a> Evaluator<'a> {
                 } else {
                     lib.call(name, &args, self)
                 };
+                self.release_lent_regexes();
                 let result = result.map_err(|e| {
                     let src = self.expr_source.unwrap_or("");
                     let call_node = ast::Expr::Call(c.clone());
@@ -1971,9 +2205,10 @@ impl<'a> Evaluator<'a> {
             keyword_renames: self.keyword_renames,
             library: self.library,
             target_type: None,
-            regex_cache: std::collections::HashMap::new(),
+            regex_cache: RegexCache::default(),
+            regex_lent: std::collections::HashSet::new(),
+            regex_lent_bytes: 0,
             absorbed_listcomp_failure: None,
-            regex_cache_bytes: 0,
         }
     }
 
@@ -1994,47 +2229,58 @@ impl<'a> Evaluator<'a> {
     /// allocation for memory that is not live.
     ///
     /// The regex cache lent to the child by [`Self::lend_regex_cache`]
-    /// comes back here too, with its byte charge, *before* the reset:
-    /// the cache outlives the iteration, so its charge must as well.
-    /// `baseline` comes from [`Self::footprint_baseline`] (net of the
-    /// regex charge), and [`Self::reset_footprint`] adds back the
-    /// charge as it stands now — entries the child cached stay charged
-    /// exactly once, and entries cached before the baseline are not
-    /// counted twice.
+    /// comes back here too, before the reset. The cache's charge is kept
+    /// apart from `current_memory` (see [`RegexCache`]), so the reset
+    /// leaves the entries the child cached, and their charge, in place.
     fn absorb_spend_and_reset(&mut self, child: &mut Evaluator, baseline: usize) {
         self.peak_memory = child.peak_memory;
         self.operation_count = child.operation_count;
         self.regex_cache = std::mem::take(&mut child.regex_cache);
-        self.regex_cache_bytes = std::mem::take(&mut child.regex_cache_bytes);
         self.reset_footprint(baseline);
     }
 
-    /// Move the regex cache, and the bytes it charges, into `child` for
-    /// the duration of a comprehension scope. The child's
-    /// `current_memory` (copied from this evaluator) already includes
-    /// that charge, so the two move together and the child's own resets
-    /// keep it. Every exit hands both back through
+    /// Move the regex cache, with its charge, into `child` for the duration
+    /// of a comprehension scope. Every exit hands it back through
     /// [`Self::absorb_spend_and_reset`].
     fn lend_regex_cache(&mut self, child: &mut Evaluator) {
         child.regex_cache = std::mem::take(&mut self.regex_cache);
-        child.regex_cache_bytes = std::mem::take(&mut self.regex_cache_bytes);
     }
 
-    /// The live footprint net of the regex cache's charge, for a later
-    /// [`Self::reset_footprint`]. Footprint resets drop transient
-    /// values, but the regex cache is cumulative for the whole
-    /// evaluation: an entry cached after the baseline was captured is
-    /// still resident after the reset, so resetting to a raw
-    /// `current_memory` snapshot would silently uncharge it (and later
-    /// cache hits are free), letting the cache grow past the budget.
+    /// The live footprint of the values, for a later
+    /// [`Self::reset_footprint`]. It excludes the regex cache's charge,
+    /// which is kept apart because the cache is cumulative for the whole
+    /// evaluation.
     fn footprint_baseline(&self) -> usize {
-        self.current_memory.saturating_sub(self.regex_cache_bytes)
+        self.current_memory
     }
 
-    /// Reset the live footprint to a [`Self::footprint_baseline`] plus
-    /// the regex cache's current charge.
+    /// Reset the live footprint of the values to a
+    /// [`Self::footprint_baseline`].
     fn reset_footprint(&mut self, baseline: usize) {
-        self.current_memory = baseline.saturating_add(self.regex_cache_bytes);
+        self.current_memory = baseline;
+    }
+
+    /// The memory charged now: the live values, the regex cache, and the
+    /// uncached regexes the running function holds.
+    fn charged_memory(&self) -> usize {
+        self.current_memory
+            .saturating_add(self.regex_cache.bytes())
+            .saturating_add(self.regex_lent_bytes)
+    }
+
+    /// Release what the function that just returned held: its uncached
+    /// regexes' charge, and the pin on the host entries it was lent.
+    fn release_lent_regexes(&mut self) {
+        self.regex_lent.clear();
+        self.regex_lent_bytes = 0;
+    }
+
+    /// Raise `peak_memory` to [`Self::charged_memory`].
+    fn note_peak(&mut self) {
+        let charged = self.charged_memory();
+        if charged > self.peak_memory {
+            self.peak_memory = charged;
+        }
     }
 
     /// Evaluate `node` where the caller may absorb a failure: the
@@ -2327,6 +2573,12 @@ impl<'a> Evaluator<'a> {
             let mut combined = base_symtabs.clone();
             combined.push(&tmp);
             let mut child = self.child_evaluator(&combined);
+            // The result built so far is live while the body runs, so the
+            // body's checks see it. The parent's footprint doesn't hold it,
+            // and resets to `memory_baseline` when the child settles, so it
+            // is charged once: here for the body, and by `result`'s own
+            // check for the push.
+            child.current_memory = child.current_memory.saturating_add(result.held_bytes());
             self.lend_regex_cache(&mut child);
             let mut include = true;
             if let Some(if_clause) = gen.ifs.first() {
@@ -2407,8 +2659,15 @@ impl<'a> Evaluator<'a> {
         // The iterable is consumed by the comprehension: release its
         // tracked memory now that iteration is done (the borrowing
         // iterators above held it until the loop ended).
+        // Its charge is released, so it is dropped too, keeping only its
+        // type, before any later check that doesn't see it.
         self.release(&iterable);
+        let iterable_var = self.comprehension_var_of(&iterable);
+        drop(iterable);
         if filter_unresolved {
+            // The elements built so far are abandoned: drop them before
+            // typing the body, whose checks don't see them.
+            drop(result);
             // Conclude exactly as the unresolved-iterable path does.
             // The body's type is derived with the loop variable
             // *unresolved*, not the concrete element that triggered the
@@ -2416,7 +2675,7 @@ impl<'a> Evaluator<'a> {
             // runtime filter may exclude could raise a spurious value
             // error (e.g. `[1 // f for f in [0, 1] if f > Task.Param.N]`
             // must not divide by zero here).
-            return match self.comprehension_var_of(&iterable)? {
+            return match iterable_var? {
                 crate::types::ComprehensionVar::Typed(elem_type) => {
                     self.eval_listcomp_unresolved(lc, gen.ifs.first(), &var_name, elem_type)
                 }
@@ -2541,7 +2800,11 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         }
     }
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError> {
-        let projected = self.current_memory.saturating_add(bytes);
+        let projected = |this: &Self| this.charged_memory().saturating_add(bytes);
+        if over_budget(projected(self), self.memory_limit) && self.regex_cache.bytes() > 0 {
+            self.regex_cache.evict_releasable(&self.regex_lent);
+        }
+        let projected = projected(self);
         if over_budget(projected, self.memory_limit) {
             Err(ExpressionError::from_kind(
                 ExpressionErrorKind::MemoryLimitExceeded {
@@ -2553,51 +2816,113 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
             Ok(())
         }
     }
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+        self.check_memory(bytes)?;
+        self.regex_lent_bytes = self.regex_lent_bytes.saturating_add(bytes);
+        self.note_peak();
+        Ok(())
+    }
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
-        if let Some(re) = self.regex_cache.get(pattern) {
-            return Ok(re.clone());
-        }
-
-        // Charge operations proportional to pattern length before compiling.
-        // Regex compilation is orders of magnitude more expensive per op than
-        // a cheap AST step; charging len(pattern) operations brings the cost
-        // into line with the operation budget's intent.
-        self.count_ops(pattern.len().max(1))?;
-
-        let re = regex::RegexBuilder::new(pattern)
-            .size_limit(REGEX_SIZE_LIMIT)
-            .build()
-            .map_err(|e| ExpressionError::new(format!("Invalid regex: {e}")))?;
-
-        // Only charge the memory budget when the regex will actually be
-        // retained in the cache.  Past the cap, the regex is compiled,
-        // used for this call, and dropped — no persistent memory cost, so
-        // charging it would make `current_memory` diverge from real memory.
-        // The transient compile cost is already bounded by the op charge.
-        //
-        // `regex::Regex` does not expose its compiled size, so use the
-        // configured `REGEX_SIZE_LIMIT` as the conservative per-entry charge
-        // — the same "deliberately broad ceiling" pattern used by the
-        // `repr_*` preflight (`MAX_ESCAPE_EXPANSION`).  This bounds total
-        // cache memory to at most MAX_REGEX_CACHE_ENTRIES × REGEX_SIZE_LIMIT.
-        //
-        // When the entry's charge would not fit the memory budget, fall
-        // back to the same uncached path: the regex is not retained, so
-        // memory stays bounded, and evaluations with a memory limit below
-        // one entry keep working. `check_memory` only projects the charge,
-        // so nothing is charged (current or peak) on the fallback.
-        let entry_cost = REGEX_SIZE_LIMIT.saturating_add(pattern.len());
-        if self.regex_cache.len() < MAX_REGEX_CACHE_ENTRIES && self.check_memory(entry_cost).is_ok()
-        {
-            self.current_memory = self.current_memory.saturating_add(entry_cost);
-            if self.current_memory > self.peak_memory {
-                self.peak_memory = self.current_memory;
+        let key = RegexKeyRef::host(pattern);
+        // A hit is charged nothing, but is checked against its compile's
+        // largest memory check beside the regex's own charge, as the miss
+        // was, so whether the lookup fits doesn't depend on what is cached
+        // (see `get_or_compile_portable_regex`).
+        // The check can't evict this entry, which is lent to the running
+        // function first, so the second lookup finds it.
+        if let Some((_, peak_bytes, bytes, order)) = self.regex_cache.get_host(&key) {
+            self.regex_lent.insert(order);
+            self.check_memory(peak_bytes.saturating_sub(bytes))?;
+            if let Some((re, _, _, _)) = self.regex_cache.get_host(&key) {
+                return Ok(re);
             }
-            self.regex_cache_bytes = self.regex_cache_bytes.saturating_add(entry_cost);
-            self.regex_cache.insert(pattern.to_string(), re.clone());
         }
-
+        let (re, cost, charges) = crate::functions::regex::compile_regex(self, pattern)?;
+        if let Some(order) = self.retain_regex(
+            RegexKey::Host(pattern.to_string()),
+            CachedRegex::Host(re.clone(), charges.peak_bytes),
+            cost.entry_bytes,
+        )? {
+            self.regex_lent.insert(order);
+        }
         Ok(re)
+    }
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<crate::function_library::PortableRegex, ExpressionError> {
+        let key = RegexKeyRef::portable(pattern, anchored);
+        // A hit was validated and compiled when it missed, and isn't
+        // validated, compiled or charged again: only a miss is charged the
+        // compile's operations and memory. A hit is checked against the
+        // miss's largest memory check, less the entry's own charge, which
+        // the cache holds, so whether a lookup fits the memory limit
+        // doesn't depend on what is cached. The check, made without a
+        // lease, may evict the entry, which makes this lookup a miss.
+        //
+        // Which lookups hit is the same on every run of one expression
+        // with the same inputs and limits: the cache keeps at most
+        // `MAX_REGEX_CACHE_ENTRIES`, evicts the releasable entry cached
+        // first when it is full, and otherwise evicts only when a memory
+        // check, itself deterministic, would fail.
+        let check = self.regex_cache.get_portable(&key).map(|re| {
+            re.compile_memory()
+                .saturating_sub(re.estimated_entry_bytes())
+        });
+        if let Some(check) = check {
+            self.check_memory(check)?;
+            if let Some(re) = self.regex_cache.get_portable(&key) {
+                return Ok(re);
+            }
+        }
+        let (portable, cost) =
+            crate::functions::regex::compile_portable_regex(self, pattern, anchored)?;
+        self.retain_regex(
+            RegexKey::Portable {
+                pattern: pattern.to_string(),
+                anchored,
+            },
+            CachedRegex::Portable(portable.entry().clone()),
+            cost.entry_bytes,
+        )?;
+        Ok(portable)
+    }
+}
+
+impl Evaluator<'_> {
+    /// Charge a compiled regex the running function now holds,
+    /// `entry_cost`, for as long as it is live: cache it under `key` with
+    /// the charge when the cache has room, after evicting the releasable
+    /// entry cached first if the cache is full, or else charge it until the
+    /// function returns. The charge is checked first, which may evict
+    /// releasable entries; the compile's build projection, at least the
+    /// entry's charge, has just passed beside the same charges, so for the
+    /// evaluator's own compiles it is a guard that doesn't fail.
+    /// Returns the entry's insertion order when it was cached.
+    ///
+    /// `regex::Regex` does not expose its heap size, so the charge is the
+    /// estimate from `regex_compile_cost`: at least `REGEX_SIZE_LIMIT`, and
+    /// more for a pattern whose HIR describes a larger compiled program.
+    fn retain_regex(
+        &mut self,
+        key: RegexKey,
+        value: CachedRegex,
+        entry_cost: usize,
+    ) -> Result<Option<u64>, ExpressionError> {
+        use crate::function_library::EvalContext;
+        self.check_memory(entry_cost)?;
+        if self.regex_cache.len() >= MAX_REGEX_CACHE_ENTRIES {
+            self.regex_cache.evict_oldest_releasable(&self.regex_lent);
+        }
+        let order = if self.regex_cache.len() < MAX_REGEX_CACHE_ENTRIES {
+            Some(self.regex_cache.insert(key, value, entry_cost))
+        } else {
+            self.regex_lent_bytes = self.regex_lent_bytes.saturating_add(entry_cost);
+            None
+        };
+        self.note_peak();
+        Ok(order)
     }
 }
 
@@ -2813,5 +3138,241 @@ mod tests {
         // A bare `unresolved` (any type), as `ExprType::new` builds it.
         let bare = ExprType::new(crate::types::TypeCode::Unresolved, vec![]).unwrap();
         assert!(is_bool_compatible(&bare));
+    }
+
+    const PORTABLE: usize = (1 << 20) + "(a)b".len();
+    const HOST: usize = (1 << 20) + "cd".len();
+
+    /// An evaluator under `limit` that has cached one portable and one host
+    /// regex, with the entries' charges.
+    ///
+    /// Each entry is charged 1 MiB plus its pattern's length.
+    fn with_two_entries(limit: usize) -> (Evaluator<'static>, usize) {
+        use crate::function_library::EvalContext;
+        static TABLES: std::sync::LazyLock<Vec<&'static SymbolTable>> =
+            std::sync::LazyLock::new(|| vec![Box::leak(Box::new(SymbolTable::new()))]);
+        let mut ev = Evaluator::new(&TABLES).with_memory_limit(limit);
+        ev.get_or_compile_portable_regex("(a)b", false).unwrap();
+        ev.get_or_compile_regex("cd").unwrap();
+        assert_eq!(ev.regex_cache.len(), 2);
+        let bytes = ev.regex_cache.bytes();
+        assert_eq!(bytes, PORTABLE + HOST);
+        assert_eq!(ev.charged_memory(), bytes);
+        (ev, bytes)
+    }
+
+    #[test]
+    fn check_memory_evicts_only_unleased_portable_entries() {
+        use crate::function_library::EvalContext;
+        let limit = 3 << 20;
+        let (ev, _) = with_two_entries(limit);
+        let need = limit - HOST;
+        // The projection fits only once the portable entry is released.
+        ev.check_memory(need).unwrap();
+        assert_eq!(ev.regex_cache.len(), 1, "the host entry stays");
+        assert_eq!(ev.regex_cache.bytes(), HOST);
+        // With no portable entry left, a larger projection fails, and the
+        // host entry is still not released.
+        let e = ev.check_memory(need + 1).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Expression memory usage ({} bytes) exceeded limit ({limit} bytes)",
+                limit + 1
+            )
+        );
+        assert_eq!(ev.regex_cache.len(), 1);
+    }
+
+    #[test]
+    fn check_memory_keeps_a_leased_portable_entry_charged() {
+        use crate::function_library::EvalContext;
+        let limit = 3 << 20;
+        let (mut ev, bytes) = with_two_entries(limit);
+        let lease = ev.get_or_compile_portable_regex("(a)b", false).unwrap();
+        let e = ev.check_memory(limit - HOST).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Expression memory usage ({} bytes) exceeded limit ({limit} bytes)",
+                limit + PORTABLE
+            )
+        );
+        assert_eq!(
+            ev.regex_cache.bytes(),
+            bytes,
+            "the leased entry stays charged"
+        );
+        drop(lease);
+        ev.check_memory(limit - HOST).unwrap();
+        assert_eq!(ev.regex_cache.bytes(), HOST);
+    }
+
+    #[test]
+    fn track_evicts_host_entries_after_a_function_returns() {
+        let limit = 3 << 20;
+        let (mut ev, bytes) = with_two_entries(limit);
+        // As when the function that compiled the host regex has returned.
+        ev.release_lent_regexes();
+        let value = ExprValue::String("x".repeat(limit - HOST));
+        let size = value.memory_size();
+        assert!(size > limit - bytes && size <= limit);
+        ev.track(value).unwrap();
+        assert_eq!(ev.regex_cache.len(), 0);
+        assert_eq!(ev.regex_cache.bytes(), 0);
+        assert_eq!(ev.charged_memory(), size);
+        assert_eq!(
+            ev.peak_memory, size,
+            "the peak is the value alone, after the eviction"
+        );
+    }
+
+    #[test]
+    fn track_keeps_a_leased_portable_entry_charged() {
+        use crate::function_library::EvalContext;
+        let limit = 3 << 20;
+        let (mut ev, _) = with_two_entries(limit);
+        ev.release_lent_regexes();
+        let lease = ev.get_or_compile_portable_regex("(a)b", false).unwrap();
+        let value = ExprValue::String("x".repeat(limit - HOST));
+        let size = value.memory_size();
+        let e = ev.track(value).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Expression memory usage ({} bytes) exceeded limit ({limit} bytes)",
+                size + PORTABLE
+            )
+        );
+        assert_eq!(ev.regex_cache.len(), 1, "only the host entry is released");
+        drop(lease);
+    }
+
+    #[test]
+    fn check_memory_evicts_host_entries_when_no_clone_is_lent() {
+        use crate::function_library::EvalContext;
+        let limit = 3 << 20;
+        let (mut ev, _) = with_two_entries(limit);
+        // As when the function that compiled the host regex has returned.
+        ev.release_lent_regexes();
+        ev.check_memory(limit).unwrap();
+        assert_eq!(ev.regex_cache.len(), 0);
+        assert_eq!(ev.regex_cache.bytes(), 0);
+    }
+
+    #[test]
+    fn cache_hits_are_charged_no_operations() {
+        use crate::function_library::EvalContext;
+        static TABLES: std::sync::LazyLock<Vec<&'static SymbolTable>> =
+            std::sync::LazyLock::new(|| vec![Box::leak(Box::new(SymbolTable::new()))]);
+        let mut ev = Evaluator::new(&TABLES).with_memory_limit(3 << 20);
+        ev.get_or_compile_portable_regex("(a)b", false).unwrap();
+        ev.get_or_compile_regex("cd").unwrap();
+        let misses = ev.operation_count;
+        assert_eq!(ev.get_or_compile_regex("cd").unwrap().as_str(), "cd");
+        let hit = ev.get_or_compile_portable_regex("(a)b", false).unwrap();
+        assert_eq!(hit.as_str(), "(a)b");
+        // A hit is charged no operations, and nothing is compiled.
+        assert_eq!(ev.operation_count, misses);
+        assert_eq!(ev.regex_cache.len(), 2);
+    }
+
+    #[test]
+    fn uncached_and_cached_regexes_are_charged_alike() {
+        use crate::function_library::EvalContext;
+        static TABLES: std::sync::LazyLock<Vec<&'static SymbolTable>> =
+            std::sync::LazyLock::new(|| vec![Box::leak(Box::new(SymbolTable::new()))]);
+        let limit = 64 << 20;
+        // One evaluator caches `(a)b`; the other's cache is full of lent
+        // host entries, so it holds `(a)b` uncached.
+        let mut cached = Evaluator::new(&TABLES).with_memory_limit(limit);
+        let mut full = Evaluator::new(&TABLES).with_memory_limit(limit);
+        for i in 0..MAX_REGEX_CACHE_ENTRIES {
+            full.get_or_compile_regex(&format!("h{i}")).unwrap();
+        }
+        let before = (cached.charged_memory(), full.charged_memory());
+        let a = cached.get_or_compile_portable_regex("(a)b", false).unwrap();
+        let b = full.get_or_compile_portable_regex("(a)b", false).unwrap();
+        assert_eq!(cached.regex_cache.len(), 1);
+        assert_eq!(full.regex_cache.len(), MAX_REGEX_CACHE_ENTRIES);
+        assert_eq!(
+            cached.charged_memory() - before.0,
+            full.charged_memory() - before.1,
+            "the uncached regex is charged what the cached one is"
+        );
+        assert_eq!(full.regex_lent_bytes, PORTABLE);
+        // The uncached charge lasts until the function returns.
+        drop((a, b));
+        full.release_lent_regexes();
+        assert_eq!(full.charged_memory(), before.1);
+    }
+
+    #[test]
+    fn cache_keys_of_each_kind_are_found_by_their_borrowed_views() {
+        use crate::function_library::EvalContext;
+        let tables: Vec<&SymbolTable> = vec![];
+        let mut ev = Evaluator::new(&tables);
+        // The same pattern as a host, an unanchored and an anchored entry:
+        // three entries, each found again by a borrowed view of its key.
+        ev.get_or_compile_regex("x").unwrap();
+        ev.get_or_compile_portable_regex("x", false).unwrap();
+        ev.get_or_compile_portable_regex("x", true).unwrap();
+        assert_eq!(ev.regex_cache.len(), 3);
+        assert!(ev.regex_cache.get_host(&RegexKeyRef::host("x")).is_some());
+        assert!(ev
+            .regex_cache
+            .get_portable(&RegexKeyRef::portable("x", false))
+            .is_some());
+        let anchored = ev
+            .regex_cache
+            .get_portable(&RegexKeyRef::portable("x", true));
+        assert_eq!(
+            anchored.map(|re| re.as_str().to_string()),
+            Some("^(?:x)".to_string())
+        );
+        assert_eq!(
+            [
+                RegexKey::Host("x".into()).parts(),
+                RegexKey::Portable {
+                    pattern: "x".into(),
+                    anchored: false
+                }
+                .parts(),
+                RegexKey::Portable {
+                    pattern: "x".into(),
+                    anchored: true
+                }
+                .parts(),
+            ],
+            [(0, "x"), (1, "x"), (2, "x")]
+        );
+    }
+
+    #[test]
+    fn cache_admission_evicts_only_releasable_entries() {
+        use crate::function_library::EvalContext;
+        let has = |ev: &Evaluator, key: RegexKey| ev.regex_cache.lock().contains_key(&key);
+        let portable = |p: &str| RegexKey::Portable {
+            pattern: p.to_string(),
+            anchored: false,
+        };
+        let (mut ev, _) = with_two_entries(3 << 20);
+        // A third entry fits only once the unleased `(a)b` is evicted; the
+        // lent host entry `cd` stays.
+        ev.get_or_compile_portable_regex("(e)fg", false).unwrap();
+        assert!(!has(&ev, portable("(a)b")));
+        assert!(has(&ev, RegexKey::Host("cd".into())));
+        assert!(has(&ev, portable("(e)fg")));
+        assert_eq!(ev.regex_cache.bytes(), HOST + (1 << 20) + 5);
+        // With `(e)fg` leased and `cd` lent, nothing can be evicted, and a
+        // fourth regex doesn't fit.
+        let lease = ev.get_or_compile_portable_regex("(e)fg", false).unwrap();
+        let e = ev.get_or_compile_portable_regex("(h)i", false).unwrap_err();
+        assert!(
+            e.to_string().starts_with("Expression memory usage ("),
+            "{e}"
+        );
+        assert!(has(&ev, portable("(e)fg")));
+        drop(lease);
     }
 }
