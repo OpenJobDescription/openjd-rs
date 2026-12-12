@@ -150,7 +150,9 @@ pub fn create_job(
 
 /// §7.4.1 steps 2–7 for one Step. A Step with an error from steps 2–4 has
 /// no fixed set of Environments (it is stopped), so steps 5–7 are not
-/// taken for it.
+/// taken for it; its Step Environments' `enableIf`s are evaluated once for
+/// the Job instead
+/// ([`env_params::evaluate_step_environment_enable_ifs_for_job`]).
 fn take_job_creation_steps<'a>(
     sub: &Submission<'_>,
     envs: &env_params::Environments<'a>,
@@ -161,9 +163,11 @@ fn take_job_creation_steps<'a>(
     env_params::step3_resolve_entries(envs, state, staged);
     env_params::step4_environment_set(envs, state, staged);
     state.stopped = staged.stopped(state.index);
-    if !state.stopped {
+    if state.stopped {
+        env_params::evaluate_step_environment_enable_ifs_for_job(sub, envs, state, staged);
+    } else {
         env_params::step5_effective_values(sub, envs, state, staged);
-        env_params::step6_enable_ifs(sub, envs, state, staged);
+        env_params::step6_enable_ifs_and_groups(sub, envs, state, staged);
         env_params::step7_value_checks(envs, state, staged);
     }
 }

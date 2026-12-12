@@ -21,14 +21,11 @@
 //!   sessions enter, by `activation` and its `environment:` entries, plus
 //!   its step environments, less any whose `enableIf` is `false`) may
 //!   define any wrap hook. With `ENV_PARAMS`, template validation counts
-//!   only the Environments certainly entered, and job creation checks each
-//!   Step's set as it decides it. Both decide each Environment's status
-//!   with [`Environment::step_status`] and build a Step's layers from it
-//!   with [`wrap_layers`]. Job creation does not yet apply an Environment's
-//!   `exclusiveGroup` (`specs/model/job-creation.md`, "Environments and
-//!   their values (ENV_PARAMS)"), so it can reject a Job whose template
-//!   validation passed. Both stages report it with [`report_wrap_layers`],
-//!   once for Steps with the same layers.
+//!   only the Environments certainly entered, and job creation checks the
+//!   final set. Both decide each Environment's status with
+//!   [`decide_job_environments`] and build a Step's layers from it with
+//!   [`wrap_layers`], and report it with [`report_wrap_layers`], once for
+//!   Steps with the same layers.
 //! - **EXPR prerequisite.** A template that lists `WRAP_ACTIONS` in
 //!   `extensions:` must also list `EXPR`.
 
@@ -39,8 +36,8 @@ use crate::error::{path_field, path_index, PathElement, ValidationErrors};
 use crate::job::EnvironmentStatus;
 use crate::template::actions::EnvironmentActions;
 use crate::template::{
-    Environment, EnvironmentParameterDefinition, EnvironmentTemplate, JobTemplate, KnownEntry,
-    KnownStatus, StepTemplate,
+    decide_job_environments, Environment, EnvironmentParameterDefinition, EnvironmentTemplate,
+    JobTemplate, KnownEntry, KnownStatus, StepTemplate,
 };
 use crate::types::{ModelExtension, ValidationContext};
 
@@ -134,12 +131,8 @@ pub(crate) fn validate_wrap_actions_job_template(
     // Sessions certainly enter depends on the Step (§4, after item 10):
     // [`known_step_statuses`] decides them as job creation does, from what
     // is known (§7.6 rule 5). Anything not known is decided at job
-    // creation, which checks each Step's set as it decides it, so only a
-    // violation that holds whatever the expressions resolve to is reported
-    // here. Job creation does not yet apply an Environment's
-    // `exclusiveGroup` (`specs/model/job-creation.md`, "Environments and
-    // their values (ENV_PARAMS)"), so it can reject a Job whose template
-    // validation passed.
+    // creation, which checks the final set, so only a violation that holds
+    // whatever the expressions resolve to is reported here.
     let env_params = ctx.profile.has_extension(ModelExtension::EnvParams);
     let job_layers: Vec<String> = if env_params {
         Vec::new()
@@ -184,16 +177,17 @@ pub(crate) fn validate_wrap_actions_job_template(
 
 /// What template validation knows of `steps[i]` (`step`)'s Environments
 /// before the Job is created (§4, after item 10; §7.6 rule 5), by §7.4.1
-/// steps 4 and 6 as job creation takes them ([`Environment::step_status`]):
+/// steps 4 and 6 as job creation takes them ([`decide_job_environments`]):
 /// each Job Environment's status from its `activation`, own `enableIf` (as
-/// [`known_enable_if_for_step`] knows it for the Step) and the Step's entry
-/// for it, as far as each is known, and each Step
-/// Environment's from its `enableIf`. A grouped Job Environment is never
-/// certainly entered or disabled before the Environment Templates are
-/// known: one of its group may come first and supersede it (§4 item 7, and
-/// the paragraph after item 10). `reads` holds, per `jobEnvironments` entry,
-/// the definitions its own `enableIf` reads ([`job_environment_reads`]),
-/// found once for every Step.
+/// [`known_enable_if_for_step`] knows it for the Step), the Step's entry
+/// for it and its `exclusiveGroup`, as far as each is known, and each Step
+/// Environment's from its `enableIf`. The Environment Templates to be
+/// attached are not known, and one of them may come first in a group and
+/// take it (§4 item 7), so a grouped Job Environment is never certainly
+/// entered or disabled; it is certainly superseded where an earlier one of
+/// its group would certainly be entered by itself. `reads` holds, per
+/// `jobEnvironments` entry, the definitions its own `enableIf` reads
+/// ([`job_environment_reads`]), found once for every Step.
 pub(crate) fn known_step_statuses(
     jt: &JobTemplate,
     reads: &[Vec<&EnvironmentParameterDefinition>],
@@ -201,32 +195,38 @@ pub(crate) fn known_step_statuses(
     i: usize,
     step: &StepTemplate,
 ) -> (Vec<KnownStatus>, Vec<KnownStatus>) {
-    let job = jt
-        .job_environments
+    let job_envs = jt.job_environments.as_deref().unwrap_or(&[]);
+    let entries: Vec<KnownEntry> = job_envs
         .iter()
-        .flatten()
-        .enumerate()
-        .map(|(k, env)| {
-            let entry = known.entry_in_step(i, step, &env.name);
-            // The Step's first entry naming it supplies its values (§3.2
-            // constraint 3 forbids a second).
-            let supplied = step
-                .dependencies
-                .iter()
-                .flatten()
-                .find(|d| d.environment() == Some(env.name.as_str()))
-                .and_then(|d| d.parameters.as_ref())
-                .map(|p| &p.0)
-                .filter(|_| entry == KnownEntry::Enabled);
-            let enabled = known_enable_if_for_step(known.job_environment(k), &reads[k], supplied);
-            match env.step_status(true, entry, enabled) {
-                KnownStatus::Known(_) if env.effective_exclusive_group().is_some() => {
-                    KnownStatus::NotKnown
-                }
-                status => status,
-            }
-        })
+        .map(|env| known.entry_in_step(i, step, &env.name))
         .collect();
+    let enabled = |k: usize| {
+        let env = &job_envs[k];
+        // The Step's first entry naming it supplies its values (§3.2
+        // constraint 3 forbids a second).
+        let supplied = step
+            .dependencies
+            .iter()
+            .flatten()
+            .find(|d| d.environment() == Some(env.name.as_str()))
+            .and_then(|d| d.parameters.as_ref())
+            .map(|p| &p.0)
+            .filter(|_| entries[k] == KnownEntry::Enabled);
+        known_enable_if_for_step(known.job_environment(k), &reads[k], supplied)
+    };
+    let job = decide_job_environments(
+        job_envs
+            .iter()
+            .zip(&entries)
+            .map(|(env, &entry)| (env, entry, true)),
+        true,
+        false,
+        enabled,
+        |_| {},
+    )
+    .into_iter()
+    .map(|d| d.status)
+    .collect();
     let step_envs = (0..step.step_environments.iter().flatten().count())
         .map(|j| KnownStatus::from_enable_if(known.step_environment(i, j)))
         .collect();

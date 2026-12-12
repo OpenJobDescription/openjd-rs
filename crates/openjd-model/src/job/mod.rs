@@ -42,7 +42,7 @@ use crate::types::{EndOfLine, FileType};
 
 pub use environment_status::{
     EnvironmentScope, EnvironmentStatus, OptionalEntryNotFound, StepEnvironmentStatus,
-    StepEnvironmentStatuses,
+    StepEnvironmentStatuses, SupersedingEnvironment,
 };
 
 use crate::template::RangeConstraint;
@@ -189,7 +189,9 @@ impl Job {
     /// `activation: ALWAYS`, every one with `activation: BY_DEFAULT` that
     /// the Step does not decline with a disabled `environment:` entry
     /// (§3.2 item 3.2), and every one with `activation: ON_REQUEST` that an
-    /// enabled entry of the Step requests.
+    /// enabled entry of the Step requests, less any whose own `enableIf` is
+    /// `false` for the Step (§4 item 6) and any that an earlier member of
+    /// its `exclusiveGroup` supersedes (§4 item 7).
     ///
     /// With [`Step::environment_statuses`] `None` (a Job Template without
     /// `ENV_PARAMS`), that is every entry of `job_environments`, named by

@@ -429,8 +429,9 @@ impl Submission {
 /// `Step::enters_job_environment` answers for each Job Environment; its
 /// Step-scope entries are `Entered` or `Disabled`, and the `Entered` ones,
 /// in order, are the Step's `step_environments`;
-/// and every document is the Job Template. Without statuses, every Job
-/// Environment is entered.
+/// every document is the Job Template; and a row names who superseded it
+/// exactly when it is superseded. Without statuses, every Job Environment
+/// is entered.
 pub fn assert_statuses_agree(jt: &JobTemplate, job: &Job) {
     use openjd_model::job::{EnvironmentScope, EnvironmentStatus};
     let lists_env_params = jt
@@ -505,6 +506,26 @@ pub fn assert_statuses_agree(jt: &JobTemplate, job: &Job) {
                 .all(|s| s.document == Document::JobTemplate),
             "{statuses:?}"
         );
+        // A row names the member of its group that superseded it exactly
+        // when it is superseded: an earlier Entered Job row of its group.
+        for (k, row) in statuses.environments.iter().enumerate() {
+            assert_eq!(
+                row.superseded_by.is_some(),
+                row.status == EnvironmentStatus::Superseded,
+                "{statuses:?}"
+            );
+            if let Some(winner) = &row.superseded_by {
+                assert!(
+                    statuses.environments[..k].iter().any(|w| {
+                        w.environment == winner.environment
+                            && w.document == winner.document
+                            && w.scope == winner.scope
+                            && w.status == EnvironmentStatus::Entered
+                    }),
+                    "{statuses:?}"
+                );
+            }
+        }
     }
 }
 

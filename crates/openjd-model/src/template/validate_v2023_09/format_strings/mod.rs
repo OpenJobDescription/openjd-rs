@@ -29,7 +29,7 @@ pub(crate) use carried_forward::{
 };
 use constraints::ResolvedConstraint;
 pub(crate) use env_params::{
-    known_enable_ifs, known_environment_template_enable_if, KnownEnableIfs,
+    known_enable_ifs, known_environment_template_enable_if, step_template_scope, KnownEnableIfs,
 };
 use env_params::{
     validate_enable_if, validate_env_enable_if, validate_env_entry_values,
@@ -37,6 +37,7 @@ use env_params::{
 };
 use eval::{validate_fs_with, validate_int_range_fs};
 use host_requirements::validate_host_requirements_fs;
+pub(crate) use lets::let_name_strs;
 use lets::let_names;
 pub(crate) use scope::{add_params, env_param_names_and_types, unresolve_template_paths};
 use scope::{FsCtx, RetainedBindings, RETAINED_SCOPE_BUDGET};

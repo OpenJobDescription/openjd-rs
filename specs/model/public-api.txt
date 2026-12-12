@@ -316,6 +316,7 @@ pub fn openjd_model::job::EnvironmentScope::deserialize<__D>(__D) -> core::resul
 pub openjd_model::job::EnvironmentStatus::Declined
 pub openjd_model::job::EnvironmentStatus::Disabled
 pub openjd_model::job::EnvironmentStatus::Entered
+pub openjd_model::job::EnvironmentStatus::Superseded
 pub openjd_model::job::EnvironmentStatus::Unrecognized
 impl core::clone::Clone for openjd_model::job::EnvironmentStatus
 pub fn openjd_model::job::EnvironmentStatus::clone(&self) -> openjd_model::job::EnvironmentStatus
@@ -702,8 +703,10 @@ pub fn openjd_model::job::StepDependency::deserialize<__D>(__D) -> core::result:
 pub struct openjd_model::job::StepEnvironmentStatus
 pub openjd_model::job::StepEnvironmentStatus::document: openjd_model::job::Document
 pub openjd_model::job::StepEnvironmentStatus::environment: alloc::string::String
+pub openjd_model::job::StepEnvironmentStatus::exclusive_group: core::option::Option<alloc::string::String>
 pub openjd_model::job::StepEnvironmentStatus::scope: openjd_model::job::EnvironmentScope
 pub openjd_model::job::StepEnvironmentStatus::status: openjd_model::job::EnvironmentStatus
+pub openjd_model::job::StepEnvironmentStatus::superseded_by: core::option::Option<openjd_model::job::SupersedingEnvironment>
 impl core::clone::Clone for openjd_model::job::StepEnvironmentStatus
 pub fn openjd_model::job::StepEnvironmentStatus::clone(&self) -> openjd_model::job::StepEnvironmentStatus
 impl core::cmp::Eq for openjd_model::job::StepEnvironmentStatus
@@ -771,6 +774,24 @@ impl serde_core::ser::Serialize for openjd_model::job::StepScript
 pub fn openjd_model::job::StepScript::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::StepScript
 pub fn openjd_model::job::StepScript::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct openjd_model::job::SupersedingEnvironment
+pub openjd_model::job::SupersedingEnvironment::document: openjd_model::job::Document
+pub openjd_model::job::SupersedingEnvironment::environment: alloc::string::String
+pub openjd_model::job::SupersedingEnvironment::scope: openjd_model::job::EnvironmentScope
+impl core::clone::Clone for openjd_model::job::SupersedingEnvironment
+pub fn openjd_model::job::SupersedingEnvironment::clone(&self) -> openjd_model::job::SupersedingEnvironment
+impl core::cmp::Eq for openjd_model::job::SupersedingEnvironment
+impl core::cmp::PartialEq for openjd_model::job::SupersedingEnvironment
+pub fn openjd_model::job::SupersedingEnvironment::eq(&self, &openjd_model::job::SupersedingEnvironment) -> bool
+impl core::fmt::Debug for openjd_model::job::SupersedingEnvironment
+pub fn openjd_model::job::SupersedingEnvironment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for openjd_model::job::SupersedingEnvironment
+pub fn openjd_model::job::SupersedingEnvironment::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for openjd_model::job::SupersedingEnvironment
+impl serde_core::ser::Serialize for openjd_model::job::SupersedingEnvironment
+pub fn openjd_model::job::SupersedingEnvironment::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::SupersedingEnvironment
+pub fn openjd_model::job::SupersedingEnvironment::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub fn openjd_model::job::bind_environment_parameter<E>(&mut openjd_expr::symbol_table::SymbolTable, &str, &openjd_expr::value::ExprValue, core::option::Option<openjd_model::job::MapPath<'_, E>>, impl core::ops::function::Fn(alloc::string::String) -> E) -> core::result::Result<(), E>
 pub type openjd_model::job::MapPath<'a, E> = &'a mut dyn core::ops::function::FnMut(&str) -> core::result::Result<openjd_expr::value::ExprValue, E>
 pub mod openjd_model::step_dependency_graph

@@ -78,7 +78,8 @@ pub struct Environment {
     /// Template validation checks that the value is an `<Identifier>`
     /// (§7.1), and rejects the field without `ENV_PARAMS`, on a
     /// `stepEnvironments` entry, and on an Environment with `activation:
-    /// ALWAYS` (constraint 1). Job creation does not read it.
+    /// ALWAYS` (constraint 1). Job creation decides each Step's group at
+    /// §7.4.1 step 6 (`Superseded`).
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub exclusive_group: Option<String>,
     pub script: Option<EnvironmentScript>,
@@ -112,7 +113,8 @@ impl Environment {
     ///
     /// Template validation decides with what is known before the Job is
     /// created (§7.6 rule 5), job creation with what it evaluated, so the
-    /// two read the rule from one place. It applies, or not, by its
+    /// two read the rule from one place; [`decide_job_environments`] then
+    /// applies the `exclusiveGroup` rule. It applies, or not, by its
     /// `activation` and the entry ([`applies`](Self::applies)). One that
     /// applies is entered when it cannot be disabled (`ALWAYS`, for which an
     /// `enableIf` that is `false` is an error the caller reports, §3.2.2
@@ -199,6 +201,115 @@ impl Environment {
             .as_deref()
             .filter(|_| self.activation().allows_group())
     }
+}
+
+/// What §7.4.1 steps 4 and 6 decide about one Job Environment for one Step
+/// ([`decide_job_environments`]): its status, and for a superseded one,
+/// the index of the member of its `exclusiveGroup` that the Step's Sessions
+/// enter, when that is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepDecision {
+    /// Its status, as far as it is known.
+    pub(crate) status: KnownStatus,
+    /// For a `Superseded` one, the Environment (its index in the input)
+    /// that superseded it, when that is known; `None` otherwise.
+    pub(crate) superseded_by: Option<usize>,
+}
+
+/// §7.4.1 steps 4 and 6 for one Step: what is decided about each of `envs`,
+/// the Job's Environments in its Environment order, each with what the
+/// Step's `environment:` entry for it is ([`Environment::step_status`]),
+/// and then the `exclusiveGroup` rule over them (§4 item 7, and the
+/// paragraph after item 10). Template validation decides with what it
+/// knows, job creation with what it evaluated, so the two read the rule
+/// from one place.
+///
+/// The Environments are taken in order. One that does not apply to the
+/// Step is declined or not considered. For one that applies, or may apply:
+///
+/// - when an earlier one of its group would be entered by itself (applies
+///   and its own `enableIf` is known to be `true`), it is `Superseded` if it
+///   certainly applies, and not known otherwise; `superseded(i)` is called
+///   for each superseded one, and `superseded_by` names the earlier one when
+///   that one is certainly entered;
+/// - otherwise `enabled(i)` is its own `enableIf` for the Step (`None` when
+///   not known), which decides its status; a grouped one is certain only
+///   when no earlier one of its group may take the group, and one that is
+///   not disabled may take it.
+///
+/// `earlier_documents_known` is whether every document that comes before
+/// these Environments in the Job's Environment order is known. When it is
+/// not, as at template validation, which is not given the Environment
+/// Templates to be attached, an attached Environment may take any group
+/// first, so a grouped Environment is never certainly entered or disabled,
+/// though one is still certainly superseded by an earlier one that would be
+/// entered by itself. Template validation's value checks apply the same
+/// reading, that a grouped Job Environment is never certainly entered, on
+/// their own (`IndexedJobEnvironment::checks_values`). In a document that
+/// does not list `ENV_PARAMS` (`lists_env_params`), no Environment has a
+/// group.
+///
+/// An Environment whose `decides` flag is `false` (a `jobEnvironments`
+/// entry whose name an earlier one has, a template-validation error that
+/// job creation also meets in an edited template) gets the status of step
+/// 4 alone and takes no part in a group; `enabled` and `superseded` are not
+/// called for it.
+pub(crate) fn decide_job_environments<'e>(
+    envs: impl IntoIterator<Item = (&'e Environment, KnownEntry, bool)>,
+    lists_env_params: bool,
+    earlier_documents_known: bool,
+    mut enabled: impl FnMut(usize) -> Option<bool>,
+    mut superseded: impl FnMut(usize),
+) -> Vec<StepDecision> {
+    // Per group: the first member that may take it, whether that one
+    // certainly does, and whether one would be entered by itself.
+    let mut groups: HashMap<&str, (usize, bool, bool)> = HashMap::new();
+    let mut decisions = Vec::new();
+    for (i, (env, entry, decides)) in envs.into_iter().enumerate() {
+        let applies = env.applies(lists_env_params, entry);
+        if !decides || applies == KnownApplicability::DoesNotApply {
+            decisions.push(StepDecision {
+                status: env.step_status(lists_env_params, entry, Some(true)),
+                superseded_by: None,
+            });
+            continue;
+        }
+        let certain = applies == KnownApplicability::Applies;
+        let group = env.effective_exclusive_group().filter(|_| lists_env_params);
+        if let Some(&(first, first_certain, true)) = group.and_then(|g| groups.get(g)) {
+            let status = if certain {
+                superseded(i);
+                KnownStatus::Known(EnvironmentStatus::Superseded)
+            } else {
+                KnownStatus::NotKnown
+            };
+            decisions.push(StepDecision {
+                status,
+                superseded_by: (certain && first_certain).then_some(first),
+            });
+            continue;
+        }
+        let own_enable_if = enabled(i);
+        let status = env.step_status(lists_env_params, entry, own_enable_if);
+        let own = status.certainly_entered();
+        let status = match group {
+            // An earlier one of its group, or an earlier document's, may
+            // take the group.
+            Some(g) if !earlier_documents_known || groups.contains_key(g) => KnownStatus::NotKnown,
+            _ => status,
+        };
+        if let Some(g) = group.filter(|_| own_enable_if != Some(false)) {
+            groups
+                .entry(g)
+                .or_insert((i, status.certainly_entered(), false))
+                .2 |= own;
+        }
+        decisions.push(StepDecision {
+            status,
+            superseded_by: None,
+        });
+    }
+    decisions
 }
 
 /// What is known before the Job is created about whether an Environment
@@ -579,5 +690,177 @@ mod tests {
             EnvironmentActivation::default(),
             EnvironmentActivation::ByDefault
         );
+    }
+
+    /// `decide_job_environments` over a group in each input state, with
+    /// every earlier document known (job creation) and not (template
+    /// validation): who is entered, disabled, superseded or not known, and
+    /// who superseded whom; `enabled` is not called for one superseded or
+    /// one that does not apply, and `superseded` is called for each one
+    /// superseded.
+    #[test]
+    fn decide_job_environments_applies_the_group_rule() {
+        use crate::job::EnvironmentStatus::{Declined, Disabled as Off, Entered, Superseded};
+        use KnownStatus::{Known, NotConsidered, NotKnown as Unknown};
+        let grouped = |activation, group: &str| {
+            let mut e = env(activation);
+            e.exclusive_group = Some(group.into());
+            e
+        };
+        // Each row: the Environments with their entries and own enableIfs,
+        // then for known and not known earlier documents the decisions.
+        type Row<'a> = (
+            &'a str,
+            Vec<(Environment, KnownEntry, Option<bool>)>,
+            Vec<(KnownStatus, Option<usize>)>,
+            Vec<(KnownStatus, Option<usize>)>,
+        );
+        let g = |a| grouped(a, "G");
+        let rows: Vec<Row> = vec![
+            (
+                "the first enabled member is entered, the later superseded",
+                vec![
+                    (g(ByDefault), Absent, Some(true)),
+                    (g(ByDefault), Absent, Some(true)),
+                ],
+                vec![(Known(Entered), None), (Known(Superseded), Some(0))],
+                vec![(Unknown, None), (Known(Superseded), None)],
+            ),
+            (
+                "a disabled member lets the next in",
+                vec![
+                    (g(ByDefault), Absent, Some(false)),
+                    (g(ByDefault), Absent, Some(true)),
+                ],
+                vec![(Known(Off), None), (Known(Entered), None)],
+                vec![(Unknown, None), (Unknown, None)],
+            ),
+            (
+                "a member not known to be enabled may take the group",
+                vec![
+                    (g(ByDefault), Absent, None),
+                    (g(ByDefault), Absent, Some(true)),
+                    (g(ByDefault), Absent, Some(true)),
+                ],
+                vec![(Unknown, None), (Unknown, None), (Known(Superseded), None)],
+                vec![(Unknown, None), (Unknown, None), (Known(Superseded), None)],
+            ),
+            (
+                "an entry not known: not certain, but it may take the group",
+                vec![
+                    (g(ByDefault), NotKnown, Some(true)),
+                    (g(ByDefault), Absent, Some(true)),
+                    (g(OnRequest), NotKnown, Some(true)),
+                ],
+                vec![(Unknown, None), (Unknown, None), (Unknown, None)],
+                vec![(Unknown, None), (Unknown, None), (Unknown, None)],
+            ),
+            (
+                "declined and not requested members take no part",
+                vec![
+                    (g(ByDefault), Disabled, Some(true)),
+                    (g(OnRequest), Absent, Some(true)),
+                    (g(ByDefault), Absent, Some(true)),
+                ],
+                vec![
+                    (Known(Declined), None),
+                    (NotConsidered, None),
+                    (Known(Entered), None),
+                ],
+                vec![
+                    (Known(Declined), None),
+                    (NotConsidered, None),
+                    (Unknown, None),
+                ],
+            ),
+            (
+                "another group and an ungrouped one are decided alone",
+                vec![
+                    (g(ByDefault), Absent, Some(true)),
+                    (grouped(ByDefault, "H"), Absent, Some(true)),
+                    (env(ByDefault), Absent, Some(false)),
+                    (env(Always), Absent, Some(false)),
+                ],
+                vec![
+                    (Known(Entered), None),
+                    (Known(Entered), None),
+                    (Known(Off), None),
+                    (Known(Entered), None),
+                ],
+                vec![
+                    (Unknown, None),
+                    (Unknown, None),
+                    (Known(Off), None),
+                    (Known(Entered), None),
+                ],
+            ),
+            (
+                // Constraint 1, reported by template validation: an ALWAYS
+                // Environment's group has no effect.
+                "an ALWAYS member's group has no effect",
+                vec![
+                    (g(Always), Absent, Some(true)),
+                    (g(ByDefault), Absent, Some(true)),
+                ],
+                vec![(Known(Entered), None), (Known(Entered), None)],
+                vec![(Known(Entered), None), (Unknown, None)],
+            ),
+        ];
+        for (name, envs, known, not_known) in &rows {
+            for (earlier_known, want) in [(true, known), (false, not_known)] {
+                let mut asked = Vec::new();
+                let mut superseded = Vec::new();
+                let got = decide_job_environments(
+                    envs.iter().map(|(e, entry, _)| (e, *entry, true)),
+                    true,
+                    earlier_known,
+                    |i| {
+                        asked.push(i);
+                        envs[i].2
+                    },
+                    |i| superseded.push(i),
+                );
+                let got: Vec<_> = got.iter().map(|d| (d.status, d.superseded_by)).collect();
+                assert_eq!(
+                    &got, want,
+                    "{name}, earlier documents known: {earlier_known}"
+                );
+                for (i, (status, _)) in got.iter().enumerate() {
+                    assert_eq!(
+                        superseded.contains(&i),
+                        *status == Known(Superseded),
+                        "{name}: superseded({i})"
+                    );
+                    // Neither a superseded one nor one that does not apply
+                    // is asked for its enableIf.
+                    if *status == Known(Superseded)
+                        || envs[i].0.applies(true, envs[i].1) == KnownApplicability::DoesNotApply
+                    {
+                        assert!(!asked.contains(&i), "{name}: enabled({i})");
+                    }
+                }
+            }
+        }
+        // Without ENV_PARAMS there is no group, and every one is entered.
+        let envs = [g(ByDefault), g(ByDefault)];
+        let got = decide_job_environments(
+            envs.iter().map(|e| (e, Absent, true)),
+            false,
+            true,
+            |_| Some(true),
+            |_| panic!("nothing is superseded"),
+        );
+        assert!(got.iter().all(|d| d.status == Known(Entered)));
+        // One that does not decide gets step 4's status alone.
+        let got = decide_job_environments(
+            envs.iter().map(|e| (e, Absent, false)),
+            true,
+            true,
+            |_| panic!("not asked"),
+            |_| panic!("nothing is superseded"),
+        );
+        assert!(got
+            .iter()
+            .all(|d| d.status == Known(Entered) && d.superseded_by.is_none()));
     }
 }

@@ -196,11 +196,19 @@ pub struct StepEnvironmentStatus {        // serde: {"document": {"kind": "JobTe
     pub environment: String,
     pub scope: EnvironmentScope,
     pub status: EnvironmentStatus,
+    pub exclusive_group: Option<String>,  // "exclusiveGroup"; skipped when None
+    pub superseded_by: Option<SupersedingEnvironment>, // "supersededBy"; skipped when None
+}
+
+pub struct SupersedingEnvironment {       // serde: {"document": {"kind": "JobTemplate"},
+    pub document: Document,               //   "environment": "A", "scope": "JOB"}
+    pub environment: String,
+    pub scope: EnvironmentScope,
 }
 
 #[non_exhaustive] pub enum EnvironmentScope { Job, Step }          // serde: "JOB", "STEP"
-#[non_exhaustive] pub enum EnvironmentStatus {                     // serde: "ENTERED", "DECLINED", "DISABLED"
-    Entered, Declined, Disabled,
+#[non_exhaustive] pub enum EnvironmentStatus {                     // serde: "ENTERED", "DECLINED",
+    Entered, Declined, Disabled, Superseded,                       //   "DISABLED", "SUPERSEDED"
     #[serde(other, skip_serializing)] Unrecognized,                // any other variant name; not written
 }
 
@@ -216,9 +224,18 @@ reports each Step's Environments, has it after the call that created the Job. `e
 lists every Environment the Step considered, in the Job's Environment order (`jobEnvironments`,
 then the Step's `stepEnvironments`), with `scope` saying which, and `status` whether its
 Sessions enter it (`Entered`), a disabled `environment:` entry declines it (`Declined`, a
-`BY_DEFAULT` Environment), or its own `enableIf` is `false` for the Step (`Disabled`). An
-`ON_REQUEST` Environment the Step does not request is not listed. A Step Environment is
-`Entered` or `Disabled`, and only the `Entered` ones are in the Step's `step_environments`.
+`BY_DEFAULT` Environment), its own `enableIf` is `false` for the Step (`Disabled`), or an earlier
+member of its `exclusiveGroup` remains in the Step's set (`Superseded`). An
+`ON_REQUEST` Environment the Step does not request is not listed. A Job Environment's row carries
+its `exclusiveGroup` whatever its status (`exclusive_group`; `None` for one without, and for every
+Step Environment, which cannot have one), and a `Superseded` row names the member of its group
+the Step's Sessions enter (`superseded_by`), by the `document`, `environment` and `scope` of that
+member's own row; `superseded_by` is `None` for every other status. Both are skipped in JSON when
+`None`, so a row without a group has neither key. A group that has no effect (on an `ALWAYS`
+Environment, which template validation rejects) is not written, and a `jobEnvironments` entry
+named like an earlier one (also a template-validation error) records the first's group, whose
+decision it takes. A Step Environment is `Entered` or `Disabled`, and only the `Entered` ones
+are in the Step's `step_environments`.
 `optional_entries_not_found` lists the Step's enabled `required: false` entries that named no
 Environment. `step_template_dependency_index` is the entry's 0-based index in the Step
 template's `dependencies` (the path `steps[i] -> dependencies[j]`); `job::Step::dependencies`
@@ -235,11 +252,13 @@ part in the derived `PartialEq` and `Hash` of `Step`. The serialized names of th
 fields are a stored contract: a scheduler may persist them. `StepEnvironmentStatus` names the
 Environment `environment`, as `EnvironmentRef` and `EnvironmentParameterValues` do, so a
 Step's statuses and its values key it the same way. Both enums are `#[non_exhaustive]`, since
-attached Environment Templates will add a scope and statuses. `Entered` is the only status whose
+attached Environment Templates will add a scope. `Entered` is the only status whose
 Job Environment a Session enters: for a row of a scope other than `Step`, every other status,
 including one a later version adds, means it is not entered. So a reader decodes a status it does
 not know as `EnvironmentStatus::Unrecognized` and treats it as not entered, and a reader built
-before a status was added still enters the right Job Environments. The Step Environments a
+before a status was added still enters the right Job Environments: one built before `Superseded`
+reads a superseded row as `Unrecognized`, so as not entered, and ignores its `exclusiveGroup` and
+`supersededBy` keys, as `StepEnvironmentStatus` does not deny unknown fields. The Step Environments a
 Session enters are the Step's `step_environments`; its `Step`-scope rows only record them, and
 for a Job from `create_job` the `Entered` ones are exactly those, and a `Disabled` one is not in
 `step_environments`. Job creation never writes
