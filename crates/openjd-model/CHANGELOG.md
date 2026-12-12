@@ -4,6 +4,46 @@ All notable changes to this crate are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.19.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-model-v0.18.0...openjd-model-v0.19.0) - 2026-12-12
+
+### Bug fixes
+
+- Reject a comprehension over an iterable whose type cannot be iterated ([#662](https://github.com/OpenJobDescription/openjd-rs/pull/662)) ([#662](https://github.com/OpenJobDescription/openjd-rs/pull/662))
+
+- Report an over-long Environment name once ([#640](https://github.com/OpenJobDescription/openjd-rs/pull/640)) ([#640](https://github.com/OpenJobDescription/openjd-rs/pull/640))
+
+- Carry step environment script let references in the step symtab ([#637](https://github.com/OpenJobDescription/openjd-rs/pull/637)) ([#637](https://github.com/OpenJobDescription/openjd-rs/pull/637))
+
+- Parenthesise a signature in a union or nullable so ExprType text round-trips ([#636](https://github.com/OpenJobDescription/openjd-rs/pull/636)) ([#636](https://github.com/OpenJobDescription/openjd-rs/pull/636))
+
+
+### Features
+
+- Decide an Environment's own enableIf at job creation (ENV_PARAMS) ([#667](https://github.com/OpenJobDescription/openjd-rs/pull/667)) ([#667](https://github.com/OpenJobDescription/openjd-rs/pull/667))
+
+- [**breaking**] Compute and check each Step's Environment parameter values at job creation (ENV_PARAMS) ([#664](https://github.com/OpenJobDescription/openjd-rs/pull/664)) ([#664](https://github.com/OpenJobDescription/openjd-rs/pull/664))
+
+- [**breaking**] Decide each Step's Job Environments at job creation (ENV_PARAMS) ([#657](https://github.com/OpenJobDescription/openjd-rs/pull/657)) ([#657](https://github.com/OpenJobDescription/openjd-rs/pull/657))
+
+- [**breaking**] Check ENV_PARAMS constraints 2 to 9 and the host-requirement relaxations at template validation ([#653](https://github.com/OpenJobDescription/openjd-rs/pull/653)) ([#653](https://github.com/OpenJobDescription/openjd-rs/pull/653))
+
+- Check ENV_PARAMS expressions and scopes at template validation ([#650](https://github.com/OpenJobDescription/openjd-rs/pull/650)) ([#650](https://github.com/OpenJobDescription/openjd-rs/pull/650))
+
+
+### Miscellaneous
+
+- [**breaking**] Raise MSRV to 1.98.0; dep sweep (ruff 0.0.23, windows 0.101) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647)) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647))
+
+
+### Refactor
+
+- [**breaking**] Derive each Step's entered Job Environments from its statuses ([#665](https://github.com/OpenJobDescription/openjd-rs/pull/665)) ([#665](https://github.com/OpenJobDescription/openjd-rs/pull/665))
+
+- Split validate_v2023_09/format_strings.rs into a module ([#659](https://github.com/OpenJobDescription/openjd-rs/pull/659)) ([#659](https://github.com/OpenJobDescription/openjd-rs/pull/659))
+
+- Share the environment name, parameter definition and RANGE_EXPR length checks ([#643](https://github.com/OpenJobDescription/openjd-rs/pull/643)) ([#643](https://github.com/OpenJobDescription/openjd-rs/pull/643))
+
+
 ## [0.18.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-model-v0.17.0...openjd-model-v0.18.0) - 2026-12-02
 
 ### Bug fixes

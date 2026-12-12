@@ -1,6 +1,6 @@
 [package]
 name = "openjd-cli"
-version = "0.8.0"
+version = "0.9.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -19,9 +19,9 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-openjd-expr = { path = "../openjd-expr", version = "0.18.1" }
-openjd-model = { path = "../openjd-model", version = "0.18.0" }
-openjd-sessions = { path = "../openjd-sessions", version = "0.12.1" }
+openjd-expr = { path = "../openjd-expr", version = "0.19.0" }
+openjd-model = { path = "../openjd-model", version = "0.19.0" }
+openjd-sessions = { path = "../openjd-sessions", version = "0.13.0" }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
