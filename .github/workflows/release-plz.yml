@@ -1,14 +1,24 @@
 # Release-plz: automated versioning, changelog, and crates.io publishing.
 #
 # Overview:
-#   On every push to `main`, release-plz does two things:
-#     1. `release-pr` — opens (or updates) a single PR titled "chore: release"
-#        that bumps versions, updates Cargo.lock, and regenerates CHANGELOG.md
-#        for every crate with unreleased conventional-commit changes.
-#     2. `release` — for any commit on `main` that matches a published
-#        version (i.e. the Release PR was just merged), creates git tags,
-#        GitHub Releases, and publishes the crates to crates.io in dependency
-#        order.
+#   release-plz does two things:
+#     1. `release-pr` — weekly (and on workflow_dispatch), opens (or updates) a
+#        single PR titled "chore: release" that bumps versions, updates
+#        Cargo.lock, and regenerates CHANGELOG.md for every crate with
+#        unreleased conventional-commit changes. With nothing releasable it
+#        opens nothing.
+#     2. `release` — on every push to `main`, for any commit that matches a
+#        published version (i.e. the Release PR was just merged), creates git
+#        tags, GitHub Releases, and publishes the crates to crates.io in
+#        dependency order.
+#
+# Notifications:
+#   The notify job posts neutral event fields {event, title, repo, version,
+#   status, reason, link, action} to the release train's Slack Workflow
+#   webhook (secret SLACK_WEBHOOK_URL): release_pr_opened, released (one post
+#   per release, listing every crate) and workflow_error. A post never fails
+#   the workflow, and the webhook URL is never printed. Without the secret
+#   nothing is posted.
 #
 # Authentication:
 #   Publishing uses crates.io Trusted Publishing via OIDC. No long-lived API
@@ -31,6 +41,10 @@ on:
   push:
     branches:
       - main
+  schedule:
+    # Weekly Release PR, off the hour.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
 
 # Only one release workflow runs at a time. We do NOT cancel in-progress runs
 # because that could abandon an in-flight publish partway through the dependency
@@ -48,8 +62,9 @@ jobs:
   # refuses to re-publish versions that are already on crates.io.
   release-plz-release:
     name: Release-plz release
-    # Guard against release-plz running in forks.
-    if: ${{ github.repository == 'OpenJobDescription/openjd-rs' }}
+    # Guard against release-plz running in forks. Publishing runs only on a push
+    # to main (the merged Release PR), never on the weekly schedule.
+    if: ${{ github.repository == 'OpenJobDescription/openjd-rs' && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     environment: release
     # Read by release-train-dispatch below.
@@ -108,10 +123,10 @@ jobs:
           done
 
   # Start the release train of openjd-model-for-python (the Python bindings) as soon as a crate it builds on is
-  # published, instead of waiting for that repo's daily check of crates.io. The dispatch only starts its
+  # published, instead of waiting for that repo's weekly check of crates.io. The dispatch only starts its
   # release_train.yml on its default branch; that workflow checks crates.io itself and decides whether there is
   # work. The token is a bot-owned fine-grained token with Actions read and write only on the OpenJD repos the
-  # train starts. Without it the job does nothing and the daily check still picks the release up.
+  # train starts. Without it the job does nothing and the weekly check still picks the release up.
   release-train-dispatch:
     name: Start the openjd-model release train
     needs: release-plz-release
@@ -127,7 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ]; then
-            echo "::notice::RELEASE_TRAIN_DISPATCH_TOKEN is not set; openjd-model-for-python picks the release up on its daily run."
+            echo "::notice::RELEASE_TRAIN_DISPATCH_TOKEN is not set; openjd-model-for-python picks the release up on its weekly run."
             exit 0
           fi
           # The crates openjd-model-for-python builds on, as <name>/<version> for the crates.io API.
@@ -151,18 +166,22 @@ jobs:
               sleep 15
             done
           done
-          # A failed dispatch does not fail the release: the daily run of openjd-model-for-python is the backstop.
+          # A failed dispatch does not fail the release: the weekly run of openjd-model-for-python is the backstop.
           if gh workflow run release_train.yml --repo OpenJobDescription/openjd-model-for-python --ref mainline; then
             echo "Started the release train of openjd-model-for-python for: ${crates[*]}"
           else
-            echo "::warning::Could not dispatch release_train.yml in openjd-model-for-python; its daily run picks the release up."
+            echo "::warning::Could not dispatch release_train.yml in openjd-model-for-python; its weekly run picks the release up."
           fi
 
-  # Open or update the Release PR. This runs on every push to main.
+  # Open or update the Release PR, weekly or on demand.
   release-plz-pr:
     name: Release-plz PR
-    if: ${{ github.repository == 'OpenJobDescription/openjd-rs' }}
+    if: ${{ github.repository == 'OpenJobDescription/openjd-rs' && github.event_name != 'push' }}
     runs-on: ubuntu-latest
+    # Read by notify below.
+    outputs:
+      prs_created: ${{ steps.release-plz.outputs.prs_created }}
+      pr: ${{ steps.release-plz.outputs.pr }}
     permissions:
       # Create/update branch with version bumps, changelog, Cargo.lock.
       contents: write
@@ -185,8 +204,60 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup override set stable
       - name: Run release-plz
+        id: release-plz
         uses: release-plz/action@v0.5
         with:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Post what happened to the release train's Slack Workflow webhook. The only
+  # job that sees the webhook; it posts neutral event fields only and never
+  # fails the workflow (every step continues on error, curl has a timeout, and
+  # each step exits 0).
+  notify:
+    name: Notify Slack
+    needs: [release-plz-release, release-train-dispatch, release-plz-pr]
+    if: >-
+      ${{ always() &&
+      github.repository == 'OpenJobDescription/openjd-rs' &&
+      (needs.release-plz-release.outputs.releases_created == 'true' ||
+      needs.release-plz-pr.outputs.prs_created == 'true' || contains(needs.*.result, 'failure')) }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    env:
+      RT_SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
+    steps:
+      - name: Checkout the notify script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/workflows/scripts
+          persist-credentials: false
+      - name: "Notify: release PR opened"
+        if: ${{ needs.release-plz-pr.outputs.prs_created == 'true' }}
+        continue-on-error: true
+        env:
+          RT_PR: ${{ needs.release-plz-pr.outputs.pr }}
+        run: |
+          set -uo pipefail
+          number=$(jq -r '.number // empty' <<<"$RT_PR")
+          link=$(jq -r '.html_url // empty' <<<"$RT_PR")
+          [[ "$number" =~ ^[0-9]{1,12}$ ]] || { echo "Slack notification release_pr_opened: not sent: no PR number"; exit 0; }
+          bash .github/workflows/scripts/rt_notify.sh release_pr_opened \
+            "$GITHUB_REPOSITORY release PR ready to approve" "" "awaiting approval" \
+            "release-plz opened release PR #$number" "$link"
+      - name: "Notify: released"
+        if: ${{ needs.release-plz-release.outputs.releases_created == 'true' }}
+        continue-on-error: true
+        env:
+          RELEASES_JSON: ${{ needs.release-plz-release.outputs.releases }}
+        # One post for the whole release, listing every crate; `releases` is a JSON array of
+        # { package_name, tag, version, ... }.
+        run: bash .github/workflows/scripts/rt_notify.sh released_crates "release-plz published" ""
+      - name: "Notify: workflow error"
+        if: ${{ contains(needs.*.result, 'failure') }}
+        continue-on-error: true
+        run: |
+          bash .github/workflows/scripts/rt_notify.sh workflow_error "$GITHUB_REPOSITORY: Release-plz failed" "" \
+            failed "Release-plz failed" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
