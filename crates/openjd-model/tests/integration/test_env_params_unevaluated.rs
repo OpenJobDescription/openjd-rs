@@ -591,7 +591,10 @@ fn an_environment_that_does_not_apply_takes_no_default() {
 /// resolved, when the Step's Sessions would enter it (§3.2.2 item 2): `A`'s
 /// value is checked in full and `N`'s only for names and budgets (§7.4.2),
 /// whatever `A` turns out to be; `A`'s literal is checked against its type
-/// (constraint 6).
+/// (constraint 6). A literal of `A` that does not convert means the
+/// `enableIf` is not evaluated and does not disable the Environment
+/// (§3.2.2 item 2), so the Step certainly enters it and `N` is checked in
+/// full too.
 #[test]
 fn only_the_values_an_unknown_enable_if_reads_are_checked_in_full() {
     let doc = |a: &str| {
@@ -604,16 +607,22 @@ fn only_the_values_an_unknown_enable_if_reads_are_checked_in_full() {
              N: \"{{{{ 1 // 0 }}}}\"}}}}]\n  {RUN}\n"
         )
     };
-    let rows: Vec<(&str, (String, Vec<String>))> =
-        vec![
+    let rows: Vec<(&str, (String, Vec<String>))> = vec![
         ("A converts", (doc("3"), vec![])),
         (
             "A is a literal that does not convert",
             (
                 doc("x"),
-                vec!["steps[0] -> dependencies[0] -> parameters -> A:\n\tis not a valid INT value: \
-                      Cannot parse 'x' as integer"
-                    .to_string()],
+                vec![
+                    fs_err(
+                        "steps[0] -> dependencies[0] -> parameters -> N",
+                        12,
+                        "Division by zero",
+                    ),
+                    "steps[0] -> dependencies[0] -> parameters -> A:\n\tis not a valid INT value: \
+                     Cannot parse 'x' as integer"
+                        .to_string(),
+                ],
             ),
         ),
         (

@@ -10,6 +10,8 @@
 //! Sessions do not enter it, so neither the value checks nor the
 //! single-layer rule count it.
 
+use openjd_model::job::Document;
+
 use crate::env_params_common::{
     at, job_err, missing_entry, missing_parameters_message, not_allowed, table, two_wrap_layers,
     undeclared, wrap_env, wrap_job, wrap_layers_for_steps, Created, Expect, Stages,
@@ -349,5 +351,38 @@ fn a_declined_wrapper_is_not_a_layer() {
             ),
         ],
         Stages::run,
+    );
+}
+
+/// §3.2 item 3.2: Lic's own `enableIf` fails for a Step that takes the
+/// default Index 5; A declines Lic, so it is not evaluated for A, and B,
+/// which supplies Index 0, enters it. A Step that does not decline it
+/// evaluates it, and it fails.
+#[test]
+fn a_declined_environments_enable_if_is_not_evaluated() {
+    let src = [
+        HEAD,
+        "jobEnvironments:\n- name: Lic\n  envParameterDefinitions: [{name: Index, type: INT, \
+         default: 5}]\n  enableIf: \"[true][Env.Param.Index]\"\n  variables: {V: x}\n\
+         steps:\n- name: A\n  dependencies: [{environment: Lic, enableIf: false}]\n  ",
+        RUN,
+        "\n- name: B\n  dependencies: [{environment: Lic, parameters: {Index: 0}}]\n  ",
+        RUN,
+        "\n",
+    ]
+    .concat();
+    let job = crate::env_params_common::create_ok(&src, &[]);
+    assert!(!job.steps[0].enters_job_environment(&Document::JobTemplate, "Lic"));
+    assert!(job.steps[1].enters_job_environment(&Document::JobTemplate, "Lic"));
+    crate::env_params_common::create_err(
+        &src.replace(
+            "  dependencies: [{environment: Lic, enableIf: false}]\n",
+            "",
+        ),
+        &[],
+        &[
+            "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 5 out of bounds for \
+           list of length 1. Evaluated for Step 'A'.",
+        ],
     );
 }

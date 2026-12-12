@@ -28,6 +28,8 @@ use super::lets::{let_names, validate_let_bindings};
 ///
 /// `prefix` is `""` for Job Parameters and `"Env."` for an Environment's
 /// own `envParameterDefinitions` (`ENV_PARAMS`, §4.5).
+/// Job creation binds an Environment parameter's value with these types
+/// ([`crate::job::bind_environment_parameter`]).
 pub(crate) fn add_params<'d>(
     symtab: &mut SymbolTable,
     prefix: &str,

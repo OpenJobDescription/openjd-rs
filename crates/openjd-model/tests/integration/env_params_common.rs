@@ -427,7 +427,8 @@ impl Submission {
 /// `ENV_PARAMS`; its `Entered` Job-scope entries, in order, are what
 /// `Job::entered_job_environments` lists and what
 /// `Step::enters_job_environment` answers for each Job Environment; its
-/// Step-scope entries are the Step's `step_environments`, all `Entered`;
+/// Step-scope entries are `Entered` or `Disabled`, and the `Entered` ones,
+/// in order, are the Step's `step_environments`;
 /// and every document is the Job Template. Without statuses, every Job
 /// Environment is entered.
 pub fn assert_statuses_agree(jt: &JobTemplate, job: &Job) {
@@ -475,17 +476,26 @@ pub fn assert_statuses_agree(jt: &JobTemplate, job: &Job) {
             step.name
         );
         assert_enters(job, step, &entered_by_status);
-        let step_envs: Vec<(&str, EnvironmentStatus)> = statuses
+        let step_rows = statuses
             .environments
             .iter()
-            .filter(|s| s.scope == EnvironmentScope::Step)
-            .map(|s| (s.environment.as_str(), s.status))
+            .filter(|s| s.scope == EnvironmentScope::Step);
+        assert!(
+            step_rows.clone().all(|s| matches!(
+                s.status,
+                EnvironmentStatus::Entered | EnvironmentStatus::Disabled
+            )),
+            "{statuses:?}"
+        );
+        let step_envs: Vec<&str> = step_rows
+            .filter(|s| s.status == EnvironmentStatus::Entered)
+            .map(|s| s.environment.as_str())
             .collect();
-        let expected: Vec<(&str, EnvironmentStatus)> = step
+        let expected: Vec<&str> = step
             .step_environments
             .iter()
             .flatten()
-            .map(|e| (e.name.as_str(), EnvironmentStatus::Entered))
+            .map(|e| e.name.as_str())
             .collect();
         assert_eq!(step_envs, expected, "Step {}", step.name);
         assert!(
@@ -538,6 +548,8 @@ pub enum Created<'a> {
     /// It succeeds, the Job has Job Environments, and Step 0 enters none of
     /// them.
     NothingEntered,
+    /// It succeeds, and Step 0 enters every Job Environment.
+    Entered,
     /// It fails with exactly these errors.
     Err(&'a [&'a str]),
 }
@@ -592,9 +604,15 @@ impl<'a> ValidationThenCreation<'a> {
                 continue;
             }
             let created = create_ok(&self.jt, params);
-            if let Created::NothingEntered = outcome {
-                assert!(created.job_environments.iter().flatten().next().is_some());
-                assert_eq!(created.entered_job_environments(&created.steps[0]), vec![])
+            match outcome {
+                Created::NothingEntered => {
+                    assert!(created.job_environments.iter().flatten().next().is_some());
+                    assert_eq!(created.entered_job_environments(&created.steps[0]), vec![])
+                }
+                Created::Entered => {
+                    assert_eq!(entered_unless_every(&created, &created.steps[0]), None)
+                }
+                Created::Ok | Created::Err(_) => {}
             }
         }
     }
@@ -639,6 +657,56 @@ pub fn entered_own(job: &Job, step: usize) -> Vec<String> {
         .filter(|e| job.steps[step].enters_job_environment(&Document::JobTemplate, &e.name))
         .map(|e| e.name.clone())
         .collect()
+}
+
+/// The Job Environments `step` of `job` enters, as
+/// `Job::entered_job_environments` lists them, or `None` when that is every
+/// Job Environment of the Job, in its order.
+pub fn entered_unless_every(
+    job: &Job,
+    step: &openjd_model::job::Step,
+) -> Option<Vec<EnvironmentRef>> {
+    let every: Vec<EnvironmentRef> = job
+        .job_environments
+        .iter()
+        .flatten()
+        .map(|e| job_env_ref(&e.name))
+        .collect();
+    let entered = job.entered_job_environments(step);
+    (entered != every).then_some(entered)
+}
+
+/// The Job Environments job creation disabled for Step `step` of `job`
+/// (`Disabled`), in the Job's Environment order.
+pub fn left_out_refs(job: &Job, step: usize) -> Vec<EnvironmentRef> {
+    disabled_rows(job, step, false)
+        .map(|s| job_env_ref(&s.environment))
+        .collect()
+}
+
+/// The Step Environments job creation disabled for Step `step` of `job`.
+pub fn left_out_step_environments(job: &Job, step: usize) -> Vec<String> {
+    disabled_rows(job, step, true)
+        .map(|s| s.environment.clone())
+        .collect()
+}
+
+/// The `Disabled` rows of Step `step` of `job`: of Step Environments when
+/// `step_scope`, else of Job Environments.
+fn disabled_rows(
+    job: &Job,
+    step: usize,
+    step_scope: bool,
+) -> impl Iterator<Item = &openjd_model::job::StepEnvironmentStatus> {
+    use openjd_model::job::{EnvironmentScope, EnvironmentStatus};
+    job.steps[step]
+        .environment_statuses
+        .iter()
+        .flat_map(|s| &s.environments)
+        .filter(move |s| {
+            (s.scope == EnvironmentScope::Step) == step_scope
+                && s.status == EnvironmentStatus::Disabled
+        })
 }
 
 /// A reference to the Job Template's own Environment `name`.
@@ -709,6 +777,21 @@ pub fn decode_table(rows: &[(&str, Decoding)]) {
 pub enum Expect {
     /// Whether the Step's Sessions enter the Job Environment of this name.
     Enters(usize, &'static str, bool),
+    /// [`entered_own`] of the Step is exactly these names.
+    EnteredOwn(usize, &'static [&'static str]),
+    /// What `Job::entered_job_environments` gives for the Step, with `None`
+    /// for every Job Environment ([`entered_unless_every`]).
+    Environments(usize, Option<Vec<EnvironmentRef>>),
+    /// [`left_out_refs`] of the Step is exactly this.
+    LeftOut(usize, Vec<EnvironmentRef>),
+    /// [`rendered_values`] of the Step is exactly this.
+    Rendered(usize, Vec<String>),
+    /// The Step has no `environmentParameters`.
+    NoValues(usize),
+    /// The Step has no `stepEnvironments`.
+    NoStepEnvironments(usize),
+    /// The statuses of the Step's Environments are exactly these, in order.
+    Statuses(usize, Vec<openjd_model::job::EnvironmentStatus>),
 }
 
 impl Expect {
@@ -721,6 +804,23 @@ impl Expect {
             }
             Expect::Enters(s, name, false) => {
                 assert!(!steps[*s].enters_job_environment(&Document::JobTemplate, name))
+            }
+            Expect::EnteredOwn(s, names) => assert_eq!(entered_own(created, *s), *names),
+            Expect::Environments(s, refs) => {
+                assert_eq!(entered_unless_every(created, &steps[*s]), *refs)
+            }
+            Expect::LeftOut(s, refs) => assert_eq!(left_out_refs(created, *s), *refs),
+            Expect::Rendered(s, values) => assert_eq!(rendered_values(&steps[*s]), *values),
+            Expect::NoValues(s) => assert_eq!(steps[*s].environment_parameters, None),
+            Expect::NoStepEnvironments(s) => assert_eq!(steps[*s].step_environments, None),
+            Expect::Statuses(s, statuses) => {
+                let found: Vec<_> = steps[*s]
+                    .environment_statuses
+                    .iter()
+                    .flat_map(|st| &st.environments)
+                    .map(|e| e.status)
+                    .collect();
+                assert_eq!(found, *statuses);
             }
         }
     }

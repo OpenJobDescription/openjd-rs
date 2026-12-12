@@ -128,6 +128,11 @@ pub struct Step {
     pub name: String,
     pub description: Option<String>,
     pub script: StepScript,
+    /// The Step's `stepEnvironments` that its Sessions enter, in written
+    /// order. Job creation leaves out one whose own `enableIf` is `false`
+    /// for the Step (Template Schemas §4 item 6), and gives `None` when none
+    /// remain; [`environment_statuses`](Self::environment_statuses) records
+    /// it as `Disabled`.
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
     pub host_requirements: Option<HostRequirements>,
@@ -154,7 +159,7 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     /// What job creation decided about this Step's Environments
-    /// (`ENV_PARAMS`, Template Schemas §7.4.1 steps 3 and 4): every
+    /// (`ENV_PARAMS`, Template Schemas §7.4.1 steps 3, 4 and 6): every
     /// Environment it considered, in the Job's Environment order, with
     /// whether its Sessions enter it or which decision left it out, and its
     /// `required: false` `environment:` entries that named no Environment.
@@ -431,16 +436,74 @@ impl EnvironmentParameterValues {
     }
 }
 
+/// Bind one Environment parameter's value as `Env.RawParam.<name>` and
+/// `Env.Param.<name>` (Template Schemas §4.5, §7.3.1). Job creation binds an
+/// Environment's own `enableIf` values with it, and a Session that binds a
+/// Step's effective values should use it too, so the two read the values
+/// alike. A `path` value, or a `list[path]` one, is the unmapped value of a
+/// PATH or LIST\[PATH\] parameter: its raw value is its string (a
+/// `list[string]`), and its `Env.Param` maps each path with `map_path`, which
+/// must return a `path` value, or is
+/// absent when `map_path` is `None`, before a host is known. Any other value
+/// is bound unchanged under both names. These are the types template
+/// validation gives the names
+/// (`template::validate_v2023_09::format_strings::add_params`).
+///
+/// A symbol that cannot be set is reported through `error`, with the message
+/// `cannot bind '<key>': ...`; an error of `map_path` is returned as it is.
+/// On an error, `Env.RawParam.<name>` may already be bound.
+pub fn bind_environment_parameter<E>(
+    symtab: &mut openjd_expr::SymbolTable,
+    name: &str,
+    value: &ExprValue,
+    map_path: Option<MapPath<'_, E>>,
+    error: impl Fn(String) -> E,
+) -> Result<(), E> {
+    use openjd_expr::ExprType;
+    let mut set = |prefix: &str, v: Result<ExprValue, openjd_expr::ExpressionError>| {
+        let key = format!("Env.{prefix}.{name}");
+        v.map_err(|e| e.to_string())
+            .and_then(|v| symtab.set(&key, v).map_err(|e| e.to_string()))
+            .map_err(|e| error(format!("cannot bind '{key}': {e}")))
+    };
+    let (strings, list) = match value {
+        ExprValue::Path { value, .. } => (std::slice::from_ref(value), false),
+        ExprValue::ListPath(items, _, _) => (items.as_slice(), true),
+        other => {
+            set("RawParam", Ok(other.clone()))?;
+            return set("Param", Ok(other.clone()));
+        }
+    };
+    let typed = |mut v: Vec<ExprValue>, t| {
+        if list {
+            ExprValue::make_list(v, t)
+        } else {
+            Ok(v.remove(0))
+        }
+    };
+    let raw = strings.iter().cloned().map(ExprValue::String).collect();
+    set("RawParam", typed(raw, ExprType::STRING))?;
+    let Some(map) = map_path else {
+        return Ok(());
+    };
+    let mapped = strings.iter().map(|s| map(s)).collect::<Result<_, E>>()?;
+    set("Param", typed(mapped, ExprType::PATH))
+}
+
+/// The path mapping [`bind_environment_parameter`] applies to each path of a value.
+pub type MapPath<'a, E> = &'a mut dyn FnMut(&str) -> Result<ExprValue, E>;
+
 /// The §3.2.2 equality key of a symbol table in transport form: two tables
 /// hold equal values exactly when their keys are equal. Equal values have
 /// the same names in the same (canonical) order, the same types, and the
 /// same string form for each value, which is its transport form (for a
 /// list, the transport forms of its elements), except that a `range_expr`
-/// compares by the integers it denotes, its canonical form.
+/// compares by the integers it denotes, its canonical form. Job creation
+/// groups Steps' evaluations of an Environment's own `enableIf` by it, and
 /// [`EnvironmentParameterValues::values_equal`] compares with it. A table
 /// that is not an array (not one `create_job` makes) is keyed by its JSON,
 /// and an entry by its `name`, `type` and `value` alone.
-fn equality_key(table: &serde_json::Value) -> String {
+pub(crate) fn equality_key(table: &serde_json::Value) -> String {
     let Some(entries) = table.as_array() else {
         return table.to_string();
     };
@@ -1017,8 +1080,85 @@ pub struct StepDependency {
 
 #[cfg(test)]
 mod tests {
-    use super::{equality_key, Document};
+    use super::{bind_environment_parameter, equality_key, Document};
+    use openjd_expr::{ExprType, ExprValue, PathFormat, SymbolTable};
     use serde_json::json;
+
+    type NoMap<'a> = Option<super::MapPath<'a, String>>;
+
+    fn bind(value: &ExprValue, map: NoMap<'_>) -> SymbolTable {
+        let mut st = SymbolTable::new();
+        bind_environment_parameter(&mut st, "P", value, map, |e| e).unwrap();
+        st
+    }
+
+    fn strings(items: &[&str], ty: ExprType) -> ExprValue {
+        let f = |s: &&str| {
+            if ty == ExprType::PATH {
+                ExprValue::new_path(*s, PathFormat::Posix)
+            } else {
+                ExprValue::String((*s).to_string())
+            }
+        };
+        ExprValue::make_list(items.iter().map(f).collect(), ty).unwrap()
+    }
+
+    /// A value that is not a path, a string included, is bound unchanged
+    /// under both names.
+    #[test]
+    fn bind_environment_parameter_binds_other_values_under_both_names() {
+        let mut map = |s: &str| Ok(ExprValue::new_path(format!("/m{s}"), PathFormat::Posix));
+        for v in [ExprValue::Int(3), ExprValue::String("s".into())] {
+            let st = bind(&v, Some(&mut map));
+            assert_eq!(st.get_value("Env.Param.P"), Some(&v));
+            assert_eq!(st.get_value("Env.RawParam.P"), Some(&v));
+        }
+    }
+
+    /// A path's raw value is its string; with no host it has no
+    /// `Env.Param`, and with one each path is mapped.
+    #[test]
+    fn bind_environment_parameter_maps_paths_only_on_a_host() {
+        let path = ExprValue::new_path("/a\\b", PathFormat::Posix);
+        let list = strings(&["/a", "/b"], ExprType::PATH);
+        let raw_list = strings(&["/a", "/b"], ExprType::STRING);
+        let mut map = |s: &str| Ok(ExprValue::new_path(format!("/m{s}"), PathFormat::Posix));
+
+        let st = bind(&path, None);
+        let raw = ExprValue::String("/a\\b".into());
+        assert_eq!(st.get_value("Env.RawParam.P"), Some(&raw));
+        assert_eq!(st.get_value("Env.Param.P"), None);
+        let st = bind(&path, Some(&mut map));
+        let mapped = ExprValue::new_path("/m/a\\b", PathFormat::Posix);
+        assert_eq!(st.get_value("Env.Param.P"), Some(&mapped));
+
+        let st = bind(&list, None);
+        assert_eq!(st.get_value("Env.RawParam.P"), Some(&raw_list));
+        assert_eq!(st.get_value("Env.Param.P"), None);
+        let st = bind(&list, Some(&mut map));
+        assert_eq!(st.get_value("Env.RawParam.P"), Some(&raw_list));
+        let mapped = strings(&["/m/a", "/m/b"], ExprType::PATH);
+        assert_eq!(st.get_value("Env.Param.P"), Some(&mapped));
+    }
+
+    /// A failed mapping and a symbol that cannot be set are reported.
+    #[test]
+    fn bind_environment_parameter_reports_its_failures() {
+        let mut fail = |s: &str| Err::<ExprValue, _>(format!("no rule for {s}"));
+        let path = ExprValue::new_path("/a", PathFormat::Posix);
+        for v in [&path, &strings(&["/a"], ExprType::PATH)] {
+            let mut st = SymbolTable::new();
+            let e = bind_environment_parameter(&mut st, "P", v, Some(&mut fail), |e| e);
+            assert_eq!(e.unwrap_err(), "no rule for /a");
+        }
+        let mut st = SymbolTable::new();
+        st.set("Env.RawParam", ExprValue::Int(1)).unwrap();
+        let e = bind_environment_parameter::<String>(&mut st, "P", &ExprValue::Int(1), None, |e| {
+            format!("E: {e}")
+        });
+        let e = e.unwrap_err();
+        assert!(e.starts_with("E: cannot bind 'Env.RawParam.P': "), "{e}");
+    }
 
     fn transport_tables_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
         equality_key(a) == equality_key(b)

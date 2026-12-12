@@ -9,6 +9,8 @@
 mod env_params;
 mod host_requirements;
 mod instantiate;
+#[cfg(test)]
+mod layer_agreement_tests;
 pub mod parameters;
 mod ranges;
 mod staged;
@@ -141,13 +143,14 @@ pub fn create_job(
             "internal error: a step was skipped without a recorded error".to_string(),
         ));
     }
+    env_params::report_enable_if_errors(&sub, &envs, &mut staged);
     let job = sub.job(steps);
     statuses::created_job(&sub, job, states, staged)
 }
 
-/// §7.4.1 steps 2–5 and 7 for one Step. A Step with an error from steps
-/// 2–4 has no fixed set of Environments (it is stopped), so steps 5 and 7
-/// are not taken for it.
+/// §7.4.1 steps 2–7 for one Step. A Step with an error from steps 2–4 has
+/// no fixed set of Environments (it is stopped), so steps 5–7 are not
+/// taken for it.
 fn take_job_creation_steps<'a>(
     sub: &Submission<'_>,
     envs: &env_params::Environments<'a>,
@@ -160,6 +163,7 @@ fn take_job_creation_steps<'a>(
     state.stopped = staged.stopped(state.index);
     if !state.stopped {
         env_params::step5_effective_values(sub, envs, state, staged);
+        env_params::step6_enable_ifs(sub, envs, state, staged);
         env_params::step7_value_checks(envs, state, staged);
     }
 }
@@ -191,8 +195,9 @@ pub(super) struct Submission<'a> {
     /// [`symtab`](Self::symtab) without `Job.EnvNames`: the base of a Job
     /// Environment's carried-forward checks when its fields do not read it,
     /// so the cost of those checks does not grow with the number of Job
-    /// Environments times the length of the list.
-    env_check_symtab: SymbolTable,
+    /// Environments times the length of the list; likewise the base of an
+    /// Environment's own `enableIf` that does not read it.
+    pub(super) env_check_symtab: SymbolTable,
     /// The table `default`s resolve in: the Job Parameters and `Job.Name`,
     /// without `Job.EnvNames` (§4.5 item 1, §7.3.2).
     pub(super) default_symtab: SymbolTable,

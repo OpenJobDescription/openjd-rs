@@ -26,8 +26,8 @@ use super::ranges;
 /// uninstantiable — host requirements, the parameter space — are returned
 /// as `Err` and abort job creation immediately.
 ///
-/// Returns the Step, with its symbol table left for [`finish_step`] once
-/// its Environments are decided, and its
+/// Returns the Step, with its Step Environments and its symbol table left
+/// for [`finish_step`] once its Environments are decided, and its
 /// [`StepState`](super::env_params::StepState) for §7.4.1's steps.
 ///
 /// Returns `Ok(None)` when a step-level `let` binding failed: the
@@ -229,10 +229,23 @@ pub(super) fn instantiate_step<'a>(
 }
 
 /// Finish a Step that [`instantiate_step`] built, once its Environments
-/// are decided (`state`): the Step keeps the symbols of its template scope
-/// that its script, `let` bindings and Step Environments reference. The
-/// scope itself is dropped.
+/// are decided (`state`): a Step Environment whose own `enableIf` is
+/// `false` (§4 item 6) is not entered by the Step's Sessions, so it is left
+/// out of the Job (with none left the Step has none), and the Step keeps
+/// the symbols of its template scope that its script, `let` bindings and
+/// remaining Step Environments reference. The scope itself is dropped.
 pub(super) fn finish_step(step: &mut job::Step, state: &mut super::env_params::StepState<'_>) {
+    let enabled = &state.step_environments_enabled;
+    if enabled.contains(&false) {
+        step.step_environments = step.step_environments.take().and_then(|envs| {
+            let kept: Vec<_> = envs
+                .into_iter()
+                .zip(enabled)
+                .filter_map(|(env, &enabled)| enabled.then_some(env))
+                .collect();
+            (!kept.is_empty()).then_some(kept)
+        });
+    }
     let filtered = filter_symtab_for_step(
         &std::mem::take(&mut state.symtab),
         Some(&step.script),

@@ -61,6 +61,7 @@ fn lines(environments: &[StepEnvironmentStatus]) -> Vec<String> {
             let status = match s.status {
                 EnvironmentStatus::Entered => "entered",
                 EnvironmentStatus::Declined => "declined",
+                EnvironmentStatus::Disabled => "disabled",
                 other => panic!("unexpected status {other:?}"),
             };
             format!(
@@ -262,6 +263,41 @@ fn a_duplicated_job_environment_name_gets_no_decision_of_its_own() {
         created.entered_job_environments(&created.steps[0]),
         [job_env_ref("A"), job_env_ref("A")]
     );
+    // The first's own enableIf disables it, and the second follows it.
+    let disabled = format!(
+        "{HEAD}parameterDefinitions: [{{name: U, type: STRING, default: 'no'}}]\n\
+         jobEnvironments:\n- {{name: A, enableIf: \"Param.U == 'yes'\", variables: {{V: v}}}}\n{STEP}"
+    );
+    let created = duplicated(&disabled).unwrap();
+    assert_eq!(
+        statuses(&created, 0),
+        ["job A@JobTemplate: disabled", "job A@JobTemplate: disabled"]
+    );
+    assert!(!created.steps[0].enters_job_environment(&Document::JobTemplate, "A"));
+    let wrapping_disabled = format!(
+        "{WRAP_HEAD}parameterDefinitions: [{{name: U, type: STRING, default: 'no'}}]\n\
+         jobEnvironments:\n- {{name: JG, enableIf: \"Param.U == 'yes'\", {WRAP}}}\n{STEP}"
+    );
+    duplicated(&wrapping_disabled).unwrap();
+    // A second one that the Step does not consider, by its own activation,
+    // stays out whatever the first's decision.
+    let mut s = submission(&entered, &[]);
+    let mut second = s.jt.job_environments.as_ref().unwrap()[0].clone();
+    second.activation = Some(openjd_model::template::EnvironmentActivation::OnRequest);
+    s.jt.job_environments.as_mut().unwrap().push(second);
+    let created = s.create().unwrap();
+    assert_eq!(statuses(&created, 0), ["job A@JobTemplate: entered"]);
+    // The single-layer rule counts what the statuses say is entered: a
+    // second wrapping one the Step does not consider is no layer.
+    let mut s = submission(
+        &wrapping_disabled.replace("enableIf: \"Param.U == 'yes'\", ", ""),
+        &[],
+    );
+    let mut second = s.jt.job_environments.as_ref().unwrap()[0].clone();
+    second.activation = Some(openjd_model::template::EnvironmentActivation::OnRequest);
+    s.jt.job_environments.as_mut().unwrap().push(second);
+    let created = s.create().unwrap();
+    assert_eq!(statuses(&created, 0), ["job JG@JobTemplate: entered"]);
     let wrapping = format!("{WRAP_HEAD}jobEnvironments:\n- {{name: JG, {WRAP}}}\n{STEP}");
     let err = duplicated(&wrapping).unwrap_err();
     assert_errors(
@@ -426,7 +462,7 @@ fn job_with_environments(names: &[&str]) -> Job {
 /// Every source of a Step's statuses (job creation, a decoded Step, a
 /// hand-built one) × every kind of row a reader can meet: the statuses
 /// alone decide what the Step enters. `None` statuses enter every Job
-/// Environment, even with none; a `DECLINED`, unknown or Step-scope row,
+/// Environment, even with none; a `DECLINED`, `DISABLED`, unknown or Step-scope row,
 /// or no row at all, is not entered; and a Step whose `ON_REQUEST`
 /// Environments are all requested lists every one.
 #[test]
@@ -464,10 +500,13 @@ fn what_a_step_enters_comes_from_its_statuses_alone() {
                 },
             ),
             (
-                "declined and missing rows are not entered",
+                "declined, disabled and missing rows are not entered",
                 Case {
                     job_environments: two,
-                    rows: Some(vec![row("A", "JOB", "DECLINED")]),
+                    rows: Some(vec![
+                        row("A", "JOB", "DECLINED"),
+                        row("A", "JOB", "DISABLED"),
+                    ]),
                     entered: &[],
                 },
             ),
@@ -578,7 +617,7 @@ fn steps_enter_the_same_job_environments_by_their_entered_rows() {
 #[test]
 fn a_stored_step_with_a_later_status_decodes_and_cannot_be_written_back() {
     let job = job_with_environments(&["A"]);
-    let step = decoded_step(Some(vec![row("A", "JOB", "DISABLED")]));
+    let step = decoded_step(Some(vec![row("A", "JOB", "LATER")]));
     assert_eq!(
         step.environment_statuses.as_ref().unwrap().environments[0].status,
         EnvironmentStatus::Unrecognized

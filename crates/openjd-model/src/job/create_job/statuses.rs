@@ -9,13 +9,14 @@
 
 use crate::error::ModelError;
 use crate::job;
-use crate::template::validate_v2023_09::wrap_actions::report_wrap_layers;
+use crate::template::validate_v2023_09::wrap_actions::{report_wrap_layers, wrap_layers};
+use crate::template::KnownStatus;
 
 use super::env_params::StepState;
 use super::staged::{Stage, StagedErrors, NO_SINGLE_INDEX};
 
 /// The Job of `sub`, from `job` and every Step's `states`, after §7.4.1
-/// steps 1–5 and 7's value checks: each Step's values, Environments and
+/// steps 1–6 and 7's value checks: each Step's values, Environments and
 /// statuses, then the
 /// `WRAP_ACTIONS` single-layer rule over each Step's set (RFC 0008, step
 /// 7). Every error in `staged` is reported in one `ModelValidation`
@@ -75,11 +76,16 @@ fn step_statuses(
         .step_environments
         .iter()
         .flatten()
-        .map(|env| job::StepEnvironmentStatus {
+        .zip(&state.step_environments_enabled)
+        .map(|(env, &enabled)| job::StepEnvironmentStatus {
             document: job::Document::JobTemplate,
             environment: env.name.clone(),
             scope: job::EnvironmentScope::Step,
-            status: job::EnvironmentStatus::Entered,
+            status: if enabled {
+                job::EnvironmentStatus::Entered
+            } else {
+                job::EnvironmentStatus::Disabled
+            },
         });
     job::StepEnvironmentStatuses {
         environments: job_envs.chain(step).collect(),
@@ -89,51 +95,51 @@ fn step_statuses(
 
 /// The `WRAP_ACTIONS` single-layer rule (RFC 0008) over each Step's
 /// Environment set (§7.4.1 step 7): the Job Environments its Sessions
-/// enter and its own Step Environments. Template validation checks the
-/// layers that are certainly entered (§7.6 rule 5); this check also covers
-/// an entry `enableIf` that is not known there. It does not yet apply an
-/// Environment's own `enableIf` or `exclusiveGroup`: every Step
-/// Environment that defines wrap hooks counts, and so does every Job
-/// Environment step 4 enters, so it can reject a Job whose template
-/// validation passed.
+/// enter and its Step Environments whose own `enableIf` is not `false`, as
+/// steps 4 and 6 decided them, built with [`wrap_layers`] as template
+/// validation builds them (§7.6 rule 5, from what it knows). This check
+/// also covers an `enableIf` known only at job creation, on an entry or an
+/// Environment. It does not yet apply an Environment's `exclusiveGroup`:
+/// every Job Environment the Step enters counts, so it can reject a Job
+/// whose template validation passed.
 /// Steps with the same layers get one error, filed under the first.
 fn check_wrap_layers(
     sub: &super::Submission<'_>,
     states: &[StepState<'_>],
     staged: &mut StagedErrors,
 ) {
+    use job::EnvironmentStatus::{Disabled, Entered};
     // A stopped Step enters no Environment for the rule, so it neither
     // joins nor heads a group.
     let steps = states.iter().filter(|state| !state.stopped).map(|state| {
-        // By name, as the Step's `Entered` statuses name them, so a
-        // `jobEnvironments` entry whose name an earlier one has (a
-        // template-validation error) counts when either is entered.
-        let entered: std::collections::HashSet<&str> = sub
-            .candidates
+        // Step 6 gives a `jobEnvironments` entry whose name an earlier one
+        // has (a template-validation error) the first's decision, so each
+        // counts exactly when the Step's statuses mark it `Entered`.
+        let job = sub.candidates.iter().enumerate().map(|(c, cand)| {
+            let status = if state.enters(c) {
+                KnownStatus::Known(Entered)
+            } else {
+                KnownStatus::NotConsidered
+            };
+            (cand.environment, status)
+        });
+        let step_envs = state
+            .template
+            .step_environments
             .iter()
-            .enumerate()
-            .filter(|(c, _)| state.enters(*c))
-            .map(|(_, cand)| cand.environment.name.as_str())
-            .collect();
-        let mut layers: Vec<String> = sub
-            .candidates
-            .iter()
-            .filter(|cand| {
-                cand.environment.defines_wrap_hooks()
-                    && entered.contains(cand.environment.name.as_str())
-            })
-            .map(|cand| format!("'{}'", cand.environment.name))
-            .collect();
-        layers.extend(
-            state
-                .template
-                .step_environments
-                .iter()
-                .flatten()
-                .filter(|env| env.defines_wrap_hooks())
-                .map(|env| format!("'{}' (stepEnvironments)", env.name)),
-        );
-        (state.index, state.template.name.as_str(), layers)
+            .flatten()
+            .zip(&state.step_environments_enabled)
+            .map(|(env, &enabled)| {
+                (
+                    env,
+                    KnownStatus::Known(if enabled { Entered } else { Disabled }),
+                )
+            });
+        (
+            state.index,
+            state.template.name.as_str(),
+            wrap_layers(job, step_envs),
+        )
     });
     // Which Environments a Step's Sessions enter depends on the Step, so no
     // layer is shared by all of them.

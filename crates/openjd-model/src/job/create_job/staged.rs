@@ -13,8 +13,8 @@
 //! about no single position within its Step, such as the single-layer
 //! rule's, is filed after the Step's other errors of its step
 //! ([`NO_SINGLE_INDEX`]); an error that names several Steps, such as the
-//! single-layer rule's for Steps with the same layers, is filed under the
-//! first.
+//! single-layer rule's for Steps with the same layers or a failed `enableIf`
+//! of an Environment, is filed under the first.
 //!
 //! The checks job creation makes in the template-validation style before
 //! §7.4.1's steps (the carried-forward resolved-value checks and the
@@ -47,6 +47,8 @@ pub(crate) enum Stage {
     /// Step 5: the Step's effective values (the entries' keys) and
     /// constraint 7 over the Environments that apply to it.
     Step5,
+    /// Step 6: each Environment's own `enableIf`.
+    Step6,
     /// Step 7: the checks of the values (constraint 6), and the checks
     /// over the Step's set, such as the single-layer rule.
     Step7,

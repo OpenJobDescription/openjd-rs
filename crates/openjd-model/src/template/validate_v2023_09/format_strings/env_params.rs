@@ -228,7 +228,7 @@ pub(super) fn validate_env_entry_values(
         };
         let job_env = job_envs.get(env_name);
         let entry = KnownEntry::from_known_enable_if(known.entry(step_index, j));
-        let resolved = job_env.map(|e| e.certainly_resolved(entry));
+        let resolved = job_env.map(|e| e.certainly_resolved(entry, Some(&params.0)));
         let params_path = path_field(&path_index(&deps_path, j), "parameters");
         for (key, value) in params.iter() {
             let EnvironmentParameterValue::FormatString(fs) = value else {

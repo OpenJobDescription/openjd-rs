@@ -65,7 +65,7 @@ pub use expr_parameters::{
 // step
 pub use step::{SimpleAction, SimpleActionKind, StepDependency, StepScript, StepTemplate};
 // environment
-pub(crate) use environment::{DisabledEntryEffect, KnownApplicability, KnownEntry};
+pub(crate) use environment::{DisabledEntryEffect, KnownApplicability, KnownEntry, KnownStatus};
 pub use environment::{EmbeddedFile, Environment, EnvironmentActivation, EnvironmentScript};
 // env_parameters (ENV_PARAMS extension)
 pub use env_parameters::{
