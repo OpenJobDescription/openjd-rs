@@ -14,6 +14,7 @@ use crate::template::*;
 use crate::types::{fixed_type, JobParameterType, ModelExtension, ValidationContext};
 
 use super::eval::FsEval;
+use super::helpers;
 use super::host_requirements::HostRequirementsStandards;
 use super::lets::{let_names, validate_let_bindings};
 
@@ -109,14 +110,23 @@ fn add_job_symbols(symtab: &mut SymbolTable, env_names_active: bool) {
 /// embedded file of a script. A `filename` is a plain string, so a Session
 /// allocates the files before it evaluates the script's `let` bindings,
 /// and these are in their scope.
+///
+/// A name that fails the embedded file name check, such as `x.y`, is one
+/// structure validation reports. It is still bound, after every name that
+/// passes, and a binding that conflicts with an earlier one (`x.y` nests
+/// under the PATH `x` binds) is dropped. So with files `x` and `x.y`, in
+/// either order, `x` is bound, and a lone `x.y` is bound too. A reference
+/// to a dropped name is reported at the reference.
 fn add_files(symtab: &mut SymbolTable, prefix: &str, files: Option<&[EmbeddedFile]>) {
-    for f in files.into_iter().flatten() {
-        symtab
-            .set(
-                &format!("{prefix}File.{}", f.name),
-                ExprValue::unresolved(ExprType::PATH),
-            )
-            .expect("symtab");
+    let (valid, invalid): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .flatten()
+        .partition(|f| helpers::is_embedded_file_name(&f.name));
+    for f in valid.into_iter().chain(invalid) {
+        let _ = symtab.set(
+            &format!("{prefix}File.{}", f.name),
+            ExprValue::unresolved(ExprType::PATH),
+        );
     }
 }
 
@@ -496,7 +506,10 @@ impl<'a> FsCtx<'a> {
 ///   `null` for `TERMINATE` or when no `<Cancelation>` is defined)
 ///
 /// The caller has already cloned the session symtab, so we mutate in place.
+/// The scope is merged over the symtab, so it replaces a `let` binding
+/// named `WrappedAction`, a name the `<UserIdentifier>` rule rejects.
 pub(super) fn add_wrapped_action_scope(symtab: &mut SymbolTable) {
+    let mut scope = SymbolTable::new();
     for (name, ty) in [
         ("WrappedAction.Command", ExprType::STRING),
         (
@@ -520,24 +533,36 @@ pub(super) fn add_wrapped_action_scope(symtab: &mut SymbolTable) {
             fixed_type(ExprType::union(vec![ExprType::INT, ExprType::NULLTYPE])),
         ),
     ] {
-        symtab.set(name, ExprValue::unresolved(ty)).expect("symtab");
+        scope
+            .set(name, ExprValue::unresolved(ty))
+            .expect("the WrappedAction.* paths do not conflict with each other");
     }
+    symtab.merge_from(&scope);
 }
 
 /// Augment with `WrappedEnv.Name`, available only in `onWrapEnvEnter` and
-/// `onWrapEnvExit` (RFC 0008).
+/// `onWrapEnvExit` (RFC 0008). Merged over the symtab, as in
+/// [`add_wrapped_action_scope`].
 pub(super) fn add_wrapped_env_name_scope(symtab: &mut SymbolTable) {
-    symtab
-        .set("WrappedEnv.Name", ExprValue::unresolved(ExprType::STRING))
-        .expect("symtab");
+    add_wrap_name_scope(symtab, "WrappedEnv");
 }
 
 /// Augment with `WrappedStep.Name`, available only in `onWrapTaskRun`
-/// (RFC 0008).
+/// (RFC 0008). Merged over the symtab, as in [`add_wrapped_action_scope`].
 pub(super) fn add_wrapped_step_name_scope(symtab: &mut SymbolTable) {
-    symtab
-        .set("WrappedStep.Name", ExprValue::unresolved(ExprType::STRING))
-        .expect("symtab");
+    add_wrap_name_scope(symtab, "WrappedStep");
+}
+
+/// Merge `<root>.Name`, a string, over `symtab`, replacing any value bound
+/// at `root`.
+fn add_wrap_name_scope(symtab: &mut SymbolTable, root: &str) {
+    let mut names = SymbolTable::new();
+    names
+        .set("Name", ExprValue::unresolved(ExprType::STRING))
+        .expect("a fresh table has no conflicts");
+    let mut scope = SymbolTable::new();
+    scope.set_table(root, names);
+    symtab.merge_from(&scope);
 }
 
 /// Make every concrete value in `symtab` whose type contains `path`

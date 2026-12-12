@@ -24,6 +24,20 @@ pub static ATTR_VALUE_RE: LazyLock<Regex> =
 
 pub const RESERVED_SCOPES: &[&str] = &["worker", "job", "step", "task"];
 
+/// Whether `name` passes the embedded file `name` check, which
+/// `validate_embedded_files` reports on: a letter or `_`, then letters,
+/// digits and `_`. It accepts any Unicode letter or digit, where the
+/// `<Identifier>` the spec requires (Template Schemas §7.1, and
+/// `Identifier` in `constrained_strings.rs`) allows only ASCII ones.
+/// Format string validation binds `Task.File.<name>` and `Env.File.<name>`
+/// for the names that pass before the others.
+pub(crate) fn is_embedded_file_name(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// Which kind of `hostRequirements` entry a capability name belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapabilityKind {
