@@ -37,12 +37,12 @@ Each command module exports an `Args` struct (clap derive) and an `execute()` fu
 
 | Dependency | Purpose |
 |------------|---------|
-| `openjd-model` | `parse::*` (template decoding), `create_job`, `preprocess_job_parameters`, `StepParameterSpaceIterator`, job/template types |
+| `openjd-model` | `parse::*` (template, job parameter file and task file parsing and template decoding), `create_job`, `preprocess_job_parameters`, `StepParameterSpaceIterator`, job/template types |
 | `openjd-sessions` | `Session`, `SessionConfig`, `ActionState`, `PathMappingRule` |
 | `openjd-expr` | `ExprValue`, `SymbolTable`, serialized symbol tables, host path format |
 | `clap` | Argument parsing via derive macros (`Parser`, `Subcommand`, `Args`) |
 | `serde_json` | JSON output formatting, inline JSON parameter parsing, path mapping rule loading |
-| `serde-saphyr` | YAML output formatting and YAML parameter/task file loading |
+| `serde-saphyr` | YAML output formatting |
 | `tokio` | Async runtime (`rt-multi-thread`, `macros`) for session execution |
 | `log` | Logging facade; custom `Log` impl that prints subprocess output and `EXCEPTION_INFO` warnings and errors |
 | `jiff` | Timestamp formatting (local, UTC) for session logs |

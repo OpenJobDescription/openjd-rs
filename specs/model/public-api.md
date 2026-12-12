@@ -1191,14 +1191,24 @@ pub mod parse {
     /// Document format.
     pub enum DocumentType { Json, Yaml }
 
-    /// Maximum structural nesting depth for YAML template documents: a
-    /// YAML document parses up to 128 containers deep, counting the
-    /// top-level mapping. A JSON document parses up to 127 deep, the
-    /// limit of serde_json's own recursion check (parsing.md § Pass 1).
+    /// Maximum structural nesting depth for YAML documents: a YAML
+    /// document parses up to 128 containers deep, counting the
+    /// top-level mapping or sequence. A JSON document parses up to 127
+    /// deep, the limit of serde_json's own recursion check (parsing.md
+    /// § Pass 1).
     pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
-    /// Parse a document string into a generic JSON value, enforcing the
-    /// caller-configured maximum document size (if any) before parsing.
+    /// Parse a JSON or YAML document of any shape into a generic JSON
+    /// value, enforcing the caller-configured maximum document size (if
+    /// any) before parsing.
+    pub fn document_string_to_value(
+        document: &str,
+        doc_type: DocumentType,
+        caller_limits: &CallerLimits,
+    ) -> Result<serde_json::Value, ModelError>;
+
+    /// Parse a JSON or YAML document whose top level is a mapping, as
+    /// `document_string_to_value` does, and refuse any other shape.
     pub fn document_string_to_object(
         document: &str,
         doc_type: DocumentType,
@@ -1214,6 +1224,31 @@ pub mod parse {
     }
 }
 ```
+
+Templates, job parameter files and the CLI's task files go through one
+parser: `document_string_to_object` for templates and job parameter files, and
+`document_string_to_value` for a document whose top level may be a list,
+such as the CLI's `--tasks` file. The Python implementation has only
+`document_string_to_object`. `document_string_to_value` and
+`document_string_to_object` enforce the same limits:
+
+- `max_template_size`, when set, is checked before parsing:
+  `ModelError::ModelValidation` with `"Template document size (<N> bytes)
+  exceeds caller limit of <M> bytes."`.
+- YAML is parsed under fixed budgets, charged as aliases and merge keys
+  expand: nesting depth `MAX_DOCUMENT_DEPTH`, 250,000 nodes, 1,000,000
+  events, 64 MiB of scalar text, 1,000,000 replayed alias events, 1,000,000
+  events and 64 MiB copied into open anchors in total, 50,000 aliases and 50,000
+  anchors in the text, 10,000 merge keys (replayed ones included), and serde-saphyr's other default
+  limits. An anchor may be aliased any number of times within them. See
+  [parsing.md](parsing.md#pass-1-raw-parsing) for the full table.
+- A document that does not parse, or breaches a budget, is a
+  `ModelError::DecodeValidation`: `"The document is not a valid YAML
+  document. <error>"` (or `JSON`) from `document_string_to_value`, and the
+  same with `" consisting of key-value pairs"` after `document` from
+  `document_string_to_object`. `document_string_to_object` reports a
+  document that parses to anything but a mapping as `"The document is not a
+  valid Yaml document consisting of key-value pairs."` (or `Json`).
 
 ## Error Types
 

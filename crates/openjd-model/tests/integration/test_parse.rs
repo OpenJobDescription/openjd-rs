@@ -6,7 +6,9 @@
 //!
 //! Gold standard: failure tests assert the full error message including path.
 
-use openjd_model::template::parse::{document_string_to_object, DocumentType};
+use openjd_model::template::parse::{
+    document_string_to_object, document_string_to_value, DocumentType,
+};
 use openjd_model::CallerLimits;
 use openjd_model::{decode_environment_template, decode_job_template};
 
@@ -210,6 +212,81 @@ fn yaml_core_tag_with_wrong_case_value_is_a_parse_error() {
         let result = document_string_to_object(doc, DocumentType::Yaml, &CallerLimits::default())
             .map_err(|e| e.to_string());
         assert_eq!(result, expected.map_err(str::to_string), "{doc:?}");
+    }
+}
+
+// ══════════════════════════════════════════════════════════════
+// document_string_to_value
+// ══════════════════════════════════════════════════════════════
+
+/// `document_string_to_value` returns a document of any shape, with the
+/// scalar resolution of `document_string_to_object`.
+#[test]
+fn doc_string_to_value_parses_any_shape() {
+    for (doc, doc_type, expected) in [
+        ("[1, 2]", DocumentType::Json, serde_json::json!([1, 2])),
+        ("\"text\"", DocumentType::Json, serde_json::json!("text")),
+        (
+            r#"{"a": 1}"#,
+            DocumentType::Json,
+            serde_json::json!({"a": 1}),
+        ),
+        (
+            "- yes\n- .inf\n",
+            DocumentType::Yaml,
+            serde_json::json!(["yes", ".inf"]),
+        ),
+        ("True\n", DocumentType::Yaml, serde_json::json!(true)),
+        ("a: 1\n", DocumentType::Yaml, serde_json::json!({"a": 1})),
+    ] {
+        let value = document_string_to_value(doc, doc_type, &CallerLimits::default()).unwrap();
+        assert_eq!(value, expected, "{doc:?}");
+    }
+}
+
+/// A parse error names the document kind but no expected shape.
+#[test]
+fn doc_string_to_value_parse_errors() {
+    for (doc, doc_type, expected) in [
+        (
+            "[1,",
+            DocumentType::Json,
+            "Validation error: The document is not a valid JSON document. EOF while parsing a \
+             value at line 1 column 3",
+        ),
+        (
+            "- !!bool tRUE\n",
+            DocumentType::Yaml,
+            "Validation error: The document is not a valid YAML document. error: line 1 column \
+             10: invalid boolean (strict mode expects true/false)\n --> <input>:1:10\n  |\n1 | - \
+             !!bool tRUE\n  |          ^ invalid boolean (strict mode expects true/false)",
+        ),
+    ] {
+        let err = document_string_to_value(doc, doc_type, &CallerLimits::default()).unwrap_err();
+        assert_eq!(err.to_string(), expected, "{doc:?}");
+    }
+}
+
+/// `max_template_size` is checked before parsing, as for
+/// `document_string_to_object`.
+#[test]
+fn doc_string_to_value_enforces_max_template_size() {
+    let limits = CallerLimits {
+        max_template_size: Some(4),
+        ..Default::default()
+    };
+    for doc_type in [DocumentType::Json, DocumentType::Yaml] {
+        let err = document_string_to_value("[1, 2]", doc_type, &limits).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Model validation error: 1 validation error for Template\nTemplate: Template \
+             document size (6 bytes) exceeds caller limit of 4 bytes.",
+            "{doc_type:?}"
+        );
+        assert_eq!(
+            document_string_to_value("[1]", doc_type, &limits).unwrap(),
+            serde_json::json!([1])
+        );
     }
 }
 

@@ -160,9 +160,26 @@ openjd run template.yaml --tasks file://tasks.yaml
 ```
 
 The file or inline string must parse to a JSON array of objects. Each object maps parameter
-names to string or numeric values. Numeric values are stringified. YAML task files resolve
-booleans, nulls and non-finite floats by the YAML 1.2 Core schema with strict booleans, as
-templates do (see [parsing.md](../model/parsing.md#pass-1-raw-parsing)). Only `true`, `True`, `TRUE`, `false`,
+names to string or numeric values. Numeric values are stringified. A task file is parsed by
+`openjd_model::template::parse::document_string_to_value`, the parser templates use, with the
+same nesting limits (127 levels for JSON, `MAX_DOCUMENT_DEPTH` (128) for YAML) and YAML
+budgets, and any number of aliases per anchor (see
+[parsing.md](../model/parsing.md#pass-1-raw-parsing)). The depth limit counts each nested
+merged mapping, whether it is written nested or reached through a chain of anchored merges, so
+a YAML task list whose maps are built from nested merge keys (`- {<<: {<<: ... {Frame: 1}}}`)
+parses with up to 126 merges, 128 levels, and flattens to one task, and a chain of tasks that
+each merge the one before (`- &m1 {<<: *m0, Frame: 2}`) parses up to 127 tasks. A file that
+doesn't parse or breaches a budget fails with `"Tasks file '<path>' is formatted incorrectly: <error>"`,
+where `<error>` is that function's message, for example `"Validation error: The document is
+not a valid YAML document. error: line 1 column 17: invalid boolean ..."`. The Python CLI
+reads a task file with its job parameter file reader, which reports `"Parameter file
+'<path>' is formatted incorrectly: <error>"` with PyYAML's or `json`'s message, and parses YAML
+nested until Python's recursion limit (about 490 levels by default, reported as `maximum
+recursion depth exceeded`), with no limit on a chain of anchored merges, and JSON nested to
+about 10,000 levels.
+
+YAML task files resolve booleans, nulls and non-finite floats by the YAML 1.2 Core schema
+with strict booleans, as templates do. Only `true`, `True`, `TRUE`, `false`,
 `False` and `FALSE` are booleans, and a boolean value is rejected. Shorthand words such as
 `yes`, `no`, `on`, and `off`, and other casings such as `tRUE`, remain strings.
 
