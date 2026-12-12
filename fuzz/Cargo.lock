@@ -1719,6 +1719,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "log",
+ "memchr",
  "nix",
  "openjd-expr",
  "openjd-model",

@@ -14,17 +14,14 @@
 //! Deliberately `std` + `serde_json` only: it compiles into the standalone
 //! helper binary (a nested crate that cannot depend on `openjd-sessions`) and
 //! is also `#[path]`-included into `openjd-sessions` under `cfg(test)` for unit
-//! tests and the `decode_backslashreplace` equivalence check.
-//! So it references nothing from `openjd-sessions`, `nix`, or `tokio`.
+//! tests and the `decode_backslashreplace` equivalence check, and into the
+//! fuzz crate. So it references nothing from `openjd-sessions`, `nix`, or
+//! `tokio`, only `crate::bounded_line`, which each of those crates declares.
 
 use std::borrow::Cow;
 
-/// Max bytes of a raw logical line before truncation; the remainder is
-/// discarded.
-///
-/// Mirrors `subprocess.rs`'s `LOG_LINE_MAX_LENGTH` (duplicated because the
-/// helper is a separate crate); the two must stay in sync.
-pub const MAX_LINE_BYTES: usize = 64 * 1024;
+use crate::bounded_line::BoundedLine;
+pub use crate::bounded_line::MAX_LINE_BYTES;
 
 /// Max bytes of a serialized JSON response line the parent accepts.
 ///
@@ -131,26 +128,26 @@ pub fn fit_out_payload(s: &str) -> &str {
 
 /// Byte-stream to bounded-logical-line state machine.
 ///
+/// Keeps the current line in a [`BoundedLine`], the type `subprocess.rs`'s
+/// `read_line_capped` keeps a same-user action's line in, so both readers
+/// apply the same cap rule.
+///
 /// [`push`](LineFramer::push) takes `fill_buf` chunks and emits one string per
 /// `\n`-terminated line. An over-cap line keeps its truncated 64 KiB prefix,
 /// discards the rest to the next `\n`, and still emits its single `Out` once at
 /// the line end (same timing as any line). [`finish`](LineFramer::finish)
-/// flushes a trailing partial line at EOF.
+/// flushes a trailing partial line at EOF. Each emitted line is the kept bytes
+/// decoded and re-capped by `decode_and_truncate`, with any `\r` kept and no
+/// check for a UTF-8 character the cut split.
 #[derive(Default)]
 pub struct LineFramer {
-    /// Raw bytes of the current line, capped at `MAX_LINE_BYTES`.
-    buf: Vec<u8>,
-    /// Set once an over-cap line filled `buf`: the rest up to the next `\n` is
-    /// discarded and the `Out` still emits at the line end, not at the cap.
-    discarding: bool,
+    /// The current line, reused from line to line.
+    line: BoundedLine,
 }
 
 impl LineFramer {
     pub fn new() -> Self {
-        Self {
-            buf: Vec::new(),
-            discarding: false,
-        }
+        Self::default()
     }
 
     /// Feed one chunk, emitting each complete line through `emit`. A chunk may
@@ -159,18 +156,15 @@ impl LineFramer {
         while !data.is_empty() {
             match data.iter().position(|&b| b == b'\n') {
                 Some(nl) => {
-                    // Accumulate up to the newline (no-op while discarding),
-                    // then emit the kept buffer once at the line end, giving an
+                    // Append up to the newline (dropped once the line is cut),
+                    // then emit the kept bytes once at the line end, giving an
                     // over-cap line the same timing as an ordinary one.
-                    self.accumulate(&data[..nl]);
-                    let line = std::mem::take(&mut self.buf);
-                    emit(decode_and_truncate(&line));
-                    // Newline ends the line; reset (buf already emptied above).
-                    self.discarding = false;
+                    self.line.append(&data[..nl]);
+                    self.emit_line(emit);
                     data = &data[nl + 1..];
                 }
                 None => {
-                    self.accumulate(data);
+                    self.line.append(data);
                     return;
                 }
             }
@@ -178,32 +172,20 @@ impl LineFramer {
     }
 
     /// Flush the final partial line at EOF (a trailing newline-less line is
-    /// still delivered). Emits once when `buf` holds a partial or over-cap
-    /// prefix, then resets.
+    /// still delivered). Emits once when a line is started, partial or cut,
+    /// then resets.
     pub fn finish<F: FnMut(String)>(&mut self, emit: &mut F) {
-        if self.discarding || !self.buf.is_empty() {
-            let line = std::mem::take(&mut self.buf);
-            emit(decode_and_truncate(&line));
+        if self.line.is_started() {
+            self.emit_line(emit);
         }
-        // buf is already empty here.
-        self.discarding = false;
     }
 
-    /// Append a newline-free segment to `buf`. On exceeding `MAX_LINE_BYTES`,
-    /// keep the truncated prefix and start discarding the rest; the `Out` emits
-    /// later at the line end. While discarding, further bytes are dropped.
-    fn accumulate(&mut self, data: &[u8]) {
-        if self.discarding {
-            return;
-        }
-        let room = MAX_LINE_BYTES - self.buf.len();
-        if data.len() <= room {
-            self.buf.extend_from_slice(data);
-        } else {
-            // Over cap: keep the prefix, discard the rest; emit at line end.
-            self.buf.extend_from_slice(&data[..room]);
-            self.discarding = true;
-        }
+    /// Emit the current line's kept bytes, decoded, and clear it for the next
+    /// line.
+    fn emit_line<F: FnMut(String)>(&mut self, emit: &mut F) {
+        let text = decode_and_truncate(self.line.bytes());
+        self.line.clear();
+        emit(text);
     }
 }
 
@@ -370,6 +352,24 @@ mod tests {
         framer.push(b"\n", &mut |s| out.push(s));
         assert_eq!(out.len(), 1, "over-cap line must emit exactly one Out");
         assert!(out[0].len() <= MAX_LINE_BYTES);
+    }
+
+    #[test]
+    fn over_cap_line_keeps_its_first_max_line_bytes() {
+        // The kept part of an over-cap line is its first MAX_LINE_BYTES bytes,
+        // whatever the chunking; the rest up to the newline is dropped.
+        let mut data = vec![b'a'; MAX_LINE_BYTES - 1];
+        data.extend_from_slice(b"bcd\n");
+        let mut expected = "a".repeat(MAX_LINE_BYTES - 1);
+        expected.push('b');
+        for chunk in [1, 7, MAX_LINE_BYTES, data.len()] {
+            let chunks: Vec<&[u8]> = data.chunks(chunk).collect();
+            assert_eq!(
+                frame_chunks(&chunks),
+                vec![expected.clone()],
+                "chunk {chunk}"
+            );
+        }
     }
 
     #[test]

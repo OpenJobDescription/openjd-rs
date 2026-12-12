@@ -2126,6 +2126,127 @@ async fn test_run_task_action_timeout_enforced() {
     );
 }
 
+/// A step whose action times out partway through a line, with that line's
+/// text so far.
+fn step_timing_out_after(partial_line: &str) -> StepScript {
+    let cmd = format!("printf '%s' '{partial_line}'; sleep 30");
+    StepScript {
+        let_bindings: None,
+        actions: StepActions {
+            on_run: action_with_timeout("sh", vec!["-c", &cmd], "1"),
+        },
+        embedded_files: None,
+    }
+}
+
+/// The part of a line read before a timeout is processed as a line, so an
+/// `openjd_fail:` cut off by the timeout sets the failure message, as in the
+/// Python implementation.
+#[tokio::test]
+async fn test_timeout_mid_line_openjd_fail_sets_fail_message() {
+    let tmp = TempDir::new().unwrap();
+    let mut s = Session::new_for_test(tmp.path().to_path_buf());
+    let r = s
+        .run_task(
+            "t",
+            &step_timing_out_after("openjd_fail: half"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.state, ActionState::Timeout);
+    assert_eq!(
+        s.action_status().unwrap().fail_message.as_deref(),
+        Some("half")
+    );
+}
+
+/// An `openjd_env:` cut off before its `=` by a timeout is a malformed
+/// directive, which sets the malformed-command failure message.
+#[tokio::test]
+async fn test_timeout_mid_line_malformed_openjd_env_sets_fail_message() {
+    let tmp = TempDir::new().unwrap();
+    let mut s = Session::new_for_test(tmp.path().to_path_buf());
+    let r = s
+        .run_task(
+            "t",
+            &step_timing_out_after("openjd_env: FOO"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.state, ActionState::Timeout);
+    assert_eq!(
+        s.action_status().unwrap().fail_message.as_deref(),
+        Some("Action canceled due to malformed command")
+    );
+}
+
+/// An `openjd_redacted_env:` cut off by a timeout redacts the part of the
+/// value read so far, and not the rest of it.
+#[tokio::test]
+async fn test_timeout_mid_line_openjd_redacted_env_redacts_the_partial_value() {
+    let tmp = TempDir::new().unwrap();
+    let mut s = Session::new_for_test(tmp.path().to_path_buf());
+    let r = s
+        .run_task(
+            "t",
+            &step_timing_out_after("openjd_redacted_env: TOK=supers"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.state, ActionState::Timeout);
+    assert_eq!(s.redact("x supers y"), "x ******** y");
+    assert_eq!(s.redact("supersecret"), "********ecret");
+}
+
+/// A cancel partway through a malformed `openjd_env:` line fails the
+/// action instead of canceling it, as the complete line does.
+#[tokio::test]
+async fn test_cancel_mid_line_malformed_openjd_env_fails_the_action() {
+    let tmp = TempDir::new().unwrap();
+    let mut s = Session::new_for_test(tmp.path().to_path_buf());
+    let handle = s.cancel_handle();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        handle.cancel(None, false);
+    });
+    let script = step("sh", vec!["-c", "printf '%s' 'openjd_env: FOO'; sleep 30"]);
+    let r = s.run_task("t", &script, None, None, None).await.unwrap();
+    assert_eq!(r.state, ActionState::Failed);
+    assert_eq!(
+        s.action_status().unwrap().fail_message.as_deref(),
+        Some("Action canceled due to malformed command")
+    );
+}
+
+/// An `openjd_env: NAME=value` cut off by an onEnter timeout sets the
+/// variable to the value read so far, which the environment's onExit sees.
+#[tokio::test]
+async fn test_enter_timeout_mid_line_openjd_env_sets_the_partial_value() {
+    let tmp = TempDir::new().unwrap();
+    let mut s = Session::new_for_test(tmp.path().to_path_buf());
+    let mut env = env_with_enter("e", "sh", vec![]);
+    let actions = &mut env.script.as_mut().unwrap().actions;
+    actions.on_enter = Some(action_with_timeout(
+        "sh",
+        vec!["-c", "printf '%s' 'openjd_env: FOO=trunc'; sleep 30"],
+        "1",
+    ));
+    actions.on_exit = Some(action("sh", vec!["-c", "echo FOO=${FOO:-unset}"]));
+    assert!(s.enter_environment(&env, None, None, None).await.is_err());
+    let id = s.environments_entered().last().unwrap().clone();
+    let out = s.exit_environment(&id, None, true, None).await.unwrap();
+    assert_eq!(out, "FOO=trunc\n");
+}
+
 /// Environment onEnter action with a timeout should be enforced.
 #[tokio::test]
 async fn test_enter_environment_action_timeout_enforced() {
