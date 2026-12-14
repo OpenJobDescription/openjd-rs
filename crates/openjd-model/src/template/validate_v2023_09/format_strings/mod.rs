@@ -64,13 +64,15 @@ const RANGE_EXPRESSION_REQUIRES_EXPR: &str =
 /// Step's other fields ([`validate_step`]); and, with `EXPR`, the
 /// comprehension-variable rules of every Environment's script.
 /// `Job.EnvNames` is `env_names` when it is given, the combined Job's for
-/// `check_environment_templates`, else `unresolved`.
+/// `check_environment_templates`, else `unresolved`; likewise `Step.Name`
+/// is `step_name`, for a Job Template of one Step.
 pub fn validate_format_strings(
     jt: &JobTemplate,
     ctx: &ValidationContext,
     known: &KnownEnableIfs,
     job_envs: &IndexedJobEnvironments<'_>,
     env_names: Option<&openjd_expr::ExprValue>,
+    step_name: Option<&str>,
     errors: &mut ValidationErrors,
 ) {
     let f = FsCtx {
@@ -78,6 +80,7 @@ pub fn validate_format_strings(
         // may enable more extensions than the template declares.
         template_expr: jt.profile().has_extension(ModelExtension::Expr),
         env_names: env_names.cloned(),
+        step_name: step_name.map(str::to_string),
         ..FsCtx::new(ctx, jt.parameter_definitions.as_deref())
     };
     validate_fs_with(

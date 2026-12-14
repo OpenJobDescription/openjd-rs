@@ -216,7 +216,7 @@ pub(crate) fn validate_job_template(
     let job_envs = env_params::index_job_environments(jt, ctx, &known);
 
     // Pass 8: Format strings (base or EXPR profile)
-    format_strings::validate_format_strings(jt, ctx, &known, &job_envs, None, &mut errors);
+    format_strings::validate_format_strings(jt, ctx, &known, &job_envs, None, None, &mut errors);
 
     // Pass 9: TASK_CHUNKING (validate or reject)
     task_chunking::validate_task_chunking(jt, ctx, &mut errors);

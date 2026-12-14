@@ -1924,7 +1924,7 @@ fn host_requirements_are_resolved_whole() {
     assert!(checked.contains("amounts[1] -> min"), "{checked}");
 }
 
-/// Round 5's shapes of the evaluation sites. Each of `same` is rejected by
+/// Shapes of the evaluation sites. Each of `same` is rejected by
 /// `check` with exactly job creation's text; each of `later` is left to job
 /// creation, which rejects it. Then a Step whose `let` certainly fails with
 /// grouped attachments: no winner is recorded for it.
@@ -1999,6 +1999,23 @@ fn evaluation_site_shapes() {
             vec![ga.clone(), gb("  enableIf: \"len(Job.EnvNames) > 5\"\n")],
         ),
         (
+            "a Step let that reads only Step.Name fails, and other Steps keep step 2's errors",
+            format!(
+                "{HEAD}steps:\n- name: S\n  let: [\"k = 10 // (len(Step.Name) - 1)\"]\n  {RUN}\n\
+                 - name: T\n  dependencies: [{{environment: A, parameters: {{N: \"{{{{ \
+                 len(Job.EnvNames) - 1 }}}}\"}}}}]\n  {RUN}\n"
+            ),
+            vec![needs_n("A", "ON_REQUEST")],
+        ),
+        (
+            "an action timeout that reads only Step.Name",
+            format!(
+                "{fb_jt}steps:\n- name: S\n  script: {{actions: {{onRun: {{command: x, timeout: \
+                 \"{{{{ len(Step.Name) - 1 }}}}\"}}}}}}\n"
+            ),
+            vec![plain_attached("A")],
+        ),
+        (
             "a Step whose let certainly fails, with grouped attachments",
             format!(
                 "{HEAD}steps:\n- name: S\n  let: [\"w = 10 // (len(Job.EnvNames) - 2)\"]\n  {RUN}\n"
@@ -2014,6 +2031,11 @@ fn evaluation_site_shapes() {
         ),
     ];
     let later: Vec<(&str, String, Vec<String>)> = vec![
+        (
+            "a superseded attachment whose enableIf reads a Job Parameter",
+            format!("{fb_jt}{STEP}"),
+            vec![ga.clone(), gb("  enableIf: \"Param.Z == 0\"\n")],
+        ),
         (
             "a superseded attachment whose values read a Job Parameter",
             format!(
@@ -2069,4 +2091,28 @@ fn evaluation_site_shapes() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // Two ALWAYS attachments of one name, which Step S1 names with an
+    // entry not known to be enabled: job creation stops S1 whatever the
+    // entry is, so the attachment's enableIf error is for S2 alone.
+    let jt = format!(
+        "{fb_jt}steps:\n- name: S1\n  dependencies: [{{environment: U, enableIf: \"Param.Z > \
+         0\"}}]\n  {RUN}\n- name: S2\n  {RUN}\n"
+    );
+    let u = attached_env(
+        "U",
+        "ALWAYS",
+        "  enableIf: \"10 // (len(Job.EnvNames) - 2) > 0\"\n  variables: {V: v}\n",
+    );
+    let plain_u = attached_env("U", "ALWAYS", "  variables: {V: v}\n");
+    let s = attached(&jt, &[&u, &plain_u], &[]);
+    let checked = check(&s).unwrap_err().to_string();
+    let created =
+        openjd_model::create_job(&s.jt, &s.attachments(), &s.params, &template_ctx(&s.jt))
+            .unwrap_err()
+            .to_string();
+    let enable_if = "EnvironmentTemplate[0] -> environment -> enableIf:\n\tcould not be \
+                     evaluated: Division by zero. Evaluated for Step 'S2'.";
+    assert!(checked.contains(enable_if), "{checked}");
+    assert!(created.contains(enable_if), "{created}");
+    assert!(!checked.contains("'S1'"), "{checked}");
 }

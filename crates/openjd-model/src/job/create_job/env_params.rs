@@ -1756,7 +1756,12 @@ pub(crate) fn step6_enable_ifs_and_groups(
     // creation gives only a stopped Step, which does not take step 6).
     let decides: Vec<bool> = (0..envs.len())
         .map(|c| {
+            // A Step that names it ambiguously, with an entry not known to be
+            // disabled, is stopped at job creation whatever that entry is
+            // (§3.2.1 item 3; a disabled one for an `ALWAYS` one is an
+            // error), so it decides nothing for it.
             envs.reached_environment(c) == c
+                && !state.names_environment_ambiguously(c)
                 && matches!(
                     state.envs[c].status,
                     Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)

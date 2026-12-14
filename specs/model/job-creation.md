@@ -1482,9 +1482,11 @@ out the Environments the Step's values are not known for, so job creation's can 
 
 So `check_environment_templates` rejects only submissions job creation rejects for every Job
 Parameter value, and each error it reports is one job creation reports for some value. The one
-gap: a Step `let` binding that reads a Job Parameter and fails for some values leaves the Step
-uninstantiable at job creation for those values, which hides that Step's later errors there, while
-`check_environment_templates`, which cannot tell, reports them.
+gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
+binding (which leaves the Step uninstantiable) or one whose failure aborts job creation (a
+`parameterSpace` range, a Step's own `hostRequirements`), hides at job creation, for those
+values, the errors it reports later or drops on the abort, which `check_environment_templates`,
+which cannot tell, still reports.
 
 On success it returns the warnings, `SubmissionWarning { path, message }`, which display as
 `path: message`: the two conditions §3.2.1 says an implementation should warn of (item 4, and item

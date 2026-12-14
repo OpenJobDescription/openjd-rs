@@ -638,8 +638,10 @@ pub(crate) const EVERY_ATTACHED_ENVIRONMENT: &str =
 /// `enableIf` there is what template validation knows of it, §7.6 rule 5).
 /// It rejects only a submission job creation rejects for every Job
 /// Parameter value, and each error it reports is one job creation reports
-/// for some value, except that a Step `let` binding that fails only for
-/// some values hides that Step's later errors at job creation. Each attachment's label must name
+/// for some value, except that a Step `let` binding or an aborting field
+/// that reads a Job Parameter and fails for some or every allowed value
+/// hides, at job creation, errors this still reports. Each attachment's
+/// label must name
 /// its document unambiguously, as at job creation. `ctx` supplies the
 /// caller limits; the Job Template is checked under its own profile and
 /// each attachment under its own. Returns the warnings
@@ -1118,16 +1120,42 @@ fn check_fields_with_env_names(
         &known.enable_ifs,
         &job_envs,
         Some(&known.env_names),
+        None,
         &mut found,
     );
+    // The `jobEnvironments` entries' errors from the whole template; each
+    // Step's from a template of that Step alone, with its `Step.Name`
+    // known, as job creation knows it.
     for e in found.errors.into_iter().filter(kept) {
-        let environment =
-            matches!(e.path.first(), Some(PathElement::Field(f)) if f == "jobEnvironments");
-        let e = prefix(&sub.job_path, e);
-        if environment {
-            environments.errors.push(e);
-        } else {
-            steps.errors.push(e);
+        if matches!(e.path.first(), Some(PathElement::Field(f)) if f == "jobEnvironments") {
+            environments.errors.push(prefix(&sub.job_path, e));
+        }
+    }
+    for (i, st) in jt.steps.iter().enumerate() {
+        let one = JobTemplate {
+            job_environments: None,
+            steps: vec![st.clone()],
+            ..jt.clone()
+        };
+        let one_known = format_strings::known_enable_ifs(&one, sub.ctx, Some(&known.env_names));
+        let one_envs = env_params::index_job_environments(&one, sub.ctx, &one_known);
+        let mut found = ValidationErrors::default();
+        format_strings::validate_format_strings(
+            &one,
+            sub.ctx,
+            &one_known,
+            &one_envs,
+            Some(&known.env_names),
+            Some(&st.name),
+            &mut found,
+        );
+        for mut e in found.errors.into_iter().filter(kept) {
+            // `steps[0]` in the one-Step template is `steps[i]`.
+            match e.path.as_mut_slice() {
+                [PathElement::Field(f), PathElement::Index(k), ..] if f == "steps" => *k = i,
+                _ => continue,
+            }
+            steps.errors.push(prefix(&sub.job_path, e));
         }
     }
     (environments, steps)
