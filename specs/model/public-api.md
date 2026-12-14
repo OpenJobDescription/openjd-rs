@@ -281,20 +281,18 @@ which `job::Job::entered_job_environments` reads (see
 [job-types.md](job-types.md#environment-statuses-env_params)), and
 `job::Step::discarded_host_requirements`; and each Step's `host_requirements`
 are its combined host requirements when a Job Environment it enters has
-requirements (§3.3.3). Every check
-failure is reported in one `ModelError::ModelValidation` for `JobTemplate`,
-in §7.4.1 order, except the aborts, which keep their own forms and have no
-path: a context that does not match the template (`Compatibility`), a Job
-Parameter value that breaks its definition's constraints
-(`DecodeValidation`), values whose names cannot all be bound (`Expression`),
-a Job name that fails to resolve (`FormatStringError`) or resolves too long,
-empty or with a control character (`DecodeValidation`), a failure to resolve
-a Step's own host requirements or parameter space, and a caller limit,
-checked only when there is no other error (`ModelValidation` for
-`Template`); job-creation.md, "Error order", lists them. An enabled
-`environment:` entry that names no Job Environment is an error unless it has `required: false`, when it has
-no effect and the Step's statuses record it. The steps,
-their checks and the error order are in
+requirements (§3.3.3). An enabled `environment:` entry that names no Job
+Environment is an error unless it has `required: false`, when it has no
+effect and the Step's statuses record it. The check failures are reported
+together in one `ModelError::ModelValidation`, in §7.4.1 order; an abort
+stops job creation at once with one error. Every `ModelValidation` is for
+`JobTemplate` or `Submission`, with paths starting with its document, except
+a caller limit's, which is for `Template` with no path; every other abort is
+its check's own error, which is not `ModelValidation`. Without an
+attachment the model is `JobTemplate` and paths are relative to the Job
+Template. The aborts, in order with the form of each, are in
+[job-creation.md](job-creation.md#error-order), "Error order"; the steps and
+their checks in
 [job-creation.md](job-creation.md#environments-and-their-values-env_params).
 
 [`create_job_with_environment_templates`] is `create_job` over a Job
@@ -320,21 +318,20 @@ checked and evaluated under its own profile (one that does not list
 with the caller limits of `ctx`, which also apply to its size. A Step's
 `environment_statuses` are `Some` when the Job Template or any attachment
 lists `ENV_PARAMS`, with an `Attached` row for each attached Environment the
-Step considers. With attachments every check failure is reported in one
-`ModelError::ModelValidation` for `Submission`, every path starting with its
-document (`JobTemplate -> steps[0] -> ...`, `conda.yaml -> environment ->
-...`), except the aborts, which keep their own forms and have no path: a
-label that cannot name its document (checked first, a `DecodeValidation`
-error; at most `AttachedEnvironmentTemplate::MAX_LABEL_LEN` bytes, non-empty,
-without control characters or ` -> `, not `JobTemplate`, and naming one
-document), a context that does not match the Job Template
-(`Compatibility`), a parameter two documents define with conflicting types
-(`Compatibility`), a Job Parameter value that breaks the merged definitions
-of every document (`DecodeValidation`), values whose names cannot all be
-bound (`Expression`), a Job name that fails to resolve or resolves too long,
-empty or with a control character, a failure to resolve a Step's own host
-requirements or parameter space, and a caller limit. It reports no
-warnings. See
+Step considers. A label must name its document unambiguously (at most
+`AttachedEnvironmentTemplate::MAX_LABEL_LEN` bytes, non-empty, without
+control or format characters or separators other than a space, not starting
+or ending with a space or `->`, without ` -> `, not `JobTemplate`, and
+naming one document), and each Job Parameter value is checked against the
+definitions of every document, merged. Errors follow `create_job`'s
+contract: every `ModelValidation` is for `JobTemplate` or `Submission`, with
+paths starting with its document, except a caller limit's, which is for
+`Template` with no path; every other abort is its check's own error, which
+is not `ModelValidation`. With attachments the model is `Submission`, and
+every path starts with its document (`JobTemplate -> steps[0] -> ...`,
+`conda.yaml -> environment -> ...`). The aborts, in order with the form of
+each, are in [job-creation.md](job-creation.md#error-order), "Error order".
+It reports no warnings. See
 [job-creation.md](job-creation.md#create_job_with_environment_templates).
 
 [`preprocess_job_parameters`] implements the parameter coercion and

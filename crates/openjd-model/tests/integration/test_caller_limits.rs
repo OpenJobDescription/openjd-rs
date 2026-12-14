@@ -764,6 +764,49 @@ fn max_environment_size_counts_attached_environments() {
     assert_eq!(with(100_000), Ok(()));
 }
 
+/// The Environment size message names an attached Environment with its own
+/// document, and a Job Environment, behind the attachments, with none.
+#[test]
+fn max_environment_size_names_each_environments_document() {
+    let small = "specificationVersion: environment-2023-09\nenvironment: {name: Small, \
+                 variables: {V: v}}\n";
+    let big_env = format!("{{name: Big, variables: {{V: {}}}}}", "x".repeat(500));
+    let big = format!("specificationVersion: environment-2023-09\nenvironment: {big_env}\n");
+    let plain = "specificationVersion: jobtemplate-2023-09\nname: J\nsteps:\n- name: S\n  \
+                 script: {actions: {onRun: {command: x}}}\n";
+    let own = format!(
+        "specificationVersion: jobtemplate-2023-09\nname: J\njobEnvironments:\n- \
+         {big_env}\nsteps:\n- name: S\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+    );
+    // The Job Template, the attachments, the index of `Big` among the
+    // Job's Environments, and how the message names it.
+    let rows: [(&str, &[&str], usize, &str); 2] = [
+        (&own, &[small], 1, "'Big'"),
+        (plain, &[small, &big], 1, "'Big' (EnvironmentTemplate[1])"),
+    ];
+    for (jt, envs, index, name) in rows {
+        let s = env_params_common::attached(jt, envs, &[]);
+        let job = s.create_with(&template_ctx(&s.jt)).unwrap();
+        let size = serde_json::to_string(&job.job_environments.unwrap()[index])
+            .unwrap()
+            .len();
+        let message = s
+            .create_with(&template_ctx(&s.jt).with_caller_limits(CallerLimits {
+                max_environment_size: Some(400),
+                ..Default::default()
+            }))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            message,
+            format!(
+                "Model validation error: 1 validation error for Template\nTemplate: Environment \
+                 {name} size ({size} bytes) exceeds caller limit of 400 bytes."
+            )
+        );
+    }
+}
+
 // ══════════════════════════════════════════════════════════════
 // CallerLimits defaults
 // ══════════════════════════════════════════════════════════════

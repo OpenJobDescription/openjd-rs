@@ -106,29 +106,19 @@ impl EvalBudgets {
 /// host requirements that resolved to nothing and were discarded
 /// ([`job::Step::discarded_host_requirements`]); a Step's
 /// `host_requirements` are its combined host requirements (§3.3.3) when a
-/// Job Environment it enters has requirements. Every check failure
-/// is reported in one `ModelError::ModelValidation` for `JobTemplate`, in
-/// the order of §7.4.1's steps, except the aborts, each reported alone in
-/// its own form:
-///
-/// - before any check, a context that does not match the template
-///   (`Compatibility`), a Job Parameter value that breaks its definition's
-///   constraints (`DecodeValidation`, such as `Parameter 'N': value 1 is
-///   less than minimum 5`), Job Parameter values whose names cannot all be
-///   bound, such as `X` and `X.Y`, which [`preprocess_job_parameters`]
-///   never gives (`Expression`), and a Job name that fails to resolve
-///   (`FormatStringError`) or resolves too long, empty or with a control
-///   character (`DecodeValidation`);
-/// - resolving a Step's own host requirements or parameter space, which
-///   makes the Step uninstantiable;
-/// - a caller limit, checked only when there is no other error
-///   (`ModelValidation` for `Template`, with no path).
-///
-/// In particular, with
+/// Job Environment it enters has requirements. In particular, with
 /// `ENV_PARAMS` an enabled `environment:` entry that names no
 /// `jobEnvironments` entry is an error unless it has `required: false`,
 /// when it has no effect and the Step's statuses record it.
-/// The steps, the error order and the aborts are in
+///
+/// The check failures are reported together in one `ModelValidation`, in
+/// the order of §7.4.1's steps; an abort stops job creation at once with
+/// one error. Every `ModelValidation` is for `JobTemplate` or
+/// `Submission`, with paths starting with its document, except a caller
+/// limit's, which is for `Template` with no path; every other abort is its
+/// check's own error, which is not `ModelValidation`. With no attachment, as here, the model
+/// is `JobTemplate` and paths are relative to the Job Template. The
+/// steps, and the aborts in order with the form of each, are in
 /// `specs/model/job-creation.md`, "create_job" and "Error order".
 ///
 /// This is [`create_job_with_environment_templates`] with no attachment.
@@ -158,20 +148,23 @@ pub fn create_job(
 /// `environment_statuses` are `Some` when the Job Template or any
 /// attachment lists `ENV_PARAMS`.
 ///
-/// With no attachment this is [`create_job`] exactly. With attachments,
-/// every check failure is reported in one `ModelError::ModelValidation` for
-/// `Submission`, every path starting with its document (`JobTemplate ->
-/// ...`, or the attachment's label or `EnvironmentTemplate[i]`), and the
-/// aborts are [`create_job`]'s, in their own forms, with two more before
-/// them: first, an attachment's label that cannot name its document
-/// ([`AttachedEnvironmentTemplate`]), a `DecodeValidation` error naming
-/// the attachment's index; and a Job Parameter that the Job Template and
-/// the attachments define with conflicting types, `objectType` or
-/// `dataFlow` (`Compatibility`), since each value is checked against the
-/// definitions of every document, merged
-/// ([`merge_job_parameter_definitions`]). Job creation reports no
-/// warnings. See `specs/model/job-creation.md`,
-/// "create_job_with_environment_templates".
+/// With no attachment this is [`create_job`] exactly. Each attachment's
+/// label must name its document unambiguously
+/// ([`AttachedEnvironmentTemplate`]), and each Job Parameter value is
+/// checked against the definitions of every document, merged
+/// ([`merge_job_parameter_definitions`]).
+///
+/// The check failures are reported together in one `ModelValidation`, in
+/// the order of §7.4.1's steps; an abort stops job creation at once with
+/// one error. Every `ModelValidation` is for `JobTemplate` or
+/// `Submission`, with paths starting with its document, except a caller
+/// limit's, which is for `Template` with no path; every other abort is its
+/// check's own error, which is not `ModelValidation`. With attachments the model is
+/// `Submission`, and a path starts with `JobTemplate`, or the
+/// attachment's label or `EnvironmentTemplate[i]`. Job creation reports
+/// no warnings. The aborts, in order with the form of each, are in
+/// `specs/model/job-creation.md`, "Error order"; what the attachments
+/// change is in "create_job_with_environment_templates".
 pub fn create_job_with_environment_templates(
     job_template: &JobTemplate,
     attached: &[AttachedEnvironmentTemplate<'_>],
@@ -338,8 +331,13 @@ impl<'a> Submission<'a> {
         // Validate parameter values against the constraints of every
         // document, merged (§1.2.1), as `preprocess_job_parameters` checks
         // them, so a value for an attachment's parameter is checked too.
-        let merged =
-            parameters::merge_definitions(job_template, attached.iter().map(|a| a.template))?;
+        let merged = parameters::merge_definitions(
+            job_template,
+            attached
+                .iter()
+                .enumerate()
+                .map(|(d, a)| (a.template, external::attached_document(d, a).to_string())),
+        )?;
         for param in &merged {
             if let Some(jpv) = job_parameter_values.get(&param.name) {
                 param.check_constraints(&jpv.value)?;

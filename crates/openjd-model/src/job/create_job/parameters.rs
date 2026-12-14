@@ -34,14 +34,24 @@ pub fn merge_job_parameter_definitions(
     job_template: &JobTemplate,
     environment_templates: &[EnvironmentTemplate],
 ) -> Result<Vec<MergedParameterDefinition>, ModelError> {
-    merge_definitions(job_template, environment_templates)
+    merge_definitions(
+        job_template,
+        environment_templates
+            .iter()
+            .map(|et| (et, format!("EnvironmentTemplate '{}'", et.environment.name))),
+    )
 }
 
 /// [`merge_job_parameter_definitions`] over Environment Templates held by
-/// reference, as job creation holds the attached ones.
+/// reference, as job creation holds the attached ones, each with the name
+/// its document has in a conflict's message: `EnvironmentTemplate 'E'`,
+/// with `E` its Environment's name, for [`merge_job_parameter_definitions`],
+/// and the attachment's document name (its label or
+/// `EnvironmentTemplate[i]`) at job creation, where two attachments can
+/// define Environments of one name.
 pub(super) fn merge_definitions<'t>(
     job_template: &JobTemplate,
-    environment_templates: impl IntoIterator<Item = &'t EnvironmentTemplate>,
+    environment_templates: impl IntoIterator<Item = (&'t EnvironmentTemplate, String)>,
 ) -> Result<Vec<MergedParameterDefinition>, ModelError> {
     let mut merged: IndexMap<String, MergedParameterDefinition> = IndexMap::new();
 
@@ -141,8 +151,7 @@ pub(super) fn merge_definitions<'t>(
     };
 
     // Process env templates first (in order), job template last
-    for et in environment_templates {
-        let source = format!("EnvironmentTemplate '{}'", et.environment.name);
+    for (et, source) in environment_templates {
         let length_check = RangeExprLengthCheck::for_job_parameter(&et.profile());
         if let Some(params) = &et.parameter_definitions {
             for p in params {

@@ -33,10 +33,13 @@ use crate::template::{self, EnvironmentActivation, EnvironmentTemplate, KnownApp
 ///
 /// Job creation rejects a label that could not name its document
 /// unambiguously, before any other check: one longer than
-/// [`MAX_LABEL_LEN`](Self::MAX_LABEL_LEN) bytes, an empty one, one with a
-/// control character or ` -> ` (which separates the elements of an error
-/// path), `JobTemplate`, another attachment's label, and the positional
-/// name `EnvironmentTemplate[j]` of another attachment `j`.
+/// [`MAX_LABEL_LEN`](Self::MAX_LABEL_LEN) bytes; an empty one; one with a
+/// control or format character (Unicode general categories `Cc` and `Cf`)
+/// or a separator other than U+0020 SPACE (`Zs`, `Zl`, `Zp`); one that
+/// starts or ends with a space or `->`, or contains ` -> ` (which separate
+/// the elements of an error path); `JobTemplate`; another attachment's
+/// label; and `EnvironmentTemplate[j]`, the positional name of another
+/// attachment `j` that has no label.
 #[derive(Debug, Clone, Copy)]
 pub struct AttachedEnvironmentTemplate<'a> {
     /// The decoded, validated template.
@@ -92,7 +95,7 @@ pub(super) fn check_labels(attached: &[AttachedEnvironmentTemplate<'_>]) -> Resu
         let Some(label) = att.label else {
             continue;
         };
-        let problem = label_problem(label, i, attached.len()).or_else(|| {
+        let problem = label_problem(label, i, attached).or_else(|| {
             seen.get(label)
                 .map(|j| format!("is '{label}', the label of attached Environment Template {j}"))
         });
@@ -106,11 +109,24 @@ pub(super) fn check_labels(attached: &[AttachedEnvironmentTemplate<'_>]) -> Resu
     Ok(())
 }
 
-/// What is wrong with `label`, the label of attachment `index` of `len`,
-/// on its own: `None` when it can name its document. The length is checked
-/// first, so the other checks read at most
+/// What is wrong with `label`, the label of attachment `index` of
+/// `attached`, on its own: `None` when it can name its document. The
+/// length is checked first, so the other checks read at most
 /// [`MAX_LABEL_LEN`](AttachedEnvironmentTemplate::MAX_LABEL_LEN) bytes.
-fn label_problem(label: &str, index: usize, len: usize) -> Option<String> {
+///
+/// A label is text a reader takes for the document's name, so it may not
+/// hold characters that are invisible or change how the text around them
+/// reads: control (Unicode general category `Cc`, which includes U+0085)
+/// and format (`Cf`, such as U+200B ZERO WIDTH SPACE and U+202E
+/// RIGHT-TO-LEFT OVERRIDE) characters, and separators (`Zs`, `Zl`, `Zp`)
+/// other than U+0020 SPACE, which may not start or end it. Nor may it
+/// start or end with `->`, or contain ` -> `, which separate the elements
+/// of an error path.
+fn label_problem(
+    label: &str,
+    index: usize,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+) -> Option<String> {
     let max = AttachedEnvironmentTemplate::MAX_LABEL_LEN;
     if label.len() > max {
         return Some(format!(
@@ -121,26 +137,82 @@ fn label_problem(label: &str, index: usize, len: usize) -> Option<String> {
     if label.is_empty() {
         return Some("is empty".to_string());
     }
-    if let Some(c) = label.chars().find(|c| c.is_control()) {
-        return Some(format!(
-            "contains the control character U+{:04X}",
+    let character = |kind: &str, c: char| {
+        Some(format!(
+            "contains the {kind} character U+{:04X}",
             u32::from(c)
-        ));
+        ))
+    };
+    for c in label.chars() {
+        if c.is_control() {
+            return character("control", c);
+        }
+        if is_format_character(c) {
+            return character("format", c);
+        }
+        if c.is_whitespace() && c != ' ' {
+            return character("separator", c);
+        }
+    }
+    if label.starts_with(' ') || label.ends_with(' ') {
+        return Some("starts or ends with a space".to_string());
     }
     if label.contains(" -> ") {
         return Some("contains ' -> ', which separates the elements of an error path".to_string());
     }
+    if label.starts_with("->") || label.ends_with("->") {
+        return Some(
+            "starts or ends with '->', which separates the elements of an error path".to_string(),
+        );
+    }
     if label == "JobTemplate" {
         return Some("is 'JobTemplate', the name of the Job Template in error paths".to_string());
     }
+    // `EnvironmentTemplate[j]` names attachment `j` only when `j` has no
+    // label; any other spelling, such as `EnvironmentTemplate[01]`, names
+    // no document.
     let positional = label
         .strip_prefix("EnvironmentTemplate[")
         .and_then(|rest| rest.strip_suffix(']'))
         .and_then(|digits| digits.parse::<usize>().ok())
-        .filter(|j| *j != index && *j < len && label == format!("EnvironmentTemplate[{j}]"));
+        .filter(|j| {
+            *j != index
+                && attached.get(*j).is_some_and(|a| a.label.is_none())
+                && label == format!("EnvironmentTemplate[{j}]")
+        });
     positional.map(|j| {
         format!("is '{label}', the name of attached Environment Template {j} without a label")
     })
+}
+
+/// Whether `c` is a format character, Unicode general category `Cf`
+/// (Unicode 15.0), which Rust's standard library does not classify.
+fn is_format_character(c: char) -> bool {
+    const FORMAT: &[(u32, u32)] = &[
+        (0x00AD, 0x00AD),
+        (0x0600, 0x0605),
+        (0x061C, 0x061C),
+        (0x06DD, 0x06DD),
+        (0x070F, 0x070F),
+        (0x0890, 0x0891),
+        (0x08E2, 0x08E2),
+        (0x180E, 0x180E),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x2064),
+        (0x2066, 0x206F),
+        (0xFEFF, 0xFEFF),
+        (0xFFF9, 0xFFFB),
+        (0x110BD, 0x110BD),
+        (0x110CD, 0x110CD),
+        (0x13430, 0x1343F),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0001, 0xE0001),
+        (0xE0020, 0xE007F),
+    ];
+    let c = u32::from(c);
+    FORMAT.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
 }
 
 /// The document of attachment `index`, as statuses and values name it.

@@ -1593,7 +1593,7 @@ fn errors_with_attachments_follow_the_steps_of_job_creation() {
 }
 
 // ---------------------------------------------------------------------
-// Aborts, which keep their own forms
+// Error forms and aborts
 // ---------------------------------------------------------------------
 
 /// `values` as Job Parameter values of type INT, built directly, as a
@@ -1635,60 +1635,82 @@ fn abort(s: &crate::env_params_common::Attached) -> String {
         .to_string()
 }
 
-/// Every abort that `create_job_with_environment_templates` documents
-/// keeps its own form with attachments: no `Submission` error and no path.
-/// The caller limits are in `test_caller_limits.rs` and the labels in
-/// [`an_attachments_label_is_checked_first`].
+/// The name of `e`'s variant.
+fn variant(e: &openjd_model::ModelError) -> &'static str {
+    use openjd_model::ModelError as E;
+    match e {
+        E::DecodeValidation(_) => "DecodeValidation",
+        E::ModelValidation(_) => "ModelValidation",
+        E::FormatStringError { .. } => "FormatStringError",
+        E::Expression(_) => "Expression",
+        E::Compatibility(_) => "Compatibility",
+        _ => "another variant",
+    }
+}
+
+/// A submission and the context to create it under.
+type Created = Option<(
+    crate::env_params_common::Attached,
+    openjd_model::ValidationContext,
+)>;
+
+/// One abort site of job creation, for [`every_error_has_the_documented_form`].
+struct Site<'a> {
+    /// The submission without or with an Environment Template attached;
+    /// `None` where the site needs an attachment.
+    submission: Box<dyn Fn(bool) -> Created + 'a>,
+    /// The error's variant.
+    variant: &'static str,
+    /// The error's message without and with an attachment; more than one
+    /// where the order of a HashMap decides which.
+    messages: Box<dyn Fn(bool) -> Vec<String> + 'a>,
+}
+
+/// Every error job creation returns has the form `specs/model/job-creation.md`,
+/// "Error order", gives it: a check failure is one `ModelValidation` for
+/// `JobTemplate` without an attachment and `Submission` with one, every path
+/// starting with its document (a Step's own host requirements that break a
+/// rule once resolved, here); a caller limit's is a `ModelValidation` for
+/// `Template` with no path; and every other abort is its check's own error,
+/// which is not `ModelValidation`. Each site is tried without and with an
+/// attachment where both apply, and without one `create_job` gives the same
+/// error. The internal invariants the spec lists (check symbol-table seeds,
+/// `Step.Name`, a Step without a script) have no input that reaches them.
 #[test]
-fn aborts_keep_their_forms_with_attachments() {
+fn every_error_has_the_documented_form() {
+    use openjd_model::ModelError;
     let a = env("name: A");
-    // The context must enable the Job Template's extensions.
-    let s = attached(&[HEAD, STEP].concat(), &[&a], &[]);
-    let mut exts = openjd_model::Extensions::new();
-    exts.insert(openjd_model::ModelExtension::Expr);
-    let ctx = openjd_model::ValidationContext::with_extensions(
-        openjd_model::SpecificationRevision::V2023_09,
-        exts,
-    );
-    assert_eq!(
-        s.create_with(&ctx).unwrap_err().to_string(),
-        "Compatibility error: create_job requires a context enabling every extension the \
-         template declares: missing ENV_PARAMS. An application that does not support an \
-         extension should reject the template at decode via its supported-extensions list."
-    );
-    // A Job Parameter defined with two types.
-    let n_int = jt_step("parameterDefinitions: [{name: N, type: INT, default: 7}]\n");
-    let n_string = et_head(
-        "parameterDefinitions: [{name: N, type: STRING, default: x}]\nenvironment: {name: A, \
-         variables: {V: v}}\n",
-    );
-    assert_eq!(
-        abort(&with_values(&n_int, &[&n_string], int_values(&[("N", 7)]))),
-        "Compatibility error: Parameter 'N' has conflicting types: 'STRING' in \
-         EnvironmentTemplate 'A' and 'INT' in JobTemplate"
-    );
-    // A value that breaks the Job Template's constraints.
-    let at_least_5 =
-        jt_step("parameterDefinitions: [{name: N, type: INT, minValue: 5, default: 7}]\n");
-    assert_eq!(
-        abort(&with_values(&at_least_5, &[&a], int_values(&[("N", 1)]))),
-        "Validation error: Parameter 'N': value 1 is less than minimum 5"
-    );
-    // Job Parameter values whose names cannot both be bound.
-    let message = abort(&with_values(
-        &[HEAD, STEP].concat(),
-        &[&a],
-        int_values(&[("X", 1), ("X.Y", 2)]),
-    ));
-    assert!(
-        [
-            "Expression error: Cannot set 'Param.X.Y': 'X' is not a table",
-            "Expression error: Cannot set 'Param.X': 'X' is not a table",
-        ]
-        .contains(&message.as_str()),
-        "{message}"
-    );
-    // The Job name.
+    let docs = |with: bool| if with { vec![a.as_str()] } else { Vec::new() };
+    // A submission of `jt_src` with the Job Parameter values `params` as
+    // given, under the Job Template's context.
+    let plain = move |jt_src: String, with: bool, params| -> Created {
+        let s = with_values(&jt_src, &docs(with), params);
+        let ctx = template_ctx(&s.jt);
+        Some((s, ctx))
+    };
+    // A submission of `jt_src` with `params` preprocessed, likewise.
+    let preprocessed = move |jt_src: String, with: bool, params: &[(&str, &str)]| -> Created {
+        let s = attached(&jt_src, &docs(with), params);
+        let ctx = template_ctx(&s.jt);
+        Some((s, ctx))
+    };
+    let same = |m: &str| {
+        let m = m.to_string();
+        Box::new(move |_with: bool| vec![m.clone()]) as Box<dyn Fn(bool) -> Vec<String>>
+    };
+    // A Job Template with ENV_PARAMS, EXPR and FEATURE_BUNDLE_1 whose Step
+    // `S` has `body`, and the Job Parameters G = "two", K = 3 and L = [a, b].
+    let step = |body: &str| {
+        jt_with(
+            "ENV_PARAMS, EXPR, FEATURE_BUNDLE_1",
+            &format!(
+                "parameterDefinitions: [{{name: G, type: STRING, default: two}}, {{name: K, type: \
+                 INT, default: 3}}, {{name: L, type: \"LIST[STRING]\", default: [a, b]}}]\n\
+                 steps:\n- name: S\n{body}  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+            ),
+        )
+    };
+    // A Job Template named `name`, with the Job Parameters N (STRING) and Z (INT).
     let named = |name: &str| {
         jt_with(
             "ENV_PARAMS, EXPR",
@@ -1700,70 +1722,339 @@ fn aborts_keep_their_forms_with_attachments() {
         .replace("name: J\n", &format!("name: \"{name}\"\n"))
     };
     let long_name = "n".repeat(200);
-    // The row, the name, the Job Parameter values, and the message.
-    type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
-    let names: [Row; 4] = [
+    let rows: Vec<(&str, Site)> = vec![
         (
-            "fails to resolve",
-            "{{ 1 // Param.Z }}",
-            &[],
-            "Format string error: Failed to resolve job name: Division by zero\n  1 // \
-             Param.Z\n  ~~^~~~~~~~~~",
+            "a label that cannot name its document",
+            Site {
+                submission: Box::new(move |with| {
+                    with.then(|| {
+                        let s = attached(&[HEAD, STEP].concat(), &[&env("name: A")], &[])
+                            .labelled(&[Some("")]);
+                        let ctx = template_ctx(&s.jt);
+                        (s, ctx)
+                    })
+                }),
+                variant: "DecodeValidation",
+                messages: same(
+                    "Validation error: The label of attached Environment Template 0 is empty.",
+                ),
+            },
         ),
         (
-            "empty",
-            "{{Param.N}}",
-            &[("N", "")],
-            "Validation error: Job name must not resolve to an empty string",
+            "a context that does not enable the template's extensions",
+            Site {
+                submission: Box::new(move |with| {
+                    let (s, _) = preprocessed([HEAD, STEP].concat(), with, &[])?;
+                    let mut exts = openjd_model::Extensions::new();
+                    exts.insert(openjd_model::ModelExtension::Expr);
+                    let ctx = openjd_model::ValidationContext::with_extensions(
+                        openjd_model::SpecificationRevision::V2023_09,
+                        exts,
+                    );
+                    Some((s, ctx))
+                }),
+                variant: "Compatibility",
+                messages: same(
+                    "Compatibility error: create_job requires a context enabling every \
+                     extension the template declares: missing ENV_PARAMS. An application that \
+                     does not support an extension should reject the template at decode via \
+                     its supported-extensions list.",
+                ),
+            },
         ),
         (
-            "too long",
-            "{{Param.N}}",
-            &[("N", &long_name)],
-            "Validation error: Job name exceeds maximum length of 128 characters (got 200)",
+            "a Job Parameter two documents define with different types",
+            Site {
+                submission: Box::new(move |with| {
+                    with.then(|| {
+                        let n_int =
+                            jt_step("parameterDefinitions: [{name: N, type: INT, default: 7}]\n");
+                        let n_string = et_head(
+                            "parameterDefinitions: [{name: N, type: STRING, default: x}]\n\
+                             environment: {name: A, variables: {V: v}}\n",
+                        );
+                        let s = with_values(&n_int, &[&n_string], int_values(&[("N", 7)]));
+                        let ctx = template_ctx(&s.jt);
+                        (s, ctx)
+                    })
+                }),
+                variant: "Compatibility",
+                messages: same(
+                    "Compatibility error: Parameter 'N' has conflicting types: 'STRING' in \
+                     EnvironmentTemplate[0] and 'INT' in JobTemplate",
+                ),
+            },
         ),
         (
-            "a control character",
-            "{{Param.N}}",
-            &[("N", "a\u{7}b")],
-            "Validation error: Job name must not contain control characters",
+            "a value that breaks its definition's constraints",
+            Site {
+                submission: Box::new(move |with| {
+                    plain(
+                        jt_step(
+                            "parameterDefinitions: [{name: N, type: INT, minValue: 5, default: 7}]\n",
+                        ),
+                        with,
+                        int_values(&[("N", 1)]),
+                    )
+                }),
+                variant: "DecodeValidation",
+                messages: same("Validation error: Parameter 'N': value 1 is less than minimum 5"),
+            },
+        ),
+        (
+            "values whose names cannot all be bound",
+            Site {
+                submission: Box::new(move |with| {
+                    plain(
+                        [HEAD, STEP].concat(),
+                        with,
+                        int_values(&[("X", 1), ("X.Y", 2)]),
+                    )
+                }),
+                variant: "Expression",
+                messages: Box::new(|_| {
+                    vec![
+                        "Expression error: Cannot set 'Param.X.Y': 'X' is not a table".to_string(),
+                        "Expression error: Cannot set 'Param.X': 'X' is not a table".to_string(),
+                    ]
+                }),
+            },
+        ),
+        (
+            "a Job name that fails to resolve",
+            Site {
+                submission: Box::new(move |with| {
+                    preprocessed(named("{{ 1 // Param.Z }}"), with, &[])
+                }),
+                variant: "FormatStringError",
+                messages: same(
+                    "Format string error: Failed to resolve job name: Division by zero\n  1 // \
+                     Param.Z\n  ~~^~~~~~~~~~",
+                ),
+            },
+        ),
+        (
+            "a Job name that resolves empty",
+            Site {
+                submission: Box::new(move |with| {
+                    preprocessed(named("{{Param.N}}"), with, &[("N", "")])
+                }),
+                variant: "DecodeValidation",
+                messages: same("Validation error: Job name must not resolve to an empty string"),
+            },
+        ),
+        (
+            "a Job name that resolves too long",
+            Site {
+                submission: Box::new({
+                    let long_name = long_name.clone();
+                    move |with| preprocessed(named("{{Param.N}}"), with, &[("N", &long_name)])
+                }),
+                variant: "DecodeValidation",
+                messages: same(
+                    "Validation error: Job name exceeds maximum length of 128 characters (got 200)",
+                ),
+            },
+        ),
+        (
+            "a Job name that resolves with a control character",
+            Site {
+                submission: Box::new(move |with| {
+                    preprocessed(named("{{Param.N}}"), with, &[("N", "a\u{7}b")])
+                }),
+                variant: "DecodeValidation",
+                messages: same("Validation error: Job name must not contain control characters"),
+            },
+        ),
+        (
+            "a Step's own host requirement that fails to resolve",
+            Site {
+                submission: Box::new(move |with| {
+                    preprocessed(
+                        step(
+                            "  hostRequirements: {amounts: [{name: amount.worker.gpu, min: \
+                             \"{{Param.G}}\"}]}\n",
+                        ),
+                        with,
+                        &[],
+                    )
+                }),
+                variant: "FormatStringError",
+                messages: same(
+                    "Format string error: hostRequirements amount min: Cannot coerce string to \
+                     float?\n  Param.G\n  ~~~~~~^",
+                ),
+            },
+        ),
+        (
+            "a Step's own host requirement that resolves to no number",
+            Site {
+                submission: Box::new(move |with| {
+                    preprocessed(
+                        step(
+                            "  hostRequirements: {amounts: [{name: amount.worker.gpu, min: \
+                             \"a{{Param.G}}\"}]}\n",
+                        ),
+                        with,
+                        &[],
+                    )
+                }),
+                variant: "Expression",
+                messages: same(
+                    "Expression error: hostRequirements amount min: 'atwo' is not a valid number",
+                ),
+            },
+        ),
+        (
+            "a Step's own host requirement that resolves to too many values",
+            Site {
+                submission: Box::new(move |with| {
+                    preprocessed(
+                        step(
+                            "  hostRequirements: {attributes: [{name: attr.worker.os.family, \
+                             allOf: \"{{Param.L}}\"}]}\n",
+                        ),
+                        with,
+                        &[],
+                    )
+                }),
+                variant: "DecodeValidation",
+                messages: same(
+                    "Validation error: steps[0] -> hostRequirements -> attributes[0] -> allOf: \
+                     single-valued attribute cannot have more than 1 element after resolution",
+                ),
+            },
+        ),
+        (
+            "a Step's own host requirements that break a rule once resolved",
+            Site {
+                submission: Box::new(move |with| {
+                    preprocessed(
+                        step(
+                            "  hostRequirements: {amounts: [{name: amount.worker.gpu, min: \
+                             \"{{Param.K}}\", max: 1}]}\n",
+                        ),
+                        with,
+                        &[],
+                    )
+                }),
+                variant: "ModelValidation",
+                messages: Box::new(|with| {
+                    let (model, doc) = if with {
+                        ("Submission", "JobTemplate -> ")
+                    } else {
+                        ("JobTemplate", "")
+                    };
+                    vec![format!(
+                        "Model validation error: 1 validation error for {model}\n{doc}steps[0] \
+                         -> hostRequirements -> amounts[0]:\n\tmin (3) > max (1)."
+                    )]
+                }),
+            },
+        ),
+        (
+            "a Step's parameter space that resolves to no integer",
+            Site {
+                submission: Box::new(move |with| {
+                    preprocessed(
+                        step(
+                            "  parameterSpace:\n    taskParameterDefinitions:\n    - {name: A, \
+                             type: INT, range: \"{{Param.G}}\"}\n",
+                        ),
+                        with,
+                        &[],
+                    )
+                }),
+                variant: "Expression",
+                messages: same("Expression error: Expected integer in 'two'"),
+            },
+        ),
+        (
+            "a Step's parameter space whose association lengths differ",
+            Site {
+                submission: Box::new(move |with| {
+                    preprocessed(
+                        step(
+                            "  parameterSpace:\n    taskParameterDefinitions:\n    - {name: A, \
+                             type: INT, range: \"1-{{Param.K}}\"}\n    - {name: B, type: INT, \
+                             range: [1, 2]}\n    combination: \"(A, B)\"\n",
+                        ),
+                        with,
+                        &[],
+                    )
+                }),
+                variant: "DecodeValidation",
+                messages: same(
+                    "Validation error: Associative combination: all members must have the same \
+                     number of values, got 3 and 2",
+                ),
+            },
+        ),
+        (
+            "a caller limit",
+            Site {
+                submission: Box::new(move |with| {
+                    let (s, ctx) = preprocessed(
+                        step(
+                            "  parameterSpace:\n    taskParameterDefinitions:\n    - {name: A, \
+                             type: INT, range: \"1-{{Param.K}}\"}\n",
+                        ),
+                        with,
+                        &[],
+                    )?;
+                    let ctx = ctx.with_caller_limits(CallerLimits {
+                        max_task_count: Some(2),
+                        accept_unreleased_env_params: true,
+                        ..Default::default()
+                    });
+                    Some((s, ctx))
+                }),
+                variant: "ModelValidation",
+                messages: same(
+                    "Model validation error: 1 validation error for Template\nTemplate: Total \
+                     task count (3) exceeds caller limit of 2.",
+                ),
+            },
         ),
     ];
-    for (row, name, params, expected) in names {
-        assert_eq!(
-            abort(&attached(&named(name), &[&a], params)),
-            expected,
-            "{row}"
-        );
-    }
-    // A Step's own host requirements and parameter space.
-    let step = |body: &str| {
-        jt_with(
-            "ENV_PARAMS, EXPR, FEATURE_BUNDLE_1",
-            &format!(
-                "parameterDefinitions: [{{name: G, type: STRING, default: two}}, {{name: K, type: \
-             INT, default: 3}}]\nsteps:\n- name: S\n{body}  script: {{actions: {{onRun: \
-             {{command: x}}}}}}\n"
-            ),
-        )
-    };
-    let requirements =
-        step("  hostRequirements: {amounts: [{name: amount.worker.gpu, min: \"{{Param.G}}\"}]}\n");
-    let space = step(
-        "  parameterSpace:\n    taskParameterDefinitions:\n    - {name: A, type: INT, range: \
-         \"1-{{Param.K}}\"}\n    - {name: B, type: INT, range: [1, 2]}\n    combination: \
-         \"(A, B)\"\n",
-    );
-    assert_eq!(
-        abort(&attached(&requirements, &[&a], &[])),
-        "Format string error: hostRequirements amount min: Cannot coerce string to float?\n  \
-         Param.G\n  ~~~~~~^"
-    );
-    assert_eq!(
-        abort(&attached(&space, &[&a], &[])),
-        "Validation error: Associative combination: all members must have the same number of \
-         values, got 3 and 2"
-    );
+    table(&rows, |site| {
+        let mut tried = 0;
+        for with in [false, true] {
+            let Some((s, ctx)) = (site.submission)(with) else {
+                continue;
+            };
+            tried += 1;
+            let e = s
+                .create_with(&ctx)
+                .expect_err("expected job creation to fail");
+            assert_eq!(variant(&e), site.variant, "with an attachment: {with}");
+            let expected = (site.messages)(with);
+            assert!(
+                expected.contains(&e.to_string()),
+                "with an attachment: {with}: {e}\nexpected one of {expected:#?}"
+            );
+            if let ModelError::ModelValidation(errors) = &e {
+                // A caller limit's error has no path; every other one's
+                // starts with its document when one is attached.
+                let first: Vec<_> = errors.errors.iter().map(|err| err.path.first()).collect();
+                let job_template = openjd_model::PathElement::Field("JobTemplate".to_string());
+                if first.iter().all(Option::is_none) {
+                    assert!(e.to_string().contains(" for Template\n"), "{e}");
+                } else {
+                    assert!(
+                        first.iter().all(|p| (*p == Some(&job_template)) == with),
+                        "{e}"
+                    );
+                }
+            }
+            if !with {
+                let base = openjd_model::create_job(&s.jt, &s.params, &ctx)
+                    .expect_err("expected create_job to fail");
+                assert_eq!(base.to_string(), e.to_string(), "create_job");
+            }
+        }
+        assert!(tried > 0);
+    });
 }
 
 /// A value for a parameter an attachment defines is checked against the
@@ -1802,26 +2093,84 @@ fn a_value_is_checked_against_every_documents_definitions() {
     );
 }
 
+/// A type conflict between documents names each attachment by its document,
+/// so two attachments whose Environments share a name read apart;
+/// `merge_job_parameter_definitions`, which has no documents, names an
+/// Environment Template by its Environment.
+#[test]
+fn a_type_conflict_names_each_attachment_by_its_document() {
+    let n = |ty: &str| {
+        et_head(&format!(
+            "parameterDefinitions: [{{name: N, type: {ty}}}]\nenvironment: {{name: A, \
+             variables: {{V: v}}}}\n"
+        ))
+    };
+    let plain = [HEAD, STEP].concat();
+    let conflict = "Compatibility error: Parameter 'N' has conflicting types: 'STRING' in";
+    let s = with_values(&plain, &[&n("STRING"), &n("INT")], int_values(&[("N", 1)]));
+    assert_eq!(
+        abort(&s),
+        format!("{conflict} EnvironmentTemplate[0] and 'INT' in EnvironmentTemplate[1]")
+    );
+    assert_eq!(
+        abort(&s.labelled(&[Some("a.yaml"), Some("b.yaml")])),
+        format!("{conflict} a.yaml and 'INT' in b.yaml")
+    );
+    let jt = job_ok(&plain);
+    let envs = [env_ok(&n("STRING")), env_ok(&n("INT"))];
+    assert_eq!(
+        openjd_model::merge_job_parameter_definitions(&jt, &envs)
+            .unwrap_err()
+            .to_string(),
+        format!("{conflict} EnvironmentTemplate 'A' and 'INT' in EnvironmentTemplate 'A'")
+    );
+}
+
+/// `Job.parameters` lists the Job Template's parameters in definition
+/// order, then those only an attachment defines, in byte-wise name order,
+/// whatever order the attachment defines them in.
+#[test]
+fn job_parameters_list_the_job_templates_first() {
+    let za = et_head(
+        "parameterDefinitions: [{name: Z, type: INT, default: 1}, {name: A, type: INT, default: \
+         2}]\nenvironment: {name: E, variables: {V: v}}\n",
+    );
+    let jt_src = jt_step("parameterDefinitions: [{name: Q, type: INT, default: 3}]\n");
+    let job = create_attached_ok(&jt_src, &[&za], &[]);
+    assert_eq!(job.parameters.keys().collect::<Vec<_>>(), ["Q", "A", "Z"]);
+}
+
 // ---------------------------------------------------------------------
 // Labels
 // ---------------------------------------------------------------------
 
 /// An attachment's label is checked before anything else: it names its
 /// document in every path, status row and message, so it is capped,
-/// non-empty and free of control characters and ` -> `, and names one
-/// document only.
+/// non-empty, free of control, format and separator characters other than
+/// a space between others, and of `->` where it could read as a path
+/// separator, and names one document only.
 #[test]
 fn an_attachments_label_is_checked_first() {
     let cap = AttachedEnvironmentTemplate::MAX_LABEL_LEN;
     assert_eq!(cap, 1024);
     let longest = "l".repeat(cap);
     let too_long = "l".repeat(cap + 1);
+    // `é` is two bytes in UTF-8, so these are 1,024 and 1,025 bytes long.
+    let longest_multibyte = format!("{}é", "a".repeat(cap - 2));
+    let too_long_multibyte = format!("{}é", "a".repeat(cap - 1));
     let label = |i: usize, reason: &str| {
         format!("Validation error: The label of attached Environment Template {i} {reason}.")
     };
+    let character =
+        |kind: &str, code: &str| Some(label(0, &format!("contains the {kind} character U+{code}")));
+    let path_separator = Some(label(
+        0,
+        "starts or ends with '->', which separates the elements of an error path",
+    ));
+    let space = Some(label(0, "starts or ends with a space"));
     // The labels, and the message, if they are rejected.
     type Row<'a> = (Vec<Option<&'a str>>, Option<String>);
-    let rows: [(&str, Row); 11] = [
+    let rows: Vec<(&str, Row)> = vec![
         ("the cap", (vec![Some(&*longest), None], None)),
         (
             "over the cap",
@@ -1833,14 +2182,48 @@ fn an_attachments_label_is_checked_first() {
                 )),
             ),
         ),
+        (
+            "the cap in bytes, with a multi-byte character",
+            (vec![Some(&*longest_multibyte)], None),
+        ),
+        (
+            "over the cap in bytes, with a multi-byte character",
+            (
+                vec![Some(&*too_long_multibyte)],
+                Some(label(
+                    0,
+                    "is 1025 bytes long, more than the limit of 1024 bytes",
+                )),
+            ),
+        ),
         ("empty", (vec![Some("")], Some(label(0, "is empty")))),
         (
             "a control character",
-            (
-                vec![Some("a\nb")],
-                Some(label(0, "contains the control character U+000A")),
-            ),
+            (vec![Some("a\nb")], character("control", "000A")),
         ),
+        (
+            "a C1 control character",
+            (vec![Some("a\u{85}b")], character("control", "0085")),
+        ),
+        (
+            "a right-to-left override",
+            (vec![Some("a\u{202e}b")], character("format", "202E")),
+        ),
+        (
+            "a zero-width space",
+            (vec![Some("a\u{200b}b")], character("format", "200B")),
+        ),
+        (
+            "a line separator",
+            (vec![Some("a\u{2028}b")], character("separator", "2028")),
+        ),
+        (
+            "a no-break space",
+            (vec![Some("a\u{a0}b")], character("separator", "00A0")),
+        ),
+        ("a space between others", (vec![Some("my env.yaml")], None)),
+        ("a leading space", (vec![Some(" a")], space.clone())),
+        ("a trailing space", (vec![Some("a ")], space)),
         (
             "a path separator",
             (
@@ -1851,6 +2234,12 @@ fn an_attachments_label_is_checked_first() {
                 )),
             ),
         ),
+        (
+            "a leading '->'",
+            (vec![Some("->a")], path_separator.clone()),
+        ),
+        ("a trailing '->'", (vec![Some("a->")], path_separator)),
+        ("an inner '->'", (vec![Some("a->b")], None)),
         (
             "the Job Template's name",
             (
@@ -1872,7 +2261,7 @@ fn an_attachments_label_is_checked_first() {
             ),
         ),
         (
-            "another attachment's positional name",
+            "a later unlabelled attachment's positional name",
             (
                 vec![Some("EnvironmentTemplate[1]"), None],
                 Some(label(
@@ -1883,7 +2272,7 @@ fn an_attachments_label_is_checked_first() {
             ),
         ),
         (
-            "a labelled attachment's positional name",
+            "an earlier unlabelled attachment's positional name",
             (
                 vec![None, Some("EnvironmentTemplate[0]")],
                 Some(label(
@@ -1894,12 +2283,24 @@ fn an_attachments_label_is_checked_first() {
             ),
         ),
         (
+            "a labelled attachment's positional name",
+            (vec![Some("EnvironmentTemplate[1]"), Some("b.yaml")], None),
+        ),
+        (
             "its own positional name",
             (vec![Some("EnvironmentTemplate[0]"), None], None),
         ),
         (
             "no attachment's positional name",
             (vec![Some("EnvironmentTemplate[2]"), None], None),
+        ),
+        (
+            "a positional name with a leading zero",
+            (vec![Some("EnvironmentTemplate[01]"), None], None),
+        ),
+        (
+            "a positional name with a sign",
+            (vec![Some("EnvironmentTemplate[+1]"), None], None),
         ),
     ];
     let a = env("name: A");

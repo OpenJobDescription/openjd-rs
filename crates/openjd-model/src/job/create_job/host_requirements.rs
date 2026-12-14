@@ -51,11 +51,25 @@ pub(super) struct Site {
     /// forms ([`Site::err`]). `Some` for an Environment's, resolved for some
     /// Steps: the note naming them, appended to each error.
     resolved_for: Option<String>,
+    /// For a Step's own requirements, the model of a rule broken once they
+    /// resolve and the prefix of its paths: `JobTemplate` and none without
+    /// an attachment, `Submission` and `JobTemplate` with one
+    /// ([`Submission::job_path`](super::Submission::job_path)). `path` and
+    /// the messages of the other errors stay relative to the Job Template.
+    /// Not read for an Environment's, whose errors join the submission's.
+    step_model: (&'static str, Vec<PathElement>),
 }
 
 impl Site {
-    /// The own `hostRequirements` of Step `step_name`, at `step_index`.
-    pub(super) fn step(step_index: usize, step_name: &str) -> Self {
+    /// The own `hostRequirements` of Step `step_name`, at `step_index`, in
+    /// a submission whose errors are for `model`, with paths into the Job
+    /// Template starting with `job_path`.
+    pub(super) fn step(
+        step_index: usize,
+        step_name: &str,
+        model: &'static str,
+        job_path: &[PathElement],
+    ) -> Self {
         Self {
             path: vec![
                 PathElement::Field("steps".to_string()),
@@ -64,6 +78,7 @@ impl Site {
             ],
             owner: format!("Step '{step_name}'"),
             resolved_for: None,
+            step_model: (model, job_path.to_vec()),
         }
     }
 
@@ -76,6 +91,7 @@ impl Site {
             path,
             owner: format!("Environment '{env_name}'"),
             resolved_for: Some(resolved_for),
+            step_model: ("Submission", Vec::new()),
         }
     }
 
@@ -87,7 +103,11 @@ impl Site {
     /// `errors` as the result of one check.
     fn finish(&self, mut errors: ValidationErrors) -> Result<(), ModelError> {
         let Some(note) = &self.resolved_for else {
-            return errors.into_result("JobTemplate");
+            let (model, prefix) = &self.step_model;
+            for e in &mut errors.errors {
+                e.path.splice(0..0, prefix.iter().cloned());
+            }
+            return errors.into_result(model);
         };
         for e in &mut errors.errors {
             e.message = with_note(&e.message, note);

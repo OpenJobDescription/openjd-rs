@@ -161,7 +161,12 @@ pub(super) fn instantiate_step<'a>(
                 hr,
                 &step_symtab,
                 ctx,
-                &super::host_requirements::Site::step(step_index, &st.name),
+                &super::host_requirements::Site::step(
+                    step_index,
+                    &st.name,
+                    sub.model_name(),
+                    &sub.job_path,
+                ),
                 budgets,
                 sub.job_template
                     .profile()

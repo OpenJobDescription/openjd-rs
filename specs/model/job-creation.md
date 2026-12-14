@@ -120,9 +120,10 @@ pub struct PathParameterOptions<'a> {
 
 **Round trip:** a value `preprocess_job_parameters` returns should be a value it accepts as input.
 Both its input and output types are public, so a caller can hand its output straight back to it.
-`create_job` re-runs `check_constraints` over each value it is given, against the definitions of the
-Job Template and of the Environment Templates attached to the job creation, merged (§1.2.1), before
-anything but the attachments' labels and the context, which holds for every caller. A RANGE_EXPR
+`create_job_with_environment_templates`, and so `create_job`, re-runs `check_constraints` over each
+value it is given, against the definitions of the Job Template and of the attached Environment
+Templates, merged (§1.2.1), before anything but the attachments' labels, the context and a conflict
+between the definitions, which holds for every caller. A RANGE_EXPR
 value reaches it as a `range_expr`, whose spelling as
 submitted is gone, so the re-check tests only its canonical form, and only against the lengths of a
 template that lists `ENV_PARAMS`; `preprocess_job_parameters` has already checked the value as
@@ -237,7 +238,8 @@ requirements](#step-8-combined-host-requirements)).
      `<AttributeCapabilityValue>` (§3.3.2.2) via
      `capabilities::validate_attribute_capability_value`, because decode skips that check
      when the element is a format string. Errors are reported at
-     `steps[i] -> hostRequirements -> attributes[j] -> anyOf[k]` for the list form, so they
+     `steps[i] -> hostRequirements -> attributes[j] -> anyOf[k]` for the list form (with an
+     Environment Template attached, `JobTemplate -> steps[i] -> ...`), so they
      read like the decode-time error for a literal value (the expression form is below). Only the first failing `anyOf`/`allOf` group on
      the first failing attribute is reported; decode accumulates every violation instead.
      The amount bound constraints (`min` non-negative, `max` positive, `min <= max`) are
@@ -575,9 +577,8 @@ requirements or parameter space for real (a value that cannot coerce,
 a duplicate resolved capability name, an association length mismatch,
 …) aborts immediately, discarding any check failures collected from
 earlier scopes. These leave the job unconstructible
-rather than describing a defect in a carried-forward field, and they
-are reported with their own (pre-existing) error kinds and formats;
-[Error order](#error-order) lists every one.
+rather than describing a defect in a carried-forward field;
+[Error order](#error-order) lists every one with its form.
 
 **Task-count limit.** With `CallerLimits::max_task_count` set, each
 step's task count is `StepParameterSpaceIterator::len` with a chunk
@@ -1100,38 +1101,74 @@ A stopped Step's errors under steps 5–8 are dropped, so its value, constraint 
 and host-requirement errors appear once its step 1–4 errors are fixed; the other Steps are checked in
 full. A Step-level `let`
 binding that fails leaves its Step uninstantiable. The other Steps are still instantiated, but
-only the Validation errors and step 2's are reported for them. These abort job creation at once
-and keep their own forms, with no path, in this order:
+only the Validation errors and step 2's are reported for them.
 
-- with an Environment Template attached, an attachment's label that cannot name its document, a
-  `DecodeValidation` error naming the attachment's index (**Labels** under
-  [create_job_with_environment_templates](#create_job_with_environment_templates));
-- a context whose revision or extensions do not match the Job Template, a `Compatibility` error;
-- a Job Parameter that the Job Template and the attachments define with conflicting types,
-  `objectType` or `dataFlow`, a `Compatibility` error from `merge_job_parameter_definitions`
-  ("Parameter 'N' has conflicting types: 'STRING' in EnvironmentTemplate 'A' and 'INT' in
-  JobTemplate");
-- a Job Parameter value that breaks the merged definitions' constraints, a `DecodeValidation` error
-  ("Parameter 'N': value 1 is less than minimum 5");
-- Job Parameter values whose names cannot all be bound, such as `X` and `X.Y`, an `Expression`
-  error ("Cannot set 'Param.X.Y': 'X' is not a table"); `preprocess_job_parameters` gives only
-  defined names, so only a caller that builds the values itself can reach it;
-- the Job name: one that fails to resolve, a `FormatStringError` ("Failed to resolve job name:
-  ..."), and one that resolves longer than the limit, empty or with a control character, a
-  `DecodeValidation` error;
-- resolving a Step's own host requirements or parameter space (a value that cannot coerce, a
-  duplicate resolved capability name, an association length mismatch, …), in the forms of their
-  resolution (`FormatStringError`, `DecodeValidation`);
-- a caller limit (task count, script and Environment sizes), checked only when no other error
-  was found, so any other error is reported in its place; a limit's error is a `ModelValidation`
-  for `Template`, with no path.
+The errors outside these keys are aborts: each stops job creation at once and is returned alone,
+and the errors filed so far are dropped. The contract the doc comments and
+[public-api.md](public-api.md) state is: every `ModelValidation` is for `JobTemplate` or
+`Submission`, with paths starting with its document, except a caller limit's, which is for
+`Template` with no path; every other abort is its check's own error, which is not
+`ModelValidation`. Without an attachment the model is `JobTemplate` and paths are relative to
+the Job Template; with one it is `Submission`, and a path starts with `JobTemplate`, or the
+attachment's label or `EnvironmentTemplate[i]`
+([create_job_with_environment_templates](#create_job_with_environment_templates)). The aborts,
+in the order job creation reaches them, each with its form; the examples are pinned, without and
+with an attachment where both apply, by `every_error_has_the_documented_form` in
+`tests/integration/test_env_params_external.rs`:
 
-The remaining `Err` returns are internal invariants no input reaches: seeding a check symbol table
-(`Step.Name`, `Session.*`, `Task.*`, `Env.File.*`, whose names template validation makes
-identifiers) and a Step with neither a script nor a SimpleAction, which decoding rejects. Every
-other error is in one `ModelValidation` error for `JobTemplate`, with paths relative to the
-Job Template, or, with an Environment Template attached, for `Submission`, with every path
-starting with its document ([create_job_with_environment_templates](#create_job_with_environment_templates)).
+1. With an Environment Template attached, an attachment's label that cannot name its document:
+   a `DecodeValidation` error naming the attachment's index, "The label of attached Environment
+   Template 0 is empty." (**Labels** under
+   [create_job_with_environment_templates](#create_job_with_environment_templates)).
+2. A context whose revision or extensions do not match the Job Template: a `Compatibility`
+   error, "create_job requires a context enabling every extension the template declares:
+   missing ENV_PARAMS. ...".
+3. A Job Parameter that the Job Template and the attachments define with conflicting types,
+   `objectType` or `dataFlow`: a `Compatibility` error naming each document, "Parameter 'N' has
+   conflicting types: 'STRING' in EnvironmentTemplate[0] and 'INT' in JobTemplate" (with a label,
+   the label in place of `EnvironmentTemplate[0]`). `merge_job_parameter_definitions`, which has no
+   documents, names an Environment Template by its Environment, `EnvironmentTemplate 'A'`.
+4. A Job Parameter value that breaks the merged definitions' constraints: a `DecodeValidation`
+   error, "Parameter 'N': value 1 is less than minimum 5".
+5. Job Parameter values whose names cannot all be bound, such as `X` and `X.Y`: an `Expression`
+   error, "Cannot set 'Param.X.Y': 'X' is not a table" (or `'Param.X'`, as the map's order
+   decides). `preprocess_job_parameters` gives only defined names, so only a caller that builds
+   the values itself can reach it.
+6. The Job name: one that fails to resolve is a `FormatStringError`, "Failed to resolve job name:
+   Division by zero ..."; one that resolves longer than the limit, empty or with a control
+   character is a `DecodeValidation` error, "Job name exceeds maximum length of 128 characters
+   (got 200)", "Job name must not resolve to an empty string", "Job name must not contain control
+   characters".
+7. For each Step in turn, resolving its own `hostRequirements` (§3.3), whose failure makes it
+   uninstantiable: a value that fails to resolve is a `FormatStringError`, "hostRequirements
+   amount min: Cannot coerce string to float? ..."; a bound that resolves to text that is not a
+   number is an `Expression` error, "hostRequirements amount min: 'atwo' is not a valid number";
+   an `anyOf` or `allOf` whose resolved count breaks a rule is a `DecodeValidation` error naming
+   its path, "steps[0] -> hostRequirements -> attributes[0] -> allOf: single-valued attribute
+   cannot have more than 1 element after resolution"; and resolved values that break a rule of
+   §3.3.1 or §3.3.2 (a duplicate name, a name or value that does not match its pattern, a bound
+   out of range) are one `ModelValidation`, under the contract above: "1 validation error for
+   JobTemplate\nsteps[0] -> hostRequirements -> amounts[0]:\n\tmin (3) > max (1).", and with an
+   attachment "1 validation error for Submission\nJobTemplate -> steps[0] -> hostRequirements ->
+   amounts[0]: ...".
+8. Then resolving the Step's `parameterSpace`: a range or chunk setting that fails to resolve, or
+   does not resolve to its type, is an `Expression` error, "Expected integer in 'two'";
+   a resolved range that breaks a rule (too long, empty, an element too long or an empty PATH)
+   and an association whose lengths differ are `DecodeValidation` errors, "Associative
+   combination: all members must have the same number of values, got 3 and 2".
+9. A caller limit (task count, script and Environment sizes), checked only when no other error
+   was found, so any other error is reported in its place: a `ModelValidation` for `Template`,
+   with no path, "Total task count (3) exceeds caller limit of 2.".
+
+The remaining `Err` returns are internal invariants no input reaches: setting `Job.Name` and
+`Job.EnvNames` in the TEMPLATE-scope symbol tables (names the Job Parameters cannot take, since
+their symbols are all under `Param.` and `RawParam.`); seeding a check symbol table (`Step.Name`,
+`Session.*`, `Task.*`, `Env.File.*`, whose names template validation makes identifiers); the
+standard capability names of a specification revision other than the one the context check has
+matched; a Step with neither a script nor a SimpleAction, which decoding rejects; and the
+`DecodeValidation` error "internal error: a step was skipped without a recorded error", for a Step
+left uninstantiable with nothing filed, which cannot happen, since only a `let` binding that
+failed, and was filed, leaves a Step uninstantiable.
 
 For example, take a Job Template `lic.yaml` that lists `ENV_PARAMS`, with a BOOL Job Parameter
 `UseLic`, the Job Environment `Lic`, with the INT parameter `Seats` without a `default`, and a
@@ -1211,11 +1248,20 @@ order, with a `DecodeValidation` error naming the attachment's index, "The label
 Environment Template 1 is 'q.yaml', the label of attached Environment Template 0.": a label longer
 than `AttachedEnvironmentTemplate::MAX_LABEL_LEN`, 1,024 bytes (enough for a file path relative to a
 queue's configuration, or most absolute ones; without a cap a Job and its errors grow as Steps times
-attachments times label length); an empty one; one with a control character, or with ` -> `, which
-separates the elements of an error path; `JobTemplate`; another attachment's label; and
-`EnvironmentTemplate[j]`, the positional name of another attachment `j`. `DecodeValidation` is the
-form of the pipeline's other caller-argument errors, such as `preprocess_job_parameters`' template
-directory.
+attachments times label length); an empty one; one with a character that is invisible or changes how
+the text around it reads, a control or format character (Unicode general categories `Cc`, which
+includes U+0085, and `Cf`, such as U+200B ZERO WIDTH SPACE and U+202E RIGHT-TO-LEFT OVERRIDE) or a
+separator other than U+0020 SPACE (`Zs`, `Zl`, `Zp`, such as U+00A0 and U+2028); one that starts or
+ends with a space or with `->`, or contains ` -> `, which separate the elements of an error path;
+`JobTemplate`; another attachment's label; and `EnvironmentTemplate[j]`, the positional name of
+another attachment `j` that has no label. A positional name spelled otherwise, such as
+`EnvironmentTemplate[01]`, and one whose attachment has a label, name no other document and are
+accepted. openjd-model has no name rule to reuse for this (template names reject only `Cc`), so
+the rule is the smallest that covers these characters: `char::is_control`, `char::is_whitespace`
+other than U+0020 (which is `Zs`, `Zl` and `Zp` once `Cc` is excluded), and a table of the `Cf`
+code points of Unicode 15.0, which Rust's standard library does not classify. `DecodeValidation`
+is the form of the pipeline's other caller-argument errors, such as `preprocess_job_parameters`'
+template directory.
 
 **The Environments of the Job.** Each attachment's `environment` is an Environment of the Job,
 before the Job Environments (§1.1 item 7), so the Job's `job_environments` list the attached ones
