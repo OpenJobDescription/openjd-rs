@@ -1262,7 +1262,7 @@ fn an_attribute_list_count_is_reported_only_where_it_holds_whatever_the_values_a
 /// Environment or once for the Job, run under the caller's budgets as an
 /// `enableIf` does: with a value unresolved both branches of a conditional
 /// count, so a total over the budget is a budget error, reported though
-/// every concrete value would fit (Mark, 2026-12-10), in a full
+/// every concrete value would fit, in a full
 /// resolution's wording; one that fits creates the Job. The error is at
 /// the field that holds the expression: a list item, a bound or a name.
 #[test]
