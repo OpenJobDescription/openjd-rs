@@ -359,11 +359,12 @@ before any are known (Template Schemas §3.2, last paragraph): the same
 of them; any other `enableIf` as template validation knows it, §7.6 rule
 5), each field that reads only those evaluated by job creation's own
 resolvers. It rejects only a submission job creation rejects for every Job
-Parameter value, and each error it reports is one job creation reports for
-some value, with its message and path, except that a Step `let` binding
-or an aborting field that reads a Job Parameter and fails for some or
-every allowed value hides, at job creation, errors that
-`check_environment_templates` still reports. Its error is
+Parameter value. Beyond that it is best effort: its errors are job
+creation's, with its messages and paths, where it can know them, and it
+may report fewer, name fewer Steps, or miss a check job creation makes. A
+known gap: a Step `let` binding or an aborting field that reads a Job
+Parameter and fails for some or every allowed value hides, at job
+creation, errors that `check_environment_templates` still reports. Its error is
 of the form job creation's is: one `ModelValidation`, for `JobTemplate`
 without an attachment and `Submission` with one, or the label check's
 `DecodeValidation`, or, for Job Parameter definitions that do not merge, the

@@ -1481,7 +1481,8 @@ Steps of a single-layer error differently, at another Step's path), and a constr
 out the Environments the Step's values are not known for, so job creation's can list more.
 
 So `check_environment_templates` rejects only submissions job creation rejects for every Job
-Parameter value, and each error it reports is one job creation reports for some value. The one
+Parameter value. Beyond that it is best effort: its errors are job creation's where it can know
+them, and it may report fewer, name fewer Steps, or miss a check job creation makes. One known
 gap: a field that reads a Job Parameter and fails for some or every allowed value, a Step `let`
 binding (which leaves the Step uninstantiable) or one whose failure aborts job creation (a
 `parameterSpace` range, a Step's own `hostRequirements`), hides at job creation, for those

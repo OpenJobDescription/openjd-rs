@@ -637,12 +637,12 @@ pub(crate) const EVERY_ATTACHED_ENVIRONMENT: &str =
 /// and paths; one that reads anything else is left to job creation (an
 /// `enableIf` there is what template validation knows of it, §7.6 rule 5).
 /// It rejects only a submission job creation rejects for every Job
-/// Parameter value, and each error it reports is one job creation reports
-/// for some value, except that a Step `let` binding or an aborting field
-/// that reads a Job Parameter and fails for some or every allowed value
-/// hides, at job creation, errors this still reports. Each attachment's
-/// label must name
-/// its document unambiguously, as at job creation. `ctx` supplies the
+/// Parameter value. Beyond that it is best effort: its errors are job
+/// creation's where it can know them, and it may report fewer, name fewer
+/// Steps, or miss a check job creation makes. A known gap: a Step `let`
+/// binding or an aborting field that reads a Job Parameter and fails for
+/// some or every allowed value hides, at job creation, errors this still
+/// reports. Each attachment's label must name its document unambiguously, as at job creation. `ctx` supplies the
 /// caller limits; the Job Template is checked under its own profile and
 /// each attachment under its own. Returns the warnings
 /// ([`SubmissionWarning`]), in attachment order and then Step and entry
