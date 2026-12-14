@@ -807,10 +807,12 @@ fn known_steps(
         // A stopped Step has no fixed set of Environments, so nothing about
         // one it considers is certain.
         if state.stopped {
-            // Step 6, which alone names a winner, is not taken for it.
+            // Nor is a winner certain: one whose `let` binding fails took
+            // step 6 into scratch, for what it may consider.
             for env in &mut state.envs {
                 if env.status.is_some() {
                     env.status = Some(job::EnvironmentStatus::NotKnown);
+                    env.superseded_by = None;
                 }
             }
             state.step_environments_enabled.fill(None);
@@ -829,8 +831,8 @@ fn known_steps(
 /// certain, and job creation resolves nothing for one. A Step that names
 /// the Environment ambiguously is stopped by it. A `jobEnvironments` entry
 /// whose name an earlier one has gets the first's values, as at job
-/// creation. A superseded one whose resolution depends on an `enableIf` not
-/// known before then may be resolved.
+/// creation. A superseded one is resolved where step 6 decided so; whether
+/// it is resolved may depend on an `enableIf` not known before then.
 fn known_use<'s, 'd>(
     state: &'s StepState<'d>,
     envs: &'s super::env_params::Environments<'d>,
@@ -845,6 +847,10 @@ fn known_use<'s, 'd>(
         Some(Entered) => KnownUse::Enters(state.envs[envs.reached_environment(c)].values.as_ref()),
         Some(Superseded) => match state.values_for_superseded_environment(c, envs.get(c)) {
             Some(sv) => KnownUse::Superseded(sv),
+            // Its `enableIf` was evaluated before the Job is created and is
+            // `false`, or a value is missing: job creation does not resolve
+            // them for the Step either.
+            None if state.superseded_requirements_decided(c) => KnownUse::No,
             None => KnownUse::Maybe,
         },
         Some(NotKnown) => KnownUse::Maybe,

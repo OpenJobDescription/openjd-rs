@@ -1300,6 +1300,11 @@ pub(crate) struct EnvState<'a> {
     /// for the Step, only to report their errors (step 6,
     /// [`DeclaringEnvironment::superseded_requirements_resolved`]).
     resolves_superseded_requirements: bool,
+    /// For a superseded one, whether step 6 decided
+    /// [`resolves_superseded_requirements`](Self::resolves_superseded_requirements);
+    /// before the Job is created it does only where its `enableIf` reads
+    /// nothing not known then.
+    superseded_decided: bool,
     /// The Step's checked values for it (step 7).
     pub(crate) values: Option<job::EnvironmentParameterValues>,
 }
@@ -1327,6 +1332,7 @@ impl<'a> StepState<'a> {
                     pending: None,
                     superseded_by: None,
                     resolves_superseded_requirements: false,
+                    superseded_decided: false,
                     values: None,
                 })
                 .collect(),
@@ -1344,6 +1350,13 @@ impl<'a> StepState<'a> {
     /// for a [`stopped`](Self::stopped) Step.
     pub(crate) fn enters_job_environment(&self, c: usize) -> bool {
         !self.stopped && self.envs[c].status == Some(EnvironmentStatus::Entered)
+    }
+
+    /// Whether step 6 decided whether Environment `c`'s `hostRequirements`
+    /// are resolved for the Step, for a superseded one
+    /// ([`EnvState::superseded_decided`]).
+    pub(crate) fn superseded_requirements_decided(&self, c: usize) -> bool {
+        self.envs[c].superseded_decided
     }
 
     /// Whether an entry that is not known to be disabled names Environment
@@ -1751,8 +1764,10 @@ pub(crate) fn step6_enable_ifs_and_groups(
         })
         .collect();
     // Per Environment of the Job: for a superseded one, whether its
-    // `hostRequirements` are resolved for the Step (step 8).
+    // `hostRequirements` are resolved for the Step (step 8), and whether
+    // that was decided.
     let mut resolves_requirements = vec![false; envs.len()];
+    let mut decided = vec![false; envs.len()];
     let decisions = template::decide_job_environments(
         (0..envs.len()).map(|c| {
             // A `jobEnvironments` entry whose name an earlier one has, or one that
@@ -1778,6 +1793,7 @@ pub(crate) fn step6_enable_ifs_and_groups(
                     de.enable_if_reads_only(field, pending(c), base(c), ctx(c))
                 });
             if evaluated {
+                decided[c] = true;
                 resolves_requirements[c] =
                     de.superseded_requirements_resolved(pending(c), &st.name, base(c), ctx(c));
             }
@@ -1796,6 +1812,7 @@ pub(crate) fn step6_enable_ifs_and_groups(
         };
         env.superseded_by = decision.superseded_by;
         env.resolves_superseded_requirements = resolves_requirements[c];
+        env.superseded_decided = decided[c];
     }
     // A `jobEnvironments` entry whose name an earlier one has, which step 4 enters,
     // follows the first's decision: no entry reaches it, so it has no values

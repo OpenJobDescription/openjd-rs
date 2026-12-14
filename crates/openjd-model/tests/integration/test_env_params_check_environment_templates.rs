@@ -1687,12 +1687,8 @@ fn every_path_and_value_kind() {
             let refs: Vec<&str> = envs.iter().map(String::as_str).collect();
             let s = attached(&jt, &refs, &[]);
             let checked = check(&s);
-            let created = openjd_model::create_job(
-                &s.jt,
-                &s.attachments(),
-                &s.params,
-                &template_ctx(&s.jt),
-            );
+            let created =
+                openjd_model::create_job(&s.jt, &s.attachments(), &s.params, &template_ctx(&s.jt));
             let site = SITES
                 .iter()
                 .find(|(_, c)| c.contains(&path))
@@ -1920,14 +1916,157 @@ fn host_requirements_are_resolved_whole() {
     );
     let s = attached(&jt, &[&b], &[]).labelled(&[Some("hostRequirements")]);
     let checked = check(&s).unwrap_err().to_string();
-    let created = openjd_model::create_job(
-        &s.jt,
-        &s.attachments(),
-        &s.params,
-        &template_ctx(&s.jt),
-    )
-    .unwrap_err()
-    .to_string();
+    let created =
+        openjd_model::create_job(&s.jt, &s.attachments(), &s.params, &template_ctx(&s.jt))
+            .unwrap_err()
+            .to_string();
     assert_eq!(checked, created);
     assert!(checked.contains("amounts[1] -> min"), "{checked}");
+}
+
+/// Round 5's shapes of the evaluation sites. Each of `same` is rejected by
+/// `check` with exactly job creation's text; each of `later` is left to job
+/// creation, which rejects it. Then a Step whose `let` certainly fails with
+/// grouped attachments: no winner is recorded for it.
+#[test]
+fn evaluation_site_shapes() {
+    let env_fb = "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+                  FEATURE_BUNDLE_1]\nparameterDefinitions: [{name: Z, type: INT, default: 0}]\n";
+    let fails = "10 // (len(Job.EnvNames) - 1) > 0";
+    let fails2 = "{{ 10 // (len(Job.EnvNames) - 2) }}";
+    let ga = attached_env(
+        "GA",
+        "BY_DEFAULT",
+        "  exclusiveGroup: G\n  variables: {V: v}\n",
+    );
+    let gb = |extra: &str| {
+        format!(
+            "{env_fb}environment:\n  name: GB\n  exclusiveGroup: G\n{extra}  hostRequirements:\n    \
+             amounts: [{{name: amount.worker.vcpu, min: \"{fails2}\"}}]\n  variables: {{V: v}}\n"
+        )
+    };
+    let fb_jt = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+         FEATURE_BUNDLE_1]\nname: J\nparameterDefinitions: [{name: Z, type: INT, default: \
+         0}]\n"
+        .to_string();
+    let same: Vec<(&str, String, Vec<String>)> = vec![
+        (
+            "a BY_DEFAULT attachment every Step declines: its enableIf once for the Job",
+            one_step("", "{environment: A, enableIf: false}"),
+            vec![attached_env(
+                "A",
+                "BY_DEFAULT",
+                &format!("  enableIf: \"{fails}\"\n  variables: {{V: v}}\n"),
+            )],
+        ),
+        (
+            "hostRequirements that read Env.RawParam",
+            format!("{HEAD}{STEP}"),
+            vec![format!(
+                "{env_fb}environment:\n  name: A\n  envParameterDefinitions: [{{name: P, type: \
+                 STRING, default: '5'}}]\n  hostRequirements:\n    amounts: [{{name: \
+                 amount.worker.vcpu, min: \"{{{{ 10 // (int(Env.RawParam.P) - 5) }}}}\"}}]\n  \
+                 variables: {{V: v}}\n"
+            )],
+        ),
+        (
+            "an enableIf for the Job that reads Env.RawParam",
+            format!("{HEAD}{STEP}"),
+            vec![attached_env(
+                "A",
+                "ON_REQUEST",
+                "  enableIf: \"Job.EnvNames[9] == Env.RawParam.P\"\n  envParameterDefinitions: \
+                 [{name: P, type: STRING, default: x}]\n  variables: {V: v}\n",
+            )],
+        ),
+        (
+            "a stopped Step and an ALWAYS attachment: its enableIf once for the Job",
+            one_step("", "{environment: Nope}"),
+            vec![attached_env(
+                "A",
+                "ALWAYS",
+                &format!("  enableIf: \"{fails}\"\n  variables: {{V: v}}\n"),
+            )],
+        ),
+        (
+            "a superseded attachment with a false enableIf: its hostRequirements once for the Job",
+            format!("{HEAD}{STEP}"),
+            vec![ga.clone(), gb("  enableIf: false\n")],
+        ),
+        (
+            "a superseded attachment Job.EnvNames disables: its hostRequirements once for the Job",
+            format!("{HEAD}{STEP}"),
+            vec![ga.clone(), gb("  enableIf: \"len(Job.EnvNames) > 5\"\n")],
+        ),
+        (
+            "a Step whose let certainly fails, with grouped attachments",
+            format!(
+                "{HEAD}steps:\n- name: S\n  let: [\"w = 10 // (len(Job.EnvNames) - 2)\"]\n  {RUN}\n"
+            ),
+            vec![
+                ga.clone(),
+                attached_env(
+                    "GB",
+                    "BY_DEFAULT",
+                    "  exclusiveGroup: G\n  variables: {V: v}\n",
+                ),
+            ],
+        ),
+    ];
+    let later: Vec<(&str, String, Vec<String>)> = vec![
+        (
+            "a superseded attachment whose values read a Job Parameter",
+            format!(
+                "{fb_jt}steps:\n- name: S\n  dependencies: [{{environment: GB, parameters: {{N: \
+                 \"{{{{ Param.Z }}}}\"}}}}]\n  {RUN}\n"
+            ),
+            vec![
+                ga.clone(),
+                gb("  envParameterDefinitions: [{name: N, type: INT}]\n"),
+            ],
+        ),
+        (
+            "an attachment an entry not known to be enabled requests",
+            format!(
+                "{fb_jt}steps:\n- name: S\n  dependencies: [{{environment: A, enableIf: \
+                 \"Param.Z == 0\"}}]\n  {RUN}\n"
+            ),
+            vec![format!(
+                "{env_fb}environment:\n  name: A\n  activation: ON_REQUEST\n  hostRequirements:\n    \
+                 amounts: [{{name: amount.worker.vcpu, min: \"{{{{ 10 // (len(Job.EnvNames) - 1) \
+                 }}}}\"}}]\n  variables: {{V: v}}\n"
+            )],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, jt, envs) in same.iter().chain(&later) {
+        let refs: Vec<&str> = envs.iter().map(String::as_str).collect();
+        let s = attached(jt, &refs, &[]);
+        let checked = check(&s).map_err(|e| e.to_string());
+        let created =
+            openjd_model::create_job(&s.jt, &s.attachments(), &s.params, &template_ctx(&s.jt))
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+        let is_later = later.iter().any(|(n, _, _)| n == name);
+        let ok = match (&checked, &created) {
+            (Err(c), Err(j)) => !is_later && c == j,
+            (Ok(_), Err(_)) => is_later,
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!(
+                "{name}:\n  check: {checked:?}\n  create: {created:?}"
+            ));
+        }
+        for statuses in known(&s) {
+            assert!(
+                statuses
+                    .environments
+                    .iter()
+                    .all(|r| r.superseded_by.is_none() || r.status == Superseded),
+                "{name}: {statuses:?}"
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
