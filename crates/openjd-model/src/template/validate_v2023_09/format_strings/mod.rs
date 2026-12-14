@@ -60,7 +60,7 @@ const RANGE_EXPRESSION_REQUIRES_EXPR: &str =
     "A range expression (format string) requires the EXPR extension.";
 
 /// Pass 8 for a Job Template: its `name`; each Step's `let` bindings and
-/// `hostRequirements`; each Job Environment ([`validate_environment`]); each
+/// `hostRequirements`; each `jobEnvironments` entry ([`validate_environment`]); each
 /// Step's other fields ([`validate_step`]); and, with `EXPR`, the
 /// comprehension-variable rules of every Environment's script.
 pub fn validate_format_strings(
@@ -167,7 +167,7 @@ pub fn validate_format_strings(
     }
 }
 
-/// Pass-8 checks of a Job Environment or an Environment Template's
+/// Pass-8 checks of a `jobEnvironments` entry or an Environment Template's
 /// `environment` at `env_path`. With `ENV_PARAMS`: its `enableIf` and
 /// `hostRequirements` in their scope (§7.3.2), and its parameter `default`s
 /// in `default_scope`, in full where `taken` says a Step is known to take
@@ -502,7 +502,7 @@ fn validate_parameter_space(
 
 /// Format string validation for a standalone environment template.
 ///
-/// Scope selection is the one for a Job Environment
+/// Scope selection is the one for a `jobEnvironments` entry
 /// ([`validate_environment`]), with the template's own
 /// `parameterDefinitions` as the Job Parameters: the body is validated in
 /// session scope, and action `timeout` and `notifyPeriodInSeconds` (plain

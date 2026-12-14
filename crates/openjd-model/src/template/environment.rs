@@ -31,7 +31,7 @@ pub struct Environment {
     /// `ENV_PARAMS` and on a `stepEnvironments` entry, and checks the
     /// number of definitions, their names and each definition's own
     /// constraints (§4.5). Job creation computes from it each Step's
-    /// effective values for a Job Environment the Step's Sessions enter
+    /// effective values for an Environment of the Job the Step's Sessions enter
     /// (§3.2.2), and binds each parameter's `Env.Param.*` and
     /// `Env.RawParam.*` as unresolved for the Environment's carried-forward
     /// checks.
@@ -62,14 +62,14 @@ pub struct Environment {
     /// `environment`. Template validation rejects the field without
     /// `ENV_PARAMS`, and pass 8 checks it in its §7.3.2 scope with the
     /// expression-field checker. Job creation resolves it once for each
-    /// Step that the Environment applies to (§3.2 constraint 7): a Job
-    /// Environment's with that Step's concrete effective values in its
+    /// Step that the Environment applies to (§3.2 constraint 7): an
+    /// Environment of the Job's with that Step's concrete effective values in its
     /// `hostRequirements` scope (§3.2.2 item 2; it is not evaluated, and
     /// does not disable the Environment, when it reads a value that is
     /// missing, fails to resolve, or does not convert), a Step
     /// Environment's in the Step's template scope. A Step for which it is
     /// `false` does not enter the Environment, and it never decides
-    /// constraint 7 (§4 item 6, §7.4.1 step 6). In a Job Template that does
+    /// constraint 7 (§4 item 6, §7.4.1 step 6). In a document that does
     /// not list `ENV_PARAMS` it is not read.
     #[serde(default, deserialize_with = "super::expr_field::deserialize_enable_if")]
     pub enable_if: Option<ExprField>,
@@ -94,17 +94,17 @@ impl Environment {
     /// behaves as one with `activation: ALWAYS` and no `enableIf`, except
     /// that a Step's disabled `environment:` entry for it has no effect and
     /// is not an error (§4 item 4, §3.2 item 3.2). This method does not know the document, so it returns the value as
-    /// written, or `BY_DEFAULT`. In a Job Template that does not list
-    /// `ENV_PARAMS` the two readings agree: no Step has an `environment:`
-    /// entry and no Environment has an `enableIf`, so every Session enters
-    /// every Job Environment either way.
+    /// written, or `BY_DEFAULT`. For an Environment of a Job Template that does not
+    /// list `ENV_PARAMS` the two readings agree: no Step has an `environment:`
+    /// entry and the Environment has no `enableIf`, so every Session enters
+    /// it either way.
     #[must_use]
     pub fn activation(&self) -> EnvironmentActivation {
         self.activation.unwrap_or_default()
     }
 
-    /// What §7.4.1 steps 4 and 6 decide about the Environment, a Job
-    /// Environment of a document that lists `ENV_PARAMS` exactly when
+    /// What §7.4.1 steps 4 and 6 decide about the Environment, an
+    /// Environment of the Job from a document that lists `ENV_PARAMS` exactly when
     /// `lists_env_params`, for one Step (§4, after item 10), before the
     /// `exclusiveGroup` rule (§4 item 7): `entry` is what the Step's
     /// `environment:` entry for it is (§3.2 item 3.2) and `enabled` what its
@@ -203,7 +203,7 @@ impl Environment {
     }
 }
 
-/// What §7.4.1 steps 4 and 6 decide about one Job Environment for one Step
+/// What §7.4.1 steps 4 and 6 decide about one Environment of the Job for one Step
 /// ([`decide_job_environments`]): its status, and for a superseded one,
 /// the index of the member of its `exclusiveGroup` that the Step's Sessions
 /// enter, when that is known.
@@ -245,7 +245,7 @@ pub(crate) struct StepDecision {
 /// first, so a grouped Environment is never certainly entered or disabled,
 /// though one is still certainly superseded by an earlier one that would be
 /// entered by itself. Template validation's value checks apply the same
-/// reading, that a grouped Job Environment is never certainly entered, on
+/// reading, that a grouped `jobEnvironments` entry is never certainly entered, on
 /// their own (`IndexedJobEnvironment::checks_values`). An Environment of a
 /// document that does not list `ENV_PARAMS` has no group.
 ///
@@ -418,8 +418,8 @@ pub enum EnvironmentActivation {
     /// (§4 item 4, §3.2.2 item 6), and so is a Step's disabled
     /// `environment:` entry for it (§3.2 item 3.2). Template validation
     /// reports each one known then to be `false` (§7.6 rule 5), such as the
-    /// scalar or `"false"`, on the Environment or on an entry naming a Job
-    /// Environment. An
+    /// scalar or `"false"`, on the Environment or on an entry naming a
+    /// `jobEnvironments` entry. An
     /// Environment from a document that does not list `ENV_PARAMS` behaves
     /// as `ALWAYS`, but a disabled entry for it has no effect and is not an
     /// error (see [`Environment::activation`]).

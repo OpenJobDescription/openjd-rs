@@ -270,10 +270,11 @@ pub fn pipeline(
         Err(e) => oracle!(false, "create_job succeeded once then failed: {e}"),
     }
 
-    // A Job Template the targets decode does not list ENV_PARAMS, so it has
-    // no `environment:` entries and no Environment parameters, every Step
-    // enters every Job Environment, and job creation records no statuses
-    // and discards no host requirements.
+    // `create_job` over a Job Template the targets decode: no document of
+    // the Job lists ENV_PARAMS, so it has no `environment:` entries and no
+    // Environment parameters, every Step enters every Environment of the
+    // Job, and job creation records no statuses and discards no host
+    // requirements.
     for step in &job.steps {
         oracle!(
             step.environment_statuses.is_none(),
@@ -297,7 +298,7 @@ pub fn pipeline(
         oracle!(
             job.entered_job_environments(step).len()
                 == job.job_environments.as_ref().map_or(0, Vec::len),
-            "step {:?} without ENV_PARAMS leaves out a Job Environment",
+            "step {:?} without ENV_PARAMS leaves out an Environment of the Job",
             step.name
         );
         for env in job.job_environments.iter().flatten() {
@@ -317,7 +318,7 @@ pub fn pipeline(
         }
         oracle!(
             step.enters_same_job_environments(&job.steps[0]),
-            "steps without ENV_PARAMS enter different Job Environments"
+            "steps without ENV_PARAMS enter different Environments of the Job"
         );
     }
     surface(template, &job, &ctx);
@@ -414,8 +415,8 @@ fn attachment_label(i: usize) -> String {
 ///   with them exactly when it does without, and an error is the same, with
 ///   each `EnvironmentTemplate[i]` named by its label.
 /// - Job creation is deterministic.
-/// - The Job lists the attached Environments first, and names each Job
-///   Environment's document, the attachments by their labels.
+/// - The Job lists the attached Environments first, and names each
+///   Environment of the Job's document, the attachments by their labels.
 fn attached(
     template: &JobTemplate,
     env_templates: &[EnvironmentTemplate],

@@ -58,7 +58,7 @@ fn agrees(known: KnownStatus, created: KnownStatus) -> bool {
 /// Check that job creation of `jt`, with each of `inputs`, agrees with
 /// what template validation knows of every Step's Environments and layers.
 /// Returns the number of job creations that succeeded and were compared, and
-/// adds each Job Environment status template validation knew, by status, to
+/// adds each `jobEnvironments` entry's status template validation knew, by status, to
 /// `known_counts`.
 fn check_agreement(
     name: &str,
@@ -157,11 +157,11 @@ fn input(f: bool) -> JobParameterInputValues {
     .collect()
 }
 
-/// Every combination of a wrapping Job Environment's `activation` and own
+/// Every combination of a wrapping `jobEnvironments` entry's `activation` and own
 /// `enableIf`, a Step's entry for it, and a wrapping Step Environment's
 /// `enableIf`, each known, `false`-known or decided only at job creation
 /// (by a Job Parameter, by the Step's value, or by `Step.Name`), beside a
-/// second Job Environment with the opposite `enableIf`: the stages agree on
+/// second `jobEnvironments` entry with the opposite `enableIf`: the stages agree on
 /// every Environment's status and every layer, for both values of the Job
 /// Parameter.
 #[test]
@@ -238,7 +238,7 @@ fn the_stages_agree_on_every_status_and_layer() {
     }
 }
 
-/// Every combination of three wrapping Job Environments' groups, own
+/// Every combination of three wrapping `jobEnvironments` entries' groups, own
 /// `enableIf`s and a Step's entries for them, each `enableIf` known,
 /// `false`-known or decided only at job creation: the stages agree on every
 /// Environment's status, a superseded one included, and every layer, for

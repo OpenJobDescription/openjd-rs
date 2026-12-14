@@ -280,9 +280,9 @@ about its Environments: with `ENV_PARAMS`, `job::Step::environment_statuses`,
 which `job::Job::entered_job_environments` reads (see
 [job-types.md](job-types.md#environment-statuses-env_params)), and
 `job::Step::discarded_host_requirements`; and each Step's `host_requirements`
-are its combined host requirements when a Job Environment it enters has
-requirements (§3.3.3). An enabled `environment:` entry that names no Job
-Environment is an error unless it has `required: false`, when it has no
+are its combined host requirements when an Environment of the Job it enters
+has requirements (§3.3.3). An enabled `environment:` entry that names no
+Environment of the Job is an error unless it has `required: false`, when it has no
 effect and the Step's statuses record it. The check failures are reported
 together in one `ModelError::ModelValidation`, in §7.4.1 order; an abort
 stops job creation at once with one error. Every `ModelValidation` is for
@@ -309,7 +309,7 @@ Each attachment's `environment` is an Environment of the Job, before the
 Job Template's `jobEnvironments` (§1.1 item 7): the Job's `job_environments`
 list the attached ones first, `job::Job::job_environment_documents` names
 each one's document, and `Job.EnvNames` lists them all. An `environment:`
-entry names a Job Environment first, then an attachment (§3.2.1): a
+entry names a `jobEnvironments` entry first, then an attachment (§3.2.1): a
 required entry that names neither, and an enabled entry naming an
 Environment two or more attachments define, are errors; an optional entry
 that names nothing is recorded in the Step's statuses. Each attachment is
@@ -723,7 +723,8 @@ pub struct job::Job {
 // as one an environment template contributes) in byte-wise name order.
 
 impl job::Job {
-    /// The Job Environments `step` (one of `steps`) enters: every one, in
+    /// The Job Environments (the Environments of the Job: the attached ones,
+    /// then the `jobEnvironments` entries) `step` (one of `steps`) enters: every one, in
     /// `job_environments` order, each named by its entry of
     /// `job_environment_documents` (the Job Template when that is `None`),
     /// when its `environment_statuses` is `None`, else its `Entered` rows of a scope other than `Step`, in the
@@ -746,8 +747,8 @@ pub struct job::Step {
     /// `false` for the Step is left out, and `None` when none remain.
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
-    /// Its own resolved requirements, or, when a Job Environment it enters
-    /// has requirements (`ENV_PARAMS`), its combined host requirements
+    /// Its own resolved requirements, or, when an Environment of the Job it
+    /// enters has requirements (`ENV_PARAMS`), its combined host requirements
     /// (§3.3.3); `None` with ENV_PARAMS when every one was discarded.
     pub host_requirements: Option<HostRequirements>,
     pub dependencies: Option<Vec<StepDependency>>,
@@ -758,25 +759,25 @@ pub struct job::Step {
     /// session deserializes this with `PathFormat::host()` and layers Session.* and Task.*
     /// values on top at runtime.
     pub resolved_symtab: Option<SerializedSymbolTable>,
-    /// The Step's effective values (§3.2.2), one entry per entered Job
-    /// Environment that declares parameters. Serde: default, skipped when
+    /// The Step's effective values (§3.2.2), one entry per entered
+    /// Environment of the Job that declares parameters. Serde: default, skipped when
     /// `None`.
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     /// What job creation decided about each Environment the Step
     /// considered; `Some` exactly when the Job Template or an attached
     /// Environment Template lists `ENV_PARAMS`.
-    /// The only record of the Job Environments the Step enters. Serde:
+    /// The only record of the Environments of the Job the Step enters. Serde:
     /// `environmentStatuses`, default, skipped when `None`.
     pub environment_statuses: Option<StepEnvironmentStatuses>,
     /// The host requirements that resolved to nothing and were discarded
-    /// (§3.3): the Step's own, then each entered Job Environment's. Serde:
+    /// (§3.3): the Step's own, then each entered Environment of the Job's. Serde:
     /// `discardedHostRequirements`, default, skipped when empty.
     pub discarded_host_requirements: Vec<DiscardedHostRequirement>,
 }
 
 impl job::Step {
-    /// Whether the Step's Sessions enter the Job Environment `name` of
-    /// `document`: always when `environment_statuses` is `None`, else when
+    /// Whether the Step's Sessions enter the Job Environment (Environment of
+    /// the Job) `name` of `document`: always when `environment_statuses` is `None`, else when
     /// it has an `Entered` row for it of a scope other than `Step`.
     #[must_use] pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool;
     /// The Step's `environment_parameters` entry for that Environment, if any.
@@ -926,14 +927,14 @@ Environment Template's, whose `document` is `EnvironmentTemplate`), then
 
 | `EnvironmentStatus` | Meaning |
 |---|---|
-| `Entered` | Job creation decided the Step's Sessions enter it. For a row of a scope other than `Step`, the only status whose Job Environment is entered. |
+| `Entered` | Job creation decided the Step's Sessions enter it. For a row of a scope other than `Step`, the only status whose Environment is entered. |
 | `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
 | `Disabled` | Its own `enableIf` is `false` for the Step (§4 item 6). A Step Environment with it is not in `job::Step::step_environments`. |
-| `Superseded` | An earlier Environment of its `exclusiveGroup`, attached or a Job Environment, remains in the Step's set (§4 item 7); `superseded_by` names it. |
-| `Unrecognized` | A status this version does not know, read from JSON a later version wrote; for a row of a scope other than `Step`, the Job Environment is not entered. Job creation never writes it. |
+| `Superseded` | An earlier Environment of its `exclusiveGroup`, attached or a `jobEnvironments` entry, remains in the Step's set (§4 item 7); `superseded_by` names it. |
+| `Unrecognized` | A status this version does not know, read from JSON a later version wrote; for a row of a scope other than `Step`, the Environment is not entered. Job creation never writes it. |
 
-`Entered` is the only status whose Job Environment is entered. The `Entered`
-items of a scope other than `Step` are the Job Environments
+`Entered` is the only status whose Environment is entered. The `Entered`
+items of a scope other than `Step` are the Environments of the Job
 `job::Job::entered_job_environments` lists. The Step Environments a Session
 enters are `job::Step::step_environments`; job creation gives each a `Step`
 row that is `Entered`, and a Step Environment it disabled a `Disabled` row. An unknown `scope` or `document` kind rejects the

@@ -1755,12 +1755,20 @@ fn every_error_has_the_documented_form() {
                     Some((s, ctx))
                 }),
                 variant: "Compatibility",
-                messages: same(
-                    "Compatibility error: create_job requires a context enabling every \
-                     extension the template declares: missing ENV_PARAMS. An application that \
-                     does not support an extension should reject the template at decode via \
-                     its supported-extensions list.",
-                ),
+                // Named by the function a caller calls with this argument.
+                messages: Box::new(|with| {
+                    let function = if with {
+                        "create_job_with_environment_templates"
+                    } else {
+                        "create_job"
+                    };
+                    vec![format!(
+                        "Compatibility error: {function} requires a context enabling every \
+                         extension the template declares: missing ENV_PARAMS. An application \
+                         that does not support an extension should reject the template at \
+                         decode via its supported-extensions list."
+                    )]
+                }),
             },
         ),
         (
@@ -2108,8 +2116,10 @@ fn of_two_aborts_the_earlier_in_the_documented_order_wins() {
             ..Default::default()
         })
     };
-    let missing_env_params = "Compatibility error: create_job requires a context enabling \
-                              every extension the template declares: missing ENV_PARAMS. An \
+    // Every pair below has an attachment, so the message names that function.
+    let missing_env_params = "Compatibility error: create_job_with_environment_templates \
+                              requires a context enabling every extension the template \
+                              declares: missing ENV_PARAMS. An \
                               application that does not support an extension should reject \
                               the template at decode via its supported-extensions list.";
     let a = env("name: A");
@@ -2713,6 +2723,91 @@ fn an_attachment_to_a_job_template_without_env_params_is_unreachable() {
     // An ON_REQUEST one applies to no Step.
     let on_request = ext_attachment("ON_REQUEST");
     create_attached_ok(&two_steps, &[&on_request], &[]);
+}
+
+// ---------------------------------------------------------------------
+// A Job Template without ENV_PARAMS, an attachment that lists it
+// ---------------------------------------------------------------------
+
+/// The Step's statuses as JSON, for an exact comparison.
+fn statuses_json(job: &Job, step: usize) -> serde_json::Value {
+    serde_json::to_value(&job.steps[step].environment_statuses).unwrap()
+}
+
+/// The statuses of a Step that considers only attachment 0's `E`, `status`.
+fn attached_e(status: &str) -> serde_json::Value {
+    serde_json::json!({"environments": [{"document": {"kind": "EnvironmentTemplate", "index": 0},
+        "environment": "E", "scope": "ATTACHED", "status": status}]})
+}
+
+// Each rule that depends on ENV_PARAMS is read per declaring document
+// (`specs/model/job-creation.md`, "Environments and their values"), so an
+// attachment that lists it keeps its own fields under a Job Template that
+// does not.
+
+/// Step 8: the attachment's `min: 1` combines with the Step's own `max: 4`.
+#[test]
+fn a_plain_job_templates_step_combines_an_attachments_host_requirements() {
+    let jt = [
+        PLAIN_HEAD,
+        "steps:\n- name: S\n  hostRequirements: {amounts: [{name: amount.worker.gpu, max: 4}]}\n  \
+         script: {actions: {onRun: {command: x}}}\n",
+    ]
+    .concat();
+    let gpu = env("name: E, hostRequirements: {amounts: [{name: amount.worker.gpu, min: 1}]}");
+    let job = create_attached_ok(&jt, &[&gpu], &[]);
+    let gpu_1_to_4 = vec![crate::env_params_common::amount(
+        "amount.worker.gpu",
+        Some(1.0),
+        Some(4.0),
+    )];
+    assert_eq!(
+        job.steps[0].host_requirements,
+        crate::env_params_common::reqs(gpu_1_to_4, vec![])
+    );
+    assert_eq!(statuses_json(&job, 0), attached_e("ENTERED"));
+}
+
+/// Step 6: the attachment's own `enableIf`, false here, is read.
+#[test]
+fn a_plain_job_templates_attachment_is_disabled_by_its_own_enable_if() {
+    let off = env("name: E, activation: BY_DEFAULT, enableIf: \"Job.Name == 'x'\"");
+    let job = create_attached_ok(&[PLAIN_HEAD, STEP].concat(), &[&off], &[]);
+    assert_eq!(statuses_json(&job, 0), attached_e("DISABLED"));
+    assert!(entered(&job, 0).is_empty());
+}
+
+/// Step 4: an ON_REQUEST attachment applies to no Step, so it has no row.
+#[test]
+fn a_plain_job_templates_on_request_attachment_applies_to_no_step() {
+    let on_request = env("name: E, activation: ON_REQUEST");
+    let job = create_attached_ok(&[PLAIN_HEAD, STEP].concat(), &[&on_request], &[]);
+    assert_eq!(
+        statuses_json(&job, 0),
+        serde_json::json!({"environments": []})
+    );
+    assert!(entered(&job, 0).is_empty());
+}
+
+/// Steps 5 and 6 file the attachment's errors, for Submission: its required
+/// parameter no entry can reach, and its failing `enableIf`.
+#[test]
+fn a_plain_job_templates_attachment_reports_its_own_errors() {
+    let failing_env = env(
+        "name: E, envParameterDefinitions: [{name: S, type: STRING, default: \
+                           abc}, {name: P, type: STRING}], enableIf: \"int(Env.Param.S) > 0\"",
+    );
+    let why = "is attached to a Job Template that does not list ENV_PARAMS, so no 'environment:' \
+               dependency can reach it (Template Schemas §3.2 item 3)";
+    create_attached_err(
+        &[PLAIN_HEAD, STEP].concat(),
+        &[&failing_env],
+        &[],
+        &[
+            &unreachable("EnvironmentTemplate[0]", "E", why, APPLIES_WHATEVER),
+            &failing("EnvironmentTemplate[0] -> environment", "Step 'S'"),
+        ],
+    );
 }
 
 // ---------------------------------------------------------------------

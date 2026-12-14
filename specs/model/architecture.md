@@ -55,7 +55,7 @@ src/
 │       │   └── carried_forward.rs # Job creation's re-checks of resolved values
 │       ├── task_chunking.rs  # Pass 9: TASK_CHUNKING gating
 │       ├── wrap_actions.rs   # Pass 10: WRAP_ACTIONS gating
-│       ├── env_params.rs     # Pass 11: ENV_PARAMS gating and structural checks; pass 8's Job Environment index
+│       ├── env_params.rs     # Pass 11: ENV_PARAMS gating and structural checks; pass 8's `jobEnvironments` entry index
 │       └── helpers.rs        # Shared regex patterns, constants, utilities
 └── job/                      # Instantiated job types (phase 2)
     ├── mod.rs                # Job, Step, StepScript, Environment, etc.

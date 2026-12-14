@@ -14,7 +14,7 @@
 //! [`report_enable_if_errors`] and [`report_unreachable_attachments`].
 //! Step 8, the Environments' `hostRequirements` and each Step's combined
 //! set, is in `host_requirements.rs`. Each Environment of the Job, attached
-//! or a Job Environment, in the Job's Environment order ([`Environments`]),
+//! or a `jobEnvironments` entry, in the Job's Environment order ([`Environments`]),
 //! is a [`DeclaringEnvironment`], whose values convert and are checked the
 //! same way (§4.5), under its own document's profile. Steps 4 and 6 decide
 //! each one's status with [`template::decide_job_environments`], as
@@ -1325,8 +1325,8 @@ pub(crate) fn step2_entry_enable_ifs(
     }
 }
 
-/// §7.4.1 step 3: each entry's name resolved (§3.2 item 3, §3.2.1): a Job
-/// Environment first, then the attachments.
+/// §7.4.1 step 3: each entry's name resolved (§3.2 item 3, §3.2.1): a
+/// `jobEnvironments` entry first, then the attachments.
 ///
 /// For an enabled entry, a required one that resolves to nothing, and a
 /// name two or more attachments define, are errors; an optional one that
@@ -1418,7 +1418,7 @@ pub(crate) fn step4_environment_set(
 /// They are computed for each Environment in the Step's set, with
 /// constraint 5 (an entry's keys) and constraint 7 (every parameter without
 /// a `default` supplied). One error lists the attachments' missing
-/// parameters and one the Job Environments', each filed under the first
+/// parameters and one the `jobEnvironments` entries', each filed under the first
 /// Environment it lists. An attachment no enabled entry can reach (§3.2.1
 /// items 3 and 4) is reported once, at the attachment
 /// ([`report_unreachable_attachments`]), and one named like a
@@ -1431,12 +1431,12 @@ pub(crate) fn step5_effective_values<'a>(
     staged: &mut StagedErrors,
 ) {
     let none = BTreeMap::new();
-    // The attachments' missing parameters, then the Job Environments', each
+    // The attachments' missing parameters, then the `jobEnvironments` entries', each
     // with the first Environment that has some.
     let mut missing: [(Vec<_>, Option<usize>); 2] = Default::default();
     let mut step_env_names: Option<HashSet<&str>> = None;
     for c in 0..envs.len() {
-        // A Job Environment whose name an earlier one has gets no values
+        // A `jobEnvironments` entry whose name an earlier one has gets no values
         // of its own.
         if state.envs[c].status != Some(EnvironmentStatus::Entered)
             || envs.reached_environment(c) != c
@@ -1494,8 +1494,8 @@ pub(crate) fn step5_effective_values<'a>(
 /// First each Step Environment's, in the Step's template scope (§7.3.2),
 /// as step 2 resolves an entry's: one that is `false` is disabled, and one
 /// that fails is reported and kept. In a Job Template that does not list
-/// `ENV_PARAMS` neither kind of Environment has an `enableIf` (§4 item 4),
-/// so one that a template edited in code carries is not read. Then the
+/// `ENV_PARAMS` a Step Environment has no `enableIf` (§4 item 4), so one
+/// that a template edited in code carries is not read. Then the
 /// Environments of the Job the Step's Sessions would enter, attached ones
 /// first, in the Job's Environment order, by
 /// [`template::decide_job_environments`] with every document known, each
@@ -1507,7 +1507,7 @@ pub(crate) fn step5_effective_values<'a>(
 /// 8 ([`DeclaringEnvironment::superseded_requirements_resolved`]); any other's is
 /// decided with the Step's values ([`DeclaringEnvironment::decide_enable_if`]),
 /// so one whose `enableIf` is `false` is `Disabled`, and one it does not
-/// disable takes its group. A Job Environment whose name an earlier one has
+/// disable takes its group. A `jobEnvironments` entry whose name an earlier one has
 /// gets no decision of its own: one that step 4 enters takes the first's.
 pub(crate) fn step6_enable_ifs_and_groups(
     sub: &Submission<'_>,
@@ -1516,8 +1516,10 @@ pub(crate) fn step6_enable_ifs_and_groups(
     staged: &mut StagedErrors,
 ) {
     let st = state.template;
-    // Without ENV_PARAMS no Environment has an `enableIf` (§4 item 4); only
-    // a template built or edited in code can carry one, and it is not read.
+    // Without ENV_PARAMS in the Job Template no Step Environment has an
+    // `enableIf` (§4 item 4); only a template built or edited in code can
+    // carry one, and it is not read. Each Environment of the Job follows
+    // its own document, below.
     let lists_env_params = sub
         .job_template
         .profile()
@@ -1556,7 +1558,7 @@ pub(crate) fn step6_enable_ifs_and_groups(
     let decisions = template::decide_job_environments(
         (0..envs.len()).map(|c| {
             let env = &state.envs[c];
-            // A Job Environment whose name an earlier one has, or one that
+            // A `jobEnvironments` entry whose name an earlier one has, or one that
             // step 4 does not enter, is not decided again.
             let decides =
                 env.status == Some(EnvironmentStatus::Entered) && envs.reached_environment(c) == c;
@@ -1585,7 +1587,7 @@ pub(crate) fn step6_enable_ifs_and_groups(
         env.superseded_by = decision.superseded_by;
         env.resolves_superseded_requirements = resolves_requirements[c];
     }
-    // A Job Environment whose name an earlier one has, which step 4 enters,
+    // A `jobEnvironments` entry whose name an earlier one has, which step 4 enters,
     // follows the first's decision: no entry reaches it, so it has no values
     // of its own for an `enableIf` to read.
     for c in 0..envs.len() {
@@ -1604,7 +1606,7 @@ pub(crate) fn step6_enable_ifs_and_groups(
 /// Step's errors of step 6; then each failed evaluation, reported once for
 /// all the Steps it was evaluated for, and each `ALWAYS` Environment's
 /// `enableIf` that is `false` for some Step, each filed under the first
-/// Step it names. A Job Environment whose name an earlier one has (a
+/// Step it names. A `jobEnvironments` entry whose name an earlier one has (a
 /// template-validation error) is reached by no Step, so its `enableIf` is
 /// evaluated for the Job too.
 pub(crate) fn report_enable_if_errors(

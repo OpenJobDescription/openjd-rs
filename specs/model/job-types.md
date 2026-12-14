@@ -160,31 +160,32 @@ path-map. A PATH value is the unmapped string, of any form, as resolved (§4.5 i
 RANGE_EXPR value is its canonical form; a FLOAT keeps the text it was written with. A Session
 binds each value as `Env.Param.<name>` (path-mapped) and `Env.RawParam.<name>` (unmapped).
 
-The Job Environments a Step's Sessions enter are those that apply to the Step by their
+The Environments of the Job a Step's Sessions enter (the attached ones, then the `jobEnvironments`
+entries; the methods below name them Job Environments) are those that apply to the Step by their
 `activation` and the Step's entries (§4 item 4, §3.2 item 3.2); job creation lists them in
 `Job::job_environments` order. The
 Step's [`environment_statuses`](#environment-statuses-env_params) are the only record of them, and
 three methods read them. `Job::entered_job_environments(&self, step)` lists them as
-`EnvironmentRef`s: every Job Environment, in order, each named by its entry of
+`EnvironmentRef`s: every Environment of the Job, in order, each named by its entry of
 `job_environment_documents` (`JobTemplate` when that is `None`), when the statuses are `None`, else the
 statuses' `Entered` rows whose scope is not `Step`, in the statuses' order (the Job's order for
 a Job from `create_job`), read as written: a decoded Step's rows are not checked against
-`job_environments`. It is on `Job` because only the Job knows its Job Environments.
+`job_environments`. It is on `Job` because only the Job knows its Environments.
 `Step::enters_job_environment(document, name)` answers whether the Step enters one Environment:
 when the statuses have an `Entered` row for it whose scope is not `Step`, or, when they are
 `None`, for any name, since a Step alone does not know the Job's Environments.
 `Step::environment_parameters_for(document, name)` gives the Step's values for one.
 `Step::enters_same_job_environments` compares two Steps' entered rows, in order; a Step with
 statuses and one without compare unequal, since a Step alone cannot tell whether its rows are
-every Job Environment. The Step's own `step_environments` are entered after the Job
-Environments and are not listed. `activation` is not copied to `job::Environment`.
+every Environment of the Job. The Step's own `step_environments` are entered after the
+Environments of the Job and are not listed. `activation` is not copied to `job::Environment`.
 
 `environment_parameters` is `#[serde(default, skip_serializing_if = "Option::is_none")]`, so a
 Job whose Steps have no Environment parameter values serializes without the key. It takes part
 in the derived `PartialEq` and `Hash` of `Step`.
 
-**Equality.** A Session may run Tasks of two Steps without exiting and entering Job Environments
-between them only when they enter the same Job Environments
+**Equality.** A Session may run Tasks of two Steps without exiting and entering Environments of
+the Job between them only when they enter the same Environments of the Job
 (`Step::enters_same_job_environments`) and their effective values are equal (§3.2.2; How Jobs Are
 Run, Environment Parameters). `Step::environment_parameters_equal` implements the §3.2.2
 equality: both Steps have values for the same `(document, environment)` keys, and for each key the
@@ -243,7 +244,7 @@ Environments, scope `Attached`, then `jobEnvironments`, scope `Job`, then the St
 Sessions enter it (`Entered`), a disabled `environment:` entry declines it (`Declined`, a
 `BY_DEFAULT` Environment), its own `enableIf` is `false` for the Step (`Disabled`), or an earlier
 member of its `exclusiveGroup` remains in the Step's set (`Superseded`). An
-`ON_REQUEST` Environment the Step does not request is not listed. A Job Environment's row carries
+`ON_REQUEST` Environment the Step does not request is not listed. An Environment of the Job's row carries
 its `exclusiveGroup` whatever its status (`exclusive_group`; `None` for one without, and for every
 Step Environment, which cannot have one), and a `Superseded` row names the member of its group
 the Step's Sessions enter (`superseded_by`), by the `document`, `environment` and `scope` of that
@@ -262,7 +263,7 @@ keeps only the `step:` entries, so it is not an index into that list.
 Job creation writes `Some` exactly when the Job Template or an attached Environment Template
 lists `ENV_PARAMS`, even for a Step that considered no Environment (an empty `environments`).
 `None` means no document of the Job lists `ENV_PARAMS`: every Environment behaves as `ALWAYS` (§4
-item 4), so the Step's Sessions enter every Job Environment and every Step Environment. The field is
+item 4), so the Step's Sessions enter every Environment of the Job and every Step Environment. The field is
 `#[serde(default, skip_serializing_if = "Option::is_none")]`, so such a Job serializes as it
 did before the field existed, and a Step's JSON round-trips `Some` of an empty list. It takes
 part in the derived `PartialEq` and `Hash` of `Step`. The serialized names of the variants and
@@ -270,10 +271,10 @@ fields are a stored contract: a scheduler may persist them. `StepEnvironmentStat
 Environment `environment`, as `EnvironmentRef` and `EnvironmentParameterValues` do, so a
 Step's statuses and its values key it the same way. Both enums are `#[non_exhaustive]`, since
 a later version may add a variant. `Entered` is the only status whose
-Job Environment a Session enters: for a row of a scope other than `Step`, every other status,
+Environment a Session enters: for a row of a scope other than `Step`, every other status,
 including one a later version adds, means it is not entered. So a reader decodes a status it does
 not know as `EnvironmentStatus::Unrecognized` and treats it as not entered, and a reader built
-before a status was added still enters the right Job Environments: one built before `Superseded`
+before a status was added still enters the right Environments of the Job: one built before `Superseded`
 reads a superseded row as `Unrecognized`, so as not entered, and ignores its `exclusiveGroup` and
 `supersededBy` keys, as `StepEnvironmentStatus` does not deny unknown fields. The Step Environments a
 Session enters are the Step's `step_environments`; its `Step`-scope rows only record them, and
@@ -282,11 +283,11 @@ for a Job from `create_job` the `Entered` ones are exactly those, and a `Disable
 `Unrecognized`, and serializing it is an error, so a reader cannot write back a status it lost.
 An unknown `scope` or `document` kind names an Environment the reader cannot identify, so it
 rejects the whole Step: neither has a fallback, so a reader built before `Attached` rejects a Step
-with an attached row rather than read it as a Job Environment.
+with an attached row rather than read it as a `jobEnvironments` entry's.
 Job creation reports no warnings: `optional_entries_not_found` is where a consumer learns of an
 optional entry that had no effect (§3.2.1 item 2).
 
-The Session runtime reads none of this: a caller that runs a Step enters the Job Environments
+The Session runtime reads none of this: a caller that runs a Step enters the Environments of the Job
 `Job::entered_job_environments` lists for it, in that order, then the Step's own Step
 Environments.
 
@@ -305,9 +306,9 @@ pub enum HostRequirementKind { Amount, Attribute }  // serde: "AMOUNT", "ATTRIBU
 `Step::discarded_host_requirements` lists the host requirements that resolved to nothing for the
 Step and were discarded (Template Schemas §3.3): an amount whose `min` and `max` both resolved to
 `null`, and an attribute whose `anyOf` and `allOf`, each written as one expression, resolved to
-`null`. Each names its kind, its resolved capability name, and the Job Environment whose
+`null`. Each names its kind, its resolved capability name, and the Environment of the Job whose
 `hostRequirements` held it (`environment`, by `(document, environment)`), or `None` for the
-Step's own. The Step's own come first, then each entered Job Environment's in the Job's
+Step's own. The Step's own come first, then each entered Environment of the Job's in the Job's
 Environment order, each in written order with amounts first. A superseded Environment's
 requirements are resolved for the Step only to report their errors, so their discards are not
 listed. Only a document that lists `ENV_PARAMS` discards, so the list is empty for a Job none of
@@ -540,8 +541,8 @@ pub struct AttributeRequirement {
 }
 ```
 
-A Step's `host_requirements` are its own, resolved, unless a Job Environment its Sessions enter
-has requirements (`ENV_PARAMS`): then they are its combined host requirements (Template Schemas
+A Step's `host_requirements` are its own, resolved, unless an Environment of the Job its Sessions
+enter has requirements (`ENV_PARAMS`): then they are its combined host requirements (Template Schemas
 §3.3.3), its own and each such Environment's, resolved with the Step's effective values and
 normalized per capability, names compared ignoring case (see
 [job-creation.md](job-creation.md#step-8-combined-host-requirements)). Within one source names

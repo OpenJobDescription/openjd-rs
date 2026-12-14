@@ -10,10 +10,10 @@
 //! ([`AttachedEnvironmentTemplate`]). Each attachment's `environment` is an
 //! Environment of the Job, before the Job Template's `jobEnvironments` in
 //! the Job's Environment order (§1.1 item 7). Job creation resolves each
-//! Step's `environment:` entries by name, a Job Environment first and then
-//! the attachments ([`EntryTarget`]), and reports what the attachments
-//! alone decide ([`Attachments`]); every other rule is the Job
-//! Environments' own, in `env_params.rs`.
+//! Step's `environment:` entries by name, a `jobEnvironments` entry first
+//! and then the attachments ([`EntryTarget`]), and reports what the
+//! attachments alone decide ([`Attachments`]); every other rule is that of
+//! every Environment of the Job, in `env_params.rs`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -307,8 +307,8 @@ pub(crate) struct Attachments {
     attached: HashMap<String, Vec<usize>>,
     /// Attachments no enabled entry can reach: every attachment when the
     /// Job Template does not list `ENV_PARAMS`, so it has no
-    /// `environment:` entries (§3.2 item 3); else one named like a Job
-    /// Environment (§3.2.1 item 4), which no entry reaches, or like another
+    /// `environment:` entries (§3.2 item 3); else one named like a
+    /// `jobEnvironments` entry (§3.2.1 item 4), which no entry reaches, or like another
     /// attachment (item 3), which only a disabled entry reaches, to decline
     /// it. Their missing parameters are not reported for each Step
     /// ([`missing_parameters`](Self::missing_parameters)), but once, at the
@@ -410,7 +410,7 @@ impl Attachments {
         }
     }
 
-    /// What an entry naming `name` refers to: a Job Environment first,
+    /// What an entry naming `name` refers to: a `jobEnvironments` entry first,
     /// then the attachments of that name (§3.2.1).
     pub(crate) fn resolve(&self, name: &str) -> EntryTarget {
         if let Some(&c) = self.job.get(name) {

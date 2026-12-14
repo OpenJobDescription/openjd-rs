@@ -146,10 +146,10 @@ pub struct Step {
     /// it as `Disabled`.
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
-    /// The Step's resolved `hostRequirements`. When a Job Environment the
-    /// Step's Sessions enter has `hostRequirements` (`ENV_PARAMS`), these
+    /// The Step's resolved `hostRequirements`. When an Environment of the Job
+    /// the Step's Sessions enter has `hostRequirements` (`ENV_PARAMS`), these
     /// are its **combined** host requirements (Template Schemas §3.3.3):
-    /// its own and those of every Job Environment its Sessions enter, each
+    /// its own and those of every Environment of the Job its Sessions enter, each
     /// Environment's resolved with this Step's effective values,
     /// normalized per capability (names compared ignoring case). A
     /// scheduler reads the combined set here; the Environments' own
@@ -194,11 +194,11 @@ pub struct Step {
     /// Template lists `ENV_PARAMS`, even when the Step considered no
     /// Environment (`environments` is then empty). `None` means no document
     /// of the Job lists `ENV_PARAMS`, where every Environment behaves as
-    /// `ALWAYS` (§4 item 4): the Step's Sessions enter every Job Environment
-    /// and every Step Environment, and no entry can name a missing one. `None` is not
+    /// `ALWAYS` (§4 item 4): the Step's Sessions enter every Environment of
+    /// the Job and every Step Environment, and no entry can name a missing one. `None` is not
     /// serialized, so such a Job serializes without the key.
     ///
-    /// These statuses are the only record of which Job Environments the
+    /// These statuses are the only record of which Environments of the Job the
     /// Step's Sessions enter: [`Step::enters_job_environment`],
     /// [`Step::enters_same_job_environments`] and
     /// [`Job::entered_job_environments`] read them.
@@ -206,7 +206,7 @@ pub struct Step {
     pub environment_statuses: Option<StepEnvironmentStatuses>,
     /// The host requirements that resolved to nothing for this Step and
     /// were discarded (`ENV_PARAMS`, Template Schemas §3.3): the Step's own
-    /// first, then each entered Job Environment's, in the Job's Environment
+    /// first, then each entered Environment of the Job's, in the Job's Environment
     /// order, each in written order with amounts first. Empty for a Step
     /// with none, and then not serialized.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -214,7 +214,8 @@ pub struct Step {
 }
 
 impl Job {
-    /// The Job Environments that `step`, one of this Job's
+    /// The Job Environments (the Environments of the Job: the attached ones,
+    /// then the `jobEnvironments` entries) that `step`, one of this Job's
     /// [`steps`](Self::steps), enters (`ENV_PARAMS`, Template Schemas §4
     /// item 4, §3.2.2). For a Job from [`create_job`](crate::create_job())
     /// or
@@ -235,8 +236,8 @@ impl Job {
     /// [`job_environment_documents`](Self::job_environment_documents), or
     /// by [`Document::JobTemplate`] when that is `None` or has no entry for
     /// it. Otherwise it is the statuses' [`EnvironmentStatus::Entered`] rows whose scope is not
-    /// [`EnvironmentScope::Step`], in the statuses' order, so a Job
-    /// Environment with no row, or with any other status, is not entered.
+    /// [`EnvironmentScope::Step`], in the statuses' order, so an
+    /// Environment of the Job with no row, or with any other status, is not entered.
     /// The rows are read as written: a decoded Step's rows are not checked
     /// against `job_environments`, for order, repeats or names. The Step's
     /// own `step_environments` are entered after these and are not
@@ -271,15 +272,15 @@ impl Job {
 }
 
 impl Step {
-    /// Whether this Step's Sessions enter the Job Environment `name`
-    /// declared by `document` (Template Schemas §4 item 4): true when
+    /// Whether this Step's Sessions enter the Job Environment (Environment of
+    /// the Job) `name` declared by `document` (Template Schemas §4 item 4): true when
     /// [`environment_statuses`](Self::environment_statuses) is `None` (no
-    /// document of the Job lists `ENV_PARAMS`, so its Steps enter every Job
-    /// Environment), whatever `name` is, since a Step does not know the
+    /// document of the Job lists `ENV_PARAMS`, so its Steps enter every
+    /// Environment of the Job), whatever `name` is, since a Step does not know the
     /// Job's Environments; else when the
     /// statuses have an [`EnvironmentStatus::Entered`] row for `(document,
-    /// name)` whose scope is not [`EnvironmentScope::Step`]. A Job
-    /// Environment with no row, or with any other status, is not entered.
+    /// name)` whose scope is not [`EnvironmentScope::Step`]. An
+    /// Environment of the Job with no row, or with any other status, is not entered.
     #[must_use]
     pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool {
         self.environment_statuses.as_ref().is_none_or(|statuses| {
@@ -306,10 +307,10 @@ impl Step {
             .find(|v| &v.document == document && v.environment == name)
     }
 
-    /// Whether this Step's Sessions enter the same Job Environments as
-    /// `other`'s (How Jobs Are Run, Environment Parameters): one Session
-    /// may run Tasks of both Steps without exiting and entering Job
-    /// Environments between them only when this holds and
+    /// Whether this Step's Sessions enter the same Job Environments
+    /// (Environments of the Job) as `other`'s (How Jobs Are Run, Environment
+    /// Parameters): one Session may run Tasks of both Steps without exiting
+    /// and entering Environments of the Job between them only when this holds and
     /// [`environment_parameters_equal`](Self::environment_parameters_equal) does.
     /// (Each Step's own `step_environments` are entered and exited around
     /// its Tasks.)
@@ -320,10 +321,10 @@ impl Step {
     /// [`EnvironmentScope::Step`] are equal, in order. The Steps of one Job
     /// from [`create_job`](crate::create_job()) are either all `None` or
     /// all `Some`. A Step with `None` and one with `Some` compare unequal
-    /// even when the `Some` Step enters every Job Environment, since a Step
+    /// even when the `Some` Step enters every Environment of the Job, since a Step
     /// does not know the Job's Environments ([`Job::entered_job_environments`]
     /// does); that can cost an exit and enter that was not needed, but never
-    /// shares a Job Environment between Steps that enter different ones.
+    /// shares an Environment of the Job between Steps that enter different ones.
     #[must_use]
     pub fn enters_same_job_environments(&self, other: &Step) -> bool {
         match (&self.environment_statuses, &other.environment_statuses) {
@@ -406,8 +407,8 @@ impl Step {
 /// scheduler attaches.
 ///
 /// Environment names are unique within one document but not across
-/// documents: an attached Environment may share its `name` with a Job
-/// Environment (§3.2.1 item 4) or with another attachment's. A consumer
+/// documents: an attached Environment may share its `name` with a
+/// `jobEnvironments` entry (§3.2.1 item 4) or with another attachment's. A consumer
 /// therefore keys an Environment, and its parameter values, on
 /// `(document, name)`. [`create_job`](crate::create_job()) writes only
 /// `JobTemplate`;
@@ -594,11 +595,11 @@ fn canonical_range_expr(v: &serde_json::Value) -> Option<String> {
         .map(|r| r.to_string())
 }
 
-/// One Job Environment of a Job, named by the document that declares it
+/// One Environment of a Job, named by the document that declares it
 /// and its `name` (`ENV_PARAMS`): an element of
 /// [`Job::entered_job_environments`], and the key of
 /// [`EnvironmentParameterValues`]. Built from a decoded Step's statuses, it
-/// names what the row names, which need not be a Job Environment of the
+/// names what the row names, which need not be an Environment of the
 /// Job.
 /// Names are unique within one document
 /// but not across documents (Template Schemas §3.2.1 item 4).

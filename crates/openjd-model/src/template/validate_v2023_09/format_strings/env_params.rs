@@ -97,7 +97,7 @@ pub(crate) fn step_template_scope(
 }
 
 /// [`KnownEnableIfs`] for `jt`, in each `enableIf`'s template-validation
-/// scope (§7.3.2): a Job Environment's, the `hostRequirements` scope; an
+/// scope (§7.3.2): a `jobEnvironments` entry's, the `hostRequirements` scope; an
 /// entry's and a Step Environment's, the Step's template scope with its
 /// `let` bindings evaluated (a failed binding is `unresolved`).
 pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> KnownEnableIfs {
@@ -259,7 +259,7 @@ fn names_resolve_nowhere(e: &openjd_expr::ExpressionError) -> bool {
 
 /// Pass-8 checks of a Step's format-string `environment:` entry values
 /// (`ENV_PARAMS`, §3.2) against `symtab`, the Step's template scope. A
-/// value for a Job Environment's parameter has that parameter's type as
+/// value for a `jobEnvironments` entry's parameter has that parameter's type as
 /// its target type; one for an external Environment, whose definitions are
 /// known only when the Job is created, has none. A value is checked in full
 /// where job creation

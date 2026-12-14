@@ -13,7 +13,7 @@
 //!
 //! [`combine_step_host_requirements`] is the last stage of §7.4.1 Job
 //! creation with `ENV_PARAMS`: it resolves each Environment's requirements,
-//! attached or a Job Environment's, under its own document's profile, once
+//! attached or a `jobEnvironments` entry's, under its own document's profile, once
 //! for each distinct set of values among the Steps whose
 //! Sessions enter it, and combines them with each Step's own into the
 //! Step's combined host requirements (§3.3.3), which replace

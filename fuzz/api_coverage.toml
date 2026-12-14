@@ -130,7 +130,7 @@
 # Decoding accepts a template that lists ENV_PARAMS only with
 # CallerLimits::accept_unreleased_env_params, which the fuzz targets never set;
 # the opt-in goes away once the extension is fully supported.
-"openjd_model::job::EnvironmentParameterValues::values_equal" = "compares two Environments' parameter values, which only a Job Template that lists ENV_PARAMS has; the fuzz targets cannot decode one (accept_unreleased_env_params is unset), so Step::environment_parameters_equal, which the model target calls, never reaches it"
+"openjd_model::job::EnvironmentParameterValues::values_equal" = "compares two Environments' parameter values, which only a Job with a document that lists ENV_PARAMS has; the fuzz targets cannot decode one (accept_unreleased_env_params is unset), so Step::environment_parameters_equal, which the model target calls, never reaches it"
 "openjd_model::template::Environment::activation" = "read only for a document that lists ENV_PARAMS, which the fuzz targets cannot decode (accept_unreleased_env_params is unset)"
 "openjd_model::template::EnvironmentActivation::as_str" = "accessor for callers; nothing in the library calls it, and only a document that lists ENV_PARAMS gives an activation a meaning"
 "openjd_model::template::EnvironmentParameterDefinition::type_name" = "accessor for callers; nothing in the library calls it yet"

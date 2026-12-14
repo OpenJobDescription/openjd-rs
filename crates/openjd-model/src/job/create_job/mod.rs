@@ -105,8 +105,8 @@ impl EvalBudgets {
 /// ([`job::Step::environment_parameters`]), and, with `ENV_PARAMS`, the
 /// host requirements that resolved to nothing and were discarded
 /// ([`job::Step::discarded_host_requirements`]); a Step's
-/// `host_requirements` are its combined host requirements (§3.3.3) when a
-/// Job Environment it enters has requirements. In particular, with
+/// `host_requirements` are its combined host requirements (§3.3.3) when an
+/// Environment of the Job it enters has requirements. In particular, with
 /// `ENV_PARAMS` an enabled `environment:` entry that names no
 /// `jobEnvironments` entry is an error unless it has `required: false`,
 /// when it has no effect and the Step's statuses record it.
@@ -141,8 +141,8 @@ pub fn create_job(
 /// Template's `jobEnvironments` in the Job's Environment order (§1.1 item
 /// 7): the Job's `job_environments` list them first, with
 /// [`job::Job::job_environment_documents`] naming each one's document, and
-/// `Job.EnvNames` lists them too. An `environment:` entry names a Job
-/// Environment first, then an attachment (§3.2.1). Each attachment is
+/// `Job.EnvNames` lists them too. An `environment:` entry names a
+/// `jobEnvironments` entry first, then an attachment (§3.2.1). Each attachment is
 /// checked and evaluated under its own profile (an attachment that does
 /// not list `ENV_PARAMS` behaves as `activation: ALWAYS` with no
 /// `enableIf`, §4 item 4) and the caller limits of `ctx`; a Step's
@@ -284,10 +284,10 @@ pub(super) struct Submission<'a> {
     /// The Job Template's TEMPLATE scope (§7.3.1): the Job Parameters,
     /// with `EXPR` `Job.Name`, and with `ENV_PARAMS` `Job.EnvNames`.
     pub(super) symtab: SymbolTable,
-    /// [`symtab`](Self::symtab) without `Job.EnvNames`: the base of a Job
-    /// Environment's carried-forward checks when its fields do not read it,
-    /// so the cost of those checks does not grow with the number of Job
-    /// Environments times the length of the list; likewise the base of an
+    /// [`symtab`](Self::symtab) without `Job.EnvNames`: the base of a
+    /// `jobEnvironments` entry's carried-forward checks when its fields do not read it,
+    /// so the cost of those checks does not grow with the number of
+    /// `jobEnvironments` entries times the length of the list; likewise the base of an
     /// Environment's own `enableIf` that does not read it.
     pub(super) env_check_symtab: SymbolTable,
     /// The table `default`s resolve in: the Job Parameters and `Job.Name`,
@@ -330,7 +330,7 @@ impl<'a> Submission<'a> {
         ctx: &'a ValidationContext,
         staged: &mut StagedErrors,
     ) -> Result<Self, ModelError> {
-        check_context_compatible(job_template, ctx)?;
+        check_context_compatible(job_template, ctx, !attached.is_empty())?;
         // Validate parameter values against the constraints of every
         // document, merged (§1.2.1), as `preprocess_job_parameters` checks
         // them, so a value for an attachment's parameter is checked too.
@@ -462,7 +462,7 @@ impl<'a> Submission<'a> {
     /// Job, resolves in before its `Env.*` symbols, with `Job.EnvNames` when
     /// `reads_env_names` (the field reads it) and without it otherwise, so
     /// that the cost of copying the table for every Environment and Step
-    /// does not grow with the length of the list: for a Job Environment the
+    /// does not grow with the length of the list: for a `jobEnvironments` entry the
     /// Job Template's ([`symtab`](Self::symtab) or
     /// [`env_check_symtab`](Self::env_check_symtab)); for an attached one
     /// the Job Parameters and `Job.Name`
@@ -606,19 +606,26 @@ fn env_names_value(names: &[String]) -> ExprValue {
 /// same revision, and at least the template's extensions enabled. Anything
 /// less makes evaluation ambiguous (an error could be a context artifact
 /// instead of a template defect), which is why evaluation errors can be
-/// reported strictly.
+/// reported strictly. The message names `create_job`, or, `with_attached`,
+/// `create_job_with_environment_templates`.
 fn check_context_compatible(
     job_template: &JobTemplate,
     ctx: &ValidationContext,
+    with_attached: bool,
 ) -> Result<(), ModelError> {
     let template_profile = job_template.profile();
+    let function = if with_attached {
+        "create_job_with_environment_templates"
+    } else {
+        "create_job"
+    };
     // Unreachable until a second SpecificationRevision variant exists
     // (V2023_09 is the only one today, so both sides are always equal);
     // written now so revision coverage doesn't silently go missing when
     // one is added. No test can pin this error message until then.
     if ctx.profile.revision() != template_profile.revision() {
         return Err(ModelError::Compatibility(format!(
-            "create_job requires a context matching the template's specification revision: \
+            "{function} requires a context matching the template's specification revision: \
              the template is {}, but the context is {}.",
             template_profile.revision(),
             ctx.profile.revision(),
@@ -637,7 +644,7 @@ fn check_context_compatible(
     missing.sort_unstable();
     if !missing.is_empty() {
         return Err(ModelError::Compatibility(format!(
-            "create_job requires a context enabling every extension the template declares: \
+            "{function} requires a context enabling every extension the template declares: \
              missing {}. An application that does not support an extension should reject \
              the template at decode via its supported-extensions list.",
             missing.join(", "),
@@ -710,7 +717,7 @@ fn resolve_job_name(
 /// Environment Templates are attached. The first one exceeded is the
 /// error; a value equal to its limit is within it. An attached Environment
 /// is named with its document, `'A' (EnvironmentTemplate[0])`, since it
-/// can share its name with a Job Environment.
+/// can share its name with a `jobEnvironments` entry.
 pub(super) fn check_caller_limits(
     steps: &[job::Step],
     job_environments: Option<&[job::Environment]>,
@@ -792,8 +799,8 @@ mod tests {
     use super::*;
 
     /// An attached Environment's field resolves in the Job Parameters and
-    /// `Job.Name`, with `Job.EnvNames` only when it reads it, and a Job
-    /// Environment's in the Job Template's TEMPLATE scope, likewise
+    /// `Job.Name`, with `Job.EnvNames` only when it reads it, and a
+    /// `jobEnvironments` entry's in the Job Template's TEMPLATE scope, likewise
     /// ([`Submission::template_scope`]).
     #[test]
     fn template_scope_binds_job_env_names_only_where_read() {

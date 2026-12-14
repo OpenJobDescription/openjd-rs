@@ -55,7 +55,7 @@ impl From<crate::template::validate_v2023_09::helpers::CapabilityKind> for HostR
 ///
 /// Serialized as `"ENTERED"`, `"DECLINED"`, `"DISABLED"` or `"SUPERSEDED"`.
 /// `Entered` is the only status
-/// whose Job Environment a Session enters: for a row of a scope other than
+/// whose Environment a Session enters: for a row of a scope other than
 /// [`EnvironmentScope::Step`], every other status, including any a later
 /// version adds, means it is not entered. So a reader decodes a status it
 /// does not know as [`Unrecognized`](Self::Unrecognized) and treats it as
@@ -68,7 +68,7 @@ impl From<crate::template::validate_v2023_09::helpers::CapabilityKind> for HostR
 pub enum EnvironmentStatus {
     /// Job creation decided the Step's Sessions enter it. For a row of a
     /// scope other than [`EnvironmentScope::Step`], the only status whose
-    /// Job Environment is entered.
+    /// Environment is entered.
     Entered,
     /// A `BY_DEFAULT` Environment that a disabled `environment:` entry of
     /// the Step declines (§3.2 item 3.2, §7.4.1 step 4). Its own `enableIf`
@@ -88,7 +88,7 @@ pub enum EnvironmentStatus {
     Superseded,
     /// A status this version does not know, decoded from JSON that a later
     /// version wrote: for a row of a scope other than
-    /// [`EnvironmentScope::Step`], the Job Environment is not entered. The
+    /// [`EnvironmentScope::Step`], the Environment is not entered. The
     /// status itself is
     /// lost, so any two unknown statuses decode equal. Job creation never
     /// writes it, and serializing it is an error, so a reader cannot write
@@ -155,11 +155,11 @@ pub struct StepEnvironmentStatus {
 }
 
 /// The Environment that superseded another for a Step
-/// ([`StepEnvironmentStatus::superseded_by`]): an attached or Job
-/// Environment, since a Step Environment has no `exclusiveGroup`.
+/// ([`StepEnvironmentStatus::superseded_by`]): an attached Environment or a
+/// `jobEnvironments` entry, since a Step Environment has no `exclusiveGroup`.
 /// `document`, `environment` and `scope` are those of the winner's own row,
 /// so it can be matched on the same three fields, also when an attached
-/// Environment and a Job Environment share a name.
+/// Environment and a `jobEnvironments` entry share a name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SupersedingEnvironment {
@@ -208,10 +208,10 @@ pub struct StepEnvironmentStatuses {
     /// then the Job Template's `jobEnvironments`, then the Step's
     /// `stepEnvironments`, each in written order; a decoded Step's
     /// rows are read as written. The `Entered` ones of a scope other than
-    /// [`EnvironmentScope::Step`], in their order, are the Job Environments
+    /// [`EnvironmentScope::Step`], in their order, are the Environments of the Job
     /// the Step's Sessions enter
     /// ([`Job::entered_job_environments`](super::Job::entered_job_environments)),
-    /// and a Job Environment with no row is not entered.
+    /// and an Environment of the Job with no row is not entered.
     pub environments: Vec<StepEnvironmentStatus>,
     /// The Step's enabled `required: false` entries that named no
     /// Environment, in the Step template's `dependencies` order. Not
@@ -221,7 +221,7 @@ pub struct StepEnvironmentStatuses {
 }
 
 impl StepEnvironmentStatuses {
-    /// The rows of the Job Environments the Step's Sessions enter, in
+    /// The rows of the Environments of the Job the Step's Sessions enter, in
     /// order: the [`EnvironmentStatus::Entered`] rows whose scope is not
     /// [`EnvironmentScope::Step`]. The one home of that rule, which
     /// [`Job::entered_job_environments`](super::Job::entered_job_environments)
