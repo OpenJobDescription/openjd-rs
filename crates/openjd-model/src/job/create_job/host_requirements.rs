@@ -930,33 +930,32 @@ pub(super) fn combine_step_host_requirements(
     }
 }
 
-/// The requirements of `hr` whose format strings are all literals, so they
-/// resolve the same whatever the Job Parameter and Environment parameter
-/// values are; `None` when there are none.
-fn literal_part(hr: &template::HostRequirements) -> Option<template::HostRequirements> {
+/// The requirements of `hr` whose format strings read only values known
+/// in `symtab` ([`super::env_params::reads_only`]; a literal reads none),
+/// so they resolve the same whatever the values not yet known are; `None`
+/// when there are none.
+pub(super) fn known_part(
+    hr: &template::HostRequirements,
+    symtab: &SymbolTable,
+) -> Option<template::HostRequirements> {
+    let known = |fs: &openjd_expr::FormatString| super::env_params::reads_only(fs, symtab);
     let amounts: Vec<template::AmountRequirement> = hr
         .amounts
         .iter()
         .flatten()
-        .filter(|a| {
-            a.name.is_literal()
-                && a.min.as_ref().is_none_or(|f| f.is_literal())
-                && a.max.as_ref().is_none_or(|f| f.is_literal())
-        })
+        .filter(|a| known(&a.name) && a.min.iter().chain(&a.max).all(known))
         .cloned()
         .collect();
+    let values_known = |v: &template::AttributeValues| match v {
+        template::AttributeValues::List(items) => items.iter().all(known),
+        template::AttributeValues::Expression(fs) => known(fs),
+    };
     let attributes: Vec<template::AttributeRequirement> = hr
         .attributes
         .iter()
         .flatten()
         .filter(|a| {
-            a.name.is_literal()
-                && a.any_of
-                    .as_ref()
-                    .is_none_or(template::AttributeValues::is_literal)
-                && a.all_of
-                    .as_ref()
-                    .is_none_or(template::AttributeValues::is_literal)
+            known(&a.name) && a.any_of.iter().all(values_known) && a.all_of.iter().all(values_known)
         })
         .cloned()
         .collect();
@@ -967,86 +966,98 @@ fn literal_part(hr: &template::HostRequirements) -> Option<template::HostRequire
 }
 
 /// §7.4.1 step 8 for `check_environment_templates`, before any Job
-/// Parameter value is known: per Step of `sub`, the literal requirements
-/// ([`literal_part`]) of its own `hostRequirements` and of each
-/// Environment of the Job that `entered(s, c)` says it certainly enters,
-/// whose document lists `ENV_PARAMS`, are [`combine`]d as job creation
-/// combines them, and each conflict is filed in `staged` under step 8. More
-/// sources can only raise a `min`, lower a `max` or narrow the common
-/// values, so each conflict found is one job creation finds too, unless a
-/// Step's values for an Environment fail, which job creation then skips. A
-/// conflict that needs a non-literal requirement is found only at job
-/// creation. See `specs/model/job-creation.md`,
-/// "check_environment_templates".
-pub(super) fn check_literal_combined_host_requirements(
+/// Parameter value is known. Each Environment of the Job whose document
+/// lists `ENV_PARAMS` has the requirements that read only what is known
+/// then ([`known_part`] of its TEMPLATE scope, `Job.EnvNames`; one that
+/// reads an `Env.*` value or a Job Parameter is left out) resolved as job
+/// creation resolves them ([`resolve_for_group`]), for the Steps
+/// `entered(s, c)` says certainly enter it, grouped by their values for it
+/// as at job creation, where every such Step's values are known
+/// (`values_of(s, c)`);
+/// an error is filed in `staged` under step 8, with job creation's message,
+/// naming those Steps. Then, per Step, its own known requirements,
+/// `own[s]`, resolved when its known scope was built, and those of each
+/// Environment it certainly enters are [`combine`]d, each conflict filed
+/// under step 8. More sources can only raise a `min`, lower a `max` or
+/// narrow the common values, so each conflict found is one job creation
+/// finds too, unless a Step's values for an Environment fail, which job
+/// creation then skips. A requirement that reads a value not known before
+/// the Job is created is checked only at job creation. See
+/// `specs/model/job-creation.md`, "check_environment_templates".
+pub(super) fn check_known_combined_host_requirements<'v>(
     sub: &super::Submission<'_>,
+    own: &[Option<job::HostRequirements>],
+    values_of: impl Fn(usize, usize) -> Option<&'v job::EnvironmentParameterValues>,
     entered: impl Fn(usize, usize) -> bool,
     staged: &mut super::staged::StagedErrors,
 ) {
     use super::staged::{Stage, NO_SINGLE_INDEX};
-    let no_symbols = SymbolTable::new();
-    // Each Environment's literal requirements, resolved once. A literal
-    // requirement evaluates no expression, so its resolution's errors are
-    // template validation's (a reserved capability name, an unknown
-    // standard value), which decoding has reported; one that fails is not
-    // combined, as job creation, which reports such an error, combines
-    // nothing from it either.
-    let env_requirements: Vec<Option<job::HostRequirements>> = sub
-        .candidates
-        .iter()
-        .map(|source| {
-            let hr = source
-                .environment
-                .host_requirements
-                .as_ref()
-                .filter(|_| source.lists_env_params)?;
-            let site = Site::environment(
-                path_field(&source.path, "hostRequirements"),
-                &source.environment.name,
-                String::new(),
-            );
-            resolve_host_requirements(
-                &literal_part(hr)?,
-                &no_symbols,
-                &source.ctx,
-                &site,
-                sub.budgets,
-                true,
-            )
-            .ok()
-            .and_then(|r| r.requirements)
-        })
-        .collect();
-    for (s, step) in sub.job_template.steps.iter().enumerate() {
-        let mut sources: Vec<Source> = sub
-            .candidates
-            .iter()
-            .zip(&env_requirements)
+    let steps = &sub.job_template.steps;
+    // resolved[s][c]: Environment c's known requirements for Step s.
+    let mut resolved: Vec<Vec<Option<job::HostRequirements>>> =
+        vec![vec![None; sub.candidates.len()]; steps.len()];
+    for (c, source) in sub.candidates.iter().enumerate() {
+        let Some(hr) = source
+            .environment
+            .host_requirements
+            .as_ref()
+            .filter(|_| source.lists_env_params)
+            .and_then(|hr| known_part(hr, sub.template_scope(source, true)))
+        else {
+            continue;
+        };
+        let entering: Vec<usize> = (0..steps.len()).filter(|s| entered(*s, c)).collect();
+        if entering.is_empty() {
+            continue;
+        }
+        let declares = source
+            .environment
+            .env_parameter_definitions
+            .as_ref()
+            .is_some_and(|d| !d.is_empty());
+        // The Steps grouped by their values, as job creation groups them;
+        // not where a Step's values are not known.
+        let mut groups: ByValues<Option<job::EnvironmentParameterValues>, usize> =
+            ByValues::default();
+        let mut known = true;
+        for &s in &entering {
+            let values = values_of(s, c);
+            if declares && values.is_none() {
+                known = false;
+                break;
+            }
+            let key = values.map_or_else(String::new, |v| v.equality_key());
+            groups.add(key, s, || values.cloned());
+        }
+        if !known {
+            continue;
+        }
+        for (values, group) in groups.groups() {
+            let names: Vec<&str> = group.iter().map(|s| steps[*s].name.as_str()).collect();
+            match resolve_for_group(sub, source, &hr, values.as_ref(), &names) {
+                Ok((requirements, _)) => {
+                    for &s in group {
+                        resolved[s][c] = requirements.clone();
+                    }
+                }
+                Err(ve) => staged
+                    .at(Stage::Step8, group[0], c)
+                    .errors
+                    .extend(ve.errors),
+            }
+        }
+    }
+    for (s, step) in steps.iter().enumerate() {
+        let mut sources: Vec<Source> = resolved[s]
+            .iter_mut()
             .enumerate()
-            .filter(|(c, _)| entered(s, *c))
-            .filter_map(|(_, (env, hr))| hr.clone().map(|hr| environment_source(env, hr)))
+            .filter_map(|(c, r)| r.take().map(|r| environment_source(&sub.candidates[c], r)))
             .collect();
         if sources.is_empty() {
             continue;
         }
         let step_path = path_index(&path_field(&sub.job_path, "steps"), s);
-        if let Some(own) = step
-            .host_requirements
-            .as_ref()
-            .and_then(literal_part)
-            .and_then(|own| {
-                resolve_host_requirements(
-                    &own,
-                    &no_symbols,
-                    sub.ctx,
-                    &Site::step(s, &step.name, sub.model_name(), &sub.job_path),
-                    sub.budgets,
-                    sub.lists_env_params,
-                )
-                .ok()
-            })
-            .and_then(|r| r.requirements)
-        {
+        if let Some(own) = own.get(s).cloned().flatten() {
             sources.insert(0, step_source(&step_path, own));
         }
         combine(

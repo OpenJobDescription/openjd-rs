@@ -49,6 +49,24 @@ fn created_status(step: &job::Step, scope: EnvironmentScope, name: &str) -> Know
         })
 }
 
+/// The status `check_environment_templates` knows for a Step's Environment
+/// of `scope` named `name` (`known_environment_statuses`):
+/// `NotConsidered` when it has no row, `NotKnown` for a `NotKnown` row.
+fn checked_status(
+    statuses: &job::StepEnvironmentStatuses,
+    scope: EnvironmentScope,
+    name: &str,
+) -> KnownStatus {
+    statuses
+        .environments
+        .iter()
+        .find(|row| row.scope == scope && row.environment == name)
+        .map_or(KnownStatus::NotConsidered, |row| match row.status {
+            EnvironmentStatus::NotKnown => KnownStatus::NotKnown,
+            status => KnownStatus::Known(status),
+        })
+}
+
 /// Whether template validation's knowledge `known` admits job creation's
 /// decision `created`.
 fn agrees(known: KnownStatus, created: KnownStatus) -> bool {
@@ -70,6 +88,34 @@ fn check_agreement(
     let known = known_enable_ifs(jt, &ctx, None);
     let reads = job_environment_reads(jt, &ctx);
     let job_envs = jt.job_environments.as_deref().unwrap_or(&[]);
+    // What check_environment_templates knows, with nothing attached: at
+    // least every status template validation knows, the same one, and one
+    // job creation agrees with.
+    let checked = crate::known_environment_statuses(jt, &[], &ctx);
+    assert_eq!(checked.len(), jt.steps.len(), "{name}");
+    for (i, template) in jt.steps.iter().enumerate() {
+        let (job_known, step_known) = known_step_statuses(jt, &reads, &known, i, template);
+        let names = job_envs
+            .iter()
+            .map(|e| (EnvironmentScope::Job, e.name.as_str()))
+            .zip(job_known)
+            .chain(
+                template
+                    .step_environments
+                    .iter()
+                    .flatten()
+                    .map(|e| (EnvironmentScope::Step, e.name.as_str()))
+                    .zip(step_known),
+            );
+        for ((scope, env), tv) in names {
+            let ck = checked_status(&checked[i], scope, env);
+            assert!(
+                tv == KnownStatus::NotKnown || ck == tv,
+                "{name}: Step {i}, {scope:?} {env}: template validation knows {tv:?}, \
+                 check_environment_templates {ck:?}"
+            );
+        }
+    }
     let mut compared = 0;
     for input in inputs {
         // POSIX paths on every host, as the integration tests' `job_params`
@@ -97,6 +143,14 @@ fn check_agreement(
                 .collect();
             for want in &job_known {
                 *known_counts.entry(format!("{want:?}")).or_default() += 1;
+            }
+            for (k, got) in job_created.iter().enumerate() {
+                let ck = checked_status(&checked[i], EnvironmentScope::Job, &job_envs[k].name);
+                assert!(
+                    agrees(ck, *got),
+                    "{name}, input {input:?}: Step {i}, jobEnvironments[{k}]: \
+                     check_environment_templates knows {ck:?}, job creation decided {got:?}"
+                );
             }
             for (k, (want, got)) in job_known.iter().zip(&job_created).enumerate() {
                 assert!(

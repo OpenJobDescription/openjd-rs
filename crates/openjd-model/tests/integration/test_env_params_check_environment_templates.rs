@@ -189,9 +189,9 @@ fn a_parameter_value_that_reads_job_env_names() {
 /// The RFC's video sample passes with each sample Environment and with
 /// none, warning of each optional entry that names nothing: eight with
 /// neither attached, four with one. Its Conda Environment's `enableIf`
-/// reads `Packages`, whose value is a format string, so whether a Step
-/// enters it is not known before the Job is created, and Docker, of the
-/// same group after it, is not known either.
+/// reads only `Packages`, which every Step supplies as a literal, so it is
+/// decided before the Job is created as at job creation: each Step enters
+/// Conda, and Docker, of the same group after it, is superseded.
 #[test]
 fn the_sample_job_with_each_sample_environment() {
     for (envs, warned) in [
@@ -215,7 +215,7 @@ fn the_sample_job_with_each_sample_environment() {
     for i in 0..4 {
         assert_eq!(
             rows(&statuses, i),
-            want(&[("Conda", NotKnown), ("Docker", NotKnown)])
+            want(&[("Conda", Entered), ("Docker", Superseded)])
         );
     }
 }
@@ -476,6 +476,22 @@ fn what_check_rejects() {
                     ),
                     &[&a_on_request],
                     Gives::Later(vec![below.clone()]),
+                ),
+            ),
+            (
+                "constraint 6: a value Step.Name decides",
+                case(
+                    &one_step("", "{environment: A, parameters: {S: \"{{ Step.Name }}\"}}"),
+                    &[&attached_env(
+                        "A",
+                        "ON_REQUEST",
+                        "  envParameterDefinitions: [{name: S, type: STRING, allowedValues: \
+                         [x]}]\n  variables: {V: v}\n",
+                    )],
+                    Gives::Same(vec![format!(
+                        "{entry} -> parameters -> S:\n\tParameter 'S': value 'S' is not in \
+                         allowed values"
+                    )]),
                 ),
             ),
             (
@@ -1295,11 +1311,12 @@ fn every_document_is_checked_under_the_callers_budgets() {
     }
 }
 
-/// An `enableIf` is decided per Step at job creation, with messages of its
-/// own, so one that exceeds the caller's budget is left to job creation:
-/// `check` passes, and job creation fails, at each `enableIf` site.
+/// An `enableIf` that reads only `Job.EnvNames` is evaluated before the Job
+/// is created by job creation's own evaluator, under the caller's budget,
+/// so one that exceeds it fails as at job creation, at each `enableIf`
+/// site.
 #[test]
-fn an_enable_if_over_the_budget_is_left_to_job_creation() {
+fn an_enable_if_over_the_budget_fails_as_at_job_creation() {
     let read = "\"len(Job.EnvNames) > 1\"";
     let a = |enable_if: &str| {
         format!("{ENV_HEAD}environment:\n  name: A\n{enable_if}  variables: {{V: v}}\n")
@@ -1325,12 +1342,12 @@ fn an_enable_if_over_the_budget_is_left_to_job_creation() {
             max_eval_operations: Some(1),
             ..Default::default()
         });
-        assert_eq!(
-            check_environment_templates(&s.jt, &s.attachments(), &ctx).unwrap(),
-            vec![],
-            "{jt}"
-        );
-        assert!(s.create_with(&ctx).is_err(), "{jt}");
+        let checked = check_environment_templates(&s.jt, &s.attachments(), &ctx)
+            .expect_err("expected check to fail");
+        let created = s
+            .create_with(&ctx)
+            .expect_err("expected job creation to fail");
+        assert_eq!(checked.to_string(), created.to_string(), "{jt}");
     }
 }
 
@@ -1360,4 +1377,211 @@ fn job_parameter_definitions_that_do_not_merge() {
         "{checked:?}"
     );
     assert_eq!(checked.to_string(), created.to_string());
+}
+
+// ---------------------------------------------------------------------
+// One rule for every field: path × value kind
+// ---------------------------------------------------------------------
+
+/// What one value kind gives a field that fails when the value is 0.
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    /// A literal that is valid: both pass.
+    Literal,
+    /// A Job Parameter's value (0 by default): job creation fails, and
+    /// `check` cannot know it, so passes.
+    JobParameter,
+    /// `Job.EnvNames` alone (0 with one attachment): both fail alike.
+    EnvNames,
+    /// A Step `let` binding of `Job.EnvNames` alone: both fail alike.
+    StepLet,
+    /// `Job.EnvNames` with a Job Parameter: the value depends on the
+    /// parameter, so `check` leaves it to job creation.
+    Unresolved,
+}
+
+impl Kind {
+    /// The value, an INT expression.
+    fn expr(self) -> &'static str {
+        match self {
+            Kind::Literal => "1",
+            Kind::JobParameter => "Param.Z",
+            Kind::EnvNames => "(len(Job.EnvNames) - 1)",
+            Kind::StepLet => "z",
+            Kind::Unresolved => "(len(Job.EnvNames) - 1 + Param.Z)",
+        }
+    }
+}
+
+/// The Job Template head every path row uses: FEATURE_BUNDLE_1 for
+/// format-string amounts and timeouts, and a Job Parameter `Z` (INT,
+/// default 0).
+const PATH_HEAD: &str = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, \
+                         EXPR, FEATURE_BUNDLE_1]\nname: J\nparameterDefinitions: [{name: Z, type: \
+                         INT, default: 0}]\n";
+
+/// A Step `S` with `fields` (block lines at the Step's indentation), the
+/// `let` binding `z` of `Job.EnvNames` alone, and a script.
+fn path_step(fields: &str) -> String {
+    format!(
+        "steps:\n- name: S\n  let: [\"z = len(Job.EnvNames) - 1\"]\n{fields}  script: {{actions: \
+         {{onRun: {{command: x}}}}}}\n"
+    )
+}
+
+/// The six paths of the rule, each a Job Template and its one attachment,
+/// with `e` the value that fails when it is 0. `None` where a Step `let`
+/// is not in the field's scope.
+fn path_case(path: usize, kind: Kind) -> Option<(String, String)> {
+    let e = kind.expr();
+    let plain = plain_attached("A");
+    let step_only = matches!(kind, Kind::StepLet);
+    let (jt, env) = match path {
+        // 1. A carried-forward field: a Step action's timeout.
+        0 => (
+            format!(
+                "{PATH_HEAD}steps:\n- name: S\n  let: [\"z = len(Job.EnvNames) - 1\"]\n  script: \
+                 {{actions: {{onRun: {{command: x, timeout: \"{{{{ {e} }}}}\"}}}}}}\n"
+            ),
+            plain,
+        ),
+        // 2. A Step `let` binding.
+        1 => (
+            format!(
+                "{PATH_HEAD}steps:\n- name: S\n  let: [\"z = len(Job.EnvNames) - 1\", \"w = 10 // \
+                 {e}\"]\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+            ),
+            plain,
+        ),
+        // 3. An entry's parameter value.
+        2 => (
+            format!(
+                "{PATH_HEAD}{}",
+                path_step(&format!(
+                    "  dependencies: [{{environment: A, parameters: {{N: \"{{{{ {e} }}}}\"}}}}]\n"
+                ))
+            ),
+            needs_n("A", "ON_REQUEST"),
+        ),
+        // 4. An enableIf: an entry's.
+        3 => (
+            format!(
+                "{PATH_HEAD}{}",
+                path_step(&format!(
+                    "  dependencies: [{{environment: A, enableIf: \"10 // {e} > 0\"}}]\n"
+                ))
+            ),
+            plain,
+        ),
+        // 4. An enableIf: an attached Environment's own.
+        4 if !step_only => (
+            format!("{PATH_HEAD}{}", path_step("")),
+            format!(
+                "{ENV_HEAD}parameterDefinitions: [{{name: Z, type: INT, default: 0}}]\n\
+                 environment:\n  name: A\n  enableIf: \"10 // {} > 0\"\n  variables: {{V: v}}\n",
+                e
+            ),
+        ),
+        // 5. A Step's own hostRequirements.
+        5 => (
+            format!(
+                "{PATH_HEAD}{}",
+                path_step(&format!(
+                    "  hostRequirements:\n    amounts: [{{name: amount.worker.vcpu, min: \"{{{{ {e} \
+                     - 1 }}}}\"}}]\n"
+                ))
+            ),
+            plain,
+        ),
+        // 5. An attached Environment's hostRequirements.
+        6 if !step_only => (
+            format!("{PATH_HEAD}{}", path_step("")),
+            format!(
+                "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+                 FEATURE_BUNDLE_1]\nparameterDefinitions: [{{name: Z, type: INT, default: 0}}]\n\
+                 environment:\n  name: A\n  hostRequirements:\n    amounts: [{{name: \
+                 amount.worker.vcpu, min: \"{{{{ {e} - 1 }}}}\"}}]\n  variables: {{V: v}}\n"
+            ),
+        ),
+        // 6. A parameterSpace range.
+        7 => (
+            format!(
+                "{PATH_HEAD}{}",
+                path_step(&format!(
+                    "  parameterSpace:\n    taskParameterDefinitions: [{{name: T, type: INT, \
+                     range: [\"{{{{ 10 // {e} }}}}\"]}}]\n"
+                ))
+            ),
+            plain,
+        ),
+        _ => return None,
+    };
+    Some((jt, env))
+}
+
+/// Before the Job is created, every field job creation evaluates is
+/// evaluated with what is known then (`Job.EnvNames`, `Step.Name`, and the
+/// Step's `let` bindings of them), with job creation's own resolvers: for
+/// each path, a value only those decide fails at `check` exactly as at job
+/// creation; one that reads a Job Parameter is left to job creation; a
+/// valid literal passes both.
+#[test]
+fn every_path_and_value_kind() {
+    let mut failures = Vec::new();
+    for path in 0..8 {
+        for kind in [
+            Kind::Literal,
+            Kind::JobParameter,
+            Kind::EnvNames,
+            Kind::StepLet,
+            Kind::Unresolved,
+        ] {
+            let Some((jt, env)) = path_case(path, kind) else {
+                continue;
+            };
+            let s = attached(&jt, &[&env], &[]);
+            let checked = check(&s);
+            let created =
+                openjd_model::create_job(&s.jt, &s.attachments(), &s.params, &template_ctx(&s.jt));
+            let ok = match kind {
+                Kind::Literal => checked.is_ok() && created.is_ok(),
+                Kind::JobParameter | Kind::Unresolved => checked.is_ok() && created.is_err(),
+                Kind::EnvNames | Kind::StepLet => match (&checked, &created) {
+                    (Err(c), Err(j)) => c.to_string() == j.to_string(),
+                    _ => false,
+                },
+            };
+            if !ok {
+                failures.push(format!(
+                    "path {path} {kind:?}:\n  check: {:?}\n  create: {:?}",
+                    checked.as_ref().map_err(ToString::to_string),
+                    created.as_ref().map(|_| ()).map_err(ToString::to_string)
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A Step `let` binding that certainly fails leaves the Step
+/// uninstantiable, as at job creation, so only the Validation errors and
+/// step 2's are reported: a literal value below its minimum in the same
+/// Step, and a required entry naming nothing in another, are not.
+#[test]
+fn a_step_let_that_certainly_fails() {
+    let jt = format!(
+        "{HEAD}steps:\n- name: S\n  let: [\"z = 10 // (len(Job.EnvNames) - 1)\"]\n  \
+         dependencies: [{{environment: A, parameters: {{N: 0}}}}]\n  {RUN}\n- name: T\n  \
+         dependencies: [{{environment: Nope}}]\n  {RUN}\n"
+    );
+    let checked = check(&attached(&jt, &[&needs_n("A", "ON_REQUEST")], &[]))
+        .expect_err("expected check to fail")
+        .to_string();
+    let created = attached(&jt, &[&needs_n("A", "ON_REQUEST")], &[])
+        .create()
+        .expect_err("expected job creation to fail")
+        .to_string();
+    assert_eq!(checked, created);
+    assert!(checked.contains("1 validation error"), "{checked}");
+    assert!(checked.contains("steps[0] -> let[0]"), "{checked}");
 }

@@ -118,13 +118,6 @@ impl AttributeValues {
             Self::Expression(_) => None,
         }
     }
-
-    /// Whether the value is known without resolving anything: a list
-    /// whose items are all literals. The expression form never is.
-    pub(crate) fn is_literal(&self) -> bool {
-        self.as_list()
-            .is_some_and(|items| items.iter().all(FormatString::is_literal))
-    }
 }
 
 impl<'de> Deserialize<'de> for AttributeValues {

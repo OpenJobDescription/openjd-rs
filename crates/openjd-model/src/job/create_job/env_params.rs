@@ -329,11 +329,10 @@ impl<'a> DeclaringEnvironment<'a> {
     /// error. The value checks (constraint 6, §4.5 item 3) are kept in the
     /// result, for [`commit_values`](Self::commit_values) to report.
     ///
-    /// Before any Job Parameter value is known (`known`), no `default` is
-    /// resolved (a literal one is checked by
-    /// [`check_definitions`](Self::check_definitions)), each supplied
-    /// literal is converted and checked, and so is each format string that
-    /// reads only what the Step's `symtab` holds then (`Job.EnvNames` and
+    /// Before any Job Parameter value is known (`known`), a `default` is
+    /// resolved only where it reads nothing not known then (a literal), each
+    /// supplied literal is converted and checked, and so is each format
+    /// string that reads only what the Step's `symtab` holds then (`Job.EnvNames` and
     /// `Step.Name`, [`reads_only`]); any other format string is checked only
     /// against the single-expression rule for a list-typed parameter
     /// ([`tv::check_list_format_string`]). Those checks wait for
@@ -392,7 +391,16 @@ impl<'a> DeclaringEnvironment<'a> {
                     pending.missing.push(def.name());
                     (None, false)
                 }
-                None if known => (None, false),
+                // Before the Job is created, a `default` is resolved only
+                // where it reads nothing that is not known then.
+                None if known
+                    && !matches!(&def.default, Some(EnvironmentParameterValue::Literal(_)))
+                    && !matches!(&def.default,
+                        Some(EnvironmentParameterValue::FormatString(fs))
+                            if reads_only(fs, default_symtab)) =>
+                {
+                    (None, false)
+                }
                 None => {
                     let outcome = self.default_outcome(k, default_symtab, budgets);
                     let ok = outcome.errors.is_empty();
@@ -668,6 +676,38 @@ impl<'a> DeclaringEnvironment<'a> {
         Some(result.as_ref().copied().map_err(|_| ()))
     }
 
+    /// Whether `field`, this Environment's own `enableIf`, reads only
+    /// values known in `base` ([`symbols_known`]) and its parameters whose
+    /// values for the Step, `pending`, are known, so that
+    /// `check_environment_templates` decides it as job creation does.
+    fn enable_if_reads_only(
+        &self,
+        field: &ExprField,
+        pending: &PendingValues<'_>,
+        base: &SymbolTable,
+        ctx: &ValidationContext,
+    ) -> bool {
+        let Some(symbols) =
+            expr_field::accessed_symbols(field, &ExprFieldEval::for_template_scope(ctx))
+        else {
+            return matches!(field, ExprField::Bool(_));
+        };
+        symbols.iter().all(|symbol| {
+            let param = symbol
+                .strip_prefix("Env.Param.")
+                .or_else(|| symbol.strip_prefix("Env.RawParam."))
+                .map(|rest| rest.split('.').next().unwrap_or(rest));
+            match param {
+                Some(name) => self
+                    .defs
+                    .iter()
+                    .zip(&pending.known)
+                    .any(|((_, def), v)| def.name() == name && v.is_some()),
+                None => symbols_known(&HashSet::from([symbol.clone()]), base),
+            }
+        })
+    }
+
     /// §4 item 6, §7.4.1 step 6: when no Step evaluated this Environment's
     /// own `enableIf` (an expression), whatever the reason, evaluate it
     /// once for the Job, in `base` with every `Env.Param.*` and
@@ -824,16 +864,22 @@ pub(crate) fn report_missing_parameters(
     );
 }
 
-/// Whether every symbol `fs` reads (references) is bound in `symtab`: the
-/// symbol itself, or a prefix of it, such as `Job.EnvNames` for
-/// `Job.EnvNames.foo`, is a value there. `check_environment_templates`
-/// resolves such a value before the Job is created, as job creation does.
-fn reads_only(fs: &FormatString, symtab: &SymbolTable) -> bool {
-    fs.accessed_symbols().iter().all(|symbol| {
+/// Whether every symbol `fs` reads (references) has a known value in
+/// `symtab` ([`symbols_known`]). `check_environment_templates` resolves
+/// such a field before the Job is created, as job creation does.
+pub(crate) fn reads_only(fs: &FormatString, symtab: &SymbolTable) -> bool {
+    symbols_known(&fs.accessed_symbols(), symtab)
+}
+
+/// Whether each of `symbols` has a known value in `symtab`: the symbol
+/// itself, or a prefix of it, such as `Job.EnvNames` for
+/// `Job.EnvNames.foo`, is a value there that is not `unresolved`.
+pub(crate) fn symbols_known(symbols: &HashSet<String>, symtab: &SymbolTable) -> bool {
+    symbols.iter().all(|symbol| {
         let mut prefix = symbol.as_str();
         loop {
-            if symtab.get_value(prefix).is_some() {
-                return true;
+            if let Some(v) = symtab.get_value(prefix) {
+                return !v.is_unresolved();
             }
             match prefix.rsplit_once('.') {
                 Some((head, _)) => prefix = head,
@@ -841,6 +887,23 @@ fn reads_only(fs: &FormatString, symtab: &SymbolTable) -> bool {
             }
         }
     })
+}
+
+/// Whether the expression field `field` reads only values known in
+/// `symtab` ([`symbols_known`]); a scalar reads none. `ctx` is its
+/// document's context, whose profile parses it.
+pub(crate) fn field_reads_only(
+    field: &ExprField,
+    symtab: &SymbolTable,
+    ctx: &ValidationContext,
+) -> bool {
+    match field {
+        ExprField::Expression(_) => {
+            expr_field::accessed_symbols(field, &ExprFieldEval::for_template_scope(ctx))
+                .is_some_and(|symbols| symbols_known(&symbols, symtab))
+        }
+        _ => true,
+    }
 }
 
 /// Convert one written value (a `default` or an entry value) to the
@@ -1390,8 +1453,17 @@ pub(crate) fn step2_entry_enable_ifs(
             continue;
         }
         let enabled = match &sub.known {
-            Some(known) => known.enable_ifs.entry(state.index, j),
-            None => resolve_enable_if(
+            // Before the Job is created, an `enableIf` that reads only what
+            // is known then is resolved as at job creation.
+            Some(known)
+                if !dep
+                    .enable_if
+                    .as_ref()
+                    .is_some_and(|f| field_reads_only(f, &state.symtab, sub.ctx)) =>
+            {
+                known.enable_ifs.entry(state.index, j)
+            }
+            _ => resolve_enable_if(
                 dep.enable_if.as_ref(),
                 &state.symtab,
                 sub.ctx,
@@ -1627,8 +1699,15 @@ pub(crate) fn step6_enable_ifs_and_groups(
         .filter(|_| lists_env_params)
     {
         if let Some(known) = &sub.known {
-            state.step_environments_enabled[j] = known.enable_ifs.step_environment(state.index, j);
-            continue;
+            if !env
+                .enable_if
+                .as_ref()
+                .is_some_and(|f| field_reads_only(f, &state.symtab, sub.ctx))
+            {
+                state.step_environments_enabled[j] =
+                    known.enable_ifs.step_environment(state.index, j);
+                continue;
+            }
         }
         let path = path_index(&path_field(&state.path, "stepEnvironments"), j);
         // Step Environments come after every Environment of the Job in the
@@ -1733,7 +1812,9 @@ pub(crate) fn step6_enable_ifs_and_groups(
 /// values job creation resolves ([`Submission::known`]).
 pub(crate) struct KnownInputs {
     /// The Job Template's `enableIf`s, as template validation knows them,
-    /// with `Job.EnvNames` the combined Job's.
+    /// with `Job.EnvNames` the combined Job's: what the steps read for an
+    /// `enableIf` that reads a value not known before the Job is created
+    /// (one that reads only what is known is resolved as at job creation).
     pub(crate) enable_ifs: tvfs::KnownEnableIfs,
     /// Each attached Environment's own `enableIf`, as its Environment
     /// Template's validation knows it, with `Job.EnvNames` the combined
@@ -1746,9 +1827,14 @@ pub(crate) struct KnownInputs {
 
 impl KnownInputs {
     /// What Environment `c`'s own `enableIf` is known to be for the Step of
-    /// `state`, by [`tv::known_enable_if_and_evaluation`], the rule
-    /// template validation reads, and whether job creation does not
-    /// evaluate it. For one with `activation: ALWAYS`, which cannot be
+    /// `state`, and whether job creation does not evaluate it. Where the
+    /// Environment certainly applies to the Step and the `enableIf` reads
+    /// only `Job.EnvNames` and the Step's values for it that are known, it
+    /// is decided by job creation's own evaluator
+    /// ([`DeclaringEnvironment::decide_enable_if`]), which records its error
+    /// and its `ALWAYS` rule for the Step; otherwise by
+    /// [`tv::known_enable_if_and_evaluation`], the rule template validation
+    /// reads. For one with `activation: ALWAYS`, which cannot be
     /// disabled, it is `Some(true)`; one known to be `false` for the Step
     /// is recorded for the error job creation reports (§4 item 4, §3.2.2
     /// item 6), [`DeclaringEnvironment::report_enable_if_errors`]. One that
@@ -1762,9 +1848,33 @@ impl KnownInputs {
         c: usize,
     ) -> (Option<bool>, bool) {
         let de = envs.get(c);
+        let ctx = &sub.candidates[c].ctx;
+        // One that reads only what is known before the Job is created, its
+        // values for the Step included, is decided as at job creation, by
+        // its own evaluator, which records an error for the Step.
+        if let (Some(field), true) = (de.env.enable_if.as_ref(), de.lists_env_params) {
+            let empty = PendingValues {
+                values: None,
+                known: Vec::new(),
+                deferred: Vec::new(),
+                missing: Vec::new(),
+            };
+            let pending = state.envs[c].pending.as_ref().unwrap_or(&empty);
+            let base = de.enable_if_base(sub, c, ctx);
+            // Only where it certainly applies to the Step, so that job
+            // creation evaluates it for the Step too.
+            let applies = state.envs[c].status == Some(EnvironmentStatus::Entered);
+            if applies && de.enable_if_reads_only(field, pending, base, ctx) {
+                return match de.decide_enable_if(pending, &state.template.name, base, ctx) {
+                    EnableIf::Enabled | EnableIf::Failed => (Some(true), false),
+                    EnableIf::Disabled => (Some(false), false),
+                    EnableIf::NotEvaluated => (Some(true), true),
+                };
+            }
+        }
         let none = BTreeMap::new();
         let supplied = state.supplied_for_environment(c, &none);
-        let reads = tv::enable_if_reads(de.env, &sub.candidates[c].ctx);
+        let reads = tv::enable_if_reads(de.env, ctx);
         let attached = self.attached.len();
         let known = if c < attached {
             self.attached[c]

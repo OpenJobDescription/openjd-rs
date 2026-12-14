@@ -400,11 +400,12 @@ impl<'a> Submission<'a> {
 
     /// The Submission `check_environment_templates` takes §7.4.1's steps
     /// over, before any Job Parameter value is known: `ctx` is the Job
-    /// Template's own context with the caller limits, every symbol table is
-    /// empty, since nothing is resolved with values, and each `enableIf` is
-    /// what template validation knows of it, with `Job.EnvNames` the
-    /// combined Job's (§7.4.1 step 1), which the Environments of the Job
-    /// decide ([`known`](Self::known)).
+    /// Template's own context with the caller limits; each symbol table
+    /// holds only what is known then, `Job.EnvNames`, the combined Job's
+    /// (§7.4.1 step 1), where the table has it, so a field that reads only
+    /// it resolves as at job creation; and each `enableIf` that reads
+    /// anything else is what template validation knows of it, with the
+    /// list known ([`known`](Self::known)).
     pub(super) fn before_job_creation(
         job_template: &'a JobTemplate,
         attached: &'a [AttachedEnvironmentTemplate<'a>],
@@ -425,6 +426,13 @@ impl<'a> Submission<'a> {
                 .map(|c| c.environment.name.clone())
                 .collect::<Vec<_>>(),
         );
+        let mut symtab = SymbolTable::new();
+        let mut attached_symtab = SymbolTable::new();
+        // `Job.EnvNames` is a valid symbol name.
+        let _ = attached_symtab.set("Job.EnvNames", env_names.clone());
+        if lists_env_params {
+            let _ = symtab.set("Job.EnvNames", env_names.clone());
+        }
         let known = env_params::KnownInputs {
             enable_ifs: crate::template::validate_v2023_09::format_strings::known_enable_ifs(
                 job_template,
@@ -452,10 +460,10 @@ impl<'a> Submission<'a> {
             ctx,
             job_path,
             job_name: String::new(),
-            symtab: SymbolTable::new(),
+            symtab,
             env_check_symtab: SymbolTable::new(),
             default_symtab: SymbolTable::new(),
-            attached_symtab: SymbolTable::new(),
+            attached_symtab,
             candidates,
             has_expr: lists(ModelExtension::Expr),
             template_expr: lists(ModelExtension::Expr),

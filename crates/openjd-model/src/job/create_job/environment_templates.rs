@@ -630,10 +630,15 @@ pub(crate) const EVERY_ATTACHED_ENVIRONMENT: &str =
 /// early).
 ///
 /// It takes [`create_job`](super::create_job())'s
-/// steps (§7.4.1 steps 2–8) with what is known before then (§7.6 rule 5)
-/// in place of the values, and `Job.EnvNames` the combined Job's (§7.4.1
-/// step 1), and reports, with job creation's messages and paths, the
-/// violations that are then certain. Each attachment's label must name
+/// steps (§7.4.1 steps 2–8) with what is known before then: `Job.EnvNames`,
+/// the combined Job's (§7.4.1 step 1), `Step.Name`, and each Step `let`
+/// binding of them. A field that reads only those is evaluated by job
+/// creation's own evaluators and resolvers, with job creation's messages
+/// and paths; one that reads anything else is left to job creation (an
+/// `enableIf` there is what template validation knows of it, §7.6 rule 5).
+/// It rejects only a submission job creation rejects for every Job
+/// Parameter value, and each error it reports is one job creation reports
+/// for some value. Each attachment's label must name
 /// its document unambiguously, as at job creation. `ctx` supplies the
 /// caller limits; the Job Template is checked under its own profile and
 /// each attachment under its own. Returns the warnings
@@ -706,54 +711,76 @@ fn known_steps(
     validation.errors.extend(environment_fields.errors);
     let envs = super::env_params::environments(&sub, validation);
     validation.errors.extend(step_fields.errors);
-    // What a Step's template scope holds before any Job Parameter value is
-    // known: `Job.EnvNames`, with ENV_PARAMS, and `Step.Name`, with EXPR,
-    // in which a format-string value that reads only them is resolved.
-    let mut known_scope = openjd_expr::SymbolTable::new();
-    if let (true, Some(known)) = (sub.lists_env_params, &sub.known) {
-        // `Job.EnvNames` is a valid symbol name.
-        let _ = known_scope.set("Job.EnvNames", known.env_names.clone());
-    }
-    let mut states: Vec<StepState<'_>> = job_template
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(i, st)| {
-            let mut symtab = known_scope.clone();
-            if sub.has_expr {
-                let _ = symtab.set("Step.Name", openjd_expr::ExprValue::String(st.name.clone()));
+    // Each Step's known scope: its template scope as far as it is known
+    // before any Job Parameter value is (`Job.EnvNames`, `Step.Name`, and
+    // each `let` binding that reads only those), in which every field
+    // that reads only what it holds is resolved by job creation's own
+    // resolver. A field that reads anything else is left to job creation.
+    let mut aborted: Option<ModelError> = None;
+    let mut let_failed = Vec::with_capacity(job_template.steps.len());
+    let mut own_requirements = Vec::with_capacity(job_template.steps.len());
+    let mut states: Vec<StepState<'_>> = Vec::with_capacity(job_template.steps.len());
+    for (i, st) in job_template.steps.iter().enumerate() {
+        let (symtab, failed) = known_step_scope(&sub, st);
+        let mut own = None;
+        if !failed {
+            match known_step_fields(&sub, i, st, &symtab) {
+                Ok(requirements) => own = requirements,
+                Err(e) => {
+                    aborted.get_or_insert(e);
+                }
             }
-            let mut state = StepState::new(&sub, i, st, symtab, Vec::new());
-            super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged);
-            state
-        })
-        .collect();
-    super::env_params::report_enable_if_errors(&sub, &envs, &mut staged);
-    super::env_params::report_unreachable_attachments(&envs, &states, &mut staged);
-    super::statuses::check_wrap_layers(&sub, &states, &mut staged);
-    // Job creation skips the requirements of an Environment that declares
-    // parameters and has no values for the Step (§3.3.3): one an entry not
-    // known to be disabled names ambiguously, and a `jobEnvironments` entry
-    // whose name an earlier one has when that one, whose values it is
-    // given, has none; and of one whose `enableIf` is not evaluated, whose
-    // values fail, and which that `enableIf` decides once they are fixed.
-    let declares = |c: usize| envs.get(c).declares_parameters();
-    let skipped = |s: usize, c: usize| {
-        let state = &states[s];
-        let first = envs.reached_environment(c);
-        let has_values = first == c
-            || state.enters_job_environment(first)
-                && declares(first)
-                && !state.enable_if_not_evaluated(first);
-        state.enable_if_not_evaluated(c)
-            || declares(c) && (state.names_environment_ambiguously(c) || !has_values)
+        }
+        let mut state = StepState::new(&sub, i, st, symtab, Vec::new());
+        super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged);
+        // A Step whose `let` binding fails cannot be instantiated, so it
+        // has no fixed set, as a stopped Step has none.
+        state.stopped |= failed;
+        let_failed.push(failed);
+        own_requirements.push(own);
+        states.push(state);
+    }
+    if let_failed.contains(&true) {
+        // As at job creation, the other Steps get only §7.4.1 step 2.
+        staged.discard_after(Stage::Step2);
+    } else {
+        super::env_params::report_enable_if_errors(&sub, &envs, &mut staged);
+        super::env_params::report_unreachable_attachments(&envs, &states, &mut staged);
+        super::statuses::check_wrap_layers(&sub, &states, &mut staged);
+        // Job creation skips the requirements of an Environment that
+        // declares parameters and has no values for the Step (§3.3.3): one
+        // an entry not known to be disabled names ambiguously, and a
+        // `jobEnvironments` entry whose name an earlier one has when that
+        // one, whose values it is given, has none; and of one whose
+        // `enableIf` is not evaluated, whose values fail, and which that
+        // `enableIf` decides once they are fixed.
+        let declares = |c: usize| envs.get(c).declares_parameters();
+        let skipped = |s: usize, c: usize| {
+            let state = &states[s];
+            let first = envs.reached_environment(c);
+            let has_values = first == c
+                || state.enters_job_environment(first)
+                    && declares(first)
+                    && !state.enable_if_not_evaluated(first);
+            state.enable_if_not_evaluated(c)
+                || declares(c) && (state.names_environment_ambiguously(c) || !has_values)
+        };
+        super::host_requirements::check_known_combined_host_requirements(
+            &sub,
+            &own_requirements,
+            // A `jobEnvironments` entry whose name an earlier one has gets
+            // the first's values, as at job creation.
+            |s, c| states[s].envs[envs.reached_environment(c)].values.as_ref(),
+            |s, c| states[s].enters_job_environment(c) && !skipped(s, c),
+            &mut staged,
+        );
+    }
+    // An abort stops job creation at once, with the errors filed so far
+    // dropped.
+    let result = match aborted {
+        Some(e) => Err(e),
+        None => staged.finish(sub.model_name()),
     };
-    super::host_requirements::check_literal_combined_host_requirements(
-        &sub,
-        |s, c| states[s].enters_job_environment(c) && !skipped(s, c),
-        &mut staged,
-    );
-    let result = staged.finish(sub.model_name());
     let mut warnings = attachment_warnings(&sub, &envs.attachments);
     for state in &states {
         for entry in &state.not_found {
@@ -788,6 +815,144 @@ fn known_steps(
         .map(|state| super::statuses::step_statuses(&sub, &envs, state))
         .collect();
     (result, warnings, statuses)
+}
+
+/// Step `st`'s known scope before any Job Parameter value is known:
+/// `sub`'s TEMPLATE scope as far as it is known (`Job.EnvNames` with
+/// `ENV_PARAMS`), `Step.Name` and, in order, each `let` binding that reads
+/// only what the scope holds, evaluated as job creation evaluates it; a
+/// binding that reads anything else is left out, so whatever reads it is
+/// not known either. Returns the scope and whether a binding certainly
+/// fails, which job creation reports (here, through
+/// [`check_fields_with_env_names`]), leaving the Step uninstantiable.
+fn known_step_scope(
+    sub: &super::Submission<'_>,
+    st: &template::StepTemplate,
+) -> (openjd_expr::SymbolTable, bool) {
+    let mut symtab = sub.symtab.clone();
+    if !sub.has_expr {
+        return (symtab, false);
+    }
+    // `Step.Name` is a valid symbol name.
+    let _ = symtab.set("Step.Name", openjd_expr::ExprValue::String(st.name.clone()));
+    for binding in st.let_bindings.iter().flatten() {
+        let Some((_, expr)) = binding.split_once('=') else {
+            continue;
+        };
+        let field = template::ExprField::Expression(expr.trim().to_string());
+        if !super::env_params::field_reads_only(&field, &symtab, sub.ctx) {
+            continue;
+        }
+        let mut errors = ValidationErrors::default();
+        crate::template::validate_v2023_09::format_strings::check_carried_forward_let_bindings(
+            std::slice::from_ref(binding),
+            &[],
+            &mut symtab,
+            sub.ctx,
+            openjd_expr::HostContext::None,
+            &mut errors,
+        );
+        if !errors.is_empty() {
+            return (symtab, true);
+        }
+    }
+    (symtab, false)
+}
+
+/// The fields of Step `st`, at index `i`, that job creation resolves while
+/// it instantiates the Step and whose failure aborts it, resolved by job
+/// creation's own resolvers in the Step's known scope `symtab` where they
+/// read only what it holds: its own `hostRequirements` (the requirements
+/// that do, which are returned for step 8) and its `parameterSpace` (when
+/// every range does). An error is job creation's abort.
+fn known_step_fields(
+    sub: &super::Submission<'_>,
+    i: usize,
+    st: &template::StepTemplate,
+    symtab: &openjd_expr::SymbolTable,
+) -> Result<Option<job::HostRequirements>, ModelError> {
+    let mut own = None;
+    if let Some(hr) = st
+        .host_requirements
+        .as_ref()
+        .and_then(|hr| super::host_requirements::known_part(hr, symtab))
+    {
+        own = super::host_requirements::resolve_host_requirements(
+            &hr,
+            symtab,
+            sub.ctx,
+            &super::host_requirements::Site::step(i, &st.name, sub.model_name(), &sub.job_path),
+            sub.budgets,
+            sub.lists_env_params,
+        )?
+        .requirements;
+    }
+    if let Some(ps) = &st.parameter_space {
+        if parameter_space_format_strings(ps)
+            .iter()
+            .all(|fs| super::env_params::reads_only(fs, symtab))
+        {
+            let resolved = super::ranges::resolve_parameter_space(
+                ps,
+                symtab,
+                sub.template_expr,
+                &sub.limits,
+                sub.budgets,
+            )?;
+            crate::job::step_param_space::StepParameterSpaceIterator::new(&resolved)?;
+        }
+    }
+    Ok(own)
+}
+
+/// Every format string of the parameter space `ps`: its ranges' items or
+/// expressions and its chunk counts.
+fn parameter_space_format_strings(
+    ps: &template::StepParameterSpaceDefinition,
+) -> Vec<&crate::format_string::FormatString> {
+    use template::TaskParameterDefinition as T;
+    use template::{FloatRange, FloatRangeItem, IntOrFormatString, IntRange, StringRange};
+    fn int(r: &IntRange) -> Vec<&crate::format_string::FormatString> {
+        match r {
+            IntRange::List(items) => items
+                .iter()
+                .filter_map(|i| match i {
+                    IntOrFormatString::FormatString(fs) => Some(fs),
+                    IntOrFormatString::Int(_) => None,
+                })
+                .collect(),
+            IntRange::Expression(fs) => vec![fs],
+        }
+    }
+    let mut out = Vec::new();
+    for tp in &ps.task_parameter_definitions {
+        match tp {
+            T::INT(d) => out.extend(int(&d.range)),
+            T::CHUNK_INT(d) => {
+                out.extend(int(&d.range));
+                for count in std::iter::once(&d.chunks.default_task_count)
+                    .chain(d.chunks.target_runtime_seconds.as_ref())
+                {
+                    if let IntOrFormatString::FormatString(fs) = count {
+                        out.push(fs);
+                    }
+                }
+            }
+            T::FLOAT(d) => match &d.range {
+                FloatRange::List(items) => out.extend(items.iter().filter_map(|i| match i {
+                    FloatRangeItem::FormatString(fs) => Some(fs),
+                    _ => None,
+                })),
+                FloatRange::Expression(fs) => out.push(fs),
+            },
+            T::STRING(template::StringTaskParameterDefinition { range, .. })
+            | T::PATH(template::PathTaskParameterDefinition { range, .. }) => match range {
+                StringRange::List(items) => out.extend(items),
+                StringRange::Expression(fs) => out.push(fs),
+            },
+        }
+    }
+    out
 }
 
 /// The warnings about the attachments of `sub`, in attachment order, when
@@ -878,7 +1043,7 @@ fn check_fields_with_env_names(
     let kept = |e: &crate::error::ValidationError| {
         !e.path.iter().any(|p| {
             matches!(p, PathElement::Field(f) if f == "enableIf" || f == "hostRequirements"
-                || f == "parameters")
+                || f == "parameters" || f == "parameterSpace")
         })
     };
     let prefix = |prefix: &[PathElement], mut e: crate::error::ValidationError| {

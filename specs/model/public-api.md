@@ -354,9 +354,13 @@ It reports no warnings; [`check_environment_templates`] does. See
 [`check_environment_templates`] runs the checks of
 `create_job` that need no Job Parameter values,
 before any are known (Template Schemas §3.2, last paragraph): the same
-§7.4.1 steps, with what is known then (§7.6 rule 5) in place of the values
-and `Job.EnvNames` the combined Job's, reporting with job creation's
-messages and paths only the violations that are then certain. Its error is
+§7.4.1 steps, with what is known then in place of the values
+(`Job.EnvNames`, the combined Job's, `Step.Name`, and Step `let` bindings
+of them; any other `enableIf` as template validation knows it, §7.6 rule
+5), each field that reads only those evaluated by job creation's own
+resolvers. It rejects only a submission job creation rejects for every Job
+Parameter value, and each error it reports is one job creation reports for
+some value, with its message and path. Its error is
 of the form job creation's is: one `ModelValidation`, for `JobTemplate`
 without an attachment and `Submission` with one, or the label check's
 `DecodeValidation`, or, for Job Parameter definitions that do not merge, the
