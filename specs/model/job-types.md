@@ -310,8 +310,8 @@ Step and were discarded (Template Schemas §3.3): an amount whose `min` and `max
 Step's own. The Step's own come first, then each entered Job Environment's in the Job's
 Environment order, each in written order with amounts first. A superseded Environment's
 requirements are resolved for the Step only to report their errors, so their discards are not
-listed. Only a document that lists `ENV_PARAMS` discards, so the list is empty for a Job Template
-without it. The field is `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, so a Step
+listed. Only a document that lists `ENV_PARAMS` discards, so the list is empty for a Job none of
+whose documents lists it. The field is `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, so a Step
 with none serializes without the key, and a reader that does not know the key ignores it, as
 `Step` does not deny unknown fields. It takes part in the derived `PartialEq` and `Hash` of
 `Step`. A §3.3 requirement is an amount or an attribute, so `HostRequirementKind` has no other

@@ -3,11 +3,14 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 //! `job::Step::environment_statuses`: for each Step, every Environment it
-//! considered, in the Job's Environment order (`jobEnvironments`, then the
-//! Step's `stepEnvironments`), with whether its Sessions enter it or which
-//! Template Schemas §7.4.1 decision left it out, and the Step's
-//! `required: false` entries that named no Environment. Job creation fills
-//! it exactly when the Job Template lists `ENV_PARAMS`.
+//! considered, in the Job's Environment order (the attached Environments,
+//! then `jobEnvironments`, then the Step's `stepEnvironments`), with
+//! whether its Sessions enter it or which Template Schemas §7.4.1 decision
+//! left it out, and the Step's `required: false` entries that named no
+//! Environment. Job creation fills it exactly when the Job Template or an
+//! attached Environment Template lists `ENV_PARAMS`. The tests here create
+//! Jobs with `create_job`, so only the Job Template's extensions decide;
+//! test_env_params_external.rs covers attachments.
 //!
 //! - `Declined`: a `BY_DEFAULT` Environment a disabled `environment:` entry
 //!   of the Step declines (§3.2 item 3.2, step 4).
@@ -654,9 +657,9 @@ fn a_stored_step_with_a_later_status_decodes_and_cannot_be_written_back() {
     }
 }
 
-/// The statuses follow the Job Template's extensions, not the context's:
-/// a Job Template without `ENV_PARAMS` created under a context that
-/// enables it gets none.
+/// The statuses follow the documents' extensions (here only the Job
+/// Template's), not the context's: a Job Template without `ENV_PARAMS`
+/// created under a context that enables it gets none.
 #[test]
 fn a_context_enabling_env_params_adds_no_statuses() {
     let jt = submission(&plain(), &[]).jt;

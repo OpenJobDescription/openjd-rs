@@ -2769,3 +2769,100 @@ fn equal_values_of_an_entered_and_a_superseded_attachment_resolve_once() {
         ],
     );
 }
+
+// ---------------------------------------------------------------------
+// Capped name lists in attachment messages
+// ---------------------------------------------------------------------
+
+/// The first `shown` of `names`, then ", and N more" for the rest: what a
+/// capped list of `names` gives when only `shown` fit.
+fn capped(names: &[String], shown: usize) -> String {
+    format!(
+        "{}, and {} more",
+        names[..shown].join(", "),
+        names.len() - shown
+    )
+}
+
+/// The 50 parameter names `R00000000000000000000` to
+/// `R00000000000000000049`, 21 bytes each, so 22 fit in a capped list.
+fn fifty_names() -> Vec<String> {
+    (0..50).map(|i| format!("R{i:020}")).collect()
+}
+
+/// An Environment named `name` that declares each of `names` as a STRING
+/// without a default.
+fn env_with_required(name: &str, names: &[String]) -> String {
+    let definitions: Vec<String> = names
+        .iter()
+        .map(|n| format!("{{name: {n}, type: STRING}}"))
+        .collect();
+    env(&format!(
+        "name: {name}, envParameterDefinitions: [{}]",
+        definitions.join(", ")
+    ))
+}
+
+/// §3.2.1 item 3: 60 attachments of one name, none of which an entry
+/// names, each report the other documents in a capped list with its full
+/// count: 20 of the 60 positional names fit in 512 bytes.
+#[test]
+fn an_item_3_unreachable_attachment_lists_its_documents_capped() {
+    let x = env("name: X, envParameterDefinitions: [{name: P, type: INT}]");
+    let envs = vec![x.as_str(); 60];
+    let docs: Vec<String> = (0..60)
+        .map(|i| format!("EnvironmentTemplate[{i}]"))
+        .collect();
+    let why = format!(
+        "is defined by 60 attached Environment Templates ({}), so no enabled 'environment:' \
+         dependency can reach it (Template Schemas §3.2.1 item 3)",
+        capped(&docs, 20)
+    );
+    let applies = "Its activation is BY_DEFAULT, so it applies to every Step that does not \
+                   decline it with a disabled entry, and at least one Step does not decline it";
+    let expected: Vec<String> = docs
+        .iter()
+        .map(|doc| unreachable(doc, "X", &why, applies))
+        .collect();
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    create_attached_err(&[HEAD, STEP].concat(), &envs, &[], &expected);
+}
+
+/// §3.2.1 item 4: an attachment named like a Job Environment with 50
+/// parameters without a default lists them capped, with the full count.
+#[test]
+fn an_item_4_unreachable_attachment_lists_its_parameters_capped() {
+    let names = fifty_names();
+    let x = env_with_required("X", &names);
+    let jt = jt_step("jobEnvironments:\n- {name: X, variables: {V: v}}\n");
+    let expected = format!(
+        "EnvironmentTemplate[0] -> environment -> envParameterDefinitions:\n\tEnvironment 'X' \
+         {ITEM_4}, and it has parameters without a default that no Step can supply: {}. Its \
+         activation is BY_DEFAULT, so every Session enters it, and the submission is rejected \
+         (§3.2.1).",
+        capped(&names, 22)
+    );
+    create_attached_err(&jt, &[&x], &[], &[&expected]);
+}
+
+/// §3.2.1 item 5: an attachment named like the Step's `stepEnvironments`
+/// entry, with 50 parameters without a default, is reported at the Step
+/// with them capped and the full count.
+#[test]
+fn an_item_5_attachment_lists_its_parameters_capped() {
+    let names = fifty_names();
+    let x = env_with_required("X", &names);
+    let jt = jt(
+        "steps:\n- name: A\n  stepEnvironments: [{name: X, variables: {Q: r}}]\n  \
+                 script: {actions: {onRun: {command: x}}}\n",
+    );
+    let expected = format!(
+        "JobTemplate -> steps[0]:\n\tcannot supply the parameters without a default of \
+         Environment 'X' (EnvironmentTemplate[0]): {}. It has the same name as a \
+         stepEnvironments entry of this Step, so no 'environment:' dependency of this Step can \
+         reach it (Template Schemas §3.2.1 item 5), and its activation is BY_DEFAULT, so it \
+         applies to this Step (§3.2 constraint 7).",
+        capped(&names, 22)
+    );
+    create_attached_err(&jt, &[&x], &[], &[&expected]);
+}

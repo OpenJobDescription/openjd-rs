@@ -763,7 +763,8 @@ pub struct job::Step {
     /// `None`.
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     /// What job creation decided about each Environment the Step
-    /// considered; `Some` exactly when the Job Template lists `ENV_PARAMS`.
+    /// considered; `Some` exactly when the Job Template or an attached
+    /// Environment Template lists `ENV_PARAMS`.
     /// The only record of the Job Environments the Step enters. Serde:
     /// `environmentStatuses`, default, skipped when `None`.
     pub environment_statuses: Option<StepEnvironmentStatuses>,

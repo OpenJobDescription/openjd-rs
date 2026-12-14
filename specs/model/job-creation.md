@@ -825,7 +825,7 @@ single-layer rule does not count it, and `Job::entered_job_environments` and
 `environment_parameters` leave it out. It still applies to the Step, so constraint 7 holds for
 it (step 5), and so does constraint 5 for the Step's entry for it. A failed resolved `default`
 is reported for the first Step for which the Environment is not disabled. `Job.EnvNames` lists
-every Job Environment whatever its `enableIf` (§7.3.1). A declined Environment (step 4) is not
+every Environment of the Job whatever its `enableIf` (§7.3.1). A declined Environment (step 4) is not
 considered here, so its `enableIf` is not evaluated for the Step.
 
 - **A Step Environment** reads no effective values (§7.3.2). Its `enableIf` resolves in step 2's

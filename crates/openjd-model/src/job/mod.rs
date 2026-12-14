@@ -154,9 +154,11 @@ pub struct Step {
     /// normalized per capability (names compared ignoring case). A
     /// scheduler reads the combined set here; the Environments' own
     /// requirements are not stored. A Step none of whose entered
-    /// Environments has requirements keeps its own. In a Job Template that
-    /// lists `ENV_PARAMS`, a requirement that resolved to nothing was
-    /// discarded first (§3.3), so this is `None` when none are left; the
+    /// Environments has requirements keeps its own. A requirement that
+    /// resolved to nothing, in a document that lists `ENV_PARAMS` (the Job
+    /// Template for the Step's own, the declaring document for an
+    /// Environment's), was discarded first (§3.3), so this is `None` when
+    /// none are left; the
     /// discarded ones are listed in
     /// [`discarded_host_requirements`](Self::discarded_host_requirements).
     pub host_requirements: Option<HostRequirements>,
@@ -271,8 +273,8 @@ impl Job {
 impl Step {
     /// Whether this Step's Sessions enter the Job Environment `name`
     /// declared by `document` (Template Schemas §4 item 4): true when
-    /// [`environment_statuses`](Self::environment_statuses) is `None` (a Job
-    /// Template without `ENV_PARAMS`, whose Steps enter every Job
+    /// [`environment_statuses`](Self::environment_statuses) is `None` (no
+    /// document of the Job lists `ENV_PARAMS`, so its Steps enter every Job
     /// Environment), whatever `name` is, since a Step does not know the
     /// Job's Environments; else when the
     /// statuses have an [`EnvironmentStatus::Entered`] row for `(document,
@@ -407,8 +409,10 @@ impl Step {
 /// documents: an attached Environment may share its `name` with a Job
 /// Environment (§3.2.1 item 4) or with another attachment's. A consumer
 /// therefore keys an Environment, and its parameter values, on
-/// `(document, name)`. Job creation attaches no Environment Templates, so
-/// it writes only `JobTemplate`.
+/// `(document, name)`. [`create_job`](crate::create_job()) writes only
+/// `JobTemplate`;
+/// [`create_job_with_environment_templates`](crate::create_job_with_environment_templates)
+/// writes `EnvironmentTemplate` for an attached Environment.
 ///
 /// `Display` names the document the way the submission-time error paths
 /// do: `JobTemplate`, the attachment's label when it has one (typically the
