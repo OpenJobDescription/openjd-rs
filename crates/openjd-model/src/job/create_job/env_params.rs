@@ -1071,7 +1071,11 @@ pub(crate) fn environments<'a>(
         .collect();
     let envs = Environments {
         all,
-        attachments: external::Attachments::new(&sub.candidates, sub.attached.len()),
+        attachments: external::Attachments::new(
+            &sub.candidates,
+            sub.attached.len(),
+            sub.lists_env_params,
+        ),
     };
     for (c, de) in envs.all.iter().enumerate() {
         if envs.reached_environment(c) != c && de.declares_parameters() {

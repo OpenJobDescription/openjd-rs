@@ -34,6 +34,15 @@ pub fn merge_job_parameter_definitions(
     job_template: &JobTemplate,
     environment_templates: &[EnvironmentTemplate],
 ) -> Result<Vec<MergedParameterDefinition>, ModelError> {
+    merge_definitions(job_template, environment_templates)
+}
+
+/// [`merge_job_parameter_definitions`] over Environment Templates held by
+/// reference, as job creation holds the attached ones.
+pub(super) fn merge_definitions<'t>(
+    job_template: &JobTemplate,
+    environment_templates: impl IntoIterator<Item = &'t EnvironmentTemplate>,
+) -> Result<Vec<MergedParameterDefinition>, ModelError> {
     let mut merged: IndexMap<String, MergedParameterDefinition> = IndexMap::new();
 
     // Helper: process one parameter definition into the merged map.

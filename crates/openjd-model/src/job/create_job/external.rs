@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::error::{path_field, PathElement, ValidationErrors};
+use crate::error::{path_field, ModelError, PathElement, ValidationErrors};
 use crate::job;
 use crate::template::validate_v2023_09::helpers::capped_name_list;
 use crate::template::{self, EnvironmentActivation, EnvironmentTemplate, KnownApplicability};
@@ -30,6 +30,13 @@ use crate::template::{self, EnvironmentActivation, EnvironmentTemplate, KnownApp
 /// was read from, replaces that name, so an error path reads
 /// `conda.yaml -> environment` instead of
 /// `EnvironmentTemplate[0] -> environment`.
+///
+/// Job creation rejects a label that could not name its document
+/// unambiguously, before any other check: one longer than
+/// [`MAX_LABEL_LEN`](Self::MAX_LABEL_LEN) bytes, an empty one, one with a
+/// control character or ` -> ` (which separates the elements of an error
+/// path), `JobTemplate`, another attachment's label, and the positional
+/// name `EnvironmentTemplate[j]` of another attachment `j`.
 #[derive(Debug, Clone, Copy)]
 pub struct AttachedEnvironmentTemplate<'a> {
     /// The decoded, validated template.
@@ -40,6 +47,16 @@ pub struct AttachedEnvironmentTemplate<'a> {
 }
 
 impl<'a> AttachedEnvironmentTemplate<'a> {
+    /// The longest label, in bytes, that job creation accepts.
+    ///
+    /// Long enough for a file path relative to a queue's configuration, or
+    /// most absolute ones (Windows' classic `MAX_PATH` is 260 characters).
+    /// A label is copied into each Step's status row, `superseded_by`,
+    /// values entry and discarded requirement for its document, and into
+    /// messages, so without a cap the size of a Job and of its errors grows
+    /// as Steps times attachments times label length.
+    pub const MAX_LABEL_LEN: usize = 1024;
+
     /// Attach `template` with the positional default name.
     #[must_use]
     pub fn new(template: &'a EnvironmentTemplate) -> Self {
@@ -61,6 +78,69 @@ impl<'a> From<&'a EnvironmentTemplate> for AttachedEnvironmentTemplate<'a> {
     fn from(template: &'a EnvironmentTemplate) -> Self {
         Self::new(template)
     }
+}
+
+/// Check the labels of `attached`
+/// ([`AttachedEnvironmentTemplate`]), in attachment order: the first one
+/// that could not name its document unambiguously is a
+/// `ModelError::DecodeValidation`, the form of the job-creation pipeline's
+/// other caller-argument errors (`preprocess_job_parameters`' template
+/// directory), naming the attachment by its index.
+pub(super) fn check_labels(attached: &[AttachedEnvironmentTemplate<'_>]) -> Result<(), ModelError> {
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for (i, att) in attached.iter().enumerate() {
+        let Some(label) = att.label else {
+            continue;
+        };
+        let problem = label_problem(label, i, attached.len()).or_else(|| {
+            seen.get(label)
+                .map(|j| format!("is '{label}', the label of attached Environment Template {j}"))
+        });
+        if let Some(problem) = problem {
+            return Err(ModelError::DecodeValidation(format!(
+                "The label of attached Environment Template {i} {problem}."
+            )));
+        }
+        seen.insert(label, i);
+    }
+    Ok(())
+}
+
+/// What is wrong with `label`, the label of attachment `index` of `len`,
+/// on its own: `None` when it can name its document. The length is checked
+/// first, so the other checks read at most
+/// [`MAX_LABEL_LEN`](AttachedEnvironmentTemplate::MAX_LABEL_LEN) bytes.
+fn label_problem(label: &str, index: usize, len: usize) -> Option<String> {
+    let max = AttachedEnvironmentTemplate::MAX_LABEL_LEN;
+    if label.len() > max {
+        return Some(format!(
+            "is {} bytes long, more than the limit of {max} bytes",
+            label.len()
+        ));
+    }
+    if label.is_empty() {
+        return Some("is empty".to_string());
+    }
+    if let Some(c) = label.chars().find(|c| c.is_control()) {
+        return Some(format!(
+            "contains the control character U+{:04X}",
+            u32::from(c)
+        ));
+    }
+    if label.contains(" -> ") {
+        return Some("contains ' -> ', which separates the elements of an error path".to_string());
+    }
+    if label == "JobTemplate" {
+        return Some("is 'JobTemplate', the name of the Job Template in error paths".to_string());
+    }
+    let positional = label
+        .strip_prefix("EnvironmentTemplate[")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .and_then(|digits| digits.parse::<usize>().ok())
+        .filter(|j| *j != index && *j < len && label == format!("EnvironmentTemplate[{j}]"));
+    positional.map(|j| {
+        format!("is '{label}', the name of attached Environment Template {j} without a label")
+    })
 }
 
 /// The document of attachment `index`, as statuses and values name it.
@@ -139,7 +219,9 @@ pub(crate) struct Attachments {
     job: HashMap<String, usize>,
     /// The attachments of each name, in attachment order.
     attached: HashMap<String, Vec<usize>>,
-    /// Attachments no enabled entry can reach: named like a Job
+    /// Attachments no enabled entry can reach: every attachment when the
+    /// Job Template does not list `ENV_PARAMS`, so it has no
+    /// `environment:` entries (§3.2 item 3); else one named like a Job
     /// Environment (§3.2.1 item 4), which no entry reaches, or like another
     /// attachment (item 3), which only a disabled entry reaches, to decline
     /// it. Their missing parameters are not reported for each Step
@@ -157,8 +239,13 @@ pub(crate) struct Attachments {
 impl Attachments {
     /// Index the Environments of the Job, `candidates`, the first
     /// `attached` of which are the attachments, each with its document's
-    /// name and whether that document lists `ENV_PARAMS`.
-    pub(crate) fn new(candidates: &[super::Candidate<'_>], attached: usize) -> Self {
+    /// name and whether that document lists `ENV_PARAMS`, in a Job
+    /// Template that lists `ENV_PARAMS` exactly when `job_lists_env_params`.
+    pub(crate) fn new(
+        candidates: &[super::Candidate<'_>],
+        attached: usize,
+        job_lists_env_params: bool,
+    ) -> Self {
         let (own, job_envs) = candidates.split_at(attached);
         let mut job = HashMap::new();
         for (k, c) in job_envs.iter().enumerate() {
@@ -179,7 +266,7 @@ impl Attachments {
             let env = c.environment;
             let same_name = &by_name[&env.name];
             let named_like_job = job.contains_key(&env.name);
-            if !named_like_job && same_name.len() < 2 {
+            if job_lists_env_params && !named_like_job && same_name.len() < 2 {
                 continue;
             }
             unreachable.insert(d);
@@ -192,7 +279,16 @@ impl Attachments {
             }
             let required_list = capped_name_list(required.iter().copied(), required.len());
             let path = path_field(&c.path, "envParameterDefinitions");
-            let message = if named_like_job {
+            let message = if !job_lists_env_params {
+                format!(
+                    "Environment '{}' is attached to a Job Template that does not list \
+                     ENV_PARAMS, so no 'environment:' dependency can reach it (Template Schemas \
+                     §3.2 item 3), and it has parameters without a default that no Step can \
+                     supply: {required_list}. {}, and the submission is rejected (§3.2.1).",
+                    env.name,
+                    applies_phrase(env, false)
+                )
+            } else if named_like_job {
                 format!(
                     "Environment '{}' has the same name as a jobEnvironments entry of the Job \
                      Template, so no 'environment:' dependency can reach it (Template Schemas \
@@ -331,8 +427,9 @@ impl Attachments {
 /// How the unreachable-attachment messages say that `env` applies to the
 /// Steps (§3.2 constraint 7), whatever its `enableIf` or `exclusiveGroup`.
 /// `declinable` says whether a disabled entry can decline it (an
-/// ambiguous name, §3.2.1 item 3), in which case it is reported only where
-/// some Step does not.
+/// ambiguous name, §3.2.1 item 3, in a Job Template that lists
+/// `ENV_PARAMS`), in which case it is reported only where some Step does
+/// not.
 fn applies_phrase(env: &template::Environment, declinable: bool) -> &'static str {
     let decided_alone = env.enable_if.is_some() || env.effective_exclusive_group().is_some();
     match (env.activation(), declinable, decided_alone) {

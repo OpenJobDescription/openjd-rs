@@ -41,6 +41,7 @@ pub struct openjd_model::create_job::AttachedEnvironmentTemplate<'a>
 pub openjd_model::create_job::AttachedEnvironmentTemplate::label: core::option::Option<&'a str>
 pub openjd_model::create_job::AttachedEnvironmentTemplate::template: &'a openjd_model::template::EnvironmentTemplate
 impl<'a> openjd_model::AttachedEnvironmentTemplate<'a>
+pub const openjd_model::AttachedEnvironmentTemplate<'a>::MAX_LABEL_LEN: usize
 pub fn openjd_model::AttachedEnvironmentTemplate<'a>::new(&'a openjd_model::template::EnvironmentTemplate) -> Self
 pub fn openjd_model::AttachedEnvironmentTemplate<'a>::with_label(self, &'a str) -> Self
 impl<'a> core::clone::Clone for openjd_model::AttachedEnvironmentTemplate<'a>
@@ -189,6 +190,7 @@ pub struct openjd_model::job::create_job::AttachedEnvironmentTemplate<'a>
 pub openjd_model::job::create_job::AttachedEnvironmentTemplate::label: core::option::Option<&'a str>
 pub openjd_model::job::create_job::AttachedEnvironmentTemplate::template: &'a openjd_model::template::EnvironmentTemplate
 impl<'a> openjd_model::AttachedEnvironmentTemplate<'a>
+pub const openjd_model::AttachedEnvironmentTemplate<'a>::MAX_LABEL_LEN: usize
 pub fn openjd_model::AttachedEnvironmentTemplate<'a>::new(&'a openjd_model::template::EnvironmentTemplate) -> Self
 pub fn openjd_model::AttachedEnvironmentTemplate<'a>::with_label(self, &'a str) -> Self
 impl<'a> core::clone::Clone for openjd_model::AttachedEnvironmentTemplate<'a>
@@ -2386,6 +2388,7 @@ pub struct openjd_model::AttachedEnvironmentTemplate<'a>
 pub openjd_model::AttachedEnvironmentTemplate::label: core::option::Option<&'a str>
 pub openjd_model::AttachedEnvironmentTemplate::template: &'a openjd_model::template::EnvironmentTemplate
 impl<'a> openjd_model::AttachedEnvironmentTemplate<'a>
+pub const openjd_model::AttachedEnvironmentTemplate<'a>::MAX_LABEL_LEN: usize
 pub fn openjd_model::AttachedEnvironmentTemplate<'a>::new(&'a openjd_model::template::EnvironmentTemplate) -> Self
 pub fn openjd_model::AttachedEnvironmentTemplate<'a>::with_label(self, &'a str) -> Self
 impl<'a> core::clone::Clone for openjd_model::AttachedEnvironmentTemplate<'a>

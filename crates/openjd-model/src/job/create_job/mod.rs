@@ -108,10 +108,23 @@ impl EvalBudgets {
 /// `host_requirements` are its combined host requirements (§3.3.3) when a
 /// Job Environment it enters has requirements. Every check failure
 /// is reported in one `ModelError::ModelValidation` for `JobTemplate`, in
-/// the order of §7.4.1's steps; a failure that makes a Step
-/// uninstantiable (resolving its host requirements or parameter space)
-/// aborts job creation and is reported alone, and the caller limits are
-/// checked only when there is no other error. In particular, with
+/// the order of §7.4.1's steps, except the aborts, each reported alone in
+/// its own form:
+///
+/// - before any check, a context that does not match the template
+///   (`Compatibility`), a Job Parameter value that breaks its definition's
+///   constraints (`DecodeValidation`, such as `Parameter 'N': value 1 is
+///   less than minimum 5`), Job Parameter values whose names cannot all be
+///   bound, such as `X` and `X.Y`, which [`preprocess_job_parameters`]
+///   never gives (`Expression`), and a Job name that fails to resolve
+///   (`FormatStringError`) or resolves too long, empty or with a control
+///   character (`DecodeValidation`);
+/// - resolving a Step's own host requirements or parameter space, which
+///   makes the Step uninstantiable;
+/// - a caller limit, checked only when there is no other error
+///   (`ModelValidation` for `Template`, with no path).
+///
+/// In particular, with
 /// `ENV_PARAMS` an enabled `environment:` entry that names no
 /// `jobEnvironments` entry is an error unless it has `required: false`,
 /// when it has no effect and the Step's statuses record it.
@@ -148,15 +161,24 @@ pub fn create_job(
 /// With no attachment this is [`create_job`] exactly. With attachments,
 /// every check failure is reported in one `ModelError::ModelValidation` for
 /// `Submission`, every path starting with its document (`JobTemplate ->
-/// ...`, or the attachment's label or `EnvironmentTemplate[i]`); the aborts
-/// keep their own forms. Job creation reports no warnings. See
-/// `specs/model/job-creation.md`, "create_job_with_environment_templates".
+/// ...`, or the attachment's label or `EnvironmentTemplate[i]`), and the
+/// aborts are [`create_job`]'s, in their own forms, with two more before
+/// them: first, an attachment's label that cannot name its document
+/// ([`AttachedEnvironmentTemplate`]), a `DecodeValidation` error naming
+/// the attachment's index; and a Job Parameter that the Job Template and
+/// the attachments define with conflicting types, `objectType` or
+/// `dataFlow` (`Compatibility`), since each value is checked against the
+/// definitions of every document, merged
+/// ([`merge_job_parameter_definitions`]). Job creation reports no
+/// warnings. See `specs/model/job-creation.md`,
+/// "create_job_with_environment_templates".
 pub fn create_job_with_environment_templates(
     job_template: &JobTemplate,
     attached: &[AttachedEnvironmentTemplate<'_>],
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
 ) -> Result<job::Job, ModelError> {
+    external::check_labels(attached)?;
     let mut staged = StagedErrors::default();
     let sub = Submission::new(
         job_template,
@@ -299,9 +321,12 @@ pub(super) struct Submission<'a> {
 }
 
 impl<'a> Submission<'a> {
-    /// Check `ctx` and the Job Parameter values, resolve `Job.Name`, build
-    /// the symbol tables and the candidates, and file the Job Environments'
-    /// carried-forward checks in `staged` ([`Stage::Validation`]).
+    /// Check `ctx` and the Job Parameter values, against the definitions of
+    /// the Job Template and the attachments, merged, resolve `Job.Name`,
+    /// build the symbol tables and the candidates, and file the
+    /// carried-forward checks of every Environment of the Job in `staged`
+    /// ([`Stage::Validation`]). Each `Err` is an abort of
+    /// [`create_job_with_environment_templates`].
     fn new(
         job_template: &'a JobTemplate,
         attached: &'a [AttachedEnvironmentTemplate<'a>],
@@ -310,14 +335,23 @@ impl<'a> Submission<'a> {
         staged: &mut StagedErrors,
     ) -> Result<Self, ModelError> {
         check_context_compatible(job_template, ctx)?;
-        // Validate parameter values against template constraints.
-        let merged = parameters::merge_job_parameter_definitions(job_template, &[])?;
+        // Validate parameter values against the constraints of every
+        // document, merged (§1.2.1), as `preprocess_job_parameters` checks
+        // them, so a value for an attachment's parameter is checked too.
+        let merged =
+            parameters::merge_definitions(job_template, attached.iter().map(|a| a.template))?;
         for param in &merged {
             if let Some(jpv) = job_parameter_values.get(&param.name) {
                 param.check_constraints(&jpv.value)?;
             }
         }
-        let parameter_order = merged.into_iter().map(|p| p.name).collect();
+        // A name given twice (a template edited after decoding) keeps its
+        // first place: `parameters` collects into a map.
+        let parameter_order = job_template
+            .parameter_definitions_list()
+            .iter()
+            .map(|p| p.name().to_string())
+            .collect();
         let limits = EffectiveLimits::from_context(ctx);
         let budgets = EvalBudgets::from_ctx(ctx);
         let has_expr = ctx.profile.has_extension(ModelExtension::Expr);
@@ -670,12 +704,16 @@ fn resolve_job_name(
 
 /// The caller limits (`ctx.caller_limits`): the total task count across
 /// all steps, each step script's size, and each Environment's size
-/// (JSON-encoded bytes), every Step's Step Environments before the Job
-/// Environments. The first one exceeded is the error; a value equal to its
-/// limit is within it.
+/// (JSON-encoded bytes), every Step's Step Environments before the
+/// Environments of the Job, whose documents are `documents` when
+/// Environment Templates are attached. The first one exceeded is the
+/// error; a value equal to its limit is within it. An attached Environment
+/// is named with its document, `'A' (EnvironmentTemplate[0])`, since it
+/// can share its name with a Job Environment.
 pub(super) fn check_caller_limits(
     steps: &[job::Step],
     job_environments: Option<&[job::Environment]>,
+    documents: Option<&[job::Document]>,
     ctx: &ValidationContext,
 ) -> Result<(), ModelError> {
     if let Some(max_task_count) = ctx.caller_limits.max_task_count {
@@ -719,17 +757,27 @@ pub(super) fn check_caller_limits(
         }
     }
     if let Some(max) = ctx.caller_limits.max_environment_size {
-        let all_envs = steps
+        let step_envs = steps
             .iter()
             .flat_map(|s| s.step_environments.iter().flatten())
-            .chain(job_environments.into_iter().flatten());
-        for env in all_envs {
+            .map(|env| (env, None));
+        let job_envs = job_environments
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(k, env)| (env, documents.and_then(|d| d.get(k))));
+        for (env, document) in step_envs.chain(job_envs) {
             let size = serde_json::to_string(env).map(|s| s.len()).unwrap_or(0);
             if size > max {
+                let name = match document {
+                    Some(d @ job::Document::EnvironmentTemplate { .. }) => {
+                        format!("'{}' ({d})", env.name)
+                    }
+                    _ => format!("'{}'", env.name),
+                };
                 return Err(ModelError::ModelValidation(
                     crate::error::ValidationErrors::single(format!(
-                        "Environment '{}' size ({size} bytes) exceeds caller limit of {max} bytes.",
-                        env.name
+                        "Environment {name} size ({size} bytes) exceeds caller limit of {max} bytes."
                     )),
                 ));
             }

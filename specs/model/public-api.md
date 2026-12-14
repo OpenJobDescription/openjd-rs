@@ -213,6 +213,7 @@ pub struct AttachedEnvironmentTemplate<'a> {
 }
 
 impl<'a> AttachedEnvironmentTemplate<'a> {
+    pub const MAX_LABEL_LEN: usize = 1024;                                // bytes
     #[must_use] pub fn new(template: &'a EnvironmentTemplate) -> Self;     // no label
     #[must_use] pub fn with_label(self, label: &'a str) -> Self;
 }
@@ -282,10 +283,16 @@ which `job::Job::entered_job_environments` reads (see
 are its combined host requirements when a Job Environment it enters has
 requirements (§3.3.3). Every check
 failure is reported in one `ModelError::ModelValidation` for `JobTemplate`,
-in §7.4.1 order; a caller limit, checked only when there is no other error,
-and a failure to resolve a Step's own host requirements or parameter space
-keep their own error forms. An enabled `environment:` entry that names no
-Job Environment is an error unless it has `required: false`, when it has
+in §7.4.1 order, except the aborts, which keep their own forms and have no
+path: a context that does not match the template (`Compatibility`), a Job
+Parameter value that breaks its definition's constraints
+(`DecodeValidation`), values whose names cannot all be bound (`Expression`),
+a Job name that fails to resolve (`FormatStringError`) or resolves too long,
+empty or with a control character (`DecodeValidation`), a failure to resolve
+a Step's own host requirements or parameter space, and a caller limit,
+checked only when there is no other error (`ModelValidation` for
+`Template`); job-creation.md, "Error order", lists them. An enabled
+`environment:` entry that names no Job Environment is an error unless it has `required: false`, when it has
 no effect and the Step's statuses record it. The steps,
 their checks and the error order are in
 [job-creation.md](job-creation.md#environments-and-their-values-env_params).
@@ -316,8 +323,17 @@ lists `ENV_PARAMS`, with an `Attached` row for each attached Environment the
 Step considers. With attachments every check failure is reported in one
 `ModelError::ModelValidation` for `Submission`, every path starting with its
 document (`JobTemplate -> steps[0] -> ...`, `conda.yaml -> environment ->
-...`); a caller limit and a failure to resolve a Step's own host
-requirements or parameter space keep their own forms. It reports no
+...`), except the aborts, which keep their own forms and have no path: a
+label that cannot name its document (checked first, a `DecodeValidation`
+error; at most `AttachedEnvironmentTemplate::MAX_LABEL_LEN` bytes, non-empty,
+without control characters or ` -> `, not `JobTemplate`, and naming one
+document), a context that does not match the Job Template
+(`Compatibility`), a parameter two documents define with conflicting types
+(`Compatibility`), a Job Parameter value that breaks the merged definitions
+of every document (`DecodeValidation`), values whose names cannot all be
+bound (`Expression`), a Job name that fails to resolve or resolves too long,
+empty or with a control character, a failure to resolve a Step's own host
+requirements or parameter space, and a caller limit. It reports no
 warnings. See
 [job-creation.md](job-creation.md#create_job_with_environment_templates).
 

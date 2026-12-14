@@ -15,10 +15,10 @@ use openjd_model::job::{
 use openjd_model::{AttachedEnvironmentTemplate, CallerLimits};
 
 use crate::env_params_common::{
-    assert_errors, at, attached, attached_document, below_minimum, create_attached_err,
-    create_attached_ok, env, env_ok, job_ok, jt, missing_parameters_message, must_supply,
-    not_allowed, rendered_values, table, template_ctx, two_wrap_layers, undeclared, CONDA, DOCKER,
-    ENV_HEAD, HEAD, PLAIN_HEAD, STEP, WRAP,
+    amount_conflict, assert_errors, at, attached, attached_document, below_minimum,
+    create_attached_err, create_attached_ok, env, env_ok, et_head, job_ok, jt, jt_step, jt_with,
+    missing_parameters_message, must_supply, not_allowed, rendered_values, table, template_ctx,
+    two_wrap_layers, undeclared, CONDA, DOCKER, ENV_HEAD, HEAD, PLAIN_HEAD, STEP, WRAP,
 };
 
 // ---------------------------------------------------------------------
@@ -1590,4 +1590,543 @@ fn errors_with_attachments_follow_the_steps_of_job_creation() {
          submission is rejected (§3.2.1).",
         &failing("EnvironmentTemplate[3] -> environment", "Step 'S1'"),
     ]);
+}
+
+// ---------------------------------------------------------------------
+// Aborts, which keep their own forms
+// ---------------------------------------------------------------------
+
+/// `values` as Job Parameter values of type INT, built directly, as a
+/// caller that does not run `preprocess_job_parameters` would.
+fn int_values(values: &[(&str, i64)]) -> openjd_model::JobParameterValues {
+    values
+        .iter()
+        .map(|(name, v)| {
+            (
+                (*name).to_string(),
+                openjd_model::JobParameterValue {
+                    param_type: openjd_model::JobParameterType::Int,
+                    value: openjd_expr::ExprValue::Int(*v),
+                },
+            )
+        })
+        .collect()
+}
+
+/// A submission of `jt_src` with `env_srcs` attached, unlabelled, and the
+/// Job Parameter values `params` as given.
+fn with_values(
+    jt_src: &str,
+    env_srcs: &[&str],
+    params: openjd_model::JobParameterValues,
+) -> crate::env_params_common::Attached {
+    let mut s = attached(jt_src, &[], &[]);
+    s.envs = env_srcs.iter().map(|e| env_ok(e)).collect();
+    s.labels = vec![None; env_srcs.len()];
+    s.params = params;
+    s
+}
+
+/// The message of job creation's error for `s` under its Job Template's
+/// context.
+fn abort(s: &crate::env_params_common::Attached) -> String {
+    s.create()
+        .expect_err("expected job creation to fail")
+        .to_string()
+}
+
+/// Every abort that `create_job_with_environment_templates` documents
+/// keeps its own form with attachments: no `Submission` error and no path.
+/// The caller limits are in `test_caller_limits.rs` and the labels in
+/// [`an_attachments_label_is_checked_first`].
+#[test]
+fn aborts_keep_their_forms_with_attachments() {
+    let a = env("name: A");
+    // The context must enable the Job Template's extensions.
+    let s = attached(&[HEAD, STEP].concat(), &[&a], &[]);
+    let mut exts = openjd_model::Extensions::new();
+    exts.insert(openjd_model::ModelExtension::Expr);
+    let ctx = openjd_model::ValidationContext::with_extensions(
+        openjd_model::SpecificationRevision::V2023_09,
+        exts,
+    );
+    assert_eq!(
+        s.create_with(&ctx).unwrap_err().to_string(),
+        "Compatibility error: create_job requires a context enabling every extension the \
+         template declares: missing ENV_PARAMS. An application that does not support an \
+         extension should reject the template at decode via its supported-extensions list."
+    );
+    // A Job Parameter defined with two types.
+    let n_int = jt_step("parameterDefinitions: [{name: N, type: INT, default: 7}]\n");
+    let n_string = et_head(
+        "parameterDefinitions: [{name: N, type: STRING, default: x}]\nenvironment: {name: A, \
+         variables: {V: v}}\n",
+    );
+    assert_eq!(
+        abort(&with_values(&n_int, &[&n_string], int_values(&[("N", 7)]))),
+        "Compatibility error: Parameter 'N' has conflicting types: 'STRING' in \
+         EnvironmentTemplate 'A' and 'INT' in JobTemplate"
+    );
+    // A value that breaks the Job Template's constraints.
+    let at_least_5 =
+        jt_step("parameterDefinitions: [{name: N, type: INT, minValue: 5, default: 7}]\n");
+    assert_eq!(
+        abort(&with_values(&at_least_5, &[&a], int_values(&[("N", 1)]))),
+        "Validation error: Parameter 'N': value 1 is less than minimum 5"
+    );
+    // Job Parameter values whose names cannot both be bound.
+    let message = abort(&with_values(
+        &[HEAD, STEP].concat(),
+        &[&a],
+        int_values(&[("X", 1), ("X.Y", 2)]),
+    ));
+    assert!(
+        [
+            "Expression error: Cannot set 'Param.X.Y': 'X' is not a table",
+            "Expression error: Cannot set 'Param.X': 'X' is not a table",
+        ]
+        .contains(&message.as_str()),
+        "{message}"
+    );
+    // The Job name.
+    let named = |name: &str| {
+        jt_with(
+            "ENV_PARAMS, EXPR",
+            &format!(
+                "parameterDefinitions: [{{name: N, type: STRING, default: x}}, {{name: Z, type: \
+                 INT, default: 0}}]\n{STEP}"
+            ),
+        )
+        .replace("name: J\n", &format!("name: \"{name}\"\n"))
+    };
+    let long_name = "n".repeat(200);
+    // The row, the name, the Job Parameter values, and the message.
+    type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
+    let names: [Row; 4] = [
+        (
+            "fails to resolve",
+            "{{ 1 // Param.Z }}",
+            &[],
+            "Format string error: Failed to resolve job name: Division by zero\n  1 // \
+             Param.Z\n  ~~^~~~~~~~~~",
+        ),
+        (
+            "empty",
+            "{{Param.N}}",
+            &[("N", "")],
+            "Validation error: Job name must not resolve to an empty string",
+        ),
+        (
+            "too long",
+            "{{Param.N}}",
+            &[("N", &long_name)],
+            "Validation error: Job name exceeds maximum length of 128 characters (got 200)",
+        ),
+        (
+            "a control character",
+            "{{Param.N}}",
+            &[("N", "a\u{7}b")],
+            "Validation error: Job name must not contain control characters",
+        ),
+    ];
+    for (row, name, params, expected) in names {
+        assert_eq!(
+            abort(&attached(&named(name), &[&a], params)),
+            expected,
+            "{row}"
+        );
+    }
+    // A Step's own host requirements and parameter space.
+    let step = |body: &str| {
+        jt_with(
+            "ENV_PARAMS, EXPR, FEATURE_BUNDLE_1",
+            &format!(
+                "parameterDefinitions: [{{name: G, type: STRING, default: two}}, {{name: K, type: \
+             INT, default: 3}}]\nsteps:\n- name: S\n{body}  script: {{actions: {{onRun: \
+             {{command: x}}}}}}\n"
+            ),
+        )
+    };
+    let requirements =
+        step("  hostRequirements: {amounts: [{name: amount.worker.gpu, min: \"{{Param.G}}\"}]}\n");
+    let space = step(
+        "  parameterSpace:\n    taskParameterDefinitions:\n    - {name: A, type: INT, range: \
+         \"1-{{Param.K}}\"}\n    - {name: B, type: INT, range: [1, 2]}\n    combination: \
+         \"(A, B)\"\n",
+    );
+    assert_eq!(
+        abort(&attached(&requirements, &[&a], &[])),
+        "Format string error: hostRequirements amount min: Cannot coerce string to float?\n  \
+         Param.G\n  ~~~~~~^"
+    );
+    assert_eq!(
+        abort(&attached(&space, &[&a], &[])),
+        "Validation error: Associative combination: all members must have the same number of \
+         values, got 3 and 2"
+    );
+}
+
+/// A value for a parameter an attachment defines is checked against the
+/// definitions of every document, merged (Template Schemas §1.2.1), as for
+/// one the Job Template defines.
+#[test]
+fn a_value_is_checked_against_every_documents_definitions() {
+    let at_least = |min: i64| {
+        et_head(&format!(
+            "parameterDefinitions: [{{name: N, type: INT, minValue: {min}, default: 7}}]\n\
+             environment: {{name: A, variables: {{V: v}}}}\n"
+        ))
+    };
+    let plain = [HEAD, STEP].concat();
+    assert_eq!(
+        abort(&with_values(
+            &plain,
+            &[&at_least(5)],
+            int_values(&[("N", 1)])
+        )),
+        "Validation error: Parameter 'N': value 1 is less than minimum 5"
+    );
+    // The merged minimum is the larger.
+    assert_eq!(
+        abort(&with_values(
+            &plain,
+            &[&at_least(2), &at_least(6)],
+            int_values(&[("N", 5)])
+        )),
+        "Validation error: Parameter 'N': value 5 is less than minimum 6"
+    );
+    assert!(
+        with_values(&plain, &[&at_least(5)], int_values(&[("N", 5)]))
+            .create()
+            .is_ok()
+    );
+}
+
+// ---------------------------------------------------------------------
+// Labels
+// ---------------------------------------------------------------------
+
+/// An attachment's label is checked before anything else: it names its
+/// document in every path, status row and message, so it is capped,
+/// non-empty and free of control characters and ` -> `, and names one
+/// document only.
+#[test]
+fn an_attachments_label_is_checked_first() {
+    let cap = AttachedEnvironmentTemplate::MAX_LABEL_LEN;
+    assert_eq!(cap, 1024);
+    let longest = "l".repeat(cap);
+    let too_long = "l".repeat(cap + 1);
+    let label = |i: usize, reason: &str| {
+        format!("Validation error: The label of attached Environment Template {i} {reason}.")
+    };
+    // The labels, and the message, if they are rejected.
+    type Row<'a> = (Vec<Option<&'a str>>, Option<String>);
+    let rows: [(&str, Row); 11] = [
+        ("the cap", (vec![Some(&*longest), None], None)),
+        (
+            "over the cap",
+            (
+                vec![None, Some(&*too_long)],
+                Some(label(
+                    1,
+                    "is 1025 bytes long, more than the limit of 1024 bytes",
+                )),
+            ),
+        ),
+        ("empty", (vec![Some("")], Some(label(0, "is empty")))),
+        (
+            "a control character",
+            (
+                vec![Some("a\nb")],
+                Some(label(0, "contains the control character U+000A")),
+            ),
+        ),
+        (
+            "a path separator",
+            (
+                vec![Some("a -> environment")],
+                Some(label(
+                    0,
+                    "contains ' -> ', which separates the elements of an error path",
+                )),
+            ),
+        ),
+        (
+            "the Job Template's name",
+            (
+                vec![Some("JobTemplate")],
+                Some(label(
+                    0,
+                    "is 'JobTemplate', the name of the Job Template in error paths",
+                )),
+            ),
+        ),
+        (
+            "another attachment's label",
+            (
+                vec![Some("q.yaml"), Some("q.yaml")],
+                Some(label(
+                    1,
+                    "is 'q.yaml', the label of attached Environment Template 0",
+                )),
+            ),
+        ),
+        (
+            "another attachment's positional name",
+            (
+                vec![Some("EnvironmentTemplate[1]"), None],
+                Some(label(
+                    0,
+                    "is 'EnvironmentTemplate[1]', the name of attached Environment Template 1 \
+                     without a label",
+                )),
+            ),
+        ),
+        (
+            "a labelled attachment's positional name",
+            (
+                vec![None, Some("EnvironmentTemplate[0]")],
+                Some(label(
+                    1,
+                    "is 'EnvironmentTemplate[0]', the name of attached Environment Template 0 \
+                     without a label",
+                )),
+            ),
+        ),
+        (
+            "its own positional name",
+            (vec![Some("EnvironmentTemplate[0]"), None], None),
+        ),
+        (
+            "no attachment's positional name",
+            (vec![Some("EnvironmentTemplate[2]"), None], None),
+        ),
+    ];
+    let a = env("name: A");
+    let b = env("name: B");
+    let docs = [a.as_str(), b.as_str()];
+    table(&rows, |(labels, expected)| {
+        let s = attached(&[HEAD, STEP].concat(), &docs[..labels.len()], &[]).labelled(labels);
+        match expected {
+            None => {
+                s.create_ok();
+            }
+            Some(expected) => assert_eq!(abort(&s), *expected),
+        }
+    });
+    // Before the context is checked.
+    let s = attached(&[HEAD, STEP].concat(), &[&a], &[]).labelled(&[Some("")]);
+    let ctx = openjd_model::ValidationContext::with_extensions(
+        openjd_model::SpecificationRevision::V2023_09,
+        openjd_model::Extensions::new(),
+    );
+    assert_eq!(
+        s.create_with(&ctx).unwrap_err().to_string(),
+        label(0, "is empty")
+    );
+}
+
+// ---------------------------------------------------------------------
+// Unreachable attachments
+// ---------------------------------------------------------------------
+
+/// The error of an unreachable attachment `doc` whose Environment `name`
+/// is unreachable because `why`, and applies to the Steps because
+/// `applies`.
+fn unreachable(doc: &str, name: &str, why: &str, applies: &str) -> String {
+    format!(
+        "{doc} -> environment -> envParameterDefinitions:\n\tEnvironment '{name}' {why}, and it \
+         has parameters without a default that no Step can supply: P. {applies}, and the \
+         submission is rejected (§3.2.1)."
+    )
+}
+
+/// Why an attachment named like a Job Environment is unreachable.
+const ITEM_4: &str = "has the same name as a jobEnvironments entry of the Job Template, so no \
+                      'environment:' dependency can reach it (Template Schemas §3.2.1 item 4)";
+
+/// How an undeclinable `BY_DEFAULT` attachment with an `enableIf` or a
+/// group applies.
+const APPLIES_WHATEVER: &str = "Its activation is BY_DEFAULT, so it applies to every Step \
+                                whatever its enableIf and exclusiveGroup (§3.2 constraint 7)";
+
+/// Why each of two attachments of one name is unreachable.
+const ITEM_3: &str = "is defined by 2 attached Environment Templates (EnvironmentTemplate[0], \
+                      EnvironmentTemplate[1]), so no enabled 'environment:' dependency can \
+                      reach it (Template Schemas §3.2.1 item 3)";
+
+/// How a declinable `BY_DEFAULT` attachment with an `enableIf` or a group
+/// applies.
+const APPLIES_UNLESS_DECLINED: &str = "Its activation is BY_DEFAULT, so it applies to every Step \
+     that does not decline it with a disabled entry, whatever its enableIf and exclusiveGroup \
+     (§3.2 constraint 7), and at least one Step does not decline it";
+
+/// An attachment superseded for every Step still applies to them (§3.2
+/// constraint 7), so an unreachable one is reported.
+#[test]
+fn an_unreachable_superseded_attachment_is_reported() {
+    let g1 = env("name: G1, exclusiveGroup: g");
+    let own = env("name: Own, exclusiveGroup: g, envParameterDefinitions: [{name: P, type: INT}]");
+    let jt = jt_step("jobEnvironments:\n- {name: Own, variables: {V: v}}\n");
+    create_attached_err(
+        &jt,
+        &[&g1, &own],
+        &[],
+        &[&unreachable(
+            "EnvironmentTemplate[1]",
+            "Own",
+            ITEM_4,
+            APPLIES_WHATEVER,
+        )],
+    );
+}
+
+/// The unreachable messages say an attachment applies whatever its
+/// `enableIf` when it has only an `enableIf`, and whatever its group when
+/// it has only a group.
+#[test]
+fn an_unreachable_attachment_applies_whatever_its_enable_if_or_group() {
+    let required = |extra: &str| {
+        env(&format!(
+            "name: X, envParameterDefinitions: [{{name: P, type: INT}}], {extra}"
+        ))
+    };
+    let named_like_job = jt_step("jobEnvironments:\n- {name: X, variables: {V: v}}\n");
+    let plain = [HEAD, STEP].concat();
+    for extra in ["enableIf: \"Job.Name == 'J'\"", "exclusiveGroup: g"] {
+        create_attached_err(
+            &named_like_job,
+            &[&required(extra)],
+            &[],
+            &[&unreachable(
+                "EnvironmentTemplate[0]",
+                "X",
+                ITEM_4,
+                APPLIES_WHATEVER,
+            )],
+        );
+        let x = required(extra);
+        create_attached_err(
+            &plain,
+            &[&x, &x],
+            &[],
+            &[
+                &unreachable(
+                    "EnvironmentTemplate[0]",
+                    "X",
+                    ITEM_3,
+                    APPLIES_UNLESS_DECLINED,
+                ),
+                &unreachable(
+                    "EnvironmentTemplate[1]",
+                    "X",
+                    ITEM_3,
+                    APPLIES_UNLESS_DECLINED,
+                ),
+            ],
+        );
+    }
+}
+
+/// A Job Template that does not list `ENV_PARAMS` has no `environment:`
+/// entries (Template Schemas §3.2 item 3), so no Step can supply an
+/// attachment's parameters: each attachment that applies with parameters
+/// without a default is one error, at the attachment, whatever its name.
+#[test]
+fn an_attachment_to_a_job_template_without_env_params_is_unreachable() {
+    let why = "is attached to a Job Template that does not list ENV_PARAMS, so no \
+               'environment:' dependency can reach it (Template Schemas §3.2 item 3)";
+    let two_steps = [
+        PLAIN_HEAD,
+        "steps:\n- name: A\n  script: {actions: {onRun: {command: x}}}\n- name: B\n  script: \
+         {actions: {onRun: {command: x}}}\n",
+    ]
+    .concat();
+    let by_default = "Its activation is BY_DEFAULT, so every Session enters it";
+    create_attached_err(
+        &two_steps,
+        &[&required_env("X")],
+        &[],
+        &[&unreachable("EnvironmentTemplate[0]", "X", why, by_default)],
+    );
+    // Named like a Job Environment, or like another attachment, too.
+    let named_like_job = [
+        PLAIN_HEAD,
+        "jobEnvironments:\n- {name: X, variables: {V: v}}\n",
+        STEP,
+    ]
+    .concat();
+    create_attached_err(
+        &named_like_job,
+        &[&required_env("X")],
+        &[],
+        &[&unreachable("EnvironmentTemplate[0]", "X", why, by_default)],
+    );
+    create_attached_err(
+        &two_steps,
+        &[&required_env("X"), &required_env("X")],
+        &[],
+        &[
+            &unreachable("EnvironmentTemplate[0]", "X", why, by_default),
+            &unreachable("EnvironmentTemplate[1]", "X", why, by_default),
+        ],
+    );
+    // An ON_REQUEST one applies to no Step.
+    let on_request = ext_attachment("ON_REQUEST");
+    create_attached_ok(&two_steps, &[&on_request], &[]);
+}
+
+// ---------------------------------------------------------------------
+// Step 8 with attachments
+// ---------------------------------------------------------------------
+
+/// A conflict between a Step's own host requirements and an attachment's
+/// is reported at the Step, naming both sources.
+#[test]
+fn a_host_requirements_conflict_with_an_attachment_is_at_the_step() {
+    let gpu = env("name: Gpu, hostRequirements: {amounts: [{name: amount.worker.gpu, min: 4}]}");
+    let jt = jt(
+        "steps:\n- name: S\n  hostRequirements: {amounts: [{name: amount.worker.gpu, max: 1}]}\n  \
+         script: {actions: {onRun: {command: x}}}\n",
+    );
+    create_attached_err(
+        &jt,
+        &[&gpu],
+        &[],
+        &[&amount_conflict(
+            "JobTemplate -> steps[0]",
+            "S",
+            "amount.worker.gpu",
+            "EnvironmentTemplate[0] -> environment -> hostRequirements (Environment 'Gpu') \
+             requires min 4, and JobTemplate -> steps[0] -> hostRequirements requires max 1",
+        )],
+    );
+}
+
+/// A Step that enters an attachment and a Step for which it is superseded,
+/// with equal values, resolve its `hostRequirements` once: one error names
+/// both Steps.
+#[test]
+fn equal_values_of_an_entered_and_a_superseded_attachment_resolve_once() {
+    let w = env("name: W, activation: ON_REQUEST, exclusiveGroup: g");
+    let x = "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+             FEATURE_BUNDLE_1]\nenvironment: {name: X, activation: ON_REQUEST, exclusiveGroup: \
+             g, envParameterDefinitions: [{name: N, type: INT}], hostRequirements: {amounts: \
+             [{name: amount.worker.gpu, min: \"{{ 1 // (Env.Param.N - 1) }}\"}]}, variables: \
+             {V: x}}\n";
+    let jt = jt(
+        "steps:\n- name: A\n  dependencies: [{environment: X, parameters: {N: 1}}]\n  script: \
+         {actions: {onRun: {command: x}}}\n- name: B\n  dependencies: [{environment: W}, \
+         {environment: X, parameters: {N: 1}}]\n  script: {actions: {onRun: {command: x}}}\n",
+    );
+    create_attached_err(
+        &jt,
+        &[&w, x],
+        &[],
+        &[
+            "EnvironmentTemplate[1] -> environment -> hostRequirements -> amounts[0] -> min:\n\t\
+           Format string error: hostRequirements amount min: Division by zero. Resolved for Steps \
+           'A' and 'B'.\n  1 // (Env.Param.N - 1)\n  ~~^~~~~~~~~~~~~~~~~~~~",
+        ],
+    );
 }

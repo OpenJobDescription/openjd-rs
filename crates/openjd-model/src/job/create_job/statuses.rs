@@ -51,7 +51,12 @@ pub(super) fn created_job(
     }
     // The caller limits abort job creation alone, and only when no other
     // error was found, so they are reported after every other check.
-    let limits = super::check_caller_limits(&job.steps, job.job_environments.as_deref(), sub.ctx);
+    let limits = super::check_caller_limits(
+        &job.steps,
+        job.job_environments.as_deref(),
+        job.job_environment_documents.as_deref(),
+        sub.ctx,
+    );
     for (step, state) in job.steps.iter_mut().zip(&mut states) {
         // The values in the Job's Environment order.
         let values: Vec<_> = state

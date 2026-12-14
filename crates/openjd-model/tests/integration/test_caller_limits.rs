@@ -732,6 +732,8 @@ fn max_environment_size_exceeded() {
 
 /// An attached Environment is an Environment of the Job, so its size is
 /// held to the limit too, and a Job Environment that fits does not hide it.
+/// The message names it with its document, since an attached Environment
+/// and a Job Environment can share a name.
 #[test]
 fn max_environment_size_counts_attached_environments() {
     let jt = "specificationVersion: jobtemplate-2023-09\nname: J\njobEnvironments:\n- {name: \
@@ -755,7 +757,7 @@ fn max_environment_size_counts_attached_environments() {
     assert!(
         message.starts_with(
             "Model validation error: 1 validation error for Template\nTemplate: Environment \
-             'Big' size ("
+             'Big' (EnvironmentTemplate[0]) size ("
         ) && message.ends_with("bytes) exceeds caller limit of 400 bytes."),
         "{message}"
     );
