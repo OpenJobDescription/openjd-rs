@@ -63,17 +63,21 @@ const RANGE_EXPRESSION_REQUIRES_EXPR: &str =
 /// `hostRequirements`; each `jobEnvironments` entry ([`validate_environment`]); each
 /// Step's other fields ([`validate_step`]); and, with `EXPR`, the
 /// comprehension-variable rules of every Environment's script.
+/// `Job.EnvNames` is `env_names` when it is given, the combined Job's for
+/// `check_environment_templates`, else `unresolved`.
 pub fn validate_format_strings(
     jt: &JobTemplate,
     ctx: &ValidationContext,
     known: &KnownEnableIfs,
     job_envs: &IndexedJobEnvironments<'_>,
+    env_names: Option<&openjd_expr::ExprValue>,
     errors: &mut ValidationErrors,
 ) {
     let f = FsCtx {
         // `create_job` takes this from the template too, since its context
         // may enable more extensions than the template declares.
         template_expr: jt.profile().has_extension(ModelExtension::Expr),
+        env_names: env_names.cloned(),
         ..FsCtx::new(ctx, jt.parameter_definitions.as_deref())
     };
     validate_fs_with(
@@ -508,13 +512,18 @@ fn validate_parameter_space(
 /// session scope, and action `timeout` and `notifyPeriodInSeconds` (plain
 /// `@fmtstring`, resolved at job creation) in template scope with `Job.*`.
 /// `Step.Name` is in neither: an environment template is not attached to a
-/// step.
+/// step. `Job.EnvNames` is `env_names` when it is given, as for
+/// [`validate_format_strings`].
 pub fn validate_format_strings_environment_template(
     et: &EnvironmentTemplate,
     ctx: &ValidationContext,
+    env_names: Option<&openjd_expr::ExprValue>,
     errors: &mut ValidationErrors,
 ) {
-    let f = FsCtx::new(ctx, et.parameter_definitions.as_deref());
+    let f = FsCtx {
+        env_names: env_names.cloned(),
+        ..FsCtx::new(ctx, et.parameter_definitions.as_deref())
+    };
     let env_path = path_field(&[], "environment");
     // No Step is known to take a `default` of an Environment Template
     // validated alone.

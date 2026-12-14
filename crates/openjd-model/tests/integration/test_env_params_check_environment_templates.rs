@@ -1,0 +1,1161 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! `ENV_PARAMS`: `check_environment_templates` and
+//! `known_environment_statuses`, the checks of
+//! `create_job` that need no Job Parameter
+//! values (Template Schemas §3.2, last paragraph), and the warnings only
+//! they report.
+//!
+//! Each rejection is compared with what job creation reports for the same
+//! submission. Every job creation in the `ENV_PARAMS` tests also checks
+//! that `check_environment_templates` accepts the submission and that what
+//! `known_environment_statuses` knows is what job creation decided
+//! (`assert_known_statuses_agree` in `env_params_common.rs`).
+
+use openjd_model::job::{EnvironmentScope, EnvironmentStatus, StepEnvironmentStatuses};
+use openjd_model::{
+    check_environment_templates, known_environment_statuses, CallerLimits, ModelError, PathElement,
+    SubmissionWarning,
+};
+
+use crate::env_params_common::{
+    always_disabled, amount_conflict, assert_errors, attached, attribute_conflict, table,
+    template_ctx, two_wrap_layers, Attached, CONDA, DOCKER, ENV_HEAD, HEAD, PLAIN_HEAD, RUN, STEP,
+    VIDEO, WRAP, WRAP_HEAD,
+};
+
+/// `check_environment_templates` of `s`, under the Job Template's own
+/// context; its warnings' text.
+fn check(s: &Attached) -> Result<Vec<String>, ModelError> {
+    check_environment_templates(&s.jt, &s.attachments(), &template_ctx(&s.jt))
+        .map(|w| w.iter().map(ToString::to_string).collect())
+}
+
+/// [`check`] of `jt_src` with `env_srcs` attached, which must succeed.
+fn check_ok(jt_src: &str, env_srcs: &[&str]) -> Vec<String> {
+    check(&attached(jt_src, env_srcs, &[])).unwrap_or_else(|e| panic!("check failed:\n{e}"))
+}
+
+/// The model an error is for with `attachments` attached.
+fn model(attachments: usize) -> &'static str {
+    if attachments == 0 {
+        "JobTemplate"
+    } else {
+        "Submission"
+    }
+}
+
+/// [`check`] of `jt_src` with `env_srcs` attached, which must fail with
+/// exactly `expected`.
+fn check_err(jt_src: &str, env_srcs: &[&str], expected: &[&str]) -> ModelError {
+    let err = check(&attached(jt_src, env_srcs, &[])).expect_err("expected check to fail");
+    assert_errors(&err.to_string(), model(env_srcs.len()), expected);
+    err
+}
+
+/// [`check`] and job creation with Job Parameter values `params` fail with
+/// the same text, which is exactly `expected`.
+fn same_as_create(jt_src: &str, env_srcs: &[&str], params: &[(&str, &str)], expected: &[&str]) {
+    let checked = check_err(jt_src, env_srcs, expected);
+    let s = attached(jt_src, env_srcs, params);
+    let created = s.create().expect_err("expected job creation to fail");
+    assert_eq!(checked.to_string(), created.to_string());
+}
+
+/// The statuses `known_environment_statuses` gives `s`'s Steps.
+fn known(s: &Attached) -> Vec<StepEnvironmentStatuses> {
+    known_environment_statuses(&s.jt, &s.attachments(), &template_ctx(&s.jt))
+}
+
+/// Step `step`'s rows in `statuses` as `(environment, status)`.
+fn rows(statuses: &[StepEnvironmentStatuses], step: usize) -> Vec<(String, EnvironmentStatus)> {
+    statuses[step]
+        .environments
+        .iter()
+        .map(|r| (r.environment.clone(), r.status))
+        .collect()
+}
+
+/// `(name, status)` pairs, owned.
+fn want(pairs: &[(&str, EnvironmentStatus)]) -> Vec<(String, EnvironmentStatus)> {
+    pairs.iter().map(|(n, s)| (n.to_string(), *s)).collect()
+}
+
+use EnvironmentStatus::{Declined, Disabled, Entered, NotKnown, Superseded};
+
+/// An Environment Template `name` of activation `activation`, with the
+/// block lines `body` after its `activation`.
+fn attached_env(name: &str, activation: &str, body: &str) -> String {
+    format!("{ENV_HEAD}environment:\n  name: {name}\n  activation: {activation}\n{body}")
+}
+
+// ---------------------------------------------------------------------
+// Job.EnvNames is the combined Job's
+// ---------------------------------------------------------------------
+
+/// A Job Template with `FEATURE_BUNDLE_1` whose `jobEnvironments` entry
+/// `Own`'s `onEnter` `timeout` is `timeout`.
+fn timeout_job(timeout: &str) -> String {
+    format!(
+        "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+         FEATURE_BUNDLE_1]\nname: J\njobEnvironments:\n- name: Own\n  script:\n    actions:\n      \
+         onEnter: {{command: x, timeout: \"{timeout}\"}}\n{STEP}"
+    )
+}
+
+/// A plain attached Environment `A`.
+fn plain_attached(name: &str) -> String {
+    format!("{ENV_HEAD}environment: {{name: {name}, variables: {{V: v}}}}\n")
+}
+
+/// `check_environment_templates` gives `Job.EnvNames` the combined Job's
+/// value, as job creation does (§7.4.1 step 1): an action `timeout` that
+/// the list makes invalid is rejected with job creation's message, at its
+/// path, and one it makes valid is accepted. Without an attachment the
+/// list has one name, so the template's own validation, which does not
+/// know it, passes.
+#[test]
+fn an_action_timeout_that_reads_job_env_names() {
+    let jt = timeout_job("{{ len(Job.EnvNames) - 3 }}");
+    let a = plain_attached("A");
+    let error = "JobTemplate -> jobEnvironments[0] -> script -> actions -> onEnter -> timeout:\n\t\
+                 timeout must be > 0.";
+    same_as_create(&jt, &[&a], &[], &[error]);
+    // Three Environments of the Job: 3 - 3 is 0, still invalid; four: 1.
+    let b = plain_attached("B");
+    same_as_create(&jt, &[&a, &b], &[], &[error]);
+    let c = plain_attached("C");
+    assert_eq!(check_ok(&jt, &[&a, &b, &c]), Vec::<String>::new());
+    attached(&jt, &[&a, &b, &c], &[]).create_ok();
+    // Without an attachment: one name.
+    same_as_create(
+        &jt,
+        &[],
+        &[],
+        &["jobEnvironments[0] -> script -> actions -> onEnter -> timeout:\n\ttimeout must be > 0."],
+    );
+}
+
+/// An attached Environment's own `timeout` reads the combined Job's list
+/// too, under its own document's profile.
+#[test]
+fn an_attached_action_timeout_that_reads_job_env_names() {
+    let jt = format!("{HEAD}jobEnvironments:\n- {{name: Own, variables: {{V: v}}}}\n{STEP}");
+    let a = "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+             FEATURE_BUNDLE_1]\nenvironment:\n  name: A\n  script:\n    actions:\n      onEnter: \
+             {command: x, timeout: \"{{ len(Job.EnvNames) - 2 }}\"}\n";
+    same_as_create(
+        &jt,
+        &[a],
+        &[],
+        &[
+            "EnvironmentTemplate[0] -> environment -> script -> actions -> onEnter -> timeout:\n\t\
+           timeout must be > 0.",
+        ],
+    );
+    let b = plain_attached("B");
+    assert_eq!(check_ok(&jt, &[a, &b]), Vec::<String>::new());
+    attached(&jt, &[a, &b], &[]).create_ok();
+}
+
+/// An entry's parameter value that reads `Job.EnvNames` is resolved with
+/// the combined Job's list where job creation certainly resolves it: an
+/// index past its end is rejected with job creation's message.
+#[test]
+fn a_parameter_value_that_reads_job_env_names() {
+    let jt = format!(
+        "{HEAD}jobEnvironments:\n- name: Own\n  envParameterDefinitions: [{{name: N, type: \
+         STRING}}]\n  variables: {{V: v}}\nsteps:\n- name: S\n  dependencies:\n  - environment: \
+         Own\n    parameters: {{N: \"{{{{ Job.EnvNames[2] }}}}\"}}\n  {RUN}\n"
+    );
+    let a = plain_attached("A");
+    let checked = check(&attached(&jt, &[&a], &[])).expect_err("expected check to fail");
+    let created = attached(&jt, &[&a], &[])
+        .create()
+        .expect_err("expected job creation to fail");
+    assert_eq!(checked.to_string(), created.to_string());
+    let b = plain_attached("B");
+    assert_eq!(check_ok(&jt, &[&a, &b]), Vec::<String>::new());
+    let job = attached(&jt, &[&a, &b], &[]).create_ok();
+    assert!(format!("{:?}", job.steps[0].environment_parameters).contains("Own"));
+}
+
+// ---------------------------------------------------------------------
+// Warnings
+// ---------------------------------------------------------------------
+
+/// The RFC's video sample passes with each sample Environment and with
+/// none, warning of each optional entry that names nothing: eight with
+/// neither attached, four with one. Its Conda Environment's `enableIf`
+/// reads `Packages`, whose value is a format string, so whether a Step
+/// enters it is not known before the Job is created, and Docker, of the
+/// same group after it, is not known either.
+#[test]
+fn the_sample_job_with_each_sample_environment() {
+    for (envs, warned) in [
+        (vec![], 8),
+        (vec![CONDA], 4),
+        (vec![DOCKER], 4),
+        (vec![CONDA, DOCKER], 0),
+    ] {
+        let s = attached(VIDEO, &envs, &[]);
+        let warnings = check(&s).unwrap();
+        assert_eq!(warnings.len(), warned, "{warnings:?}");
+        assert!(
+            warnings.iter().all(|w| w.contains("so it has no effect")),
+            "{warnings:?}"
+        );
+        s.create_ok();
+    }
+    let s = attached(VIDEO, &[CONDA, DOCKER], &[]);
+    let statuses = known(&s);
+    assert_eq!(statuses.len(), 4);
+    for i in 0..4 {
+        assert_eq!(
+            rows(&statuses, i),
+            want(&[("Conda", NotKnown), ("Docker", NotKnown)])
+        );
+    }
+}
+
+/// §3.2.1 item 4: an attachment named like a `jobEnvironments` entry gets
+/// a warning at its name, when the Job Template lists `ENV_PARAMS`; item
+/// 5: one named like a `stepEnvironments` entry of some Steps, naming
+/// them; item 2: an enabled optional entry that names nothing, at its
+/// `environment`. Without `ENV_PARAMS` the Job Template has no entries, and
+/// the submission gets no warning. Job creation reports none.
+#[test]
+fn the_warnings() {
+    let jt = format!(
+        "{HEAD}jobEnvironments:\n- {{name: Own, variables: {{V: v}}}}\nsteps:\n- name: S\n  \
+         stepEnvironments: [{{name: Step, variables: {{V: v}}}}]\n  dependencies:\n  - \
+         {{environment: Missing, required: false}}\n  {RUN}\n- name: T\n  stepEnvironments: \
+         [{{name: Step, variables: {{V: v}}}}]\n  {RUN}\n"
+    );
+    let own = plain_attached("Own");
+    let step = plain_attached("Step");
+    assert_eq!(
+        check_ok(&jt, &[&own, &step]),
+        [
+            "EnvironmentTemplate[0] -> environment -> name: Environment 'Own' has the same name \
+             as a jobEnvironments entry of the Job Template, so no 'environment:' dependency of \
+             the Job Template can reach it (Template Schemas §3.2.1 item 4).",
+            "EnvironmentTemplate[1] -> environment -> name: Environment 'Step' has the same name \
+             as a stepEnvironments entry of Steps 'S' and 'T', so no 'environment:' dependency of \
+             those Steps can reach it (Template Schemas §3.2.1 item 5).",
+            "JobTemplate -> steps[0] -> dependencies[0] -> environment: names Environment \
+             'Missing', which is not a jobEnvironments entry of the Job Template, and none of the \
+             attached Environment Templates (EnvironmentTemplate[0], EnvironmentTemplate[1]) \
+             defines it. The entry has 'required: false', so it has no effect (Template Schemas \
+             §3.2.1 item 2).",
+        ]
+    );
+    attached(&jt, &[&own, &step], &[]).create_ok();
+    // Without attachments the paths are relative to the Job Template.
+    assert_eq!(
+        check_ok(&jt, &[]),
+        ["steps[0] -> dependencies[0] -> environment: names Environment 'Missing', which is not \
+          a jobEnvironments entry of the Job Template, and no Environment Template is attached. \
+          The entry has 'required: false', so it has no effect (Template Schemas §3.2.1 item \
+          2)."]
+    );
+    // Without ENV_PARAMS in the Job Template: none.
+    let plain =
+        format!("{PLAIN_HEAD}jobEnvironments:\n- {{name: Own, variables: {{V: v}}}}\n{STEP}");
+    assert_eq!(check_ok(&plain, &[&own]), Vec::<String>::new());
+}
+
+// ---------------------------------------------------------------------
+// What check reports, against job creation
+// ---------------------------------------------------------------------
+
+/// What `check` and job creation give for a [`Case`].
+enum Gives {
+    /// Both fail, job creation with no Job Parameter values, with the same
+    /// text, exactly these errors.
+    Same(Vec<String>),
+    /// `check` passes with exactly these warnings, and job creation with no
+    /// Job Parameter values succeeds.
+    Passes(Vec<String>),
+    /// `check` passes with no warnings, and job creation with no Job
+    /// Parameter values fails with exactly these errors: a violation that
+    /// is not certain before the Job is created.
+    Later(Vec<String>),
+}
+
+/// A table row: a Job Template, its attachments, and what they give.
+type Case = (String, Vec<String>, Gives);
+
+/// `v`, borrowed.
+fn strs(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
+}
+
+/// `v`, owned.
+fn own(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// A [`Case`].
+fn case(jt: &str, envs: &[&str], gives: Gives) -> Case {
+    (jt.to_string(), own(envs), gives)
+}
+
+/// Check a [`Case`].
+fn gives((jt, envs, gives): &Case) {
+    let envs: Vec<&str> = envs.iter().map(String::as_str).collect();
+    match gives {
+        Gives::Same(expected) => same_as_create(jt, &envs, &[], &strs(expected)),
+        Gives::Passes(expected) => {
+            assert_eq!(check_ok(jt, &envs), *expected);
+            attached(jt, &envs, &[]).create_ok();
+        }
+        Gives::Later(expected) => {
+            assert_eq!(check_ok(jt, &envs), Vec::<String>::new());
+            let err = attached(jt, &envs, &[])
+                .create()
+                .expect_err("expected job creation to fail");
+            assert_errors(&err.to_string(), model(envs.len()), &strs(expected));
+        }
+    }
+}
+
+/// One Step `S` whose `dependencies` are `deps` (a flow sequence's
+/// contents), after [`HEAD`] and `body`.
+fn one_step(body: &str, deps: &str) -> String {
+    format!("{HEAD}{body}steps:\n- name: S\n  dependencies: [{deps}]\n  {RUN}\n")
+}
+
+/// The constraint 7 error at `steps[0]`, Step `S`, for the attached
+/// Environments' `missing` parameters.
+fn missing_attached(missing: &str) -> String {
+    format!(
+        "JobTemplate -> steps[0]:\n\tStep 'S' does not supply required parameter {missing}. In \
+         an 'environment:' dependency, a Step must supply every parameter without a default of \
+         each Environment that applies to it (every attached Environment with activation \
+         ALWAYS, each one with activation BY_DEFAULT that the Step does not decline, and each \
+         one with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1), \
+         whatever that Environment's own enableIf is."
+    )
+}
+
+/// An attached Environment `name` of `activation` with the parameter
+/// `N: INT` without a default.
+fn needs_n(name: &str, activation: &str) -> String {
+    attached_env(
+        name,
+        activation,
+        "  envParameterDefinitions: [{name: N, type: INT, minValue: 1}]\n  variables: {V: v}\n",
+    )
+}
+
+/// A Job Parameter `F` (BOOL, default true), whose value an `enableIf`
+/// reads, so that `enableIf` is not known before the Job is created.
+const F: &str = "parameterDefinitions: [{name: F, type: BOOL, default: true}]\n";
+
+/// §3.2.1 resolution, constraints 5 to 7, and a disabled entry (§3.2 item
+/// 3.2) at `check`: a violation that holds whatever the Job Parameter
+/// values are is rejected with job creation's message; one that depends on
+/// an `enableIf` not known before the Job is created (an entry's or an
+/// Environment's that reads `Param.F`), or on a format-string value, is
+/// left to job creation.
+#[test]
+fn what_check_rejects() {
+    let n = "'N' of Environment 'A' (EnvironmentTemplate[0])";
+    let a_on_request = needs_n("A", "ON_REQUEST");
+    let a_always = needs_n("A", "ALWAYS");
+    let entry = "JobTemplate -> steps[0] -> dependencies[0]";
+    let entry_ambiguous = format!(
+        "{entry} -> environment:\n\tnames Environment 'A', which 2 attached Environment \
+         Templates define (EnvironmentTemplate[0], EnvironmentTemplate[1]); an entry must match \
+         exactly one (Template Schemas §3.2.1 item 3)."
+    );
+    let not_found = format!(
+        "{entry} -> environment:\n\tnames Environment 'Nope', which is not a jobEnvironments \
+         entry of the Job Template, and none of the attached Environment Templates \
+         (EnvironmentTemplate[0]) defines it. The entry is required; set 'required: false' if \
+         the Step can run without the Environment (Template Schemas §3.2.1 item 2)."
+    );
+    let undeclared = format!(
+        "{entry} -> parameters -> Bogus:\n\tStep 'S' supplies parameter 'Bogus' to Environment \
+         'A' (EnvironmentTemplate[0]), which declares no such parameter. Declared: N."
+    );
+    let below =
+        format!("{entry} -> parameters -> N:\n\tParameter 'N': value 0 is less than minimum 1");
+    table(
+        &[
+            (
+                "a required entry that names nothing",
+                case(
+                    &one_step("", "{environment: Nope}"),
+                    &[&plain_attached("A")],
+                    Gives::Same(vec![not_found.clone()]),
+                ),
+            ),
+            (
+                "a required entry that names nothing, not known to be enabled",
+                case(
+                    &one_step(F, "{environment: Nope, enableIf: \"Param.F\"}"),
+                    &[&plain_attached("A")],
+                    Gives::Later(vec![not_found]),
+                ),
+            ),
+            (
+                "an enabled entry naming two attachments",
+                case(
+                    &one_step("", "{environment: A}"),
+                    &[&plain_attached("A"), &plain_attached("A")],
+                    Gives::Same(vec![entry_ambiguous.clone()]),
+                ),
+            ),
+            (
+                "an entry naming two attachments, not known to be enabled",
+                case(
+                    &one_step(F, "{environment: A, enableIf: \"Param.F\"}"),
+                    &[&plain_attached("A"), &plain_attached("A")],
+                    Gives::Later(vec![entry_ambiguous]),
+                ),
+            ),
+            (
+                "constraint 5: an undeclared key",
+                case(
+                    &one_step("", "{environment: A, parameters: {N: 1, Bogus: x}}"),
+                    &[&a_on_request],
+                    Gives::Same(vec![undeclared.clone()]),
+                ),
+            ),
+            (
+                "constraint 5: an undeclared key, not known to be requested",
+                case(
+                    &one_step(
+                        F,
+                        "{environment: A, enableIf: \"Param.F\", parameters: {N: 1, Bogus: x}}",
+                    ),
+                    &[&a_on_request],
+                    Gives::Later(vec![undeclared]),
+                ),
+            ),
+            (
+                "constraint 6: a literal below the minimum",
+                case(
+                    &one_step("", "{environment: A, parameters: {N: 0}}"),
+                    &[&a_on_request],
+                    Gives::Same(vec![below.clone()]),
+                ),
+            ),
+            (
+                "constraint 6: a format-string value is left to job creation",
+                case(
+                    &one_step(
+                        "parameterDefinitions: [{name: P, type: INT, default: 0}]\n",
+                        "{environment: A, parameters: {N: \"{{Param.P}}\"}}",
+                    ),
+                    &[&a_on_request],
+                    Gives::Later(vec![below]),
+                ),
+            ),
+            (
+                "constraint 7: a missing parameter",
+                case(
+                    &one_step("", "{environment: A}"),
+                    &[&a_on_request],
+                    Gives::Same(vec![missing_attached(n)]),
+                ),
+            ),
+            (
+                "constraint 7: an ALWAYS one, with no entry",
+                case(
+                    &format!("{HEAD}{STEP}"),
+                    &[&a_always],
+                    Gives::Same(vec![missing_attached(n)]),
+                ),
+            ),
+            (
+                "constraint 7: an entry not known to be enabled may supply the value",
+                case(
+                    &one_step(F, "{environment: A, enableIf: \"Param.F\"}"),
+                    &[&a_always],
+                    Gives::Later(vec![missing_attached(n)]),
+                ),
+            ),
+            (
+                "a disabled entry for an ALWAYS attachment",
+                case(
+                    &one_step("", "{environment: A, enableIf: false}"),
+                    &[&plain_always("A")],
+                    Gives::Same(vec![always_disabled(
+                        &format!("{entry} -> enableIf"),
+                        "S",
+                        "'A' (EnvironmentTemplate[0])",
+                    )]),
+                ),
+            ),
+            (
+                "an entry for an ALWAYS attachment, not known to be enabled",
+                case(
+                    &one_step(
+                        "parameterDefinitions: [{name: F, type: BOOL, default: false}]\n",
+                        "{environment: A, enableIf: \"Param.F\"}",
+                    ),
+                    &[&plain_always("A")],
+                    Gives::Later(vec![always_disabled(
+                        &format!("{entry} -> enableIf"),
+                        "S",
+                        "'A' (EnvironmentTemplate[0])",
+                    )]),
+                ),
+            ),
+        ],
+        gives,
+    );
+}
+
+/// A plain attached Environment `name` with `activation: ALWAYS`.
+fn plain_always(name: &str) -> String {
+    attached_env(name, "ALWAYS", "  variables: {V: v}\n")
+}
+
+/// §3.2.1 items 3 to 5 at `check`: attachments no entry can reach, named
+/// like a `jobEnvironments` entry, like another attachment, or like a
+/// `stepEnvironments` entry of a Step, are rejected with job creation's
+/// message where a parameter without a default has no Step to supply it,
+/// and otherwise warned about (items 4 and 5).
+#[test]
+fn unreachable_attachments() {
+    let own_n = format!("{HEAD}jobEnvironments:\n- {{name: A, variables: {{V: v}}}}\n{STEP}");
+    let unreachable = |doc: usize, why: &str| {
+        format!(
+            "EnvironmentTemplate[{doc}] -> environment -> envParameterDefinitions:\n\t\
+             Environment 'A' {why}, and it has parameters without a default that no Step can \
+             supply: N. Its activation is BY_DEFAULT, so every Session enters it, and the \
+             submission is rejected (§3.2.1)."
+        )
+    };
+    let item_4 = "has the same name as a jobEnvironments entry of the Job Template, so no \
+                  'environment:' dependency can reach it (Template Schemas §3.2.1 item 4)";
+    let named_like_step = format!(
+        "{HEAD}steps:\n- name: S\n  stepEnvironments: [{{name: A, variables: {{V: v}}}}]\n  \
+         {RUN}\n"
+    );
+    table(
+        &[
+            (
+                "named like a jobEnvironments entry, with a parameter no Step can supply",
+                case(
+                    &own_n,
+                    &[&needs_n("A", "BY_DEFAULT")],
+                    Gives::Same(vec![unreachable(0, item_4)]),
+                ),
+            ),
+            (
+                "named like a jobEnvironments entry: a warning",
+                case(
+                    &own_n,
+                    &[&plain_attached("A")],
+                    Gives::Passes(own(&["EnvironmentTemplate[0] -> environment -> name: \
+                                         Environment 'A' has the same name as a jobEnvironments \
+                                         entry of the Job Template, so no 'environment:' \
+                                         dependency of the Job Template can reach it (Template \
+                                         Schemas §3.2.1 item 4)."])),
+                ),
+            ),
+            (
+                "two attachments of one name and a parameter no Step can supply",
+                case(
+                    &format!("{HEAD}{STEP}"),
+                    &[&needs_n("A", "BY_DEFAULT"), &plain_attached("A")],
+                    Gives::Same(vec![
+                        "EnvironmentTemplate[0] -> environment -> envParameterDefinitions:\n\t\
+                         Environment 'A' is defined by 2 attached Environment Templates \
+                         (EnvironmentTemplate[0], EnvironmentTemplate[1]), so no enabled \
+                         'environment:' dependency can reach it (Template Schemas §3.2.1 item \
+                         3), and it has parameters without a default that no Step can supply: \
+                         N. Its activation is BY_DEFAULT, so it applies to every Step that does \
+                         not decline it with a disabled entry, and at least one Step does not \
+                         decline it, and the submission is rejected (§3.2.1)."
+                            .to_string(),
+                    ]),
+                ),
+            ),
+            (
+                "two attachments of one name that no entry names",
+                case(
+                    &format!("{HEAD}{STEP}"),
+                    &[&plain_attached("A"), &plain_attached("A")],
+                    Gives::Passes(vec![]),
+                ),
+            ),
+            (
+                "named like a stepEnvironments entry, with a parameter the Step cannot supply",
+                case(
+                    &named_like_step,
+                    &[&needs_n("A", "BY_DEFAULT")],
+                    Gives::Same(vec![
+                        "JobTemplate -> steps[0]:\n\tcannot supply the parameters without a \
+                         default of Environment 'A' (EnvironmentTemplate[0]): N. It has the same \
+                         name as a stepEnvironments entry of this Step, so no 'environment:' \
+                         dependency of this Step can reach it (Template Schemas §3.2.1 item 5), \
+                         and its activation is BY_DEFAULT, so it applies to this Step (§3.2 \
+                         constraint 7)."
+                            .to_string(),
+                    ]),
+                ),
+            ),
+            (
+                "named like a stepEnvironments entry: a warning",
+                case(
+                    &named_like_step,
+                    &[&plain_attached("A")],
+                    Gives::Passes(own(&["EnvironmentTemplate[0] -> environment -> name: \
+                                         Environment 'A' has the same name as a \
+                                         stepEnvironments entry of Step 'S', so no \
+                                         'environment:' dependency of that Step can reach it \
+                                         (Template Schemas §3.2.1 item 5)."])),
+                ),
+            ),
+        ],
+        gives,
+    );
+}
+
+/// The single-layer rule (RFC 0008) and the combined host requirements
+/// (§3.3.3) at `check`, the third caller of the layer check template
+/// validation and job creation share: a clash that exists only with the
+/// attachments is rejected with job creation's message where every layer
+/// is certainly entered, and left to job creation where one depends on an
+/// `enableIf` not known before then; a conflict among literal requirements
+/// likewise, and one that needs a format string is left to job creation.
+#[test]
+fn layers_and_host_requirements_with_the_attachments() {
+    let wrapping = |name: &str, enable_if: &str| {
+        format!(
+            "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+             WRAP_ACTIONS]\n{F}environment: {{name: {name}, {enable_if}{WRAP}}}\n"
+        )
+    };
+    let layers = two_wrap_layers(
+        "JobTemplate -> steps[0]",
+        &[
+            "'W1' (EnvironmentTemplate[0])",
+            "'W2' (EnvironmentTemplate[1])",
+        ],
+    );
+    let os = |value: &str| {
+        format!(
+            "{ENV_HEAD}parameterDefinitions: [{{name: Os, type: STRING, default: linux}}]\n\
+             environment:\n  name: Linux\n  hostRequirements:\n    attributes: [{{name: \
+             attr.worker.os.family, anyOf: [\"{value}\"]}}]\n  variables: {{V: v}}\n"
+        )
+    };
+    let windows_step = format!(
+        "{HEAD}steps:\n- name: S\n  hostRequirements: {{attributes: [{{name: \
+         attr.worker.os.family, anyOf: [windows]}}]}}\n  {RUN}\n"
+    );
+    let conflict = attribute_conflict(
+        "JobTemplate -> steps[0]",
+        "S",
+        "attr.worker.os.family",
+        "JobTemplate -> steps[0] -> hostRequirements and EnvironmentTemplate[0] -> environment \
+         -> hostRequirements (Environment 'Linux')",
+    );
+    let linux_n = |activation: &str, enable_if: &str| {
+        format!(
+            "{ENV_HEAD}environment:\n  name: Linux\n  activation: {activation}\n{enable_if}  \
+             envParameterDefinitions: [{{name: N, type: INT, default: 1}}]\n  hostRequirements:\n    \
+             attributes: [{{name: attr.worker.os.family, anyOf: [linux]}}]\n  variables: {{V: \
+             v}}\n"
+        )
+    };
+    let windows_with = |deps: &str| {
+        format!(
+            "{HEAD}{F}steps:\n- name: S\n  dependencies: [{deps}]\n  hostRequirements: \
+             {{attributes: [{{name: attr.worker.os.family, anyOf: [windows]}}]}}\n  {RUN}\n"
+        )
+    };
+    let linux_conflict = attribute_conflict(
+        "JobTemplate -> steps[0]",
+        "S",
+        "attr.worker.os.family",
+        "JobTemplate -> steps[0] -> hostRequirements and EnvironmentTemplate[0] -> environment \
+         -> hostRequirements (Environment 'Linux')",
+    );
+    // Literal requirements beside ones that need a format string: only the
+    // literal ones are combined.
+    let mixed = format!(
+        "{ENV_HEAD}parameterDefinitions:\n- {{name: Os, type: STRING, default: x86_64}}\n- {{name: \
+         Amt, type: STRING, default: amount.studio.licenses}}\nenvironment:\n  name: Linux\n  \
+         hostRequirements:\n    amounts:\n    - {{name: amount.worker.gpu, min: 2}}\n    - {{name: \
+         \"{{{{Param.Amt}}}}\", min: 1}}\n    attributes:\n    - {{name: attr.worker.os.family, anyOf: \
+         [linux]}}\n    - {{name: attr.worker.cpu.arch, anyOf: [\"{{{{Param.Os}}}}\"]}}\n  \
+         variables: {{V: v}}\n"
+    );
+    let gpu_max_1 = format!(
+        "{HEAD}steps:\n- name: S\n  hostRequirements: {{amounts: [{{name: amount.worker.gpu, \
+         max: 1}}]}}\n  {RUN}\n"
+    );
+    table(
+        &[
+            (
+                "the literal requirements beside ones with format strings",
+                case(
+                    &gpu_max_1,
+                    &[&mixed],
+                    Gives::Same(vec![amount_conflict(
+                        "JobTemplate -> steps[0]",
+                        "S",
+                        "amount.worker.gpu",
+                        "EnvironmentTemplate[0] -> environment -> hostRequirements (Environment \
+                         'Linux') requires min 2, and JobTemplate -> steps[0] -> hostRequirements \
+                         requires max 1",
+                    )]),
+                ),
+            ),
+            (
+                "the requirements of an attachment with parameters the Step supplies",
+                case(
+                    &windows_with("{environment: Linux, parameters: {N: 1}}"),
+                    &[&linux_n("ON_REQUEST", "")],
+                    Gives::Same(vec![linux_conflict.clone()]),
+                ),
+            ),
+            (
+                "the requirements of attachments an entry not known to be disabled names \
+                 ambiguously",
+                case(
+                    &windows_with("{environment: Linux, enableIf: \"Param.F\"}"),
+                    &[&linux_n("ALWAYS", ""), &linux_n("ALWAYS", "")],
+                    Gives::Later(vec![
+                        "JobTemplate -> steps[0] -> dependencies[0] -> environment:\n\tnames \
+                         Environment 'Linux', which 2 attached Environment Templates define \
+                         (EnvironmentTemplate[0], EnvironmentTemplate[1]); an entry must match \
+                         exactly one (Template Schemas §3.2.1 item 3)."
+                            .to_string(),
+                    ]),
+                ),
+            ),
+            (
+                "the requirements of an attachment whose enableIf is not evaluated",
+                case(
+                    &windows_with("{environment: Linux, parameters: {N: abc}}"),
+                    &[&linux_n("ON_REQUEST", "  enableIf: \"Env.Param.N > 0\"\n")],
+                    Gives::Same(vec![
+                        "JobTemplate -> steps[0] -> dependencies[0] -> parameters -> N:\n\tis not \
+                         a valid INT value: Cannot parse 'abc' as integer"
+                            .to_string(),
+                    ]),
+                ),
+            ),
+            (
+                "two attached layers",
+                case(
+                    &format!("{WRAP_HEAD}{STEP}"),
+                    &[&wrapping("W1", ""), &wrapping("W2", "")],
+                    Gives::Same(vec![layers.clone()]),
+                ),
+            ),
+            (
+                "two attached layers, one not known to be entered",
+                case(
+                    &format!("{WRAP_HEAD}{STEP}"),
+                    &[
+                        &wrapping("W1", ""),
+                        &wrapping("W2", "enableIf: \"Param.F\", "),
+                    ],
+                    Gives::Later(vec![layers]),
+                ),
+            ),
+            (
+                "a literal requirement conflict",
+                case(
+                    &windows_step,
+                    &[&os("linux")],
+                    Gives::Same(vec![conflict.clone()]),
+                ),
+            ),
+            (
+                "a requirement conflict that needs a format string",
+                case(
+                    &windows_step,
+                    &[&os("{{Param.Os}}")],
+                    Gives::Later(vec![conflict]),
+                ),
+            ),
+        ],
+        gives,
+    );
+}
+
+// ---------------------------------------------------------------------
+// known_environment_statuses
+// ---------------------------------------------------------------------
+
+/// What `known_environment_statuses` knows of each Step before the Job is
+/// created (§4, after item 10; §7.6 rule 5): a status where it is certain
+/// and `NotKnown` where it depends on an `enableIf` that is not known, an
+/// entry's or an Environment's; an `ON_REQUEST` one is listed only for a
+/// Step that may request it; the earlier documents are known, so the first
+/// attachment of a group certainly takes it, and supersedes a
+/// `jobEnvironments` entry, naming itself. (Every job creation of these
+/// submissions agrees, by `assert_known_statuses_agree`.)
+#[test]
+fn the_statuses_known_before_the_job_is_created() {
+    let grouped_job = format!(
+        "{HEAD}{F}jobEnvironments:\n- {{name: J, exclusiveGroup: G, variables: {{V: v}}}}\n\
+         steps:\n- name: S\n  {RUN}\n- name: T\n  dependencies: [{{environment: A, enableIf: \
+         false}}]\n  {RUN}\n"
+    );
+    let grouped = |enable_if: &str| {
+        format!(
+            "{ENV_HEAD}{F}environment:\n  name: A\n  exclusiveGroup: G\n{enable_if}  variables: \
+             {{V: v}}\n"
+        )
+    };
+    let entry = |activation: &str| {
+        let jt = one_step(F, "{environment: A, enableIf: \"Param.F\"}");
+        (jt, attached_env("A", activation, "  variables: {V: v}\n"))
+    };
+    type Row = (String, Vec<String>, Vec<Vec<(String, EnvironmentStatus)>>);
+    let row = |jt: &str, envs: &[&str], steps: &[&[(&str, EnvironmentStatus)]]| -> Row {
+        (
+            jt.to_string(),
+            own(envs),
+            steps.iter().map(|s| want(s)).collect(),
+        )
+    };
+    let (on_request, on_request_env) = entry("ON_REQUEST");
+    let (by_default, by_default_env) = entry("BY_DEFAULT");
+    let (always, always_env) = entry("ALWAYS");
+    table(
+        &[
+            (
+                "an ON_REQUEST attachment an entry may request",
+                row(&on_request, &[&on_request_env], &[&[("A", NotKnown)]]),
+            ),
+            (
+                "an ON_REQUEST attachment no entry requests is not listed",
+                row(
+                    &format!("{HEAD}{STEP}"),
+                    &[&attached_env("A", "ON_REQUEST", "  variables: {V: v}\n")],
+                    &[&[]],
+                ),
+            ),
+            (
+                "a BY_DEFAULT attachment an entry may decline",
+                row(&by_default, &[&by_default_env], &[&[("A", NotKnown)]]),
+            ),
+            (
+                "an ALWAYS attachment is entered whatever the entry",
+                row(&always, &[&always_env], &[&[("A", Entered)]]),
+            ),
+            (
+                "the first attachment of a group takes it",
+                row(
+                    &grouped_job,
+                    &[&grouped("")],
+                    &[
+                        &[("A", Entered), ("J", Superseded)],
+                        &[("A", Declined), ("J", Entered)],
+                    ],
+                ),
+            ),
+            (
+                "an attachment of a group whose enableIf is not known",
+                row(
+                    &grouped_job,
+                    &[&grouped("  enableIf: \"Param.F\"\n")],
+                    &[
+                        &[("A", NotKnown), ("J", NotKnown)],
+                        &[("A", Declined), ("J", Entered)],
+                    ],
+                ),
+            ),
+            (
+                "an attachment of a group an entry not known to be enabled may decline",
+                row(
+                    &format!(
+                        "{HEAD}{F}jobEnvironments:\n- {{name: J, exclusiveGroup: G, variables: \
+                         {{V: v}}}}\nsteps:\n- name: S\n  dependencies: [{{environment: A, \
+                         enableIf: \"Param.F\"}}]\n  {RUN}\n"
+                    ),
+                    &[&grouped("")],
+                    &[&[("A", NotKnown), ("J", NotKnown)]],
+                ),
+            ),
+            (
+                "a jobEnvironments entry whose enableIf is false, after an attachment",
+                row(
+                    &format!(
+                        "{HEAD}jobEnvironments:\n- {{name: J, enableIf: false, variables: {{V: \
+                         v}}}}\n- {{name: K, variables: {{V: v}}}}\n{STEP}"
+                    ),
+                    &[&plain_attached("A")],
+                    &[&[("A", Entered), ("J", Disabled), ("K", Entered)]],
+                ),
+            ),
+            (
+                "an attachment of a group whose enableIf is false",
+                row(
+                    &grouped_job,
+                    &[&grouped("  enableIf: false\n")],
+                    &[
+                        &[("A", Disabled), ("J", Entered)],
+                        &[("A", Declined), ("J", Entered)],
+                    ],
+                ),
+            ),
+        ],
+        |(jt, envs, expected)| {
+            let envs: Vec<&str> = envs.iter().map(String::as_str).collect();
+            let s = attached(jt, &envs, &[]);
+            let statuses = known(&s);
+            let got: Vec<_> = (0..statuses.len()).map(|i| rows(&statuses, i)).collect();
+            assert_eq!(&got, expected);
+            // Job creation agrees with each certain status.
+            s.create_ok();
+        },
+    );
+    // The winner is named where it is certain.
+    let s = attached(&grouped_job, &[&grouped("")], &[]);
+    let statuses = known(&s);
+    let superseded = &statuses[0].environments[1];
+    assert_eq!(
+        superseded
+            .superseded_by
+            .as_ref()
+            .map(|w| (w.environment.as_str(), w.scope)),
+        Some(("A", EnvironmentScope::Attached))
+    );
+}
+
+/// A Step with an error from §7.4.1 steps 2–4 has no fixed set of
+/// Environments, so every Environment it considers, and each of its Step
+/// Environments, is `NotKnown`; another Step's statuses are still known.
+#[test]
+fn a_stopped_steps_statuses_are_not_known() {
+    let jt = format!(
+        "{HEAD}jobEnvironments:\n- {{name: J, variables: {{V: v}}}}\nsteps:\n- name: S\n  \
+         stepEnvironments: [{{name: L, variables: {{V: v}}}}]\n  dependencies: [{{environment: \
+         Nope}}]\n  {RUN}\n- name: T\n  {RUN}\n"
+    );
+    let s = attached(&jt, &[&plain_attached("A")], &[]);
+    let statuses = known(&s);
+    assert_eq!(
+        rows(&statuses, 0),
+        want(&[("A", NotKnown), ("J", NotKnown), ("L", NotKnown)])
+    );
+    assert_eq!(rows(&statuses, 1), want(&[("A", Entered), ("J", Entered)]));
+    assert!(check(&s).is_err());
+}
+
+// ---------------------------------------------------------------------
+// Labels, Job.EnvNames in enableIfs, caller limits, scale
+// ---------------------------------------------------------------------
+
+/// A label names its attachment in the errors and warnings, and a label
+/// that could not name its document is rejected first, as at job creation.
+#[test]
+fn labels_name_the_attachments() {
+    let jt = one_step("", "{environment: Nope, required: false}");
+    let s = attached(&jt, &[&plain_attached("A")], &[]).labelled(&[Some("queue/a.yaml")]);
+    assert_eq!(
+        check(&s).unwrap(),
+        [
+            "JobTemplate -> steps[0] -> dependencies[0] -> environment: names Environment 'Nope', \
+          which is not a jobEnvironments entry of the Job Template, and none of the attached \
+          Environment Templates (queue/a.yaml) defines it. The entry has 'required: false', so \
+          it has no effect (Template Schemas §3.2.1 item 2)."
+        ]
+    );
+    let bad = attached(&jt, &[&plain_attached("A")], &[]).labelled(&[Some("JobTemplate")]);
+    let checked = check(&bad).unwrap_err();
+    assert!(
+        matches!(checked, ModelError::DecodeValidation(_)),
+        "{checked:?}"
+    );
+    assert_eq!(
+        checked.to_string(),
+        bad.create().unwrap_err().to_string(),
+        "the label check is job creation's"
+    );
+    // `known_environment_statuses` reports nothing, and names the document
+    // with its label.
+    let statuses = known(&bad);
+    assert_eq!(
+        statuses[0].environments[0].document,
+        openjd_model::job::Document::EnvironmentTemplate {
+            index: 0,
+            label: Some("JobTemplate".to_string())
+        }
+    );
+}
+
+/// An `ALWAYS` attachment's `enableIf` that the combined Job's
+/// `Job.EnvNames` makes `false` is rejected as job creation rejects it, and
+/// an entry's `enableIf` that reads the list is known with it.
+#[test]
+fn an_enable_if_that_reads_job_env_names() {
+    let a = attached_env(
+        "A",
+        "ALWAYS",
+        "  enableIf: \"len(Job.EnvNames) > 2\"\n  variables: {V: v}\n",
+    );
+    let jt = format!("{HEAD}{STEP}");
+    same_as_create(
+        &jt,
+        &[&a],
+        &[],
+        &[
+            "EnvironmentTemplate[0] -> environment -> enableIf:\n\tEnvironment 'A' \
+           (EnvironmentTemplate[0]) has activation ALWAYS, so it cannot be disabled, but its \
+           enableIf is false for Step 'S' (Template Schemas §4 item 4).",
+        ],
+    );
+    let b = plain_attached("B");
+    let c = plain_attached("C");
+    assert_eq!(check_ok(&jt, &[&a, &b, &c]), Vec::<String>::new());
+    // An entry that reads it: certainly disabled with one attachment, so
+    // the BY_DEFAULT one is certainly declined.
+    let jt = one_step("", "{environment: B, enableIf: \"len(Job.EnvNames) > 1\"}");
+    let s = attached(&jt, &[&b], &[]);
+    assert_eq!(rows(&known(&s), 0), want(&[("B", Declined)]));
+    s.create_ok();
+    let s = attached(&jt, &[&b, &c], &[]);
+    assert_eq!(rows(&known(&s), 0), want(&[("B", Entered), ("C", Entered)]));
+    s.create_ok();
+}
+
+/// The caller limits of `ctx` apply to what `check` evaluates, as at job
+/// creation: an operation budget too small for a field that reads
+/// `Job.EnvNames` is the same error at both.
+#[test]
+fn checks_run_under_the_callers_limits() {
+    let jt = timeout_job("{{ len(Job.EnvNames) + len(Job.EnvNames) + 5 }}");
+    let s = attached(&jt, &[&plain_attached("A")], &[]);
+    let ctx = template_ctx(&s.jt).with_caller_limits(CallerLimits {
+        max_eval_operations: Some(2),
+        ..Default::default()
+    });
+    let checked = check_environment_templates(&s.jt, &s.attachments(), &ctx).unwrap_err();
+    let created = s.create_with(&ctx).unwrap_err();
+    assert_eq!(checked.to_string(), created.to_string());
+    assert!(checked.to_string().contains("operation"), "{checked}");
+    assert!(check(&s).is_ok());
+}
+
+/// Many attachments times many Steps: the warnings are one per attachment
+/// and per optional entry, each with its lists capped, and `check` stays
+/// linear.
+#[test]
+fn many_attachments_and_steps() {
+    const N: usize = 300;
+    let mut jt = format!("{HEAD}steps:\n");
+    for i in 0..N {
+        jt.push_str(&format!(
+            "- name: S{i}\n  stepEnvironments: [{{name: A{i}, variables: {{V: v}}}}]\n  \
+             dependencies: [{{environment: Missing, required: false}}]\n  {RUN}\n"
+        ));
+    }
+    let envs: Vec<String> = (0..N).map(|i| plain_attached(&format!("A{i}"))).collect();
+    let env_refs: Vec<&str> = envs.iter().map(String::as_str).collect();
+    let s = attached(&jt, &env_refs, &[]);
+    let start = std::time::Instant::now();
+    let warnings = check(&s).unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(warnings.len(), 2 * N);
+    let longest = warnings.iter().map(String::len).max().unwrap();
+    assert!(longest < 2_000, "{longest}");
+    assert!(elapsed.as_secs() < 30, "{elapsed:?}");
+    let statuses = known(&s);
+    assert_eq!(statuses.len(), N);
+    assert!(statuses.iter().all(|st| st.environments.len() == N + 1));
+}
+
+/// `SubmissionWarning`'s `Display` is `path: message`, the form of an
+/// error, with no path for a condition of the whole submission.
+#[test]
+fn a_warning_displays_as_path_and_message() {
+    let w = SubmissionWarning {
+        path: vec![
+            PathElement::Field("EnvironmentTemplate".to_string()),
+            PathElement::Index(0),
+            PathElement::Field("environment".to_string()),
+        ],
+        message: "m".to_string(),
+    };
+    assert_eq!(w.to_string(), "EnvironmentTemplate[0] -> environment: m");
+}
+
+/// An evaluation with a value unresolved counts the operations of both
+/// branches of an `if`/`else` against the caller's budget (job-creation.md,
+/// "Budgets on these evaluations"): with `Param.F` unresolved, `check` charges both, so a budget that
+/// one branch fits and both do not rejects the submission there, while job
+/// creation, with `F` concrete, charges one and accepts it.
+#[test]
+fn an_evaluation_with_a_value_unresolved_counts_both_branches() {
+    let jt = format!(
+        "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+         FEATURE_BUNDLE_1]\nname: J\n{F}jobEnvironments:\n- name: Own\n  script:\n    \
+         actions:\n      onEnter: {{command: x, timeout: \"{{{{ len(Job.EnvNames) + 1 if \
+         Param.F else len(Job.EnvNames) + len(Job.EnvNames) + len(Job.EnvNames) + 1 }}}}\"}}\n\
+         {STEP}"
+    );
+    let s = attached(&jt, &[&plain_attached("A")], &[]);
+    let budget = |ops: usize| {
+        template_ctx(&s.jt).with_caller_limits(CallerLimits {
+            max_eval_operations: Some(ops),
+            ..Default::default()
+        })
+    };
+    // The smallest budget job creation, with F true, accepts.
+    let fits = (1..200)
+        .find(|ops| s.create_with(&budget(*ops)).is_ok())
+        .expect("some budget fits");
+    let checked = check_environment_templates(&s.jt, &s.attachments(), &budget(fits));
+    let err = checked.expect_err("both branches do not fit the budget one fits");
+    assert!(err.to_string().contains("operation"), "{err}");
+    // A budget both branches fit passes both.
+    let both = (fits..400)
+        .find(|ops| check_environment_templates(&s.jt, &s.attachments(), &budget(*ops)).is_ok())
+        .expect("some budget fits both branches");
+    assert!(both > fits);
+    s.create_with(&budget(both)).unwrap();
+}
+
+/// A `jobEnvironments` entry named like an earlier one (a template
+/// validation error, reachable only by editing a decoded template) takes
+/// the first's decision and values: its literal requirements are combined
+/// at `check` exactly where job creation combines them, when the first
+/// declares parameters and has values for the Step, and not where the
+/// first declares none, so it has no values.
+#[test]
+fn a_job_environment_named_like_an_earlier_one_combines_as_at_job_creation() {
+    let defs = "  envParameterDefinitions: [{name: N, type: INT, default: 1}]\n";
+    for (first_defs, combined) in [(defs, true), ("", false)] {
+        let jt = format!(
+            "{HEAD}jobEnvironments:\n- name: E\n{first_defs}  variables: {{V: v}}\n- name: D\n\
+             {defs}  hostRequirements: {{attributes: [{{name: attr.worker.os.family, anyOf: \
+             [linux]}}]}}\n  variables: {{V: v}}\nsteps:\n- name: S\n  hostRequirements: \
+             {{attributes: [{{name: attr.worker.os.family, anyOf: [windows]}}]}}\n  {RUN}\n"
+        );
+        let mut jt = crate::env_params_common::job_ok(&jt);
+        jt.job_environments.as_mut().unwrap()[1].name = "E".to_string();
+        let s = Attached::of(
+            jt,
+            vec![crate::env_params_common::env_ok(&plain_attached("A"))],
+            &[],
+        );
+        let checked = check(&s).expect_err("expected check to fail").to_string();
+        let created = s
+            .create()
+            .expect_err("expected job creation to fail")
+            .to_string();
+        assert_eq!(checked, created);
+        assert_eq!(
+            checked.contains("no host can satisfy"),
+            combined,
+            "{checked}"
+        );
+    }
+}

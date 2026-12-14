@@ -328,11 +328,20 @@ impl<'a> DeclaringEnvironment<'a> {
     /// kept in [`PendingValues::missing`], for the caller's constraint 7
     /// error. The value checks (constraint 6, §4.5 item 3) are kept in the
     /// result, for [`commit_values`](Self::commit_values) to report.
+    ///
+    /// Before any Job Parameter value is known (`known`), no value is
+    /// computed: no `default` is resolved (a literal one is checked by
+    /// [`check_definitions`](Self::check_definitions)), each supplied
+    /// literal is converted and checked, and each format string is checked
+    /// only against the single-expression rule for a list-typed parameter
+    /// ([`tv::check_list_format_string`]); those checks wait for
+    /// `commit_values` too.
     pub(crate) fn values_for_step(
         &self,
         supplied: Option<&Supplied<'_>>,
         default_symtab: &SymbolTable,
         budgets: EvalBudgets,
+        known: bool,
         errors: &mut ValidationErrors,
     ) -> PendingValues<'a> {
         let mut pending = PendingValues {
@@ -354,17 +363,29 @@ impl<'a> DeclaringEnvironment<'a> {
                 Some((s, value)) => {
                     let path = path_field(&path_field(&s.entry_path, "parameters"), def.name());
                     let mut scratch = ValidationErrors::default();
-                    let v = resolve_value(def, value, s.symtab, budgets, &path, &mut scratch);
-                    let ok = scratch.is_empty();
+                    let v = match (value, known) {
+                        (EnvironmentParameterValue::FormatString(fs), true) => {
+                            tv::check_list_format_string(
+                                def.job_param_type(),
+                                fs,
+                                &path,
+                                &mut scratch,
+                            );
+                            None
+                        }
+                        _ => resolve_value(def, value, s.symtab, budgets, &path, &mut scratch),
+                    };
+                    let ok = scratch.is_empty() && !known;
                     pending
                         .deferred
                         .extend(scratch.errors.into_iter().map(Deferred::Error));
-                    (v, ok)
+                    (v.filter(|_| !known), ok)
                 }
                 None if def.default.is_none() => {
                     pending.missing.push(def.name());
                     (None, false)
                 }
+                None if known => (None, false),
                 None => {
                     let outcome = self.default_outcome(k, default_symtab, budgets);
                     let ok = outcome.errors.is_empty();
@@ -1109,9 +1130,10 @@ pub(crate) struct StepState<'a> {
     /// Per Environment of the Job ([`Environments`]).
     pub(crate) envs: Vec<EnvState<'a>>,
     /// Per `stepEnvironments` entry, whether its own `enableIf` lets the
-    /// Step's Sessions enter it (step 6): `true` when it is absent, `true`,
-    /// or failed (reported).
-    pub(crate) step_environments_enabled: Vec<bool>,
+    /// Step's Sessions enter it (step 6): `Some(true)` when it is absent,
+    /// `true`, or failed (reported); `None` when that is not known before
+    /// the Job is created ([`Submission::known`]).
+    pub(crate) step_environments_enabled: Vec<Option<bool>>,
     /// Its enabled `required: false` entries that named no Environment
     /// (step 3).
     pub(crate) not_found: Vec<OptionalEntryNotFound>,
@@ -1146,7 +1168,7 @@ struct Entry<'a> {
     /// Its full path.
     path: Vec<PathElement>,
     /// Its `enableIf` (step 2); `None` when that failed (reported), which
-    /// stops the Step.
+    /// stops the Step, or, before the Job is created, when it is not known.
     enabled: Option<bool>,
     /// The Environments of the Job its name refers to (step 3).
     target: EntryTarget,
@@ -1170,6 +1192,12 @@ pub(crate) struct EnvState<'a> {
     resolves_superseded_requirements: bool,
     /// The Step's checked values for it (step 7).
     pub(crate) values: Option<job::EnvironmentParameterValues>,
+    /// Before the Job is created ([`Submission::known`]): whether its own
+    /// `enableIf` is not evaluated for the Step, since it reads a value of
+    /// the Step's that is missing or a literal that does not convert
+    /// (§3.2.2 item 2), which is an error already; once that is fixed the
+    /// `enableIf` decides.
+    enable_if_not_evaluated: bool,
 }
 
 impl<'a> StepState<'a> {
@@ -1196,10 +1224,11 @@ impl<'a> StepState<'a> {
                     superseded_by: None,
                     resolves_superseded_requirements: false,
                     values: None,
+                    enable_if_not_evaluated: false,
                 })
                 .collect(),
             step_environments_enabled: vec![
-                true;
+                Some(true);
                 template.step_environments.iter().flatten().count()
             ],
             not_found: Vec::new(),
@@ -1212,6 +1241,32 @@ impl<'a> StepState<'a> {
     /// for a [`stopped`](Self::stopped) Step.
     pub(crate) fn enters_job_environment(&self, c: usize) -> bool {
         !self.stopped && self.envs[c].status == Some(EnvironmentStatus::Entered)
+    }
+
+    /// Whether an entry that is not known to be disabled names Environment
+    /// `c` ambiguously (§3.2.1 item 3): job creation computes no values
+    /// for it then, since such an enabled entry stops the Step.
+    pub(crate) fn names_environment_ambiguously(&self, c: usize) -> bool {
+        self.entries.iter().any(|e| {
+            e.enabled != Some(false)
+                && matches!(&e.target, EntryTarget::Ambiguous(many) if many.contains(&c))
+        })
+    }
+
+    /// Whether Environment `c`'s own `enableIf` is not evaluated for the
+    /// Step before the Job is created ([`EnvState::enable_if_not_evaluated`]).
+    pub(crate) fn enable_if_not_evaluated(&self, c: usize) -> bool {
+        self.envs[c].enable_if_not_evaluated
+    }
+
+    /// Whether the Step's values for Environment `c` are not known before
+    /// the Job is created: an entry whose `enableIf` is not known may name
+    /// it, and supply them. (An enabled entry that names it ambiguously
+    /// stops the Step.)
+    fn environment_values_unknown(&self, c: usize) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.enabled.is_none() && e.target.targets().contains(&c))
     }
 
     /// For Environment `c` of the Job (`de`), superseded for the Step, when its
@@ -1285,7 +1340,8 @@ impl<'a> StepState<'a> {
 /// It resolves in the Step's template scope. A duplicate entry is §3.2
 /// constraint 3, which template validation checks; it is checked again
 /// for a template edited after decoding, so a second entry is not silently
-/// ignored.
+/// ignored. Before the Job is created ([`Submission::known`]) an entry's
+/// `enableIf` is what is known of it, `None` when that is not known.
 pub(crate) fn step2_entry_enable_ifs(
     sub: &Submission<'_>,
     state: &mut StepState<'_>,
@@ -1307,13 +1363,16 @@ pub(crate) fn step2_entry_enable_ifs(
             );
             continue;
         }
-        let enabled = resolve_enable_if(
-            dep.enable_if.as_ref(),
-            &state.symtab,
-            sub.ctx,
-            &path,
-            errors,
-        );
+        let enabled = match &sub.known {
+            Some(known) => known.enable_ifs.entry(state.index, j),
+            None => resolve_enable_if(
+                dep.enable_if.as_ref(),
+                &state.symtab,
+                sub.ctx,
+                &path,
+                errors,
+            ),
+        };
         state.entries.push(Entry {
             index: j,
             dep,
@@ -1370,14 +1429,18 @@ pub(crate) fn step3_resolve_entries(
 /// `ON_REQUEST` one an enabled entry requests; then the Step's
 /// `stepEnvironments`. A disabled entry for an
 /// `ALWAYS` one is an error naming the Step and the Environment, at the
-/// entry's `enableIf`.
+/// entry's `enableIf`. One that an entry whose `enableIf` is not known
+/// may name is `NotKnown`, unless it is `ALWAYS`: before the Job is created
+/// ([`Submission::known`]), and at job creation for an entry whose
+/// `enableIf` failed, which stops the Step.
 pub(crate) fn step4_environment_set(
     envs: &Environments<'_>,
     state: &mut StepState<'_>,
     staged: &mut StagedErrors,
 ) {
     // Per Environment: whether an entry disables it, requests it, or has
-    // an `enableIf` that failed (reported at step 2, which stops the Step).
+    // an `enableIf` that failed (reported at step 2, which stops the Step)
+    // or, before the Job is created, is not known.
     let mut entry = vec![(false, false, false); envs.len()];
     for e in &state.entries {
         // A disabled entry naming several disables each (§3.2.1 item 3). An
@@ -1406,9 +1469,8 @@ pub(crate) fn step4_environment_set(
         // Before step 6, as if its own `enableIf` is `true`.
         env.status = match envs.get(c).step_status(env.entry, true) {
             KnownStatus::Known(status) => Some(status),
-            // `NotKnown` only for an entry whose `enableIf` failed, which
-            // stops the Step, so its set is never used.
-            KnownStatus::NotConsidered | KnownStatus::NotKnown => None,
+            KnownStatus::NotKnown => Some(EnvironmentStatus::NotKnown),
+            KnownStatus::NotConsidered => None,
         };
     }
 }
@@ -1417,7 +1479,9 @@ pub(crate) fn step4_environment_set(
 ///
 /// They are computed for each Environment in the Step's set, with
 /// constraint 5 (an entry's keys) and constraint 7 (every parameter without
-/// a `default` supplied). One error lists the attachments' missing
+/// a `default` supplied); before the Job is created, not for one whose
+/// values an entry whose `enableIf` is not known may supply
+/// ([`StepState::environment_values_unknown`]). One error lists the attachments' missing
 /// parameters and one the `jobEnvironments` entries', each filed under the first
 /// Environment it lists. An attachment no enabled entry can reach (§3.2.1
 /// items 3 and 4) is reported once, at the attachment
@@ -1437,9 +1501,11 @@ pub(crate) fn step5_effective_values<'a>(
     let mut step_env_names: Option<HashSet<&str>> = None;
     for c in 0..envs.len() {
         // A `jobEnvironments` entry whose name an earlier one has gets no values
-        // of its own.
+        // of its own. Before the Job is created, neither does one whose
+        // values an entry whose `enableIf` is not known may supply.
         if state.envs[c].status != Some(EnvironmentStatus::Entered)
             || envs.reached_environment(c) != c
+            || state.environment_values_unknown(c)
         {
             continue;
         }
@@ -1448,6 +1514,7 @@ pub(crate) fn step5_effective_values<'a>(
             state.supplied_for_environment(c, &none).as_ref(),
             &sub.default_symtab,
             sub.budgets,
+            sub.known.is_some(),
             staged.at(Stage::Step5, state.index, c),
         );
         let attached = envs.attachments.is_attached(c);
@@ -1533,6 +1600,10 @@ pub(crate) fn step6_enable_ifs_and_groups(
         .enumerate()
         .filter(|_| lists_env_params)
     {
+        if let Some(known) = &sub.known {
+            state.step_environments_enabled[j] = known.enable_ifs.step_environment(state.index, j);
+            continue;
+        }
         let path = path_index(&path_field(&state.path, "stepEnvironments"), j);
         // Step Environments come after every Environment of the Job in the
         // Job's Environment order.
@@ -1544,7 +1615,7 @@ pub(crate) fn step6_enable_ifs_and_groups(
             &path,
             errors,
         );
-        state.step_environments_enabled[j] = enabled != Some(false);
+        state.step_environments_enabled[j] = Some(enabled != Some(false));
     }
     let pending = |c: usize| {
         let Some(pending) = &state.envs[c].pending else {
@@ -1554,50 +1625,137 @@ pub(crate) fn step6_enable_ifs_and_groups(
     };
     let ctx = |c: usize| -> &ValidationContext { &sub.candidates[c].ctx };
     let base = |c: usize| envs.get(c).enable_if_base(sub, c, ctx(c));
+    // A Step's set is decided again where step 4 entered an Environment,
+    // and, before the Job is created, where it may (`NotKnown`, which job
+    // creation gives only a stopped Step, which does not take step 6).
+    let decides: Vec<bool> = (0..envs.len())
+        .map(|c| {
+            envs.reached_environment(c) == c
+                && matches!(
+                    state.envs[c].status,
+                    Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)
+                )
+        })
+        .collect();
     // Per Environment of the Job: for a superseded one, whether its
-    // `hostRequirements` are resolved for the Step (step 8).
+    // `hostRequirements` are resolved for the Step (step 8); before the
+    // Job is created, whether its own `enableIf` is not evaluated.
     let mut resolves_requirements = vec![false; envs.len()];
+    let mut not_evaluated = vec![false; envs.len()];
     let decisions = template::decide_job_environments(
         (0..envs.len()).map(|c| {
-            let env = &state.envs[c];
             // A `jobEnvironments` entry whose name an earlier one has, or one that
             // step 4 does not enter, is not decided again.
-            let decides =
-                env.status == Some(EnvironmentStatus::Entered) && envs.reached_environment(c) == c;
             let de = envs.get(c);
-            (de.env, de.lists_env_params, env.entry, decides)
+            (de.env, de.lists_env_params, state.envs[c].entry, decides[c])
         }),
         true,
         |c| {
             let de = envs.get(c);
+            if let Some(known) = &sub.known {
+                let (enabled, unevaluated) = known.environment_enabled(sub, envs, state, c);
+                not_evaluated[c] = unevaluated;
+                return enabled;
+            }
             Some(de.decide_enable_if(pending(c), &st.name, base(c), ctx(c)) != EnableIf::Disabled)
         },
         |c| {
-            resolves_requirements[c] =
-                envs.get(c)
-                    .superseded_requirements_resolved(pending(c), &st.name, base(c), ctx(c));
+            if sub.known.is_none() {
+                resolves_requirements[c] = envs.get(c).superseded_requirements_resolved(
+                    pending(c),
+                    &st.name,
+                    base(c),
+                    ctx(c),
+                );
+            }
         },
     );
     for (c, decision) in decisions.into_iter().enumerate() {
-        let env = &mut state.envs[c];
-        if env.status != Some(EnvironmentStatus::Entered) || envs.reached_environment(c) != c {
+        if !decides[c] {
             continue;
         }
-        if let KnownStatus::Known(status) = decision.status {
-            env.status = Some(status);
-        }
+        let env = &mut state.envs[c];
+        env.status = match decision.status {
+            KnownStatus::Known(status) => Some(status),
+            KnownStatus::NotKnown => Some(EnvironmentStatus::NotKnown),
+            // `decides` holds only for one that step 4 considers.
+            KnownStatus::NotConsidered => None,
+        };
         env.superseded_by = decision.superseded_by;
         env.resolves_superseded_requirements = resolves_requirements[c];
+        env.enable_if_not_evaluated = not_evaluated[c];
     }
     // A `jobEnvironments` entry whose name an earlier one has, which step 4 enters,
     // follows the first's decision: no entry reaches it, so it has no values
     // of its own for an `enableIf` to read.
     for c in 0..envs.len() {
         let first = envs.reached_environment(c);
-        if first != c && state.envs[c].status == Some(EnvironmentStatus::Entered) {
+        if first != c
+            && matches!(
+                state.envs[c].status,
+                Some(EnvironmentStatus::Entered | EnvironmentStatus::NotKnown)
+            )
+        {
             state.envs[c].status = state.envs[first].status;
             state.envs[c].superseded_by = state.envs[first].superseded_by;
         }
+    }
+}
+
+/// What is known before the Job is created (§7.6 rule 5), with which
+/// `check_environment_templates` takes §7.4.1's steps in place of the
+/// values job creation resolves ([`Submission::known`]).
+pub(crate) struct KnownInputs {
+    /// The Job Template's `enableIf`s, as template validation knows them,
+    /// with `Job.EnvNames` the combined Job's.
+    pub(crate) enable_ifs: tvfs::KnownEnableIfs,
+    /// Each attached Environment's own `enableIf`, as its Environment
+    /// Template's validation knows it, with `Job.EnvNames` the combined
+    /// Job's.
+    pub(crate) attached: Vec<Option<bool>>,
+    /// `Job.EnvNames`, the combined Job's (§7.4.1 step 1), with which the
+    /// fields that read it are checked again ([`super::environment_templates`]).
+    pub(crate) env_names: ExprValue,
+}
+
+impl KnownInputs {
+    /// What Environment `c`'s own `enableIf` is known to be for the Step of
+    /// `state`, by [`tv::known_enable_if_and_evaluation`], the rule
+    /// template validation reads, and whether job creation does not
+    /// evaluate it. For one with `activation: ALWAYS`, which cannot be
+    /// disabled, it is `Some(true)`; one known to be `false` for the Step
+    /// is recorded for the error job creation reports (§4 item 4, §3.2.2
+    /// item 6), [`DeclaringEnvironment::report_enable_if_errors`]. One that
+    /// has no `enableIf`, as in a document that does not list `ENV_PARAMS`,
+    /// is known to be `true`.
+    pub(crate) fn environment_enabled(
+        &self,
+        sub: &Submission<'_>,
+        envs: &Environments<'_>,
+        state: &StepState<'_>,
+        c: usize,
+    ) -> (Option<bool>, bool) {
+        let de = envs.get(c);
+        let none = BTreeMap::new();
+        let supplied = state.supplied_for_environment(c, &none);
+        let reads = tv::enable_if_reads(de.env, &sub.candidates[c].ctx);
+        let attached = self.attached.len();
+        let known = if c < attached {
+            self.attached[c]
+        } else {
+            self.enable_ifs.job_environment(c - attached)
+        };
+        let (enabled, not_evaluated) =
+            tv::known_enable_if_and_evaluation(known, &reads, supplied.map(|s| s.params));
+        if de.env.activation().can_be_disabled() {
+            return (enabled, not_evaluated);
+        }
+        if enabled == Some(false) {
+            de.always_disabled
+                .borrow_mut()
+                .push(state.template.name.clone());
+        }
+        (Some(true), false)
     }
 }
 
@@ -1610,7 +1768,10 @@ pub(crate) fn step6_enable_ifs_and_groups(
 /// `enableIf` that is `false` for some Step, each filed under the first
 /// Step it names. A `jobEnvironments` entry whose name an earlier one has (a
 /// template-validation error) is reached by no Step, so its `enableIf` is
-/// evaluated for the Job too.
+/// evaluated for the Job too. Before the Job is created
+/// ([`Submission::known`]) none is evaluated, and only the `ALWAYS`
+/// Environments known to be `false` for a Step are reported
+/// ([`KnownInputs::enabled`]).
 pub(crate) fn report_enable_if_errors(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
@@ -1625,9 +1786,11 @@ pub(crate) fn report_enable_if_errors(
         .collect();
     for c in 0..envs.len() {
         let de = envs.get(c);
-        let ctx = &sub.candidates[c].ctx;
-        let base = de.enable_if_base(sub, c, ctx);
-        de.evaluate_enable_if_for_job(base, ctx, staged.at(Stage::Step6, NO_SINGLE_INDEX, c));
+        if sub.known.is_none() {
+            let ctx = &sub.candidates[c].ctx;
+            let base = de.enable_if_base(sub, c, ctx);
+            de.evaluate_enable_if_for_job(base, ctx, staged.at(Stage::Step6, NO_SINGLE_INDEX, c));
+        }
         de.report_enable_if_errors(|first, path, message| {
             let i = step_index.get(first).copied().unwrap_or(NO_SINGLE_INDEX);
             staged.at(Stage::Step6, i, c).add(&path, message);
@@ -1704,10 +1867,12 @@ pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
     state: &StepState<'_>,
     staged: &mut StagedErrors,
 ) {
-    if !sub
-        .job_template
-        .profile()
-        .has_extension(crate::types::ModelExtension::EnvParams)
+    // Before the Job is created, template validation has checked them.
+    if sub.known.is_some()
+        || !sub
+            .job_template
+            .profile()
+            .has_extension(crate::types::ModelExtension::EnvParams)
     {
         return;
     }

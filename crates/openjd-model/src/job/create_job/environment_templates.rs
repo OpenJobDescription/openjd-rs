@@ -15,13 +15,25 @@
 //! and then the attachments ([`EntryTarget`]), and reports what the
 //! attachments alone decide ([`Attachments`]); every other rule is that of
 //! every Environment of the Job, in `env_params.rs`.
+//!
+//! [`check_environment_templates`] takes the same steps before any Job
+//! Parameter value is known, and reports what is then certain, with the
+//! conditions a submission should be warned about
+//! ([`SubmissionWarning`]); [`known_environment_statuses`] gives the
+//! statuses it knows.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::error::{path_field, ModelError, PathElement, ValidationErrors};
+use crate::error::{path_field, path_to_string, ModelError, PathElement, ValidationErrors};
 use crate::job;
-use crate::template::validate_v2023_09::helpers::capped_name_list;
-use crate::template::{self, EnvironmentActivation, EnvironmentTemplate, KnownApplicability};
+use crate::template::validate_v2023_09::helpers::{capped_name_list, steps_phrase};
+use crate::template::{
+    self, EnvironmentActivation, EnvironmentTemplate, JobTemplate, KnownApplicability,
+};
+use crate::types::{JobParameterValues, ValidationContext};
+
+use super::env_params::StepState;
+use super::staged::{Stage, StagedErrors};
 
 /// One Environment Template attached to a submission, with an optional
 /// label naming the document in messages.
@@ -87,6 +99,31 @@ impl<'a> AttachedEnvironmentTemplate<'a> {
 impl<'a> From<&'a EnvironmentTemplate> for AttachedEnvironmentTemplate<'a> {
     fn from(template: &'a EnvironmentTemplate) -> Self {
         Self::new(template)
+    }
+}
+
+/// A condition of a submission that does not reject it but that its author
+/// should hear about, which [`check_environment_templates`] reports: an
+/// attached Environment named like a `jobEnvironments` entry (Template
+/// Schemas §3.2.1 item 4) or like a `stepEnvironments` entry of a Step
+/// (item 5), which no `environment:` entry of the Job Template, or of that
+/// Step, can reach; and an enabled optional entry that names no
+/// Environment (item 2), which has no effect. Job creation reports none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmissionWarning {
+    /// Where the condition is: relative to the Job Template when no
+    /// Environment Template is attached, and otherwise starting with the
+    /// document (`JobTemplate`, the attachment's label, or
+    /// `EnvironmentTemplate[i]`), as an error path does.
+    pub path: Vec<PathElement>,
+    /// What the condition is.
+    pub message: String,
+}
+
+/// `path: message`, as an error is written.
+impl std::fmt::Display for SubmissionWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", path_to_string(&self.path), self.message)
     }
 }
 
@@ -415,24 +452,14 @@ impl Attachments {
         match target {
             EntryTarget::Absent if !required => true,
             EntryTarget::Absent => {
-                let attached_list = if self.doc_names.is_empty() {
-                    "no Environment Template is attached".to_string()
-                } else {
-                    format!(
-                        "none of the attached Environment Templates ({}) defines it",
-                        capped_name_list(
-                            self.doc_names.iter().map(String::as_str),
-                            self.doc_names.len()
-                        )
-                    )
-                };
                 errors.add(
                     env_path,
                     format!(
                         "names Environment '{environment}', which is not a jobEnvironments entry \
-                         of the Job Template, and {attached_list}. The entry is required; set \
+                         of the Job Template, and {}. The entry is required; set \
                          'required: false' if the Step can run without the Environment \
-                         (Template Schemas §3.2.1 item 2)."
+                         (Template Schemas §3.2.1 item 2).",
+                        self.none_defines()
                     ),
                 );
                 false
@@ -454,6 +481,42 @@ impl Attachments {
                 false
             }
             EntryTarget::JobEnvironment(_) | EntryTarget::Attached(_) => false,
+        }
+    }
+
+    /// Why an entry's name resolves to nothing, after "which is not a
+    /// jobEnvironments entry of the Job Template, and": no attachment, or
+    /// none of the attachments, named in a capped list, defines it.
+    fn none_defines(&self) -> String {
+        if self.doc_names.is_empty() {
+            "no Environment Template is attached".to_string()
+        } else {
+            format!(
+                "none of the attached Environment Templates ({}) defines it",
+                capped_name_list(
+                    self.doc_names.iter().map(String::as_str),
+                    self.doc_names.len()
+                )
+            )
+        }
+    }
+
+    /// The warning for an enabled optional entry naming `environment`,
+    /// which names nothing, at `env_path`, its `environment` key (§3.2.1
+    /// item 2): it has no effect.
+    pub(crate) fn optional_entry_warning(
+        &self,
+        environment: &str,
+        env_path: Vec<PathElement>,
+    ) -> SubmissionWarning {
+        SubmissionWarning {
+            path: env_path,
+            message: format!(
+                "names Environment '{environment}', which is not a jobEnvironments entry of the \
+                 Job Template, and {}. The entry has 'required: false', so it has no effect \
+                 (Template Schemas §3.2.1 item 2).",
+                self.none_defines()
+            ),
         }
     }
 
@@ -557,3 +620,260 @@ pub(crate) const EVERY_ATTACHED_ENVIRONMENT: &str =
     "every attached Environment with activation ALWAYS, each one with \
      activation BY_DEFAULT that the Step does not decline, and each one \
      with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1";
+
+/// Check a Job Template against the Environment Templates a scheduler
+/// would attach to its submission, in the scheduler's order, before any
+/// Job Parameter value is known (Template Schemas §3.2, last paragraph: a
+/// validator given the Environment Templates can check constraints 5–7
+/// early).
+///
+/// It takes [`create_job`](super::create_job())'s
+/// steps (§7.4.1 steps 2–8) with what is known before then (§7.6 rule 5)
+/// in place of the values, and `Job.EnvNames` the combined Job's (§7.4.1
+/// step 1), and reports, with job creation's messages and paths, the
+/// violations that are then certain. Each attachment's label must name
+/// its document unambiguously, as at job creation. `ctx` supplies the
+/// caller limits; the Job Template is checked under its own profile and
+/// each attachment under its own. Returns the warnings
+/// ([`SubmissionWarning`]), in attachment order and then Step and entry
+/// order, or the error, of the form job creation's has: one
+/// `ModelValidation` for `JobTemplate`, or for `Submission` with paths
+/// starting with their document when Environment Templates are attached,
+/// or the label check's `DecodeValidation`. A submission that passes can
+/// still be rejected at job creation, for a value or an `enableIf` that is
+/// not known before then. See `specs/model/job-creation.md`,
+/// "check_environment_templates".
+pub fn check_environment_templates(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    ctx: &ValidationContext,
+) -> Result<Vec<SubmissionWarning>, ModelError> {
+    check_labels(attached)?;
+    let (result, warnings, _) = known_steps(job_template, attached, ctx);
+    result.map(|()| warnings)
+}
+
+/// What [`check_environment_templates`] knows, before any Job Parameter
+/// value is, of each Step's Environments for a Job of `job_template` with
+/// exactly `attached`: for each Step, index for index, every Environment it
+/// may consider, with its status where that is certain and
+/// [`job::EnvironmentStatus::NotKnown`] where it is decided only when the
+/// Job is created, and for every Environment of a Step with an error from
+/// §7.4.1 steps 2–4, which has no fixed set. An `ON_REQUEST` Environment
+/// is listed only for a Step that may request it, and each optional entry
+/// known to name nothing in `optional_entries_not_found`. It reports
+/// nothing, labels included: call `check_environment_templates` for the
+/// errors. See `specs/model/job-creation.md`,
+/// "check_environment_templates".
+#[must_use]
+pub fn known_environment_statuses(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    ctx: &ValidationContext,
+) -> Vec<job::StepEnvironmentStatuses> {
+    known_steps(job_template, attached, ctx).2
+}
+
+/// §7.4.1 steps 2–8 for every Step of `job_template` with `attached`, with
+/// what is known before any Job Parameter value is
+/// ([`Submission::before_job_creation`](super::Submission::before_job_creation)):
+/// the errors, the warnings and each Step's statuses.
+fn known_steps(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    ctx: &ValidationContext,
+) -> (
+    Result<(), ModelError>,
+    Vec<SubmissionWarning>,
+    Vec<job::StepEnvironmentStatuses>,
+) {
+    let job_ctx = job_template
+        .default_validation_context()
+        .with_caller_limits(ctx.caller_limits.clone());
+    let none = JobParameterValues::new();
+    let sub = super::Submission::before_job_creation(job_template, attached, &none, &job_ctx);
+    let mut staged = StagedErrors::default();
+    check_fields_reading_env_names(&sub, staged.at(Stage::Validation, 0, 0));
+    let envs = super::env_params::environments(&sub, staged.at(Stage::Validation, 0, 0));
+    let mut states: Vec<StepState<'_>> = job_template
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, st)| {
+            let mut state =
+                StepState::new(&sub, i, st, openjd_expr::SymbolTable::new(), Vec::new());
+            super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged);
+            state
+        })
+        .collect();
+    super::env_params::report_enable_if_errors(&sub, &envs, &mut staged);
+    super::env_params::report_unreachable_attachments(&envs, &states, &mut staged);
+    super::statuses::check_wrap_layers(&sub, &states, &mut staged);
+    // Job creation skips the requirements of an Environment that declares
+    // parameters and has no values for the Step (§3.3.3): one an entry not
+    // known to be disabled names ambiguously, and a `jobEnvironments` entry
+    // whose name an earlier one has when that one, whose values it is
+    // given, has none; and of one whose `enableIf` is not evaluated, whose
+    // values fail, and which that `enableIf` decides once they are fixed.
+    let declares = |c: usize| envs.get(c).declares_parameters();
+    let skipped = |s: usize, c: usize| {
+        let state = &states[s];
+        let first = envs.reached_environment(c);
+        let has_values = first == c
+            || state.enters_job_environment(first)
+                && declares(first)
+                && !state.enable_if_not_evaluated(first);
+        state.enable_if_not_evaluated(c)
+            || declares(c) && (state.names_environment_ambiguously(c) || !has_values)
+    };
+    super::host_requirements::check_literal_combined_host_requirements(
+        &sub,
+        |s, c| states[s].enters_job_environment(c) && !skipped(s, c),
+        &mut staged,
+    );
+    let result = staged.finish(sub.model_name());
+    let mut warnings = attachment_warnings(&sub, &envs.attachments);
+    for state in &states {
+        for entry in &state.not_found {
+            let path = path_field(
+                &crate::error::path_index(
+                    &path_field(&state.path, "dependencies"),
+                    entry.step_template_dependency_index,
+                ),
+                "environment",
+            );
+            warnings.push(
+                envs.attachments
+                    .optional_entry_warning(&entry.environment, path),
+            );
+        }
+    }
+    for state in &mut states {
+        // A stopped Step has no fixed set of Environments, so nothing about
+        // one it considers is certain.
+        if state.stopped {
+            for env in &mut state.envs {
+                if env.status.is_some() {
+                    env.status = Some(job::EnvironmentStatus::NotKnown);
+                    env.superseded_by = None;
+                }
+            }
+            state.step_environments_enabled.fill(None);
+        }
+    }
+    let statuses = states
+        .into_iter()
+        .map(|state| super::statuses::step_statuses(&sub, &envs, state))
+        .collect();
+    (result, warnings, statuses)
+}
+
+/// The warnings about the attachments of `sub`, in attachment order, when
+/// its Job Template lists `ENV_PARAMS` (without it the Job Template has no
+/// `environment:` entries that could reach any attachment, and a
+/// submission gets no warning it did not get before the extension, RFC
+/// 0010 "Backward compatibility"): an attachment named like a
+/// `jobEnvironments` entry (§3.2.1 item 4), which no entry reaches; else
+/// one named like a `stepEnvironments` entry of some Steps (item 5), which
+/// no entry of those Steps reaches, naming them in a capped list.
+fn attachment_warnings(
+    sub: &super::Submission<'_>,
+    attachments: &Attachments,
+) -> Vec<SubmissionWarning> {
+    if !sub.lists_env_params {
+        return Vec::new();
+    }
+    // The Steps of each `stepEnvironments` name, in Step order, once each.
+    let mut step_envs: HashMap<&str, Vec<&str>> = HashMap::new();
+    for st in &sub.job_template.steps {
+        let mut seen = HashSet::new();
+        for env in st.step_environments.iter().flatten() {
+            if seen.insert(env.name.as_str()) {
+                step_envs
+                    .entry(env.name.as_str())
+                    .or_default()
+                    .push(st.name.as_str());
+            }
+        }
+    }
+    let mut warnings = Vec::new();
+    for cand in &sub.candidates[..sub.attached.len()] {
+        let name = cand.environment.name.as_str();
+        let message = if attachments.job.contains_key(name) {
+            format!(
+                "Environment '{name}' has the same name as a jobEnvironments entry of the Job \
+                 Template, so no 'environment:' dependency of the Job Template can reach it \
+                 (Template Schemas §3.2.1 item 4)."
+            )
+        } else if let Some(steps) = step_envs.get(name) {
+            format!(
+                "Environment '{name}' has the same name as a stepEnvironments entry of {}, so \
+                 no 'environment:' dependency of {} can reach it (Template Schemas §3.2.1 item \
+                 5).",
+                steps_phrase(steps),
+                if steps.len() == 1 {
+                    "that Step"
+                } else {
+                    "those Steps"
+                }
+            )
+        } else {
+            continue;
+        };
+        warnings.push(SubmissionWarning {
+            path: path_field(&cand.path, "name"),
+            message,
+        });
+    }
+    warnings
+}
+
+/// The checks of every field of `sub`'s documents that resolves when the
+/// Job is created, with `Job.EnvNames` the combined Job's (§7.4.1 step 1),
+/// as job creation checks them: template validation's format-string pass
+/// (pass 8) run again over the Job Template, when it lists `ENV_PARAMS`,
+/// and over each attachment that lists it, with the list known and every
+/// other value as template validation has it, so a value the list makes
+/// invalid, such as an action `timeout` of `{{ len(Job.EnvNames) - 3 }}`,
+/// is reported here as it is at job creation, at its path starting with its
+/// document. A field that does not read `Job.EnvNames` checks as at
+/// template validation, which passed it.
+fn check_fields_reading_env_names(sub: &super::Submission<'_>, errors: &mut ValidationErrors) {
+    use crate::template::validate_v2023_09::{env_params, format_strings};
+    let Some(known) = &sub.known else {
+        return;
+    };
+    let mut prefixed = |prefix: &[PathElement], found: ValidationErrors| {
+        for mut e in found.errors {
+            e.path.splice(0..0, prefix.iter().cloned());
+            errors.errors.push(e);
+        }
+    };
+    if sub.lists_env_params {
+        let jt = sub.job_template;
+        let job_envs = env_params::index_job_environments(jt, sub.ctx, &known.enable_ifs);
+        let mut found = ValidationErrors::default();
+        format_strings::validate_format_strings(
+            jt,
+            sub.ctx,
+            &known.enable_ifs,
+            &job_envs,
+            Some(&known.env_names),
+            &mut found,
+        );
+        prefixed(&sub.job_path, found);
+    }
+    for (d, (att, cand)) in sub.attached.iter().zip(&sub.candidates).enumerate() {
+        if !cand.lists_env_params {
+            continue;
+        }
+        let mut found = ValidationErrors::default();
+        format_strings::validate_format_strings_environment_template(
+            att.template,
+            &cand.ctx,
+            Some(&known.env_names),
+            &mut found,
+        );
+        prefixed(&attached_path(d, att), found);
+    }
+}

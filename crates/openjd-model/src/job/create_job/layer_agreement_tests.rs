@@ -67,7 +67,7 @@ fn check_agreement(
     known_counts: &mut std::collections::HashMap<String, usize>,
 ) -> usize {
     let ctx = jt.default_validation_context();
-    let known = known_enable_ifs(jt, &ctx);
+    let known = known_enable_ifs(jt, &ctx, None);
     let reads = job_environment_reads(jt, &ctx);
     let job_envs = jt.job_environments.as_deref().unwrap_or(&[]);
     let mut compared = 0;

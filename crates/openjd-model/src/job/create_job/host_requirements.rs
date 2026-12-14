@@ -930,6 +930,129 @@ pub(super) fn combine_step_host_requirements(
     }
 }
 
+/// The requirements of `hr` whose format strings are all literals, so they
+/// resolve the same whatever the Job Parameter and Environment parameter
+/// values are; `None` when there are none.
+fn literal_part(hr: &template::HostRequirements) -> Option<template::HostRequirements> {
+    let amounts: Vec<template::AmountRequirement> = hr
+        .amounts
+        .iter()
+        .flatten()
+        .filter(|a| {
+            a.name.is_literal()
+                && a.min.as_ref().is_none_or(|f| f.is_literal())
+                && a.max.as_ref().is_none_or(|f| f.is_literal())
+        })
+        .cloned()
+        .collect();
+    let attributes: Vec<template::AttributeRequirement> = hr
+        .attributes
+        .iter()
+        .flatten()
+        .filter(|a| {
+            a.name.is_literal()
+                && a.any_of
+                    .as_ref()
+                    .is_none_or(template::AttributeValues::is_literal)
+                && a.all_of
+                    .as_ref()
+                    .is_none_or(template::AttributeValues::is_literal)
+        })
+        .cloned()
+        .collect();
+    (!amounts.is_empty() || !attributes.is_empty()).then(|| template::HostRequirements {
+        amounts: (!amounts.is_empty()).then_some(amounts),
+        attributes: (!attributes.is_empty()).then_some(attributes),
+    })
+}
+
+/// §7.4.1 step 8 for `check_environment_templates`, before any Job
+/// Parameter value is known: per Step of `sub`, the literal requirements
+/// ([`literal_part`]) of its own `hostRequirements` and of each
+/// Environment of the Job that `entered(s, c)` says it certainly enters,
+/// whose document lists `ENV_PARAMS`, are [`combine`]d as job creation
+/// combines them, and each conflict is filed in `staged` under step 8. More
+/// sources can only raise a `min`, lower a `max` or narrow the common
+/// values, so each conflict found is one job creation finds too, unless a
+/// Step's values for an Environment fail, which job creation then skips. A
+/// conflict that needs a non-literal requirement is found only at job
+/// creation. See `specs/model/job-creation.md`,
+/// "check_environment_templates".
+pub(super) fn check_literal_combined_host_requirements(
+    sub: &super::Submission<'_>,
+    entered: impl Fn(usize, usize) -> bool,
+    staged: &mut super::staged::StagedErrors,
+) {
+    use super::staged::{Stage, NO_SINGLE_INDEX};
+    let no_symbols = SymbolTable::new();
+    // Each Environment's literal requirements, resolved once.
+    let env_requirements: Vec<Option<job::HostRequirements>> = sub
+        .candidates
+        .iter()
+        .map(|source| {
+            let hr = source
+                .environment
+                .host_requirements
+                .as_ref()
+                .filter(|_| source.lists_env_params)?;
+            let site = Site::environment(
+                path_field(&source.path, "hostRequirements"),
+                &source.environment.name,
+                String::new(),
+            );
+            resolve_host_requirements(
+                &literal_part(hr)?,
+                &no_symbols,
+                &source.ctx,
+                &site,
+                sub.budgets,
+                true,
+            )
+            .ok()
+            .and_then(|r| r.requirements)
+        })
+        .collect();
+    for (s, step) in sub.job_template.steps.iter().enumerate() {
+        let mut sources: Vec<Source> = sub
+            .candidates
+            .iter()
+            .zip(&env_requirements)
+            .enumerate()
+            .filter(|(c, _)| entered(s, *c))
+            .filter_map(|(_, (env, hr))| hr.clone().map(|hr| environment_source(env, hr)))
+            .collect();
+        if sources.is_empty() {
+            continue;
+        }
+        let step_path = path_index(&path_field(&sub.job_path, "steps"), s);
+        if let Some(own) = step
+            .host_requirements
+            .as_ref()
+            .and_then(literal_part)
+            .and_then(|own| {
+                resolve_host_requirements(
+                    &own,
+                    &no_symbols,
+                    sub.ctx,
+                    &Site::step(s, &step.name, sub.model_name(), &sub.job_path),
+                    sub.budgets,
+                    sub.lists_env_params,
+                )
+                .ok()
+            })
+            .and_then(|r| r.requirements)
+        {
+            sources.insert(0, step_source(&step_path, own));
+        }
+        combine(
+            &step.name,
+            &step_path,
+            &sources,
+            staged.at(Stage::Step8, s, NO_SINGLE_INDEX),
+        );
+    }
+}
+
 /// Environment `source`'s requirements `hr`, at `hr_path`, checked with
 /// the concrete values `values` and the parameters `unresolved` (name and
 /// type) as `unresolved[T]` (§4 items 5 and 7), in the scope §7.3.2 gives,

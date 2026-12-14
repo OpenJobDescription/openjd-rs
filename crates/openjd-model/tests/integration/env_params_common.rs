@@ -16,8 +16,9 @@ use openjd_model::job::{
 use openjd_model::template::parse::{document_string_to_object, DocumentType};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
-    create_job, decode_environment_template, decode_job_template, AttachedEnvironmentTemplate,
-    CallerLimits, ModelError, ValidationContext,
+    check_environment_templates, create_job, decode_environment_template, decode_job_template,
+    known_environment_statuses, AttachedEnvironmentTemplate, CallerLimits, ModelError,
+    ValidationContext,
 };
 
 // ---------------------------------------------------------------------
@@ -451,8 +452,12 @@ pub fn assert_statuses_agree(jt: &JobTemplate, job: &Job) {
 /// ones, in order, are the Step's `step_environments`; a row's scope is
 /// `Attached` exactly when its document is an Environment Template; and a
 /// row names who superseded it exactly when it is superseded. Without
-/// statuses, every Environment of the Job is entered.
+/// statuses, every Environment of the Job is entered. And
+/// `check_environment_templates` accepts the submission, whose Job is
+/// created, with what it knows agreeing with job creation
+/// ([`assert_known_statuses_agree`]).
 pub fn assert_statuses_agree_with(jt: &JobTemplate, envs: &[EnvironmentTemplate], job: &Job) {
+    assert_known_statuses_agree(jt, envs, job);
     use openjd_model::job::{EnvironmentScope, EnvironmentStatus};
     let env_params = openjd_model::ModelExtension::EnvParams;
     let lists_env_params = jt.profile().has_extension(env_params)
@@ -549,6 +554,89 @@ pub fn assert_statuses_agree_with(jt: &JobTemplate, envs: &[EnvironmentTemplate]
                     "{statuses:?}"
                 );
             }
+        }
+    }
+}
+
+/// That `check_environment_templates` accepts `jt` with `envs` attached,
+/// labelled as `job`'s documents name them, since `job` was created from
+/// them, and that what `known_environment_statuses` knows of each Step is
+/// what job creation decided: each row it gives a status other than
+/// `NotKnown` is the created Step's row for that Environment, its
+/// `superseded_by` too when it names one; each created row is one it lists;
+/// and each optional entry it knows names nothing is one job creation
+/// records. The check runs under the Job Template's own context, whose
+/// caller limits are the defaults, so it is no stricter than the context
+/// the Job was created with.
+pub fn assert_known_statuses_agree(jt: &JobTemplate, envs: &[EnvironmentTemplate], job: &Job) {
+    use openjd_model::job::EnvironmentStatus;
+    let labels: Vec<Option<&str>> = (0..envs.len())
+        .map(|i| {
+            match job
+                .job_environment_documents
+                .as_deref()
+                .and_then(|d| d.get(i))
+            {
+                Some(Document::EnvironmentTemplate { label, .. }) => label.as_deref(),
+                _ => None,
+            }
+        })
+        .collect();
+    let attached: Vec<AttachedEnvironmentTemplate<'_>> = envs
+        .iter()
+        .zip(&labels)
+        .map(|(t, l)| match l {
+            Some(l) => AttachedEnvironmentTemplate::new(t).with_label(l),
+            None => AttachedEnvironmentTemplate::new(t),
+        })
+        .collect();
+    let ctx = jt.default_validation_context();
+    if let Err(e) = check_environment_templates(jt, &attached, &ctx) {
+        panic!("check_environment_templates rejects a submission whose Job is created:\n{e}");
+    }
+    let known = known_environment_statuses(jt, &attached, &ctx);
+    assert_eq!(known.len(), job.steps.len());
+    let key = |r: &openjd_model::job::StepEnvironmentStatus| {
+        (r.document.clone(), r.environment.clone(), r.scope)
+    };
+    for (step, known) in job.steps.iter().zip(&known) {
+        let Some(created) = &step.environment_statuses else {
+            continue;
+        };
+        for row in &known.environments {
+            let found = created.environments.iter().find(|c| key(c) == key(row));
+            if row.status == EnvironmentStatus::NotKnown {
+                continue;
+            }
+            let found = found.unwrap_or_else(|| {
+                panic!(
+                    "Step {}: known row {row:?} is not in {created:?}",
+                    step.name
+                )
+            });
+            assert_eq!(found.status, row.status, "Step {}: {row:?}", step.name);
+            assert_eq!(
+                found.exclusive_group, row.exclusive_group,
+                "Step {}",
+                step.name
+            );
+            if row.superseded_by.is_some() {
+                assert_eq!(found.superseded_by, row.superseded_by, "Step {}", step.name);
+            }
+        }
+        for row in &created.environments {
+            assert!(
+                known.environments.iter().any(|k| key(k) == key(row)),
+                "Step {}: created row {row:?} is not in {known:?}",
+                step.name
+            );
+        }
+        for entry in &known.optional_entries_not_found {
+            assert!(
+                created.optional_entries_not_found.contains(entry),
+                "Step {}: {entry:?}",
+                step.name
+            );
         }
     }
 }

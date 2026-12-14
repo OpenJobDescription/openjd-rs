@@ -944,8 +944,9 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
   environment's status for the step with `decide_job_environments`, the rule job creation's
   §7.4.1 steps 4 and 6 decide with, passing that the documents before the Job Template's own
   (the Environment Templates to be attached) are not known, and builds the step's layers from
-  those statuses with `wrap_layers`, the function job creation's single-layer check builds them
-  with, so wherever a status is known here job creation decides the same one
+  those statuses with `wrap_layers`, the function job creation's single-layer check, and
+  `check_environment_templates`', build them with, so wherever a status is known here job creation
+  decides the same one
   ([job-creation.md](job-creation.md#step-7-value-checks-and-the-single-layer-rule)). So two
   wrapping environments of one group are valid here, and job creation counts only the one it
   enters.

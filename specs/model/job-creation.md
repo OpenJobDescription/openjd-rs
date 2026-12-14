@@ -955,10 +955,11 @@ Environment's place in the Job's Environment order. Once every Step is decided, 
 Environments of the Job it enters and its Step Environments that step 6 did not disable. More than
 one Environment that defines wrap hooks is an error at `steps[i]` naming them. Steps with the same
 list of layers get one error, at the first one's path and filed under it, naming them ("the
-Sessions of Steps 'A' and 'B' would enter …"), as template validation reports it. Both stages
-build a Step's layers with one function, `wrap_layers`, from the statuses they decided: template
-validation from what is certain (§7.6 rule 5; see [validation.md](validation.md)), job creation
-from steps 4 and 6, so this check also covers an `enableIf` known only at job creation, on an
+Sessions of Steps 'A' and 'B' would enter …"), as template validation reports it. Both stages,
+and [check_environment_templates](#check_environment_templates), build a Step's layers with one
+function, `wrap_layers`, from the statuses they decided: template validation from what is certain
+(§7.6 rule 5; see [validation.md](validation.md)), `check_environment_templates` from what is
+certain with the attachments known, job creation from steps 4 and 6, so this check also covers an `enableIf` known only at job creation, on an
 entry or an Environment, and an `exclusiveGroup`, which template validation leaves to job
 creation: job creation checks the final set, without a disabled or superseded Environment.
 
@@ -1335,8 +1336,9 @@ other Steps reach it as usual. Constraint 7 for the other attachments is one err
 from the `jobEnvironments` entries', with the reason "every attached Environment with activation ALWAYS,
 each one with activation BY_DEFAULT that the Step does not decline, and each one with activation
 ON_REQUEST that the Step requests; Template Schemas §3.2.1". Job creation reports no warning for
-an attachment named like a `jobEnvironments` entry, the condition §3.2.1 item 4 says an implementation
-should warn of.
+an attachment named like a `jobEnvironments` entry or a `stepEnvironments` entry, the conditions
+§3.2.1 items 4 and 5 say an implementation should warn of;
+[check_environment_templates](#check_environment_templates) does.
 
 **Deciding the attached Environments (steps 4, 6 to 8).** An attached Environment is decided
 exactly as a `jobEnvironments` entry is: its `activation` and the Step's entries (step 4), then its own
@@ -1358,6 +1360,116 @@ attachment lists `ENV_PARAMS`, and list the attached Environments first, with sc
 and their document; `superseded_by` names a winner by its document too. `Job::entered_job_environments`
 reads them, or, with none, lists every Environment of the Job with its document from
 `job_environment_documents`. Job creation reports no warnings.
+
+### check_environment_templates
+
+```rust
+pub fn check_environment_templates(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    ctx: &ValidationContext,
+) -> Result<Vec<SubmissionWarning>, ModelError>
+
+pub fn known_environment_statuses(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    ctx: &ValidationContext,
+) -> Vec<StepEnvironmentStatuses>
+```
+
+The checks of [job creation with attached Environment Templates](#attached-environment-templates)
+that need no Job Parameter values, run on a decoded Job Template with the Environment Templates a
+scheduler would attach to its submission, in the scheduler's order, before any Job Parameter value
+is known (Template Schemas §3.2, last paragraph: a validator given the Environment Templates can
+check constraints 5–7 early). It takes the same steps as
+[job creation](#environments-and-their-values-env_params), under the Job Template's own context
+with the caller limits of `ctx`, each attachment under its own profile, reading what is known
+before the Job is created (§7.6 rule 5) in place of the values: the Job Template's `enableIf`s as
+template validation knows them, each attachment's own as its Environment Template's validation
+knows it, and `Job.EnvNames` the combined Job's, the attached Environments' names first (§7.4.1
+step 1), which the documents decide. Each Step's states are computed once, and every later check
+reads them:
+
+- labels: as at job creation, the first label that could not name its document is a
+  `DecodeValidation` error, before any other check;
+- before any Step: an Environment's literal `default`s, as at job creation; and the fields that
+  resolve when the Job is created, checked with `Job.EnvNames` known: template validation's
+  format-string checks (pass 8) run again over the Job Template, when it lists `ENV_PARAMS`, and
+  over each attachment that lists it, with the list known and every other value as template
+  validation has it, so a value the list makes invalid (an action `timeout` of
+  `{{ len(Job.EnvNames) - 3 }}` with one attachment, an entry's value of `{{ Job.EnvNames[2] }}`
+  with two Environments of the Job) is the error job creation gives, at its path starting with its
+  document. A field that does not read the list checks as template validation checked it;
+- step 2: an entry is enabled, disabled, or not known;
+- step 3: as at job creation, for an entry known to be enabled;
+- step 4: an Environment that an entry not known to be enabled or disabled may name is
+  `NotKnown`, unless it is `ALWAYS`. A disabled entry for an `ALWAYS` Environment is reported;
+- step 5: a literal value is converted and checked, a format string only against the
+  single-expression rule, and no `default` is resolved. An Environment whose values an entry not
+  known to be enabled may supply gets no values and no constraint 7 check for the Step;
+- step 6: a Step Environment's `enableIf` is what is known of it. An Environment of the Job's own
+  `enableIf` is what is known of it for the Step, by the rule template validation reads
+  (`known_enable_if_for_step`): `true`, not evaluated, where it reads a value of the Step's that is
+  missing or a literal that does not convert (§3.2.2 item 2), and not known where it reads a
+  format-string value, which may fail to resolve, unless it is known to be `true`. One with
+  `activation: ALWAYS` is entered, and one whose `enableIf` is known to be `false` for a Step is
+  the error job creation gives (§4 item 4). The groups are decided by `decide_job_environments`,
+  as at job creation, with every document known: an Environment is `Entered`, `Disabled` or
+  `Superseded` only when that is certain, and `NotKnown` otherwise. The first attachment of a group
+  that is certainly entered takes it, and `superseded_by` names the winner only where it is
+  certain. No `enableIf` is evaluated for the Job;
+- step 7: the value checks are reported for each Environment certainly `Entered`, and the
+  single-layer rule counts the Environments and Step Environments certainly entered, with the
+  layer function template validation and job creation share (`wrap_layers_of_documents`), so this
+  is its third caller and a clash that exists only with the attachments is reported, including one
+  entered because its `enableIf` is not evaluated, as job creation counts it;
+- step 8: the literal requirements of the Step and of each Environment certainly entered, whose
+  document lists `ENV_PARAMS`, are combined, leaving out those job creation skips: one whose
+  `enableIf` is not evaluated, and one with parameters that gets no values (an attachment an entry
+  not known to be disabled names ambiguously, and a `jobEnvironments` entry whose name an earlier
+  one has, unless that one is entered with parameters and its `enableIf` evaluated).
+
+A Step with an error from steps 2–4 is stopped, as at job creation, and the errors are reported
+in job creation's order, in one `ModelValidation`, for `JobTemplate` without an attachment and
+`Submission` with one, with paths starting with their document when Environment Templates are
+attached. The caller limits that measure the created Job (its task count, and its script and
+Environment sizes) are not checked; the caller's evaluation budgets apply to every evaluation, and
+one with values unresolved counts the operations of both branches of an `if`/`else`, as template
+validation's does. A single-layer or
+host-requirement error names only what is certain, so job creation can count or name more (and
+group the Steps of a single-layer error differently, at another Step's path), and a constraint 7
+error leaves out the Environments the Step's values are not known for, so job creation's can list
+more. An Environment whose values fail is still combined at step 8, while job creation skips it, so
+`check_environment_templates` can report one more conflict.
+
+On success it returns the warnings, `SubmissionWarning { path, message }`, which display as
+`path: message`, in this order: for each attachment, in attachment order, when the Job Template
+lists `ENV_PARAMS` (without it the Job Template has no `environment:` entries that could reach an
+attachment, and a submission gets no warning it did not get before the extension, RFC 0010
+"Backward compatibility"), one named like a `jobEnvironments` entry, at `<document> -> environment
+-> name`: "Environment 'Conda' has the same name as a jobEnvironments entry of the Job Template, so
+no 'environment:' dependency of the Job Template can reach it (Template Schemas §3.2.1 item 4)." (item
+4), else one named like a `stepEnvironments` entry of some Steps, naming them in a capped list:
+"Environment 'E' has the same name as a stepEnvironments entry of Step 'S', so no 'environment:'
+dependency of that Step can reach it (Template Schemas §3.2.1 item 5)." (item 5); then, in Step and
+entry order, each enabled `required: false` entry that names nothing, at its `environment`:
+"names Environment 'Docker', which is not a jobEnvironments entry of the Job Template, and none of
+the attached Environment Templates (EnvironmentTemplate[0]) defines it. The entry has 'required:
+false', so it has no effect (Template Schemas §3.2.1 item 2).", the entries job creation records in
+`optional_entries_not_found`. An attachment that no Step can supply is an error, not a warning
+(§3.2.1 items 3 to 5, as at job creation).
+
+`known_environment_statuses` returns the same pass's statuses, per Step, index for index, and
+reports nothing, not even a label's error. Every Environment a stopped Step considers, and each of
+its Step Environments, is `NotKnown`, since the Step has no fixed set; an `ON_REQUEST` Environment
+is listed for a Step that may request it, and `optional_entries_not_found` lists the entries known
+to name nothing. Where it gives a status other than `NotKnown`, a Job created from the same
+documents gives the Step that status. With no attachments it describes a Job with none. A
+submission that passes `check_environment_templates` can still be rejected at job creation, for a
+format-string value, a non-literal `default` or host requirement, an `enableIf` that is not known
+before then, or a caller limit; one whose Job is created passes it, unless `ctx`'s evaluation
+budgets are exceeded only because an evaluation with a value unresolved counts both branches of an
+`if`/`else`, which job creation, with the value concrete, does not.
 
 ### convert_environment
 

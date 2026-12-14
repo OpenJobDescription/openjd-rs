@@ -73,11 +73,26 @@ pub openjd_model::create_job::PathParameterOptions::job_template_dir: &'a str
 pub openjd_model::create_job::PathParameterOptions::path_format: openjd_expr::path_mapping::PathFormat
 impl<'a> openjd_model::job::create_job::parameters::PathParameterOptions<'a>
 pub fn openjd_model::job::create_job::parameters::PathParameterOptions<'a>::new(&'a str, &'a str) -> Self
+pub struct openjd_model::create_job::SubmissionWarning
+pub openjd_model::create_job::SubmissionWarning::message: alloc::string::String
+pub openjd_model::create_job::SubmissionWarning::path: alloc::vec::Vec<openjd_model::error::PathElement>
+impl core::clone::Clone for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::clone(&self) -> openjd_model::SubmissionWarning
+impl core::cmp::Eq for openjd_model::SubmissionWarning
+impl core::cmp::PartialEq for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::eq(&self, &openjd_model::SubmissionWarning) -> bool
+impl core::fmt::Debug for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_model::SubmissionWarning
 pub fn openjd_model::create_job::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
+pub fn openjd_model::create_job::check_environment_templates(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> core::result::Result<alloc::vec::Vec<openjd_model::SubmissionWarning>, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::create_job::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> openjd_model::job::Environment
 pub fn openjd_model::create_job::create_job(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::evaluate_let_bindings(&[alloc::string::String], &openjd_expr::symbol_table::SymbolTable, core::option::Option<&openjd_expr::function_library::FunctionLibrary>, openjd_expr::path_mapping::PathFormat, core::option::Option<usize>, core::option::Option<usize>) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
+pub fn openjd_model::create_job::known_environment_statuses(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> alloc::vec::Vec<openjd_model::job::StepEnvironmentStatuses>
 pub fn openjd_model::create_job::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::create_job::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
 pub mod openjd_model::error
@@ -221,11 +236,26 @@ pub openjd_model::job::create_job::PathParameterOptions::job_template_dir: &'a s
 pub openjd_model::job::create_job::PathParameterOptions::path_format: openjd_expr::path_mapping::PathFormat
 impl<'a> openjd_model::job::create_job::parameters::PathParameterOptions<'a>
 pub fn openjd_model::job::create_job::parameters::PathParameterOptions<'a>::new(&'a str, &'a str) -> Self
+pub struct openjd_model::job::create_job::SubmissionWarning
+pub openjd_model::job::create_job::SubmissionWarning::message: alloc::string::String
+pub openjd_model::job::create_job::SubmissionWarning::path: alloc::vec::Vec<openjd_model::error::PathElement>
+impl core::clone::Clone for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::clone(&self) -> openjd_model::SubmissionWarning
+impl core::cmp::Eq for openjd_model::SubmissionWarning
+impl core::cmp::PartialEq for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::eq(&self, &openjd_model::SubmissionWarning) -> bool
+impl core::fmt::Debug for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_model::SubmissionWarning
 pub fn openjd_model::job::create_job::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
+pub fn openjd_model::job::create_job::check_environment_templates(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> core::result::Result<alloc::vec::Vec<openjd_model::SubmissionWarning>, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::job::create_job::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> openjd_model::job::Environment
 pub fn openjd_model::job::create_job::create_job(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::evaluate_let_bindings(&[alloc::string::String], &openjd_expr::symbol_table::SymbolTable, core::option::Option<&openjd_expr::function_library::FunctionLibrary>, openjd_expr::path_mapping::PathFormat, core::option::Option<usize>, core::option::Option<usize>) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
+pub fn openjd_model::job::create_job::known_environment_statuses(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> alloc::vec::Vec<openjd_model::job::StepEnvironmentStatuses>
 pub fn openjd_model::job::create_job::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::job::create_job::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
 pub mod openjd_model::job::step_dependency_graph
@@ -345,6 +375,7 @@ pub fn openjd_model::job::EnvironmentScope::deserialize<__D>(__D) -> core::resul
 pub openjd_model::job::EnvironmentStatus::Declined
 pub openjd_model::job::EnvironmentStatus::Disabled
 pub openjd_model::job::EnvironmentStatus::Entered
+pub openjd_model::job::EnvironmentStatus::NotKnown
 pub openjd_model::job::EnvironmentStatus::Superseded
 pub openjd_model::job::EnvironmentStatus::Unrecognized
 impl core::clone::Clone for openjd_model::job::EnvironmentStatus
@@ -2508,6 +2539,19 @@ impl core::iter::traits::iterator::Iterator for openjd_model::job::step_param_sp
 pub type openjd_model::job::step_param_space::StepParameterSpaceIterator::Item = indexmap::map::IndexMap<alloc::string::String, openjd_model::types::TaskParameterValue>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::next(&mut self) -> core::option::Option<openjd_model::types::TaskParameterSet>
 pub fn openjd_model::job::step_param_space::StepParameterSpaceIterator::size_hint(&self) -> (usize, core::option::Option<usize>)
+pub struct openjd_model::SubmissionWarning
+pub openjd_model::SubmissionWarning::message: alloc::string::String
+pub openjd_model::SubmissionWarning::path: alloc::vec::Vec<openjd_model::error::PathElement>
+impl core::clone::Clone for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::clone(&self) -> openjd_model::SubmissionWarning
+impl core::cmp::Eq for openjd_model::SubmissionWarning
+impl core::cmp::PartialEq for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::eq(&self, &openjd_model::SubmissionWarning) -> bool
+impl core::fmt::Debug for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_model::SubmissionWarning
+pub fn openjd_model::SubmissionWarning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_model::SubmissionWarning
 pub struct openjd_model::TaskParameterValue
 pub openjd_model::TaskParameterValue::param_type: openjd_model::types::TaskParameterType
 pub openjd_model::TaskParameterValue::value: openjd_expr::value::ExprValue
@@ -2552,6 +2596,7 @@ pub fn openjd_model::error::ValidationErrors::fmt(&self, &mut core::fmt::Formatt
 impl core::fmt::Display for openjd_model::error::ValidationErrors
 pub fn openjd_model::error::ValidationErrors::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn openjd_model::build_symbol_table(&openjd_model::types::JobParameterValues) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
+pub fn openjd_model::check_environment_templates(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> core::result::Result<alloc::vec::Vec<openjd_model::SubmissionWarning>, openjd_model::error::ModelError>
 pub fn openjd_model::convert_environment(&openjd_model::template::Environment) -> openjd_model::job::Environment
 pub fn openjd_model::convert_environment_with_symtab(&openjd_model::template::Environment, core::option::Option<&openjd_expr::symbol_table::SymbolTable>) -> openjd_model::job::Environment
 pub fn openjd_model::create_job(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::JobParameterValues, &openjd_model::types::ValidationContext) -> core::result::Result<openjd_model::job::Job, openjd_model::error::ModelError>
@@ -2559,6 +2604,7 @@ pub fn openjd_model::decode_environment_template(serde_json::value::Value, core:
 pub fn openjd_model::decode_job_template(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<openjd_model::template::JobTemplate, openjd_model::error::ModelError>
 pub fn openjd_model::decode_template(serde_json::value::Value, core::option::Option<&[&str]>, &openjd_model::types::CallerLimits) -> core::result::Result<openjd_model::template::parse::DecodedTemplate, openjd_model::error::ModelError>
 pub fn openjd_model::evaluate_let_bindings(&[alloc::string::String], &openjd_expr::symbol_table::SymbolTable, core::option::Option<&openjd_expr::function_library::FunctionLibrary>, openjd_expr::path_mapping::PathFormat, core::option::Option<usize>, core::option::Option<usize>) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_model::error::ModelError>
+pub fn openjd_model::known_environment_statuses(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::types::ValidationContext) -> alloc::vec::Vec<openjd_model::job::StepEnvironmentStatuses>
 pub fn openjd_model::merge_job_parameter_definitions(&openjd_model::template::JobTemplate, &[openjd_model::AttachedEnvironmentTemplate<'_>]) -> core::result::Result<alloc::vec::Vec<openjd_model::job::create_job::parameters::MergedParameterDefinition>, openjd_model::error::ModelError>
 pub fn openjd_model::preprocess_job_parameters(&openjd_model::template::JobTemplate, &openjd_model::types::JobParameterInputValues, &[openjd_model::AttachedEnvironmentTemplate<'_>], &openjd_model::job::create_job::parameters::PathParameterOptions<'_>) -> core::result::Result<openjd_model::types::JobParameterValues, openjd_model::error::ModelError>
 pub type openjd_model::Extensions = std::collections::hash::set::HashSet<openjd_model::types::ModelExtension>

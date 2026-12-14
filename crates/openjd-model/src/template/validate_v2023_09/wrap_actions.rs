@@ -23,7 +23,9 @@
 //!   `enableIf` is `false`) may define any wrap hook. Template validation
 //!   of a Job Template that lists `ENV_PARAMS` counts only the Environments
 //!   certainly entered, and job creation checks each step's final set over
-//!   the Environments of the Job, attached ones included. Both decide each
+//!   the Environments of the Job, attached ones included;
+//!   `check_environment_templates` counts the Environments of the Job
+//!   certainly entered with the attachments known. All three decide each
 //!   Environment's status with [`decide_job_environments`] and build a Step's layers from it with
 //!   [`wrap_layers`], and report it with [`report_wrap_layers`], once for
 //!   Steps with the same layers.

@@ -53,8 +53,8 @@ impl From<crate::template::validate_v2023_09::helpers::CapabilityKind> for HostR
 /// whether the Step's Sessions enter it, and if not, which decision of
 /// Template Schemas §7.4.1 left it out.
 ///
-/// Serialized as `"ENTERED"`, `"DECLINED"`, `"DISABLED"` or `"SUPERSEDED"`.
-/// `Entered` is the only status
+/// Serialized as `"ENTERED"`, `"DECLINED"`, `"DISABLED"`, `"SUPERSEDED"`
+/// or `"NOT_KNOWN"`. `Entered` is the only status
 /// whose Environment a Session enters: for a row of a scope other than
 /// [`EnvironmentScope::Step`], every other status, including any a later
 /// version adds, means it is not entered. So a reader decodes a status it
@@ -86,6 +86,14 @@ pub enum EnvironmentStatus {
     /// `false` or a value is missing, only so that their errors are
     /// reported.
     Superseded,
+    /// Given only by
+    /// [`known_environment_statuses`](crate::known_environment_statuses),
+    /// before the Job is created, never by job creation: which of the
+    /// others it is, or for an `ON_REQUEST` one whether the Step considers
+    /// it at all, depends on an `enableIf` that is not known before then
+    /// (Template Schemas §4, after item 10; §7.6 rule 5), or the Step has
+    /// an error from §7.4.1 steps 2–4, so it has no fixed set.
+    NotKnown,
     /// A status this version does not know, decoded from JSON that a later
     /// version wrote: for a row of a scope other than
     /// [`EnvironmentScope::Step`], the Environment is not entered. The
@@ -177,7 +185,9 @@ pub struct SupersedingEnvironment {
 /// An enabled `environment:` entry with `required: false` that resolved to
 /// no Environment (Template Schemas §3.2.1 item 2), so it has no effect.
 /// Job creation reports no warning for it; this record is how a consumer
-/// learns of it.
+/// learns of it. Before the Job is created,
+/// [`check_environment_templates`](crate::check_environment_templates)
+/// warns of it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionalEntryNotFound {
@@ -347,6 +357,20 @@ mod tests {
         }
     }
 
+    /// `NotKnown`, which only `known_environment_statuses` gives, is
+    /// written and read back as `NOT_KNOWN`.
+    #[test]
+    fn not_known_round_trips() {
+        assert_eq!(
+            serde_json::to_string(&EnvironmentStatus::NotKnown).unwrap(),
+            r#""NOT_KNOWN""#
+        );
+        assert_eq!(
+            serde_json::from_str::<EnvironmentStatus>(r#""NOT_KNOWN""#).unwrap(),
+            EnvironmentStatus::NotKnown
+        );
+    }
+
     /// A status that a later version wrote decodes as `Unrecognized`, and
     /// `Unrecognized` cannot be written back; an unknown scope still fails.
     #[test]
@@ -381,7 +405,7 @@ mod tests {
         let decoded: StepEnvironmentStatus = serde_json::from_str(&later).unwrap();
         assert_eq!(decoded.status, EnvironmentStatus::Entered);
         // The status itself is lost: two unknown statuses decode equal.
-        let [a, b] = ["LATER", "NOT_KNOWN"].map(|status| {
+        let [a, b] = ["LATER", "NOT_KNOWN_YET"].map(|status| {
             serde_json::from_str::<StepEnvironmentStatus>(&row("JOB", status)).unwrap()
         });
         assert_eq!(a, b);

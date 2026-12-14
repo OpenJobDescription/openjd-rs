@@ -223,7 +223,8 @@ pub struct SupersedingEnvironment {       // serde: {"document": {"kind": "JobTe
 
 #[non_exhaustive] pub enum EnvironmentScope { Attached, Job, Step } // serde: "ATTACHED", "JOB", "STEP"
 #[non_exhaustive] pub enum EnvironmentStatus {                     // serde: "ENTERED", "DECLINED",
-    Entered, Declined, Disabled, Superseded,                       //   "DISABLED", "SUPERSEDED"
+    Entered, Declined, Disabled, Superseded,                       //   "DISABLED", "SUPERSEDED",
+    NotKnown,                                                      //   "NOT_KNOWN"
     #[serde(other, skip_serializing)] Unrecognized,                // any other variant name; not written
 }
 
@@ -253,7 +254,9 @@ Environment, or one from a document that does not list `ENV_PARAMS`, either of w
 validation rejects) is not written, and a `jobEnvironments` entry
 named like an earlier one (also a template-validation error) records the first's group, whose
 decision it takes. A Step Environment is `Entered` or `Disabled`, and only the `Entered` ones
-are in the Step's `step_environments`.
+are in the Step's `step_environments`. Job creation never writes `NotKnown`:
+`known_environment_statuses` gives it, before the Job is created, for an Environment whose status
+is decided only then (see [job-creation.md](job-creation.md#check_environment_templates)).
 `optional_entries_not_found` lists the Step's enabled `required: false` entries that named no
 Environment. `step_template_dependency_index` is the entry's 0-based index in the Step
 template's `dependencies` (the path `steps[i] -> dependencies[j]`); `job::Step::dependencies`
@@ -285,7 +288,8 @@ An unknown `scope` or `document` kind names an Environment the reader cannot ide
 rejects the whole Step: neither has a fallback, so a reader built before `Attached` rejects a Step
 with an attached row rather than read it as a `jobEnvironments` entry's.
 Job creation reports no warnings: `optional_entries_not_found` is where a consumer learns of an
-optional entry that had no effect (§3.2.1 item 2).
+optional entry that had no effect (§3.2.1 item 2). Before the Job is created,
+`check_environment_templates` warns of each such entry it knows names nothing.
 
 The Session runtime reads none of this: a caller that runs a Step enters the Environments of the Job
 `Job::entered_job_environments` lists for it, in that order, then the Step's own Step

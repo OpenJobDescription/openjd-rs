@@ -211,12 +211,12 @@ pub(crate) fn validate_job_template(
 
     // What each `enableIf` is known to be here (§7.6 rule 5), which every
     // check below that depends on one reads.
-    let known = format_strings::known_enable_ifs(jt, ctx);
+    let known = format_strings::known_enable_ifs(jt, ctx, None);
     // The `jobEnvironments` entries that entries name, for passes 8 and 11.
     let job_envs = env_params::index_job_environments(jt, ctx, &known);
 
     // Pass 8: Format strings (base or EXPR profile)
-    format_strings::validate_format_strings(jt, ctx, &known, &job_envs, &mut errors);
+    format_strings::validate_format_strings(jt, ctx, &known, &job_envs, None, &mut errors);
 
     // Pass 9: TASK_CHUNKING (validate or reject)
     task_chunking::validate_task_chunking(jt, ctx, &mut errors);
@@ -293,7 +293,7 @@ pub fn validate_environment_template(
     feature_bundle_1::validate_feature_bundle_1_environment_template(et, ctx, &mut errors);
 
     // Pass 8: Format strings (base or EXPR profile)
-    format_strings::validate_format_strings_environment_template(et, ctx, &mut errors);
+    format_strings::validate_format_strings_environment_template(et, ctx, None, &mut errors);
 
     // WRAP_ACTIONS gating (RFC 0008)
     wrap_actions::validate_wrap_actions_environment_template(et, ctx, &mut errors);

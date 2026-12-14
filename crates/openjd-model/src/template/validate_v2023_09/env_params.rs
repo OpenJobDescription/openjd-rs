@@ -633,7 +633,7 @@ pub fn validate_env_params_environment_template(
         &path_field(&[], "environment"),
         EnvPlacement::Declaring,
         active,
-        super::format_strings::known_environment_template_enable_if(et, ctx),
+        super::format_strings::known_environment_template_enable_if(et, ctx, None),
         &limits,
         errors,
     );
@@ -1097,13 +1097,27 @@ pub(crate) fn known_enable_if_for_step(
     reads: &[&EnvironmentParameterDefinition],
     supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
 ) -> Option<bool> {
+    known_enable_if_and_evaluation(known, reads, supplied).0
+}
+
+/// [`known_enable_if_for_step`], and whether job creation certainly does
+/// not evaluate the `enableIf` for the Step: it reads a value that is
+/// missing or a literal that does not convert (§3.2.2 item 2), so the
+/// result is `Some(true)` only because the value is an error already.
+/// `check_environment_templates` reads both, as job creation decides
+/// (`KnownInputs` in `job/create_job/env_params.rs`).
+pub(crate) fn known_enable_if_and_evaluation(
+    known: Option<bool>,
+    reads: &[&EnvironmentParameterDefinition],
+    supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
+) -> (Option<bool>, bool) {
     let mut may_fail = false;
     for def in reads {
         match supplied
             .and_then(|p| p.get(def.name()))
             .or(def.default.as_ref())
         {
-            None => return Some(true),
+            None => return (Some(true), true),
             Some(EnvironmentParameterValue::FormatString(_)) => may_fail = true,
             Some(EnvironmentParameterValue::Literal(lit)) => {
                 let converted = convert_and_check_literal_value(
@@ -1113,12 +1127,12 @@ pub(crate) fn known_enable_if_for_step(
                     &mut ValidationErrors::default(),
                 );
                 if converted.0.is_none() {
-                    return Some(true);
+                    return (Some(true), true);
                 }
             }
         }
     }
-    known.filter(|k| *k || !may_fail)
+    (known.filter(|k| *k || !may_fail), false)
 }
 
 /// §3.2 `<EnvironmentParameterValue>`, last sentence, and §4.5 item 1: a
