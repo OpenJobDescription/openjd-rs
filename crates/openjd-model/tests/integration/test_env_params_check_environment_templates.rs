@@ -755,11 +755,11 @@ fn layers_and_host_requirements_with_the_attachments() {
     table(
         &[
             (
-                "the literal requirements beside ones with format strings",
+                "literal requirements beside ones with format strings are left to job creation",
                 case(
                     &gpu_max_1,
                     &[&mixed],
-                    Gives::Same(vec![amount_conflict(
+                    Gives::Later(vec![amount_conflict(
                         "JobTemplate -> steps[0]",
                         "S",
                         "amount.worker.gpu",
@@ -805,7 +805,7 @@ fn layers_and_host_requirements_with_the_attachments() {
                 ),
             ),
             (
-                "a Step's literal requirement beside one with a format-string minimum",
+                "a Step's literal requirement beside a format-string minimum is left to job creation",
                 case(
                     &format!(
                         "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
@@ -815,18 +815,18 @@ fn layers_and_host_requirements_with_the_attachments() {
                          amount.worker.memory, min: \"{{{{Param.M}}}}\"}}\n  {RUN}\n"
                     ),
                     &[&vcpu(8, "")],
-                    Gives::Same(vec![vcpu_conflict.clone()]),
+                    Gives::Later(vec![vcpu_conflict.clone()]),
                 ),
             ),
             (
-                "an attachment's literal requirement beside one with a format-string maximum",
+                "an attachment's literal requirement beside a format-string maximum is left to job creation",
                 case(
                     &vcpu_max_4,
                     &[&vcpu(
                         8,
                         "\n    - {name: amount.worker.memory, max: \"{{Param.M}}\"}",
                     )],
-                    Gives::Same(vec![vcpu_conflict]),
+                    Gives::Later(vec![vcpu_conflict]),
                 ),
             ),
             (
@@ -1519,6 +1519,145 @@ fn path_case(path: usize, kind: Kind) -> Option<(String, String)> {
     Some((jt, env))
 }
 
+/// Every site at which job creation evaluates a field, in the order
+/// `create_job` takes them, with the cases of
+/// [`path_case`] (0 to 7) and [`site_case`] (8 on) that exercise each. A
+/// site added to job creation is added here, so that the table test below
+/// covers it.
+const SITES: &[(&str, &[usize])] = &[
+    ("carried-forward fields (pass 8 with values)", &[0]),
+    ("a Step's let bindings", &[1]),
+    ("an entry's enableIf (step 2)", &[3]),
+    ("an entry's parameter value (step 5)", &[2]),
+    (
+        "an Environment's own enableIf, for a Step that applies (step 6)",
+        &[4],
+    ),
+    ("a Step Environment's enableIf (step 6)", &[8]),
+    (
+        "a superseded Environment's enableIf, errors only (step 6)",
+        &[9],
+    ),
+    (
+        "an Environment's enableIf no Step evaluates, once for the Job",
+        &[10],
+    ),
+    (
+        "a stopped Step's Step Environment enableIf, for the Job",
+        &[11],
+    ),
+    ("a Step's own hostRequirements (instantiation)", &[5]),
+    ("a Step's parameterSpace (instantiation)", &[7]),
+    (
+        "an Environment's hostRequirements, for a Step that enters (step 8)",
+        &[6],
+    ),
+    (
+        "a superseded Environment's hostRequirements, errors only (step 8)",
+        &[12],
+    ),
+    (
+        "an Environment's hostRequirements no Step resolves, once for the Job",
+        &[13],
+    ),
+    ("a Step's combined host requirements (step 8)", &[14]),
+];
+
+/// The sites of [`SITES`] beyond [`path_case`]'s: a Job Template and its
+/// attachments, with `e` the value that fails when it is 0. `None` where a
+/// Step `let` is not in the field's scope.
+fn site_case(case: usize, kind: Kind) -> Option<(String, Vec<String>)> {
+    let e = kind.expr();
+    // With the two attachments of a group, `Job.EnvNames` has two names.
+    let e2 = e.replace("len(Job.EnvNames) - 1", "len(Job.EnvNames) - 2");
+    let step_let = matches!(kind, Kind::StepLet);
+    let grouped = |extra: &str| {
+        vec![
+            attached_env(
+                "GA",
+                "BY_DEFAULT",
+                "  exclusiveGroup: G\n  variables: {V: v}\n",
+            ),
+            format!(
+                "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+                 FEATURE_BUNDLE_1]\nparameterDefinitions: [{{name: Z, type: INT, default: \
+                 0}}]\nenvironment:\n  name: GB\n  exclusiveGroup: G\n{extra}  variables: \
+                 {{V: v}}\n"
+            ),
+        ]
+    };
+    let unrequested = |extra: &str| {
+        vec![format!(
+            "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+             FEATURE_BUNDLE_1]\nparameterDefinitions: [{{name: Z, type: INT, default: 0}}]\n\
+             environment:\n  name: U\n  activation: ON_REQUEST\n{extra}  variables: {{V: v}}\n"
+        )]
+    };
+    let plain = || format!("{PATH_HEAD}{}", path_step(""));
+    Some(match case {
+        8 => (
+            format!(
+                "{PATH_HEAD}{}",
+                path_step(&format!(
+                    "  stepEnvironments: [{{name: L, enableIf: \"10 // {e} > 0\", variables: {{V: \
+                     v}}}}]\n"
+                ))
+            ),
+            vec![plain_attached("A")],
+        ),
+        9 if !step_let => (plain(), grouped(&format!("  enableIf: \"10 // {e2} > 0\"\n"))),
+        10 if !step_let => (plain(), unrequested(&format!("  enableIf: \"10 // {e} > 0\"\n"))),
+        11 => (
+            format!(
+                "{PATH_HEAD}{}",
+                path_step(&format!(
+                    "  stepEnvironments: [{{name: L, enableIf: \"10 // {e} > 0\", variables: {{V: \
+                     v}}}}]\n  dependencies: [{{environment: Nope}}]\n"
+                ))
+            ),
+            vec![plain_attached("A")],
+        ),
+        12 if !step_let => (
+            plain(),
+            grouped(&format!(
+                "  hostRequirements:\n    amounts: [{{name: amount.worker.vcpu, min: \"{{{{ {e2} - \
+                 1 }}}}\"}}]\n"
+            )),
+        ),
+        13 if !step_let => (
+            plain(),
+            unrequested(&format!(
+                "  hostRequirements:\n    amounts: [{{name: amount.worker.vcpu, min: \"{{{{ {e} - \
+                 1 }}}}\"}}]\n"
+            )),
+        ),
+        14 => (
+            format!(
+                "{PATH_HEAD}{}",
+                path_step(&format!(
+                    "  hostRequirements:\n    amounts: [{{name: amount.worker.vcpu, min: \"{{{{ 3 - \
+                     2 * {e} }}}}\"}}]\n"
+                ))
+            ),
+            vec![format!(
+                "{ENV_HEAD}environment:\n  name: A\n  hostRequirements:\n    amounts: [{{name: \
+                 amount.worker.vcpu, max: 2}}]\n  variables: {{V: v}}\n"
+            )],
+        ),
+        _ => return None,
+    })
+}
+
+/// The number of errors of a `ModelValidation` message ("N validation
+/// errors for ..."), and 1 for any other error.
+fn error_count(e: &ModelError) -> usize {
+    e.to_string()
+        .split_whitespace()
+        .find_map(|w| w.parse().ok())
+        .filter(|_| matches!(e, ModelError::ModelValidation(_)))
+        .unwrap_or(1)
+}
+
 /// Before the Job is created, every field job creation evaluates is
 /// evaluated with what is known then (`Job.EnvNames`, `Step.Name`, and the
 /// Step's `let` bindings of them), with job creation's own resolvers: for
@@ -1528,7 +1667,9 @@ fn path_case(path: usize, kind: Kind) -> Option<(String, String)> {
 #[test]
 fn every_path_and_value_kind() {
     let mut failures = Vec::new();
-    for path in 0..8 {
+    let cases: Vec<usize> = SITES.iter().flat_map(|(_, c)| c.iter().copied()).collect();
+    assert_eq!(cases.len(), 15, "every case belongs to one site");
+    for path in cases {
         for kind in [
             Kind::Literal,
             Kind::JobParameter,
@@ -1536,16 +1677,38 @@ fn every_path_and_value_kind() {
             Kind::StepLet,
             Kind::Unresolved,
         ] {
-            let Some((jt, env)) = path_case(path, kind) else {
+            let case = match path {
+                0..=7 => path_case(path, kind).map(|(jt, env)| (jt, vec![env])),
+                _ => site_case(path, kind),
+            };
+            let Some((jt, envs)) = case else {
                 continue;
             };
-            let s = attached(&jt, &[&env], &[]);
+            let refs: Vec<&str> = envs.iter().map(String::as_str).collect();
+            let s = attached(&jt, &refs, &[]);
             let checked = check(&s);
-            let created =
-                openjd_model::create_job(&s.jt, &s.attachments(), &s.params, &template_ctx(&s.jt));
+            let created = openjd_model::create_job(
+                &s.jt,
+                &s.attachments(),
+                &s.params,
+                &template_ctx(&s.jt),
+            );
+            let site = SITES
+                .iter()
+                .find(|(_, c)| c.contains(&path))
+                .map(|(n, _)| *n);
             let ok = match kind {
-                Kind::Literal => checked.is_ok() && created.is_ok(),
-                Kind::JobParameter | Kind::Unresolved => checked.is_ok() && created.is_err(),
+                Kind::Literal => match (&checked, &created) {
+                    (Ok(_), Ok(_)) => true,
+                    (Err(c), Err(j)) => c.to_string() == j.to_string(),
+                    _ => false,
+                },
+                // Left to job creation: it reports one more error.
+                Kind::JobParameter | Kind::Unresolved => match (&checked, &created) {
+                    (Ok(_), Err(_)) => true,
+                    (Err(c), Err(j)) => error_count(c) < error_count(j),
+                    _ => false,
+                },
                 Kind::EnvNames | Kind::StepLet => match (&checked, &created) {
                     (Err(c), Err(j)) => c.to_string() == j.to_string(),
                     _ => false,
@@ -1553,7 +1716,7 @@ fn every_path_and_value_kind() {
             };
             if !ok {
                 failures.push(format!(
-                    "path {path} {kind:?}:\n  check: {:?}\n  create: {:?}",
+                    "case {path} ({site:?}) {kind:?}:\n  check: {:?}\n  create: {:?}",
                     checked.as_ref().map_err(ToString::to_string),
                     created.as_ref().map(|_| ()).map_err(ToString::to_string)
                 ));
@@ -1587,9 +1750,7 @@ fn a_step_let_that_certainly_fails() {
 }
 
 /// More shapes of the one rule, each a submission that `check` rejects with
-/// exactly job creation's error text: a known requirement after one that
-/// reads a Job Parameter keeps its index in the path (amounts, attributes,
-/// a Step's and an attachment's); a Step `let` that certainly fails hides
+/// exactly job creation's error text: a Step `let` that certainly fails hides
 /// the Step's own entry `enableIf` error and its parameter space; a
 /// superseded Environment's `enableIf` that reads only `Job.EnvNames` is
 /// evaluated to report its error; an `enableIf` that reads
@@ -1597,44 +1758,10 @@ fn a_step_let_that_certainly_fails() {
 /// makes uneven.
 #[test]
 fn more_shapes_fail_as_at_job_creation() {
-    let fb = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
-              FEATURE_BUNDLE_1]\nname: J\nparameterDefinitions: [{name: Z, type: INT, default: \
-              0}]\n";
-    let env_fb = "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
-                  FEATURE_BUNDLE_1]\nparameterDefinitions: [{name: Z, type: INT, default: 0}]\n";
     let fails_let = "  let: [\"z = 10 // (len(Job.EnvNames) - 1)\"]\n";
     let a = plain_attached("A");
     let cases: Vec<(&str, String, Vec<String>)> =
         vec![
-            (
-                "a Step's known amount after one that reads a Job Parameter",
-                format!(
-                    "{fb}steps:\n- name: S\n  hostRequirements:\n    amounts:\n    - {{name: \
-                 amount.worker.gpu, max: \"{{{{ Param.Z + 100 }}}}\"}}\n    - {{name: \
-                 amount.worker.vcpu, min: \"{{{{ len(Job.EnvNames) - 2 }}}}\"}}\n  {RUN}\n"
-                ),
-                vec![a.clone()],
-            ),
-            (
-                "a Step's known attribute after one that reads a Job Parameter",
-                format!(
-                    "{fb}steps:\n- name: S\n  hostRequirements:\n    attributes:\n    - {{name: \
-                 attr.worker.cpu.arch, anyOf: [\"{{{{ 'x86_64' if Param.Z == 0 else 'arm64' \
-                 }}}}\"]}}\n    - {{name: attr.worker.os.family, anyOf: [\"{{{{ Job.EnvNames[0] \
-                 }}}}\"]}}\n  {RUN}\n"
-                ),
-                vec![a.clone()],
-            ),
-            (
-                "an attachment's known amount after one that reads a Job Parameter",
-                format!("{HEAD}{STEP}"),
-                vec![format!(
-                "{env_fb}environment:\n  name: B\n  hostRequirements:\n    amounts:\n    - {{name: \
-                 amount.worker.gpu, max: \"{{{{ Param.Z + 100 }}}}\"}}\n    - {{name: \
-                 amount.worker.vcpu, min: \"{{{{ 10 // (len(Job.EnvNames) - 1) }}}}\"}}\n  \
-                 variables: {{V: v}}\n"
-            )],
-            ),
             (
                 "a failing let hides the Step's own entry enableIf error",
                 format!(
@@ -1712,4 +1839,95 @@ fn more_shapes_fail_as_at_job_creation() {
         &[],
     );
     assert_eq!(rows(&known(&s), 0), want(&[("A", NotKnown)]));
+}
+
+/// A `hostRequirements` object is resolved before the Job is created only
+/// whole, when every item reads only what is known, so that its errors,
+/// their paths and which comes first are job creation's: a known item
+/// beside one that reads a Job Parameter is left to job creation (a Step's
+/// amounts and attributes, an attachment's amounts), and so is one after
+/// an earlier item that fails for every value under a tight budget. An
+/// attachment labelled `hostRequirements` gets job creation's path.
+#[test]
+fn host_requirements_are_resolved_whole() {
+    let fb = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+              FEATURE_BUNDLE_1]\nname: J\nparameterDefinitions: [{name: Z, type: INT, default: \
+              0}]\n";
+    let env_fb = "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+                  FEATURE_BUNDLE_1]\nparameterDefinitions: [{name: Z, type: INT, default: 0}]\n";
+    let a = plain_attached("A");
+    let left: Vec<(&str, String, Vec<String>)> = vec![
+        (
+            "a Step's known amount after one that reads a Job Parameter",
+            format!(
+                "{fb}steps:\n- name: S\n  hostRequirements:\n    amounts:\n    - {{name: \
+                 amount.worker.gpu, max: \"{{{{ Param.Z + 100 }}}}\"}}\n    - {{name: \
+                 amount.worker.vcpu, min: \"{{{{ len(Job.EnvNames) - 2 }}}}\"}}\n  {RUN}\n"
+            ),
+            vec![a.clone()],
+        ),
+        (
+            "a Step's known attribute after one that reads a Job Parameter",
+            format!(
+                "{fb}steps:\n- name: S\n  hostRequirements:\n    attributes:\n    - {{name: \
+                 attr.worker.cpu.arch, anyOf: [\"{{{{ 'x86_64' if Param.Z == 0 else 'arm64' \
+                 }}}}\"]}}\n    - {{name: attr.worker.os.family, anyOf: [\"{{{{ Job.EnvNames[0] \
+                 }}}}\"]}}\n  {RUN}\n"
+            ),
+            vec![a.clone()],
+        ),
+        (
+            "an attachment's known amount after one that reads a Job Parameter",
+            format!("{HEAD}{STEP}"),
+            vec![format!(
+                "{env_fb}environment:\n  name: B\n  hostRequirements:\n    amounts:\n    - {{name: \
+                 amount.worker.gpu, max: \"{{{{ Param.Z + 100 }}}}\"}}\n    - {{name: \
+                 amount.worker.vcpu, min: \"{{{{ 10 // (len(Job.EnvNames) - 1) }}}}\"}}\n  \
+                 variables: {{V: v}}\n"
+            )],
+        ),
+    ];
+    for (name, jt, envs) in &left {
+        let refs: Vec<&str> = envs.iter().map(String::as_str).collect();
+        let s = attached(jt, &refs, &[]);
+        assert_eq!(check(&s).unwrap(), Vec::<String>::new(), "{name}");
+        assert!(s.create().is_err(), "{name}");
+    }
+    // An earlier item that fails for every value under a tight budget.
+    let jt = format!("{HEAD}{STEP}");
+    let b = format!(
+        "{env_fb}environment:\n  name: B\n  hostRequirements:\n    amounts:\n    - {{name: \
+         amount.worker.gpu, max: \"{{{{ Param.Z + 100 }}}}\"}}\n    - {{name: amount.worker.vcpu, \
+         min: \"{{{{ len(Job.EnvNames) + 1 }}}}\"}}\n  variables: {{V: v}}\n"
+    );
+    let s = attached(&jt, &[&b], &[]);
+    let ctx = template_ctx(&s.jt).with_caller_limits(CallerLimits {
+        max_eval_operations: Some(1),
+        ..Default::default()
+    });
+    assert_eq!(
+        check_environment_templates(&s.jt, &s.attachments(), &ctx).unwrap(),
+        vec![]
+    );
+    let created = s.create_with(&ctx).unwrap_err().to_string();
+    assert!(created.contains("amounts[0] -> max"), "{created}");
+    // An attachment labelled `hostRequirements`, all of whose items are
+    // known: the path is job creation's.
+    let b = format!(
+        "{env_fb}environment:\n  name: B\n  hostRequirements:\n    amounts:\n    - {{name: \
+         amount.worker.gpu, max: 100}}\n    - {{name: amount.worker.vcpu, min: \"{{{{ 10 // \
+         (len(Job.EnvNames) - 1) }}}}\"}}\n  variables: {{V: v}}\n"
+    );
+    let s = attached(&jt, &[&b], &[]).labelled(&[Some("hostRequirements")]);
+    let checked = check(&s).unwrap_err().to_string();
+    let created = openjd_model::create_job(
+        &s.jt,
+        &s.attachments(),
+        &s.params,
+        &template_ctx(&s.jt),
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(checked, created);
+    assert!(checked.contains("amounts[1] -> min"), "{checked}");
 }

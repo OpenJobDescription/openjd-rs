@@ -889,6 +889,27 @@ pub(crate) fn symbols_known(symbols: &HashSet<String>, symtab: &SymbolTable) -> 
     })
 }
 
+/// Whether each of `symbols` is bound in `symtab`, known or `unresolved`
+/// (the symbol itself or a prefix of it, as [`symbols_known`]), or is one of
+/// an Environment's own `Env.*` symbols when `env` holds.
+pub(crate) fn symbols_bound(symbols: &HashSet<String>, symtab: &SymbolTable, env: bool) -> bool {
+    symbols.iter().all(|symbol| {
+        if env && symbol.starts_with("Env.") {
+            return true;
+        }
+        let mut prefix = symbol.as_str();
+        loop {
+            if symtab.get_value(prefix).is_some() {
+                return true;
+            }
+            match prefix.rsplit_once('.') {
+                Some((head, _)) => prefix = head,
+                None => return false,
+            }
+        }
+    })
+}
+
 /// Whether the expression field `field` reads only values known in
 /// `symtab` ([`symbols_known`]); a scalar reads none. `ctx` is its
 /// document's context, whose profile parses it.
@@ -1753,7 +1774,7 @@ pub(crate) fn step6_enable_ifs_and_groups(
             // reads nothing that is not known then.
             let de = envs.get(c);
             let evaluated = sub.known.is_none()
-                || de.env.enable_if.as_ref().is_some_and(|field| {
+                || de.env.enable_if.as_ref().is_none_or(|field| {
                     de.enable_if_reads_only(field, pending(c), base(c), ctx(c))
                 });
             if evaluated {
@@ -1889,12 +1910,14 @@ impl KnownInputs {
 /// Step it names. A `jobEnvironments` entry whose name an earlier one has (a
 /// template-validation error) is reached by no Step, so its `enableIf` is
 /// evaluated for the Job too. Before the Job is created
-/// ([`Submission::known`]) none is evaluated, and only the `ALWAYS`
-/// Environments known to be `false` for a Step are reported
-/// ([`KnownInputs::enabled`]).
+/// ([`Submission::known`]) one is evaluated for the Job only where
+/// `no_step_evaluates(c)`, that is, where it is certain that no Step
+/// evaluates it at job creation either, and it reads only `Job.EnvNames`
+/// and its Environment's own values; job creation passes `|_| true`.
 pub(crate) fn report_enable_if_errors(
     sub: &Submission<'_>,
     envs: &Environments<'_>,
+    no_step_evaluates: impl Fn(usize) -> bool,
     staged: &mut StagedErrors,
 ) {
     let step_index: HashMap<&str, usize> = sub
@@ -1906,9 +1929,18 @@ pub(crate) fn report_enable_if_errors(
         .collect();
     for c in 0..envs.len() {
         let de = envs.get(c);
-        if sub.known.is_none() {
-            let ctx = &sub.candidates[c].ctx;
-            let base = de.enable_if_base(sub, c, ctx);
+        let ctx = &sub.candidates[c].ctx;
+        let base = de.enable_if_base(sub, c, ctx);
+        // Before the Job is created, only where no Step can evaluate it at
+        // job creation, and it reads nothing but `Job.EnvNames` and its own
+        // `Env.*` values, which are unresolved here as there.
+        let for_the_job = sub.known.is_none()
+            || no_step_evaluates(c)
+                && de.env.enable_if.as_ref().is_some_and(|field| {
+                    expr_field::accessed_symbols(field, &ExprFieldEval::for_template_scope(ctx))
+                        .is_some_and(|symbols| symbols_bound(&symbols, base, true))
+                });
+        if for_the_job {
             de.evaluate_enable_if_for_job(base, ctx, staged.at(Stage::Step6, NO_SINGLE_INDEX, c));
         }
         de.report_enable_if_errors(|first, path, message| {
@@ -1987,12 +2019,10 @@ pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
     state: &StepState<'_>,
     staged: &mut StagedErrors,
 ) {
-    // Before the Job is created, template validation has checked them.
-    if sub.known.is_some()
-        || !sub
-            .job_template
-            .profile()
-            .has_extension(crate::types::ModelExtension::EnvParams)
+    if !sub
+        .job_template
+        .profile()
+        .has_extension(crate::types::ModelExtension::EnvParams)
     {
         return;
     }
@@ -2013,6 +2043,15 @@ pub(crate) fn evaluate_step_environment_enable_ifs_for_job(
             // shown to hold whatever the bindings are.
             return;
         };
+        // Before the Job is created, only one that reads nothing but what
+        // the Step's known scope binds, with its `let` bindings unresolved
+        // as at job creation.
+        if sub.known.is_some()
+            && !expr_field::accessed_symbols(field, &ev)
+                .is_some_and(|symbols| symbols_bound(&symbols, symtab, false))
+        {
+            continue;
+        }
         if let Err(msg) = expr_field::resolve_partially(field, &ExprType::BOOL, symtab, &ev) {
             let path = path_index(&path_field(&state.path, "stepEnvironments"), j);
             // One position per Step, after the Environments of the Job, so two

@@ -752,7 +752,19 @@ fn known_steps(
         // As at job creation, the other Steps get only §7.4.1 step 2.
         staged.discard_after(Stage::Step2);
     } else {
-        super::env_params::report_enable_if_errors(&sub, &envs, &mut staged);
+        // Whether it is certain that no Step evaluates Environment c's own
+        // `enableIf` at job creation: each Step that is not stopped (whose
+        // stop is certain) certainly does not consider it, or declines it.
+        let no_step_evaluates = |c: usize| {
+            states.iter().all(|state| {
+                state.stopped
+                    || matches!(
+                        state.envs[c].status,
+                        None | Some(job::EnvironmentStatus::Declined)
+                    )
+            })
+        };
+        super::env_params::report_enable_if_errors(&sub, &envs, no_step_evaluates, &mut staged);
         super::env_params::report_unreachable_attachments(&envs, &states, &mut staged);
         super::statuses::check_wrap_layers(&sub, &states, &mut staged);
         // Job creation stops a Step whose entry names an Environment two or
@@ -765,12 +777,7 @@ fn known_steps(
         super::host_requirements::check_known_combined_host_requirements(
             &sub,
             &own_requirements,
-            // A `jobEnvironments` entry whose name an earlier one has gets
-            // the first's values, as at job creation.
-            |s, c| states[s].envs[envs.reached_environment(c)].values.as_ref(),
-            |s, c| {
-                states[s].enters_job_environment(c) && !states[s].names_environment_ambiguously(c)
-            },
+            |s, c| known_use(&states[s], &envs, c),
             &mut staged,
         );
     }
@@ -814,6 +821,35 @@ fn known_steps(
         .map(|state| super::statuses::step_statuses(&sub, &envs, state))
         .collect();
     (result, warnings, statuses)
+}
+
+/// What is known of whether job creation resolves Environment `c`'s
+/// `hostRequirements` for the Step of `state`, and with which values
+/// ([`super::host_requirements::KnownUse`]). A stopped Step's stop is
+/// certain, and job creation resolves nothing for one. A Step that names
+/// the Environment ambiguously is stopped by it. A `jobEnvironments` entry
+/// whose name an earlier one has gets the first's values, as at job
+/// creation. A superseded one whose resolution depends on an `enableIf` not
+/// known before then may be resolved.
+fn known_use<'s, 'd>(
+    state: &'s StepState<'d>,
+    envs: &'s super::env_params::Environments<'d>,
+    c: usize,
+) -> super::host_requirements::KnownUse<'s, 'd> {
+    use super::host_requirements::KnownUse;
+    use job::EnvironmentStatus::{Entered, NotKnown, Superseded};
+    if state.stopped || state.names_environment_ambiguously(c) {
+        return KnownUse::No;
+    }
+    match state.envs[c].status {
+        Some(Entered) => KnownUse::Enters(state.envs[envs.reached_environment(c)].values.as_ref()),
+        Some(Superseded) => match state.values_for_superseded_environment(c, envs.get(c)) {
+            Some(sv) => KnownUse::Superseded(sv),
+            None => KnownUse::Maybe,
+        },
+        Some(NotKnown) => KnownUse::Maybe,
+        _ => KnownUse::No,
+    }
 }
 
 /// Step `st`'s known scope before any Job Parameter value is known:
@@ -861,9 +897,10 @@ fn known_step_scope(
 /// The fields of Step `st`, at index `i`, that job creation resolves while
 /// it instantiates the Step and whose failure aborts it, resolved by job
 /// creation's own resolvers in the Step's known scope `symtab` where they
-/// read only what it holds: its own `hostRequirements` (the requirements
-/// that do, which are returned for step 8) and its `parameterSpace` (when
-/// every range does). An error is job creation's abort.
+/// read only what it holds: its own `hostRequirements` (when every item
+/// does; they are returned for step 8) and its `parameterSpace` (when every
+/// range does), each whole, so its errors and their order are job
+/// creation's. An error is job creation's abort.
 fn known_step_fields(
     sub: &super::Submission<'_>,
     i: usize,
@@ -874,23 +911,16 @@ fn known_step_fields(
     if let Some(hr) = st
         .host_requirements
         .as_ref()
-        .and_then(|hr| super::host_requirements::known_part(hr, symtab))
+        .filter(|hr| super::host_requirements::all_known(hr, symtab, false))
     {
         own = super::host_requirements::resolve_host_requirements(
-            &hr.requirements,
+            hr,
             symtab,
             sub.ctx,
             &super::host_requirements::Site::step(i, &st.name, sub.model_name(), &sub.job_path),
             sub.budgets,
             sub.lists_env_params,
-        )
-        .map_err(|e| match e {
-            ModelError::ModelValidation(mut ve) => {
-                hr.original_paths(&mut ve.errors);
-                ModelError::ModelValidation(ve)
-            }
-            other => other,
-        })?
+        )?
         .requirements;
     }
     if let Some(ps) = &st.parameter_space {
