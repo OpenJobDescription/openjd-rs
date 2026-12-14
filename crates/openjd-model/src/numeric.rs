@@ -5,25 +5,16 @@
 //! How a template's numbers are read: the one home for the rules that turn a
 //! YAML or JSON number, or a numeric string (Template Schemas §7.5), into the
 //! `i64` an `<integer>` field stores.
+//!
+//! The value rules are openjd-expr's, called directly:
+//! [`openjd_expr::value::float_as_exact_i64`] reads an integral float and
+//! [`openjd_expr::value::i64_from_numeric_string`] a numeric string, the same
+//! functions behind the Expression Language's `float` and `string` to `int`
+//! conversions (2026-02 §1.2.3). This module adds only what is the template's
+//! own: which refusals are "out of range" rather than "not an integer", the
+//! decode messages, and refusing a float of exactly `-2^63`.
 
-use openjd_expr::path_mapping::PathFormat;
-use openjd_expr::value::Float64;
-use openjd_expr::{ExprType, ExprValue};
-
-/// The exact `i64` value of `v`, or `None` when `v` has a fractional part or
-/// lies outside the 64-bit signed range. Never an `as i64` cast, which
-/// saturates: `2^63` would become `i64::MAX`.
-///
-/// Decided by the Expression Language's own `float` to `int` conversion
-/// (2026-02 §1.2.3: an error "if value cannot be represented exactly"), so a
-/// template field and an expression read an integral float the same way.
-pub(crate) fn float_as_exact_i64(v: f64) -> Option<i64> {
-    let float = Float64::new(v).ok()?;
-    match ExprValue::Float(float).coerce(&ExprType::INT, PathFormat::Posix) {
-        Ok(ExprValue::Int(i)) => Some(i),
-        _ => None,
-    }
-}
+use openjd_expr::value::{float_as_exact_i64, format_float, i64_from_numeric_string};
 
 /// Why a string is not an `<intstring>` this crate can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,17 +28,17 @@ pub(crate) enum IntStringError {
 /// The `i64` an `<intstring>` denotes: a base-10 integer with an optional
 /// sign, with white space around it ignored (Template Schemas §7.5).
 ///
-/// The value is read by openjd-expr's own `string` to `int` conversion
-/// (`ExprValue::from_str_coerce`, 2026-02 Expression Language §1.2.3), which
-/// also reads a value submitted for an INT parameter, so a numeric string reads
-/// the same in a template field, in a resolved format string and as a submitted
-/// value. The error says whether the string was an integer outside the range,
-/// so each caller can say so in its own located message.
+/// The value is read by [`i64_from_numeric_string`], openjd-expr's `string` to
+/// `int` conversion, which also reads a value submitted for an INT parameter
+/// (`ExprValue::from_str_coerce`), so a numeric string reads the same in a
+/// template field, in a resolved format string and as a submitted value. The
+/// error says whether the string was an integer outside the range, so each
+/// caller can say so in its own located message.
 pub(crate) fn parse_intstring(s: &str) -> Result<i64, IntStringError> {
-    match ExprValue::from_str_coerce(s, &ExprType::INT, PathFormat::Posix) {
-        Ok(ExprValue::Int(i)) => Ok(i),
-        _ if is_integer_text(s.trim()) => Err(IntStringError::OutOfRange),
-        _ => Err(IntStringError::NotAnInteger),
+    match i64_from_numeric_string(s) {
+        Ok(i) => Ok(i),
+        Err(_) if is_integer_text(s.trim()) => Err(IntStringError::OutOfRange),
+        Err(_) => Err(IntStringError::NotAnInteger),
     }
 }
 
@@ -83,7 +74,7 @@ pub(crate) fn json_number_as_i64(n: &serde_json::Number) -> Result<i64, String> 
     if f.fract() != 0.0 {
         return Err(format!("Expected integer, got float: {f}"));
     }
-    let text = openjd_expr::value::format_float(f);
+    let text = format_float(f);
     if f == i64::MIN as f64 {
         return Err(format!(
             "Cannot convert {text} to int: an integer below -9223372036854775808 is read as \
@@ -125,19 +116,8 @@ fn too_large(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn float_as_exact_i64_takes_only_exact_in_range_integers() {
-        assert_eq!(float_as_exact_i64(4.0), Some(4));
-        assert_eq!(float_as_exact_i64(-0.0), Some(0));
-        assert_eq!(float_as_exact_i64(i64::MIN as f64), Some(i64::MIN));
-        // 2^63 is the f64 nearest i64::MAX, and is outside the range.
-        assert_eq!(float_as_exact_i64(i64::MAX as f64), None);
-        assert_eq!(float_as_exact_i64(2.5), None);
-        assert_eq!(float_as_exact_i64(1e300), None);
-        assert_eq!(float_as_exact_i64(f64::NAN), None);
-        assert_eq!(float_as_exact_i64(f64::INFINITY), None);
-    }
+    use openjd_expr::path_mapping::PathFormat;
+    use openjd_expr::{ExprType, ExprValue};
 
     #[test]
     fn json_number_as_i64_refuses_rather_than_saturates() {

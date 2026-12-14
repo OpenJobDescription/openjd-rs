@@ -964,6 +964,28 @@ display of a computed float, against `repr` for about 6,900 doubles recorded
 from CPython in `tests/integration/data/float_repr_cpython.txt` by
 `scripts/generate_float_repr_fixture.py`.
 
+### `float_as_exact_i64` and `i64_from_numeric_string`
+
+```rust
+/// The exact `i64` value of `v`, or `None` when `v` has a fractional part, is
+/// NaN or an infinity, or lies outside `[-2^63, 2^63)`. Never saturates.
+pub fn value::float_as_exact_i64(v: f64) -> Option<i64>;
+
+/// The `i64` a numeric string denotes (Expression Language §1.2.3), white
+/// space around it ignored. The error is `from_str_coerce`'s message for an
+/// `int` target.
+pub fn value::i64_from_numeric_string(s: &str) -> Result<i64, String>;
+```
+
+The number-reading rules of the `float → int` conversion and of
+`ExprValue::from_str_coerce` with an `int` target, as plain functions. Each is
+the one implementation of its rule: the conversion, int-float equality and
+hashing call `float_as_exact_i64`, and `from_str_coerce` calls the code behind
+`i64_from_numeric_string`. openjd-model's template decoders call them directly,
+so a template's `<integer>` field reads a number as an expression does without
+going through an `ExprValue`. `tests/integration/test_int64_bounds.rs` pins each
+against the conversion it is part of.
+
 ## Symbol Table (`symbol_table::*`)
 
 ```rust
@@ -1844,6 +1866,8 @@ Types accessible only via their module paths:
 - `value::Float64` — the `ExprValue::Float` payload type.
 - `value::ListIter`, `value::format_float` — the list-iteration helper
   and float-formatting helper.
+- `value::float_as_exact_i64`, `value::i64_from_numeric_string` — the
+  `float` and numeric-string to `int` rules.
 - `function_library::{FunctionEntry, FunctionImpl}` — the library
   registration types (`register` / `register_sig` / `merge` cover most
   use cases; these types appear only when inspecting internals).

@@ -251,30 +251,36 @@ two input modes:
 
 ### Integers are 64-bit
 
-Every integer a template writes in an `<integer>` or `<intstring>` field is stored as an `i64`:
-an INT parameter's `default`, `minValue`, `maxValue`, `allowedValues` and `userInterface`
-`singleStepDelta`, the same fields of a `LIST[INT]` or `LIST[LIST[INT]]` default and `item`
-constraints, the elements of an `<IntRangeList>`, and the `CHUNK[INT]` chunk counts. A number
+These fields are stored as an `i64`: an INT parameter's `default`, `minValue`, `maxValue`,
+`allowedValues` and `userInterface` `singleStepDelta`, a FLOAT parameter's `userInterface`
+`decimals`, the same fields of a `LIST[INT]` or `LIST[LIST[INT]]` default and `item` constraints,
+the elements of an `<IntRangeList>`, and the `CHUNK[INT]` chunk counts. That holds in a Job
+Template's and an Environment Template's `parameterDefinitions`, and with `ENV_PARAMS` in an
+`envParameterDefinitions` entry and in the INT values a Step's `dependencies` entry
+gives one. The string length constraints `minLength` and `maxLength` are not among them: they
+are `usize`, and refuse `4.0` and `'4'`. A number
 outside `[-2^63, 2^63)` is a decode error in every one of them, whichever form it is written in:
 a YAML integer (`9223372036854775808`), a YAML float with no fractional part (`1.0e19`), or a
 numeric string (`'9223372036854775808'`). It is never rounded or saturated to another number.
 
-The rules live in `src/numeric.rs`:
+The value rules are openjd-expr's: `value::i64_from_numeric_string` reads a numeric string and
+`value::float_as_exact_i64` an integral float, the same functions behind the Expression Language's
+`string` and `float` to `int` conversions (2026-02 §1.2.3). `src/numeric.rs` calls them directly
+and adds only the template's own policy:
 
-- `parse_intstring` reads an `<intstring>` through openjd-expr's `string` to `int` conversion
-  (`ExprValue::from_str_coerce`, the conversion a value submitted for an INT parameter goes
-  through), and says whether a refused string was an integer out of range or not an integer.
-  Template decode (`FlexInt`, `IntOrFormatString`), a resolved format string in an
+- `parse_intstring` reads an `<intstring>` through `i64_from_numeric_string` (which is
+  `ExprValue::from_str_coerce` with an `int` target, the conversion a value submitted for an INT
+  parameter goes through), and says whether a refused string was an integer out of range or not
+  an integer. Template decode (`FlexInt`, `IntOrFormatString`), a resolved format string in an
   `<IntRangeList>` or a chunk count, the static check of a resolved numeric field
-  (`validate_v2023_09/format_strings.rs`) and an action's literal `timeout` and
+  (`validate_v2023_09/format_strings/constraints.rs`) and an action's literal `timeout` and
   `notifyPeriodInSeconds` all read through it, each with its own located message.
-- `json_number_as_i64` reads a number, and `float_as_exact_i64` an integral float, through
-  openjd-expr's `float` to `int` conversion (2026-02 Expression Language §1.2.3). A number in a
-  submitted `LIST[INT]` or `LIST[LIST[INT]]` value given as JSON text goes through
-  `json_number_as_i64` (`coerce_json_to_job_parameter_type`), so `[-9223372036854775809]` is
-  refused (`Value '-9.223372036854776e+18' is not a valid integer or integer string.`, naming the
-  `f64` serde_json reads) rather than read as `-2^63`. A native float submitted for an INT
-  parameter goes through `float_as_exact_i64` in `coerce_to_job_parameter_type`.
+- `json_number_as_i64` reads a number through `float_as_exact_i64`. A number in a submitted
+  `LIST[INT]` or `LIST[LIST[INT]]` value given as JSON text goes through `json_number_as_i64`
+  (`coerce_json_to_job_parameter_type`), so `[-9223372036854775809]` is refused
+  (`Value '-9.223372036854776e+18' is not a valid integer or integer string.`, naming the `f64`
+  `serde_json` reads) rather than read as `-2^63`. A native float submitted for an INT parameter,
+  and the display of a `FlexFloat`, go through `float_as_exact_i64` directly.
 
 Decode messages: `Cannot convert '9223372036854775808' to int: number too large to fit in target
 type` for a string, which is openjd-expr's and openjd-model-for-python's message, and the same

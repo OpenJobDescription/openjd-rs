@@ -1114,11 +1114,11 @@ impl<'de> Deserialize<'de> for FlexFloat {
 
 impl std::fmt::Display for FlexFloat {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Note: strict `<` on the upper bound because i64::MAX is not exactly representable
-        // as f64 — `i64::MAX as f64` rounds up to 9223372036854775808.0, and casting that
-        // back via `as i64` would saturate to i64::MAX, producing a wrong display value.
-        if self.0.fract() == 0.0 && self.0 >= i64::MIN as f64 && self.0 < i64::MAX as f64 {
-            write!(f, "{}", self.0 as i64)
+        // An integral float in the i64 range is written as that integer. The range test
+        // is openjd-expr's, which never saturates: `2^63`, the f64 nearest `i64::MAX`, is
+        // outside it and is written as a float.
+        if let Some(i) = openjd_expr::value::float_as_exact_i64(self.0) {
+            write!(f, "{i}")
         } else {
             write!(f, "{}", self.0)
         }

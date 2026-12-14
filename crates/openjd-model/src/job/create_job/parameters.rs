@@ -752,7 +752,7 @@ pub(super) fn coerce_to_job_parameter_type(
             ));
         }
         (ExprValue::Float(f), JobParameterType::Int) => {
-            if let Some(i) = crate::numeric::float_as_exact_i64(f.value()) {
+            if let Some(i) = openjd_expr::value::float_as_exact_i64(f.value()) {
                 return Ok(ExprValue::Int(i));
             }
         }

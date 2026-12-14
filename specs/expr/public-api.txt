@@ -929,7 +929,9 @@ impl serde_core::ser::Serialize for openjd_expr::value::Float64
 pub fn openjd_expr::value::Float64::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl<'de> serde_core::de::Deserialize<'de> for openjd_expr::value::Float64
 pub fn openjd_expr::value::Float64::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub fn openjd_expr::value::float_as_exact_i64(f64) -> core::option::Option<i64>
 pub fn openjd_expr::value::format_float(f64) -> alloc::string::String
+pub fn openjd_expr::value::i64_from_numeric_string(&str) -> core::result::Result<i64, alloc::string::String>
 pub fn openjd_expr::value::normalize_path_separators(&str, openjd_expr::path_mapping::PathFormat) -> alloc::string::String
 pub macro openjd_expr::symtab!
 #[non_exhaustive] pub enum openjd_expr::ExprExtension
