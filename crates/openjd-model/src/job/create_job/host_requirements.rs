@@ -12,8 +12,9 @@
 //! ([`Site`]).
 //!
 //! [`combine_step_host_requirements`] is the last stage of §7.4.1 Job
-//! creation with `ENV_PARAMS`: it resolves each Job Environment's
-//! requirements once for each distinct set of values among the Steps whose
+//! creation with `ENV_PARAMS`: it resolves each Environment's requirements,
+//! attached or a Job Environment's, under its own document's profile, once
+//! for each distinct set of values among the Steps whose
 //! Sessions enter it, and combines them with each Step's own into the
 //! Step's combined host requirements (§3.3.3), which replace
 //! `job::Step::host_requirements`. It also checks, only for their errors, a
@@ -66,9 +67,10 @@ impl Site {
         }
     }
 
-    /// The `hostRequirements` of Job Environment `env_name` at `path`
-    /// (`jobEnvironments[k] -> hostRequirements`), resolved for the Steps
-    /// named in `resolved_for`.
+    /// The `hostRequirements` of Environment `env_name` at `path`
+    /// (`jobEnvironments[k] -> hostRequirements`, or an attachment's,
+    /// starting with its document), resolved for the Steps named in
+    /// `resolved_for`.
     fn environment(path: Vec<PathElement>, env_name: &str, resolved_for: String) -> Self {
         Self {
             path,
@@ -734,8 +736,8 @@ pub(super) const REQUIREMENTS_FOR_THE_JOB_NOTE: &str = "Resolved once for the Jo
 /// §7.4.1 step 8: give every Step of `job` its combined host requirements
 /// (§3.3.3), in place of its own.
 ///
-/// In a Job Template that lists `ENV_PARAMS`, each Job Environment of
-/// `sub.candidates` (`envs`) with requirements is resolved once
+/// Each Environment of the Job (`sub.candidates`, `envs`) whose document
+/// lists `ENV_PARAMS` and that has requirements is resolved once
 /// for each distinct set of values among the Steps that `states` says enter
 /// it, or for which it is superseded with an `enableIf` that is not
 /// `false` ([`resolve_for_group`]), skipping a Step whose values for an
@@ -751,8 +753,9 @@ pub(super) const REQUIREMENTS_FOR_THE_JOB_NOTE: &str = "Resolved once for the Jo
 /// requirements and its Environments', in Job order, are then
 /// [`combine`]d; a Step none of whose Environments has requirements keeps
 /// its own. Errors are filed in `staged` under step 8. Without `ENV_PARAMS`
-/// an Environment has no `hostRequirements` (§4), so one that a template
-/// edited in code carries is not read, and every Step keeps its own. See
+/// in its document an Environment has no `hostRequirements` (§4), so one
+/// that a template edited in code carries is not read; with no document
+/// listing it every Step keeps its own. See
 /// `specs/model/job-creation.md`, "Step 8: combined host requirements".
 pub(super) fn combine_step_host_requirements(
     job: &mut job::Job,
@@ -762,20 +765,21 @@ pub(super) fn combine_step_host_requirements(
     staged: &mut super::staged::StagedErrors,
 ) {
     use super::staged::{Stage, NO_SINGLE_INDEX};
-    if !sub
-        .job_template
-        .profile()
-        .has_extension(crate::types::ModelExtension::EnvParams)
-    {
-        return;
-    }
     let environments = &sub.candidates;
     // resolved[s][e]: Environment e's requirements for Step s, when Step s
     // enters it, it has requirements, and they resolved.
     let mut resolved: Vec<Vec<Option<job::HostRequirements>>> =
         vec![vec![None; environments.len()]; job.steps.len()];
     for (e, source) in environments.iter().enumerate() {
-        let Some(hr) = &source.environment.host_requirements else {
+        // Without ENV_PARAMS in its document an Environment has no
+        // `hostRequirements` (§4), so one that a template built or edited in
+        // code carries is not read.
+        let Some(hr) = source
+            .environment
+            .host_requirements
+            .as_ref()
+            .filter(|_| source.lists_env_params)
+        else {
             continue;
         };
         let declares = source
@@ -809,8 +813,8 @@ pub(super) fn combine_step_host_requirements(
                 }
                 continue;
             }
-            let values = step
-                .environment_parameters_for(&job::Document::JobTemplate, &source.environment.name);
+            let values =
+                step.environment_parameters_for(&source.document, &source.environment.name);
             // An Environment that declares parameters but has no values for
             // this Step had them rejected (a failed or missing value, or an
             // ambiguous entry), which is already reported; resolving without
@@ -891,7 +895,7 @@ pub(super) fn combine_step_host_requirements(
         if sources.is_empty() {
             continue;
         }
-        let step_path = path_index(&path_field(&[], "steps"), s);
+        let step_path = path_index(&path_field(&sub.job_path, "steps"), s);
         if let Some(own) = step.host_requirements.take() {
             sources.insert(0, step_source(&step_path, own));
         }
@@ -937,7 +941,7 @@ fn check_partially_resolved(
     };
     tvfs::add_params(&mut symtab, "Env.", unresolved.iter().copied(), false);
     let mut found = ValidationErrors::default();
-    tvfs::check_partially_resolved_host_requirements(sub.ctx, hr, &symtab, hr_path, &mut found);
+    tvfs::check_partially_resolved_host_requirements(&source.ctx, hr, &symtab, hr_path, &mut found);
     // Pass 8 compares an amount's bounds and counts an attribute's values
     // only at template validation, not here; a full resolution compares the
     // bounds whenever both resolve, so do the same where both resolve here
@@ -1172,7 +1176,7 @@ fn resolve_for_group(
     let resolved = environment_symtab(sub, source, hr, values)
         .map_err(|e| site.err(&site.path, Failure::Resolution(e)))
         .and_then(|symtab| {
-            resolve_host_requirements(hr, &symtab, sub.ctx, &site, sub.budgets, true)
+            resolve_host_requirements(hr, &symtab, &source.ctx, &site, sub.budgets, true)
         })
         .map_err(|e| match e {
             ModelError::ModelValidation(ve) => ve,
@@ -1183,7 +1187,7 @@ fn resolve_for_group(
             other => unreachable!("an Environment's site gave {other:?}"),
         })?;
     let environment = Some(job::EnvironmentRef {
-        document: job::Document::JobTemplate,
+        document: source.document.clone(),
         environment: source.environment.name.clone(),
     });
     let discarded = resolved.discarded.into_iter().map(|(kind, name)| {
@@ -1219,11 +1223,10 @@ fn step_source(step_path: &[PathElement], requirements: job::HostRequirements) -
 }
 
 /// The scope of Environment `source`'s `hostRequirements` for a Step with
-/// effective values `values` (§7.3.2): the Job Template's TEMPLATE scope
-/// ([`Submission::symtab`](super::Submission::symtab), or
-/// [`Submission::env_check_symtab`](super::Submission::env_check_symtab),
-/// without `Job.EnvNames`, when the requirements do not read it, so the
-/// cost of copying the table does not grow with the number of Job
+/// effective values `values` (§7.3.2): its TEMPLATE scope
+/// ([`Submission::template_scope`](super::Submission::template_scope),
+/// without `Job.EnvNames` when the requirements do not read it, so the
+/// cost of copying the table does not grow with the number of
 /// Environments) and the Environment's `Env.RawParam.*` of any type (a path as its
 /// unmapped string) and `Env.Param.*` of types other than PATH and
 /// LIST[PATH]. Template validation has rejected every other reference, so
@@ -1235,11 +1238,7 @@ fn environment_symtab(
     hr: &template::HostRequirements,
     values: Option<&job::EnvironmentParameterValues>,
 ) -> Result<SymbolTable, ModelError> {
-    let mut symtab = if reads_env_names(hr) {
-        sub.symtab.clone()
-    } else {
-        sub.env_check_symtab.clone()
-    };
+    let mut symtab = sub.template_scope(source, reads_env_names(hr)).clone();
     let Some(values) = values else {
         return Ok(symtab);
     };

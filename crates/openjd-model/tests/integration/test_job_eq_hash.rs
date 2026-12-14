@@ -418,3 +418,16 @@ fn step_parameter_space_order_insensitive_hash() {
     assert_eq!(a, b);
     assert_eq!(hash_of(&a), hash_of(&b));
 }
+
+/// The Job's per-Environment documents take part in its equality and
+/// hash: a Job that names its Environments' documents differs from the
+/// same Job without them.
+#[test]
+fn job_environment_documents_participate_in_eq_and_hash() {
+    let a = full_job();
+    let mut b = a.clone();
+    let count = b.job_environments.iter().flatten().count();
+    b.job_environment_documents = Some(vec![openjd_model::job::Document::JobTemplate; count]);
+    assert_ne!(a, b);
+    assert_ne!(hash_of(&a), hash_of(&b));
+}

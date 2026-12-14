@@ -4,26 +4,31 @@
 
 //! Each Step's Environment statuses, effective Environment parameter
 //! values and discarded host requirements on the Job that
-//! [`create_job`](super::create_job) returns, and the last checks of §7.4.1
-//! over each Step's set of Environments as job creation decides it.
+//! [`create_job_with_environment_templates`](super::create_job_with_environment_templates)
+//! returns, and the last checks of §7.4.1 over each Step's set of
+//! Environments as job creation decides it.
 
 use crate::error::ModelError;
 use crate::job;
-use crate::template::validate_v2023_09::wrap_actions::{report_wrap_layers, wrap_layers};
+use crate::template::validate_v2023_09::wrap_actions::{
+    report_wrap_layers, wrap_layers_of_documents,
+};
 use crate::template::KnownStatus;
+use crate::types::ModelExtension;
 
 use super::env_params::StepState;
 use super::staged::{Stage, StagedErrors, NO_SINGLE_INDEX};
 
-/// The Job of `sub`, from `job` and every Step's `states`, after §7.4.1
-/// steps 1–6 and 7's value checks: each Step's values, then the
-/// `WRAP_ACTIONS` single-layer rule over each Step's set (RFC 0008, step
-/// 7), then each Step's combined host requirements over the Job
-/// Environments `envs` (step 8), then each Step's statuses and discarded
-/// host requirements. Every error in `staged` is reported in one
-/// `ModelValidation` error ([`StagedErrors::finish`]); the caller limits
-/// only when there is no other, measured before step 8, on the Steps and
-/// Environments it does not change.
+/// The Job of `sub`, from `job`, the Job built from the Job Template alone,
+/// and every Step's `states`, after §7.4.1 steps 1–6 and 7's value checks:
+/// the attached Environments before the Job Template's own (§1.1 item 7),
+/// each Step's values, then the `WRAP_ACTIONS` single-layer rule over each
+/// Step's set (RFC 0008, step 7), then each Step's combined host
+/// requirements over the Environments `envs` (step 8), then each Step's
+/// statuses and discarded host requirements. Every error in `staged` is
+/// reported in one `ModelValidation` error ([`StagedErrors::finish`]); the
+/// caller limits only when there is no other, measured before step 8, on
+/// the Steps and every Environment of the Job, which it does not change.
 pub(super) fn created_job(
     sub: &super::Submission<'_>,
     envs: &super::env_params::Environments<'_>,
@@ -31,6 +36,19 @@ pub(super) fn created_job(
     mut states: Vec<StepState<'_>>,
     mut staged: StagedErrors,
 ) -> Result<job::Job, ModelError> {
+    if !sub.attached.is_empty() {
+        let attached = sub.candidates[..sub.attached.len()].iter().map(|c| {
+            // Filtered to the symbols the Environment references, so
+            // `Job.EnvNames` is kept only by one that reads it.
+            super::convert_environment_with_symtab(c.environment, Some(&sub.attached_symtab))
+        });
+        let environments: Vec<_> = attached
+            .chain(job.job_environments.take().into_iter().flatten())
+            .collect();
+        job.job_environment_documents =
+            Some(sub.candidates.iter().map(|c| c.document.clone()).collect());
+        job.job_environments = Some(environments);
+    }
     // The caller limits abort job creation alone, and only when no other
     // error was found, so they are reported after every other check.
     let limits = super::check_caller_limits(&job.steps, job.job_environments.as_deref(), sub.ctx);
@@ -51,18 +69,29 @@ pub(super) fn created_job(
         &mut states,
         &mut staged,
     );
-    staged.finish("JobTemplate")?;
+    staged.finish(sub.model_name())?;
     limits?;
 
-    let lists_env_params = sub
-        .job_template
-        .profile()
-        .has_extension(crate::types::ModelExtension::EnvParams);
+    // Some exactly when a document of the Job lists `ENV_PARAMS`.
+    let lists_env_params = sub.lists_env_params
+        || sub.attached.iter().any(|a| {
+            a.template
+                .profile()
+                .has_extension(ModelExtension::EnvParams)
+        });
     for (step, mut state) in job.steps.iter_mut().zip(states) {
         step.discarded_host_requirements = std::mem::take(&mut state.discarded_host_requirements);
-        step.environment_statuses = lists_env_params.then(|| step_statuses(sub, state));
+        step.environment_statuses = lists_env_params.then(|| step_statuses(sub, envs, state));
     }
     Ok(job)
+}
+
+/// The scope of an Environment of the Job declared by `document`.
+fn scope_of(document: &job::Document) -> job::EnvironmentScope {
+    match document {
+        job::Document::JobTemplate => job::EnvironmentScope::Job,
+        job::Document::EnvironmentTemplate { .. } => job::EnvironmentScope::Attached,
+    }
 }
 
 /// What job creation decided about one Step's Environments: every
@@ -70,40 +99,38 @@ pub(super) fn created_job(
 /// that named nothing.
 fn step_statuses(
     sub: &super::Submission<'_>,
+    envs: &super::env_params::Environments<'_>,
     state: StepState<'_>,
 ) -> job::StepEnvironmentStatuses {
-    // A `jobEnvironments` entry whose name an earlier one has (a
-    // template-validation error) takes the first's decision, its group's
-    // included (`Environments::reached_environment`), so its row records the
-    // first's group.
-    let mut first_of_name = std::collections::HashMap::new();
-    for c in &sub.candidates {
-        first_of_name
-            .entry(c.environment.name.as_str())
-            .or_insert(c.environment);
-    }
     let job_envs = sub
         .candidates
         .iter()
         .zip(&state.envs)
-        .filter_map(|(c, decided)| {
+        .enumerate()
+        .filter_map(|(c, (cand, decided))| {
             let status = decided.status?;
             debug_assert!(
                 decided.superseded_by.is_none() || status == job::EnvironmentStatus::Superseded,
                 "a winner is recorded only for a superseded Environment"
             );
+            // A `jobEnvironments` entry whose name an earlier one has (a
+            // template-validation error) takes the first's decision, its
+            // group's included (`Environments::reached_environment`), so
+            // its row records the first's group.
+            let first = sub.candidates[envs.reached_environment(c)].environment;
             Some(job::StepEnvironmentStatus {
-                document: job::Document::JobTemplate,
-                environment: c.environment.name.clone(),
-                scope: job::EnvironmentScope::Job,
+                document: cand.document.clone(),
+                environment: cand.environment.name.clone(),
+                scope: scope_of(&cand.document),
                 status,
-                exclusive_group: first_of_name[c.environment.name.as_str()]
-                    .effective_exclusive_group()
-                    .map(str::to_string),
-                superseded_by: decided.superseded_by.map(|w| job::SupersedingEnvironment {
-                    document: job::Document::JobTemplate,
-                    environment: sub.candidates[w].environment.name.clone(),
-                    scope: job::EnvironmentScope::Job,
+                exclusive_group: first.effective_exclusive_group().map(str::to_string),
+                superseded_by: decided.superseded_by.map(|w| {
+                    let winner = &sub.candidates[w];
+                    job::SupersedingEnvironment {
+                        document: winner.document.clone(),
+                        environment: winner.environment.name.clone(),
+                        scope: scope_of(&winner.document),
+                    }
                 }),
             })
         });
@@ -134,14 +161,16 @@ fn step_statuses(
 }
 
 /// The `WRAP_ACTIONS` single-layer rule (RFC 0008) over each Step's
-/// Environment set (§7.4.1 step 7): the Job Environments its Sessions
-/// enter and its Step Environments whose own `enableIf` is not `false`, as
-/// steps 4 and 6 decided them, built with [`wrap_layers`] as template
-/// validation builds them (§7.6 rule 5, from what it knows): the Step's
-/// final set, without a disabled or superseded one. This check also covers
-/// an `enableIf` known only at job creation, on an entry or an
-/// Environment, and an `exclusiveGroup` that template validation does not
-/// decide. Steps with the same layers get one error, filed under the first.
+/// Environment set (§7.4.1 step 7): the Environments of the Job its
+/// Sessions enter, attached ones included, each named with its document,
+/// and its Step Environments whose own `enableIf` is not `false`, as steps
+/// 4 and 6 decided them, built with [`wrap_layers_of_documents`] as
+/// template validation builds them (§7.6 rule 5, from what it knows): the
+/// Step's final set, without a disabled or superseded one. This check also
+/// covers an `enableIf` known only at job creation, on an entry or an
+/// Environment, an `exclusiveGroup` that template validation does not
+/// decide, and the attached Environments, which it does not know. Steps
+/// with the same layers get one error, filed under the first.
 fn check_wrap_layers(
     sub: &super::Submission<'_>,
     states: &[StepState<'_>],
@@ -160,7 +189,11 @@ fn check_wrap_layers(
             } else {
                 KnownStatus::NotConsidered
             };
-            (cand.environment, status)
+            let document = match &cand.document {
+                job::Document::JobTemplate => None,
+                attached => Some(attached),
+            };
+            (cand.environment, document, status)
         });
         let step_envs = state
             .template
@@ -177,7 +210,7 @@ fn check_wrap_layers(
         (
             state.index,
             state.template.name.as_str(),
-            wrap_layers(job, step_envs),
+            wrap_layers_of_documents(job, step_envs),
         )
     });
     // Which Environments a Step's Sessions enter depends on the Step, so no

@@ -174,7 +174,10 @@ pub fn create_job(
 
 Full template instantiation pipeline. It runs every stage below, including [the §7.4.1
 steps](#environments-and-their-values-env_params), and returns the Job
-([The result](#the-result)). Environment templates should already be
+([The result](#the-result)). It is
+[`create_job_with_environment_templates`](#create_job_with_environment_templates) with no
+Environment Template attached, so everything below holds for both; that section gives what
+attachments change. Environment templates should already be
 merged into `job_parameter_values` via `preprocess_job_parameters` before calling this
 function. `ctx` carries the model profile and the `CallerLimits` that apply to this job
 instance (it has no path policy: every TEMPLATE-scope field evaluates with POSIX semantics,
@@ -391,13 +394,14 @@ requirements](#step-8-combined-host-requirements)).
      `steps[i] -> let[j]` — see the carried-forward checks below)
 3. With EXPR extension: inject `Job.Name` (before step instantiation) and `Step.Name` (per
    step) into the symbol table, and with ENV_PARAMS `Job.EnvNames` (Template Schemas §7.3.1), a
-   `list[string]` of the names of the Job Environments, in written order, whatever their
+   `list[string]` of the names of the Environments of the Job, in the Job's Environment order
+   (the attached ones, then the Job Environments in written order), whatever their
    `activation`; a shared name repeats, and Step Environments are not listed. It is concrete
    before any TEMPLATE-scope expression, including a Step's `let`, but not in the scope of the
-   Job name or of an Environment parameter `default`. A Job Environment's carried-forward
-   checks (item 5) are given it only when the
-   Environment's fields read it, so the checks of Environments that do not read it cost the
-   same however many Job Environments there are. Each Environment that reads it is checked
+   Job name or of an Environment parameter `default`. An Environment's carried-forward
+   checks (item 5), its own `enableIf` and its `hostRequirements` are given it only when the
+   field reads it, so the checks of Environments that do not read it cost the
+   same however many Environments the Job has. Each Environment that reads it is checked
    with, and keeps in its `resolved_symtab`, the whole list.
 4. Carry forward session/task-scope fields as FormatString (plus action
    `timeout`/`notifyPeriodInSeconds`, which validate in template scope but
@@ -406,8 +410,8 @@ requirements](#step-8-combined-host-requirements)).
    `script` is already a parsed `FormatString` — so the job's `Step` always
    carries a full `StepScript`.
 5. Run the resolved-value checks on the carried-forward fields
-   (next section) — job environments first, then each step as it is
-   instantiated — accumulating every failure into one collection that
+   (next section) — the Environments of the Job first, in the Job's Environment order, then
+   each step as it is instantiated — accumulating every failure into one collection that
    is reported once, with the errors of the §7.4.1 steps (see [Error
    order](#error-order))
 6. Convert environments from template to job types
@@ -619,7 +623,9 @@ do anyway, once at submission rather than per task per worker.
 Job creation takes the steps of Template Schemas §7.4.1 over the Job Template, in one pass, for
 every Job Template, whether or not it lists `ENV_PARAMS` (see [Without
 ENV_PARAMS](#without-env_params)). The **Environments of the Job**, in the Job's Environment order
-(§1.1 item 7), are `jobEnvironments` in written order; a Step's `stepEnvironments` follow them.
+(§1.1 item 7), are the attached Environment Templates' Environments, in the scheduler's order
+([create_job_with_environment_templates](#create_job_with_environment_templates); none for
+`create_job`), then `jobEnvironments` in written order; a Step's `stepEnvironments` follow them.
 In a Job Template that does not list `ENV_PARAMS`, every Job Environment behaves as
 `activation: ALWAYS`, and a disabled entry has no effect on it (§4 item 4, §7.4.1 step 4), so
 every Session enters every Job Environment. Job creation decides each Step's set of Job
@@ -657,8 +663,8 @@ whatever the name lengths.
 - **Symbol tables.** Besides the Job Template's TEMPLATE scope ([create_job](#create_job) item
   3), one more table is built once: the table a `default` resolves in, the Job Parameters and
   `Job.Name` without `Job.EnvNames` (§4.5 item 1, §7.3.2).
-- **Literal `default`s.** Every literal `default` of every Job Environment is checked (§4.5 item
-  2), after the Job Environments' carried-forward checks, so one that fails is an error even when
+- **Literal `default`s.** Every literal `default` of every Environment of the Job is checked (§4.5
+  item 2), in the Job's Environment order, after the Environments' carried-forward checks, so one that fails is an error even when
   every Step supplies the parameter, or no Step enters the Environment. A literal is checked with
   the template-validation function, so the message matches pass 11's. Template validation already
   rejects such a literal, so only a template built or edited in code reaches this check. A
@@ -898,8 +904,9 @@ considered here, so its `enableIf` is not evaluated for the Step.
   `ENV_PARAMS` neither is evaluated.
 - **Budgets on these evaluations:** each evaluation for the Job, a superseded Environment's, and
   a stopped Step's Step Environment's, runs under the caller's evaluation budgets, and so does
-  each check of a Job Environment's `hostRequirements` with a value unresolved at step 8, of a
-  superseded Environment's or once for the Job, whose budget error is worded as a full
+  each check of an Environment's `hostRequirements` with a value unresolved at step 8, of a
+  superseded Environment's or once for the Job, an attached Environment's included (under its
+  own document's profile and the same caller budgets), whose budget error is worded as a full
   resolution's (`Format string error: ...`). With a value
   unresolved the evaluator also evaluates what a concrete value would skip: both branches of a
   conditional, `and` and `or` operands, a comprehension's body over an unresolved list, and the
@@ -1024,9 +1031,10 @@ step 8's:
 - `environment_parameters` are its values, one entry for each Job Environment it enters that
   declares parameters, in the Job's Environment order, or `None` when there are none (see
   [job-types.md](job-types.md#step)).
-- `environment_statuses`, when the Job Template lists `ENV_PARAMS` (else `None`), lists every
-  Environment the Step considered, in the Job's Environment order (`jobEnvironments`, then its
-  `stepEnvironments`), each with its document (`JobTemplate`), scope and status:
+- `environment_statuses`, when a document of the Job lists `ENV_PARAMS` (else `None`), lists every
+  Environment the Step considered, in the Job's Environment order (the attached ones, then
+  `jobEnvironments`, then its `stepEnvironments`), each with its document (`JobTemplate`, or the
+  attachment's), scope and status:
 
   | Environment | Status |
   | --- | --- |
@@ -1069,11 +1077,11 @@ so the order across keys does not depend on the order the checks run in. Templat
 
 | Key | Errors | Position |
 |-----|--------|----------|
-| Validation | the template-validation-style checks job creation makes: the Job Environments' carried-forward resolved-value checks, then their literal `default`s and duplicated Environment and parameter names, in the Job's Environment order and written order, then each Step's carried-forward checks and their `let` bindings | the order they are made |
+| Validation | the template-validation-style checks job creation makes: the Environments of the Job's carried-forward resolved-value checks (attached ones first), then their literal `default`s and duplicated Environment and parameter names, in the Job's Environment order and written order, then each Step's carried-forward checks and their `let` bindings | the order they are made |
 | Step 2 | an entry's `enableIf` that fails; a duplicate entry | the entry's index |
-| Step 3 | an enabled, required entry that names no Environment | the entry's index |
+| Step 3 | an enabled, required entry that names no Environment; an enabled entry naming an Environment two or more attachments define | the entry's index |
 | Step 4 | a disabled entry for an `ALWAYS` Environment | the entry's index |
-| Step 5 | an entry's undeclared key (constraint 5); constraint 7, for every Environment that applies to the Step, disabled included (by the first Environment the message names) | the Environment's place in the Job's Environment order (from step 5 on, an error is about an Environment, so it is ordered by the Environment, not by the entry that names it) |
+| Step 5 | an entry's undeclared key (constraint 5); constraint 7, for every Environment that applies to the Step, disabled included (by the first Environment the message names, the attached ones' error before the Job Environments'); then, after every Step's, an unreachable attachment's parameters without a `default` | the Environment's place in the Job's Environment order (from step 5 on, an error is about an Environment, so it is ordered by the Environment, not by the entry that names it); for an unreachable attachment, its place among the attachments |
 | Step 6 | a Job Environment's own `enableIf` that fails, superseded or not, or an `ALWAYS` one's that is `false` (by the first Step it names); a Step Environment's `enableIf` that fails; then, after every Step's, the `enableIf`s evaluated once for the Job | as for step 5, Step Environments after every Job Environment; for the Job, each Job Environment's in the Job's Environment order, then each stopped Step's Step Environments, by Step and then entry |
 | Step 7 | the value checks (constraint 6); the single-layer rule | as for step 5; the single-layer rule after the Step's Environments |
 | Step 8 | a Job Environment's resolved `hostRequirements` (superseded included); a combination's conflict; then, after every Step's, the `hostRequirements` resolved once for the Job | as for step 5; the conflict after the Step's Environments; for the Job, in the Job's Environment order |
@@ -1095,7 +1103,8 @@ and keep their own forms:
   was found, so any other error is reported in its place; a limit's error is for `Template`.
 
 Every other error is in one `ModelValidation` error for `JobTemplate`, with paths relative to the
-Job Template.
+Job Template, or, with an Environment Template attached, for `Submission`, with every path
+starting with its document ([create_job_with_environment_templates](#create_job_with_environment_templates)).
 
 For example, take a Job Template `lic.yaml` that lists `ENV_PARAMS`, with a BOOL Job Parameter
 `UseLic`, the Job Environment `Lic`, with the INT parameter `Seats` without a `default`, and a
@@ -1129,6 +1138,106 @@ behaves as `ALWAYS`. An Environment's own `enableIf` is not read, step 6, nor it
 re-checks (Validation) and the single-layer rule over each Step's set (Step 7). So a template that
 template validation accepts gets the errors of its own checks, for `JobTemplate`, in the order
 they were found, and a caller limit only when there are none.
+
+### create_job_with_environment_templates
+
+```rust
+pub fn create_job_with_environment_templates(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    job_parameter_values: &JobParameterValues,
+    ctx: &ValidationContext,
+) -> Result<job::Job, ModelError>
+```
+
+Job creation over a Job Template and the Environment Templates a scheduler attaches to its
+submission, in the scheduler's order (Template Schemas §7.4, §3.2.1, §3.2.2). `create_job` is
+this function with `&[]`, and with nothing attached every rule, result and message above is
+unchanged. `job_parameter_values` should come from `preprocess_job_parameters` with the same
+Environment Templates, so it holds the parameters they define. `ctx` is the Job Template's: its
+revision and extensions are checked against the Job Template, and its caller limits apply to
+every document. Each attachment is evaluated under its own context, its
+`default_validation_context` with the caller limits of `ctx`, so its own extensions decide how
+its fields read (a document that lists `EXPR` has `Job.Name` and its `let` bindings; one that
+lists `ENV_PARAMS` has `activation`, `enableIf`, `exclusiveGroup` and `hostRequirements`), and the
+caller budgets are the same for every document. The steps are those of [create_job](#create_job)
+and [Environments and their values](#environments-and-their-values-env_params), taken over the
+combined Job; this section gives what the attachments change.
+
+**Documents and paths.** An attachment is an `AttachedEnvironmentTemplate` with an optional
+label naming its document. Its Environment's document is `Document::EnvironmentTemplate { index,
+label }`, and its paths start with the label, or `EnvironmentTemplate[i]` without one:
+`conda.yaml -> environment -> envParameterDefinitions[0] -> default`. With an attachment, the Job
+Template's paths start with `JobTemplate` (`JobTemplate -> steps[0] -> dependencies[1] ->
+environment`) and the error is for `Submission`, so every path names its document. A message
+names an attached Environment with its document, `'Conda' (conda.yaml)`, and a list of
+attachments, like every list of names, is capped ([validation.md](validation.md#name-lists)),
+since labels are caller-supplied and may be long.
+
+**The Environments of the Job.** Each attachment's `environment` is an Environment of the Job,
+before the Job Environments (§1.1 item 7), so the Job's `job_environments` list the attached ones
+first, converted with the Job Parameters and `Job.Name` (and `Job.EnvNames`, kept in
+`resolved_symtab` only by one that references it), and `job_environment_documents` names each
+entry's document. `Job.EnvNames` lists every Environment of the Job, the attached ones first
+(§7.4.1 step 1). An attached Environment's TEMPLATE-scope fields (its literal and resolved
+`default`s, `enableIf` and `hostRequirements`) resolve in the Job Parameters and `Job.Name`
+(§7.3.2), with `Job.EnvNames` only when the field reads it, so the cost of deciding every
+attachment for every Step does not grow with the length of the list. Its carried-forward checks
+([Resolved-value checks](#resolved-value-checks-on-carried-forward-fields)) are those of a Job
+Environment under its own profile, so a `FEATURE_BUNDLE_1` `timeout` that resolves to `0` fails
+here, at `EnvironmentTemplate[0] -> environment -> script -> actions -> onEnter -> timeout`, not
+on the worker. An attachment from a document that does not list `ENV_PARAMS` behaves as
+`activation: ALWAYS` with no `enableIf`, a disabled entry for it has no effect, and its
+`hostRequirements` are not read (§4 item 4).
+
+**Resolving entries (step 3, §3.2.1).** An entry's name refers to the first `jobEnvironments`
+entry of that name if there is one, and is then never resolved against the attachments; else to
+the attachment of that name (item 1). An enabled entry that names nothing is an error if it is
+required, at its `environment`: "names Environment 'X', which is not a jobEnvironments entry of
+the Job Template, and none of the attached Environment Templates (EnvironmentTemplate[0],
+queue/other.yaml) defines it. ..." (item 2); an optional one has no effect and is recorded in
+`optional_entries_not_found`. An enabled entry naming an Environment two or more attachments
+define is an error, "names Environment 'Q', which 2 attached Environment Templates define
+(EnvironmentTemplate[0], EnvironmentTemplate[1]); an entry must match exactly one (Template
+Schemas §3.2.1 item 3).", which stops the Step; a disabled one refers to each of them, declining
+each `BY_DEFAULT` one and an error for each `ALWAYS` one (item 3). An entry's `parameters` for an
+attachment that declares none, including one from a document that does not list `ENV_PARAMS`, are
+an error (constraint 5), whatever `required` says.
+
+**Unreachable attachments (§3.2.1 items 3 to 5).** An attachment named like a Job Environment
+(item 4), or like another attachment (item 3), is reached by no enabled entry, so none can supply
+its parameters. One with `activation: ALWAYS` or `BY_DEFAULT` and parameters without a `default`
+is one error at `<document> -> environment -> envParameterDefinitions`, naming the parameters and
+why it applies, when it applies to some Step that is not stopped, rather than a constraint 7
+error for each Step with advice no entry can follow; one with `ON_REQUEST` applies to no Step. An
+attachment named like a `stepEnvironments` entry of a Step (item 5) is reached by that Step's
+entries by no name (constraint 2), so its missing parameters are an error at that Step, "cannot
+supply the parameters without a default of Environment 'X' (EnvironmentTemplate[0]): P. ...", and
+other Steps reach it as usual. Constraint 7 for the other attachments is one error per Step, apart
+from the Job Environments', with the reason "every attached Environment with activation ALWAYS,
+each one with activation BY_DEFAULT that the Step does not decline, and each one with activation
+ON_REQUEST that the Step requests; Template Schemas §3.2.1". Job creation reports no warning for
+an attachment named like a Job Environment, the condition §3.2.1 item 4 says an implementation
+should warn of.
+
+**Deciding the attached Environments (steps 4, 6 to 8).** An attached Environment is decided
+exactly as a Job Environment is: its `activation` and the Step's entries (step 4), then its own
+`enableIf` and `exclusiveGroup` through `decide_job_environments` (step 6), each with its own
+document's `ENV_PARAMS`, so the first Environment of a group in the Job's Environment order, an
+attachment before any Job Environment, takes it. A superseded one's `enableIf` and
+`hostRequirements` are evaluated only to report their errors, an `enableIf` no Step evaluated is
+evaluated once for the Job, and an `ALWAYS` one whose `enableIf` is `false` for a Step is an
+error, each under its own profile. The single-layer rule (step 7) counts the attached layers that
+a Step enters, named with their document (`'W' (EnvironmentTemplate[0])`), so a clash that exists
+only with an attachment is reported. Its `hostRequirements` are resolved with each entering
+Step's values and combined with the Step's own (step 8), and a discarded one names its document.
+The caller limits apply to its size like any Environment's.
+
+**The result.** Each Step's `environment_statuses` are `Some` when the Job Template or any
+attachment lists `ENV_PARAMS`, and list the attached Environments first, with scope `Attached`
+and their document; `superseded_by` names a winner by its document too. `Job::entered_job_environments`
+reads them, or, with none, lists every Environment of the Job with its document from
+`job_environment_documents`. Job creation reports no warnings.
 
 ### convert_environment
 

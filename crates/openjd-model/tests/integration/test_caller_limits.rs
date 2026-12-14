@@ -8,7 +8,7 @@ use openjd_model::{
     create_job, decode_job_template, preprocess_job_parameters, CallerLimits, PathParameterOptions,
 };
 
-use crate::env_params_common::{self, table};
+use crate::env_params_common::{self, table, template_ctx};
 
 fn yaml_val(s: &str) -> serde_json::Value {
     serde_saphyr::from_str(s).unwrap()
@@ -728,6 +728,38 @@ fn max_environment_size_exceeded() {
         msg.contains("Environment") && msg.contains("exceeds caller limit of 1 bytes"),
         "Expected environment size error, got: {msg}"
     );
+}
+
+/// An attached Environment is an Environment of the Job, so its size is
+/// held to the limit too, and a Job Environment that fits does not hide it.
+#[test]
+fn max_environment_size_counts_attached_environments() {
+    let jt = "specificationVersion: jobtemplate-2023-09\nname: J\njobEnvironments:\n- {name: \
+              Own, variables: {V: v}}\nsteps:\n- name: S\n  script: {actions: {onRun: \
+              {command: x}}}\n";
+    let big = format!(
+        "specificationVersion: environment-2023-09\nenvironment: {{name: Big, variables: {{V: \
+         {}}}}}\n",
+        "x".repeat(500)
+    );
+    let s = env_params_common::attached(jt, &[&big], &[]);
+    let with = |max: usize| {
+        s.create_with(&template_ctx(&s.jt).with_caller_limits(CallerLimits {
+            max_environment_size: Some(max),
+            ..Default::default()
+        }))
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    };
+    let message = with(400).unwrap_err();
+    assert!(
+        message.starts_with(
+            "Model validation error: 1 validation error for Template\nTemplate: Environment \
+             'Big' size ("
+        ) && message.ends_with("bytes) exceeds caller limit of 400 bytes."),
+        "{message}"
+    );
+    assert_eq!(with(100_000), Ok(()));
 }
 
 // ══════════════════════════════════════════════════════════════

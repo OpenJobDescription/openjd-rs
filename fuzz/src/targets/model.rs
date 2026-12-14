@@ -25,6 +25,8 @@
 //! - **Topological order** respects every declared dependency.
 //! - **Serde round trips**: every job task parameter and cancelation mode
 //!   survives a serde round trip unchanged.
+//! - **Attachments**: labels rename only the documents, and the Job names
+//!   each Environment's document, the attachments first.
 
 use crate::gen::template::{environment_template, job_template, ParamInfo};
 use crate::gen::{self, one_in, pick, upto};
@@ -38,12 +40,14 @@ use openjd_expr::{
 use openjd_model::job::{Document, Job, Step};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
-    capabilities, create_job, decode_environment_template, decode_job_template, decode_template,
-    evaluate_let_bindings, merge_job_parameter_definitions, preprocess_job_parameters,
+    capabilities, create_job, create_job_with_environment_templates, decode_environment_template,
+    decode_job_template, decode_template, evaluate_let_bindings, merge_job_parameter_definitions,
+    preprocess_job_parameters,
     template::parse::{document_string_to_object, document_string_to_value},
-    CallerLimits, DocumentType, JobParameterInputValues, JobParameterType, JobParameterValues,
-    ModelError, ModelExtension, PathParameterOptions, StepDependencyGraph,
-    StepParameterSpaceIterator, TaskParameterSet, TemplateSpecificationVersion,
+    AttachedEnvironmentTemplate, CallerLimits, DocumentType, JobParameterInputValues,
+    JobParameterType, JobParameterValues, ModelError, ModelExtension, PathParameterOptions,
+    StepDependencyGraph, StepParameterSpaceIterator, TaskParameterSet,
+    TemplateSpecificationVersion,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -243,6 +247,9 @@ pub fn pipeline(
     let ctx = template
         .default_validation_context()
         .with_caller_limits(limits());
+    if !env_templates.is_empty() {
+        attached(template, env_templates, &values, &ctx, source);
+    }
     let job = match create_job(template, &values, &ctx) {
         Ok(j) => j,
         Err(e) => {
@@ -392,6 +399,131 @@ fn display_is_serde<T: std::fmt::Display + serde::Serialize>(x: &T, what: &str) 
         "{what}: displays as {:?} but serializes as {ser:?}",
         x.to_string()
     );
+}
+
+/// The document name every attachment gets when labelled, by its index. It
+/// contains no `EnvironmentTemplate[`, so a message can be renamed back.
+fn attachment_label(i: usize) -> String {
+    format!("attached-{i}")
+}
+
+/// The submission with `env_templates` attached, in order: `values` came
+/// from `preprocess_job_parameters` with the same Environment Templates.
+///
+/// - Labels rename the documents and nothing else: job creation succeeds
+///   with them exactly when it does without, and an error is the same, with
+///   each `EnvironmentTemplate[i]` named by its label.
+/// - Job creation is deterministic.
+/// - The Job lists the attached Environments first, and names each Job
+///   Environment's document, the attachments by their labels.
+fn attached(
+    template: &JobTemplate,
+    env_templates: &[EnvironmentTemplate],
+    values: &JobParameterValues,
+    ctx: &openjd_model::ValidationContext,
+    source: &str,
+) {
+    let labels: Vec<String> = (0..env_templates.len()).map(attachment_label).collect();
+    let plain: Vec<AttachedEnvironmentTemplate<'_>> = env_templates
+        .iter()
+        .map(AttachedEnvironmentTemplate::from)
+        .collect();
+    let labelled: Vec<AttachedEnvironmentTemplate<'_>> = env_templates
+        .iter()
+        .zip(&labels)
+        .map(|(t, l)| AttachedEnvironmentTemplate::new(t).with_label(l))
+        .collect();
+    for ((p, l), t) in plain.iter().zip(&labelled).zip(env_templates) {
+        oracle!(
+            std::ptr::eq(p.template, t)
+                && std::ptr::eq(l.template, t)
+                && p.label.is_none()
+                && l.label.is_some(),
+            "AttachedEnvironmentTemplate does not keep its template and label"
+        );
+    }
+    // Skipped when the submission's own text has a positional name, which
+    // a message could quote.
+    let renamable = !source.contains("EnvironmentTemplate[");
+    let rename = |s: &str| {
+        (0..labels.len()).fold(s.to_string(), |s, i| {
+            s.replace(&format!("EnvironmentTemplate[{i}]"), &labels[i])
+        })
+    };
+    let created = create_job_with_environment_templates(template, &plain, values, ctx);
+    let job = match (
+        created,
+        create_job_with_environment_templates(template, &labelled, values, ctx),
+    ) {
+        (Ok(_), Ok(job)) => job,
+        (Err(e), Err(el)) => {
+            oracle!(
+                !renamable || rename(&e.to_string()) == el.to_string(),
+                "labels change an error beyond its document names: {e} vs {el}"
+            );
+            return;
+        }
+        (a, b) => {
+            oracle!(
+                false,
+                "labels change whether job creation accepts: {:?} vs {:?}",
+                a.err(),
+                b.err()
+            );
+            return;
+        }
+    };
+    match create_job_with_environment_templates(template, &labelled, values, ctx) {
+        Ok(again) => oracle!(
+            again == job,
+            "create_job_with_environment_templates is nondeterministic"
+        ),
+        Err(e) => oracle!(
+            false,
+            "create_job_with_environment_templates succeeded once then failed: {e}"
+        ),
+    }
+    let environments = job.job_environments.as_deref().unwrap_or_default();
+    let documents = job.job_environment_documents.as_deref().unwrap_or_default();
+    oracle!(
+        documents.len() == environments.len()
+            && environments.len()
+                == env_templates.len() + template.job_environments.iter().flatten().count(),
+        "a Job with {} attachments has {} Environments and {} documents",
+        env_templates.len(),
+        environments.len(),
+        documents.len()
+    );
+    for (i, (env, d)) in environments.iter().zip(documents).enumerate() {
+        let attached = env_templates.get(i);
+        let shown = d.to_string();
+        let as_expected = match (d, attached) {
+            (Document::EnvironmentTemplate { index, label }, Some(t)) => {
+                *index == i
+                    && label.as_ref() == Some(&labels[i])
+                    && shown == labels[i]
+                    && env.name == t.environment().name
+            }
+            (Document::JobTemplate, None) => shown == "JobTemplate",
+            _ => false,
+        };
+        oracle!(
+            as_expected,
+            "Environment {i} ({:?}) is named by document {d:?}, shown {shown:?}",
+            env.name
+        );
+    }
+    for step in &job.steps {
+        for r in job.entered_job_environments(step) {
+            oracle!(
+                step.enters_job_environment(&r.document, &r.environment),
+                "step {:?} lists {:?} of {} but does not enter it",
+                step.name,
+                r.environment,
+                r.document
+            );
+        }
+    }
 }
 
 /// Spec spelling and serde agreement of a decoded template's parameter

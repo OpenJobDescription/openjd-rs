@@ -89,6 +89,16 @@ pub struct Job {
     pub parameters: IndexMap<String, JobParameter>,
     pub steps: Vec<Step>,
     pub job_environments: Option<Vec<Environment>>,
+    /// The document that declares each entry of
+    /// [`job_environments`](Self::job_environments), index for index
+    /// (`ENV_PARAMS`, Template Schemas §1.1 item 7):
+    /// [`Document::EnvironmentTemplate`] for an Environment Template
+    /// attached to the submission, whose Environments come first, and
+    /// [`Document::JobTemplate`] for the Job Template's own. `None` when no
+    /// Environment Template is attached, so that every entry is the Job
+    /// Template's; then it is not serialized.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_environment_documents: Option<Vec<Document>>,
 }
 
 /// Manual because `IndexMap` has no `Hash`; parameters hash as
@@ -101,6 +111,7 @@ impl Hash for Job {
         hash_map_entries(self.parameters.iter(), state);
         self.steps.hash(state);
         self.job_environments.hash(state);
+        self.job_environment_documents.hash(state);
     }
 }
 
@@ -177,12 +188,12 @@ pub struct Step {
     /// whether its Sessions enter it or which decision left it out, and its
     /// `required: false` `environment:` entries that named no Environment.
     ///
-    /// `Some` exactly when the Job Template lists `ENV_PARAMS`, even when
-    /// the Step considered no Environment (`environments` is then empty).
-    /// `None` means the Job was created from a Job Template without
-    /// `ENV_PARAMS`, where every Job Environment behaves as `ALWAYS` (§4
-    /// item 4): the Step's Sessions enter every Job Environment and every
-    /// Step Environment, and no entry can name a missing one. `None` is not
+    /// `Some` exactly when the Job Template or an attached Environment
+    /// Template lists `ENV_PARAMS`, even when the Step considered no
+    /// Environment (`environments` is then empty). `None` means no document
+    /// of the Job lists `ENV_PARAMS`, where every Environment behaves as
+    /// `ALWAYS` (§4 item 4): the Step's Sessions enter every Job Environment
+    /// and every Step Environment, and no entry can name a missing one. `None` is not
     /// serialized, so such a Job serializes without the key.
     ///
     /// These statuses are the only record of which Job Environments the
@@ -204,19 +215,24 @@ impl Job {
     /// The Job Environments that `step`, one of this Job's
     /// [`steps`](Self::steps), enters (`ENV_PARAMS`, Template Schemas §4
     /// item 4, §3.2.2). For a Job from [`create_job`](crate::create_job())
+    /// or
+    /// [`create_job_with_environment_templates`](crate::create_job_with_environment_templates)
     /// they are, in the order of
     /// [`job_environments`](Self::job_environments): every one with
-    /// `activation: ALWAYS`, every one with `activation: BY_DEFAULT` that
+    /// `activation: ALWAYS` or from a document that does not list
+    /// `ENV_PARAMS`, which behaves as `ALWAYS` (§4 item 4), every one with `activation: BY_DEFAULT` that
     /// the Step does not decline with a disabled `environment:` entry
     /// (§3.2 item 3.2), and every one with `activation: ON_REQUEST` that an
     /// enabled entry of the Step requests, less any whose own `enableIf` is
     /// `false` for the Step (§4 item 6) and any that an earlier member of
     /// its `exclusiveGroup` supersedes (§4 item 7).
     ///
-    /// With [`Step::environment_statuses`] `None` (a Job Template without
-    /// `ENV_PARAMS`), that is every entry of `job_environments`, named by
-    /// [`Document::JobTemplate`]. Otherwise it is the statuses'
-    /// [`EnvironmentStatus::Entered`] rows whose scope is not
+    /// With [`Step::environment_statuses`] `None` (no document of the Job
+    /// lists `ENV_PARAMS`), that is every entry of `job_environments`, each
+    /// named by its entry of
+    /// [`job_environment_documents`](Self::job_environment_documents), or
+    /// by [`Document::JobTemplate`] when that is `None` or has no entry for
+    /// it. Otherwise it is the statuses' [`EnvironmentStatus::Entered`] rows whose scope is not
     /// [`EnvironmentScope::Step`], in the statuses' order, so a Job
     /// Environment with no row, or with any other status, is not entered.
     /// The rows are read as written: a decoded Step's rows are not checked
@@ -230,8 +246,14 @@ impl Job {
                 .job_environments
                 .iter()
                 .flatten()
-                .map(|env| EnvironmentRef {
-                    document: Document::JobTemplate,
+                .enumerate()
+                .map(|(i, env)| EnvironmentRef {
+                    document: self
+                        .job_environment_documents
+                        .as_ref()
+                        .and_then(|documents| documents.get(i))
+                        .cloned()
+                        .unwrap_or_default(),
                     environment: env.name.clone(),
                 })
                 .collect(),

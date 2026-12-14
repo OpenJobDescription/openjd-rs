@@ -218,8 +218,7 @@ pub(crate) fn known_step_statuses(
         job_envs
             .iter()
             .zip(&entries)
-            .map(|(env, &entry)| (env, entry, true)),
-        true,
+            .map(|(env, &entry)| (env, true, entry, true)),
         false,
         enabled,
         |_| {},
@@ -251,22 +250,48 @@ pub(crate) fn job_environment_reads<'a>(
 /// `job_environments`, then each of `step_environments`, each with its
 /// status for the Step, that defines a wrap hook and is certainly entered
 /// ([`KnownStatus::certainly_entered`]), in that order, named for
-/// [`report_wrap_layers`].
+/// [`report_wrap_layers`]. The Job Template's own Environments are
+/// [`wrap_layers_of_documents`]' with no document named.
 pub(crate) fn wrap_layers<'e>(
     job_environments: impl IntoIterator<Item = (&'e Environment, KnownStatus)>,
     step_environments: impl IntoIterator<Item = (&'e Environment, KnownStatus)>,
 ) -> Vec<String> {
-    let layer = |(env, status): &(&Environment, KnownStatus)| {
+    wrap_layers_of_documents(
+        job_environments
+            .into_iter()
+            .map(|(env, status)| (env, None, status)),
+        step_environments,
+    )
+}
+
+/// [`wrap_layers`] over Environments of the Job from several documents:
+/// each of `job_environments` has the document that declares it, `None`
+/// for the Job Template, and an attached one's layer names its document,
+/// `'E' (conda.yaml)`.
+pub(crate) fn wrap_layers_of_documents<'e>(
+    job_environments: impl IntoIterator<
+        Item = (
+            &'e Environment,
+            Option<&'e crate::job::Document>,
+            KnownStatus,
+        ),
+    >,
+    step_environments: impl IntoIterator<Item = (&'e Environment, KnownStatus)>,
+) -> Vec<String> {
+    let layer = |env: &Environment, status: KnownStatus| {
         status.certainly_entered() && env.defines_wrap_hooks()
     };
     job_environments
         .into_iter()
-        .filter(layer)
-        .map(|(env, _)| format!("'{}'", env.name))
+        .filter(|(env, _, status)| layer(env, *status))
+        .map(|(env, document, _)| match document {
+            None => format!("'{}'", env.name),
+            Some(document) => format!("'{}' ({document})", env.name),
+        })
         .chain(
             step_environments
                 .into_iter()
-                .filter(layer)
+                .filter(|(env, status)| layer(env, *status))
                 .map(|(env, _)| format!("'{}' (stepEnvironments)", env.name)),
         )
         .collect()

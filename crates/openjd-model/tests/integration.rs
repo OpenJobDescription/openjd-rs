@@ -13,6 +13,8 @@ mod env_params_common;
 mod expansion_reference;
 #[path = "integration/test_actions_and_steps.rs"]
 mod test_actions_and_steps;
+#[path = "integration/test_attached_environment_resolved_values.rs"]
+mod test_attached_environment_resolved_values;
 #[path = "integration/test_caller_limits.rs"]
 mod test_caller_limits;
 #[path = "integration/test_capabilities.rs"]
@@ -43,6 +45,8 @@ mod test_env_params_environment_enable_if;
 mod test_env_params_error_order;
 #[path = "integration/test_env_params_exclusive_group.rs"]
 mod test_env_params_exclusive_group;
+#[path = "integration/test_env_params_external.rs"]
+mod test_env_params_external;
 #[path = "integration/test_env_params_host_requirements.rs"]
 mod test_env_params_host_requirements;
 #[path = "integration/test_env_params_job_creation.rs"]

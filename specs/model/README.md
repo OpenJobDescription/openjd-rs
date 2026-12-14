@@ -38,7 +38,8 @@ stages of the job lifecycle:
    constraint violations, and invalid variable references before any parameter values are involved.
 
 2. **`job::*` types** — A validated template is combined with specific job parameter values
-   via `create_job()` to produce a runnable job. Template-scope format strings are resolved
+   via `create_job()`, or with the Environment Templates a scheduler attaches via
+   `create_job_with_environment_templates()`, to produce a runnable job. Template-scope format strings are resolved
    to concrete values; session/task-scope strings remain as `FormatString` for evaluation
    at runtime when the execution environment is known.
 

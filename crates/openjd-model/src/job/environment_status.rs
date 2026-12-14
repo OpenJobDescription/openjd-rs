@@ -100,14 +100,17 @@ pub enum EnvironmentStatus {
 /// Where an Environment of a Job comes from, the parts of the Job's
 /// Environment order (Template Schemas §1.1 item 7).
 ///
-/// Serialized as `"JOB"` or `"STEP"`. Attached Environment Templates will
-/// add a scope, so a `match` needs a wildcard arm. A reader rejects a scope
-/// it does not know, and with it the whole Step, since it cannot tell
-/// which Environment the row names.
+/// Serialized as `"ATTACHED"`, `"JOB"` or `"STEP"`. A later version may add
+/// a scope, so a `match` needs a wildcard arm. A reader rejects a scope it
+/// does not know, and with it the whole Step, since it cannot tell which
+/// Environment the row names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[non_exhaustive]
 pub enum EnvironmentScope {
+    /// The `environment` of an Environment Template attached to the
+    /// submission (Template Schemas §3.2.1).
+    Attached,
     /// A `jobEnvironments` entry of the Job Template.
     Job,
     /// A `stepEnvironments` entry of the Step.
@@ -120,13 +123,16 @@ pub enum EnvironmentScope {
 #[serde(rename_all = "camelCase")]
 pub struct StepEnvironmentStatus {
     /// The document that declares it. Job creation writes
+    /// [`Document::EnvironmentTemplate`] for an attached Environment, else
     /// [`Document::JobTemplate`].
     pub document: Document,
     /// The Environment's `name`, as
     /// [`EnvironmentRef::environment`](super::EnvironmentRef::environment)
     /// names it.
     pub environment: String,
-    /// Its part of the Job's Environment order.
+    /// Its part of the Job's Environment order. Job creation writes
+    /// [`EnvironmentScope::Attached`] exactly when `document` is an
+    /// Environment Template.
     pub scope: EnvironmentScope,
     /// What job creation decided about it ([`EnvironmentStatus`]).
     pub status: EnvironmentStatus,
@@ -149,10 +155,11 @@ pub struct StepEnvironmentStatus {
 }
 
 /// The Environment that superseded another for a Step
-/// ([`StepEnvironmentStatus::superseded_by`]): a Job Environment, since a
-/// Step Environment has no `exclusiveGroup`. `document`, `environment` and
-/// `scope` are those of the winner's own row, so it can be matched on the
-/// same three fields.
+/// ([`StepEnvironmentStatus::superseded_by`]): an attached or Job
+/// Environment, since a Step Environment has no `exclusiveGroup`.
+/// `document`, `environment` and `scope` are those of the winner's own row,
+/// so it can be matched on the same three fields, also when an attached
+/// Environment and a Job Environment share a name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SupersedingEnvironment {
@@ -162,7 +169,7 @@ pub struct SupersedingEnvironment {
     /// The Environment's `name`.
     pub environment: String,
     /// Its part of the Job's Environment order: job creation writes
-    /// [`EnvironmentScope::Job`].
+    /// [`EnvironmentScope::Attached`] or [`EnvironmentScope::Job`].
     pub scope: EnvironmentScope,
 }
 
@@ -197,8 +204,9 @@ pub struct OptionalEntryNotFound {
 #[serde(rename_all = "camelCase")]
 pub struct StepEnvironmentStatuses {
     /// The considered Environments. Job creation lists them in the Job's
-    /// Environment order: the Job Template's `jobEnvironments`, then the
-    /// Step's `stepEnvironments`, each in written order; a decoded Step's
+    /// Environment order: the attached Environments in attachment order,
+    /// then the Job Template's `jobEnvironments`, then the Step's
+    /// `stepEnvironments`, each in written order; a decoded Step's
     /// rows are read as written. The `Entered` ones of a scope other than
     /// [`EnvironmentScope::Step`], in their order, are the Job Environments
     /// the Step's Sessions enter
@@ -302,6 +310,13 @@ mod tests {
                     ..row("D", EnvironmentScope::Job, EnvironmentStatus::Superseded)
                 },
                 row("L", EnvironmentScope::Step, EnvironmentStatus::Entered),
+                StepEnvironmentStatus {
+                    document: Document::EnvironmentTemplate {
+                        index: 0,
+                        label: Some("conda.yaml".to_string()),
+                    },
+                    ..row("A", EnvironmentScope::Attached, EnvironmentStatus::Entered)
+                },
             ],
             optional_entries_not_found: vec![OptionalEntryNotFound {
                 step_template_dependency_index: 2,
@@ -315,7 +330,9 @@ mod tests {
             r#"{"document":{"kind":"JobTemplate"},"environment":"C","scope":"JOB","status":"ENTERED","exclusiveGroup":"G"},"#,
             r#"{"document":{"kind":"JobTemplate"},"environment":"D","scope":"JOB","status":"SUPERSEDED","exclusiveGroup":"G","#,
             r#""supersededBy":{"document":{"kind":"JobTemplate"},"environment":"C","scope":"JOB"}},"#,
-            r#"{"document":{"kind":"JobTemplate"},"environment":"L","scope":"STEP","status":"ENTERED"}],"#,
+            r#"{"document":{"kind":"JobTemplate"},"environment":"L","scope":"STEP","status":"ENTERED"},"#,
+            r#"{"document":{"kind":"EnvironmentTemplate","index":0,"label":"conda.yaml"},"#,
+            r#""environment":"A","scope":"ATTACHED","status":"ENTERED"}],"#,
             r#""optionalEntriesNotFound":[{"stepTemplateDependencyIndex":2,"#,
             r#""environment":"Missing"}]}"#
         );
@@ -380,11 +397,16 @@ mod tests {
             serde_json::from_str::<EnvironmentStatus>(r#"{"ENTERED":null}"#).unwrap(),
             EnvironmentStatus::Entered
         );
-        let err =
-            serde_json::from_str::<StepEnvironmentStatus>(&row("ATTACHED", "ENTERED")).unwrap_err();
-        assert!(
-            err.to_string().contains("unknown variant `ATTACHED`"),
-            "{err}"
-        );
+        // An unknown scope, or one in another case, rejects the row: there
+        // is no fallback for a scope.
+        for scope in ["LATER_SCOPE", "attached"] {
+            let err =
+                serde_json::from_str::<StepEnvironmentStatus>(&row(scope, "ENTERED")).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains(&format!("unknown variant `{scope}`")),
+                "{err}"
+            );
+        }
     }
 }

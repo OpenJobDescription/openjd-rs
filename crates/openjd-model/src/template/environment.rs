@@ -217,8 +217,9 @@ pub(crate) struct StepDecision {
 }
 
 /// §7.4.1 steps 4 and 6 for one Step: what is decided about each of `envs`,
-/// the Job's Environments in its Environment order, each with what the
-/// Step's `environment:` entry for it is ([`Environment::step_status`]),
+/// the Job's Environments in its Environment order, each with whether its
+/// document lists `ENV_PARAMS` and what the Step's `environment:` entry for
+/// it is ([`Environment::step_status`]),
 /// and then the `exclusiveGroup` rule over them (§4 item 7, and the
 /// paragraph after item 10). Template validation decides with what it
 /// knows, job creation with what it evaluated, so the two read the rule
@@ -245,9 +246,8 @@ pub(crate) struct StepDecision {
 /// though one is still certainly superseded by an earlier one that would be
 /// entered by itself. Template validation's value checks apply the same
 /// reading, that a grouped Job Environment is never certainly entered, on
-/// their own (`IndexedJobEnvironment::checks_values`). In a document that
-/// does not list `ENV_PARAMS` (`lists_env_params`), no Environment has a
-/// group.
+/// their own (`IndexedJobEnvironment::checks_values`). An Environment of a
+/// document that does not list `ENV_PARAMS` has no group.
 ///
 /// An Environment whose `decides` flag is `false` (a `jobEnvironments`
 /// entry whose name an earlier one has, a template-validation error that
@@ -255,8 +255,7 @@ pub(crate) struct StepDecision {
 /// 4 alone and takes no part in a group; `enabled` and `superseded` are not
 /// called for it.
 pub(crate) fn decide_job_environments<'e>(
-    envs: impl IntoIterator<Item = (&'e Environment, KnownEntry, bool)>,
-    lists_env_params: bool,
+    envs: impl IntoIterator<Item = (&'e Environment, bool, KnownEntry, bool)>,
     earlier_documents_known: bool,
     mut enabled: impl FnMut(usize) -> Option<bool>,
     mut superseded: impl FnMut(usize),
@@ -265,7 +264,7 @@ pub(crate) fn decide_job_environments<'e>(
     // certainly does, and whether one would be entered by itself.
     let mut groups: HashMap<&str, (usize, bool, bool)> = HashMap::new();
     let mut decisions = Vec::new();
-    for (i, (env, entry, decides)) in envs.into_iter().enumerate() {
+    for (i, (env, lists_env_params, entry, decides)) in envs.into_iter().enumerate() {
         let applies = env.applies(lists_env_params, entry);
         if !decides || applies == KnownApplicability::DoesNotApply {
             decisions.push(StepDecision {
@@ -811,8 +810,7 @@ mod tests {
                 let mut asked = Vec::new();
                 let mut superseded = Vec::new();
                 let got = decide_job_environments(
-                    envs.iter().map(|(e, entry, _)| (e, *entry, true)),
-                    true,
+                    envs.iter().map(|(e, entry, _)| (e, true, *entry, true)),
                     earlier_known,
                     |i| {
                         asked.push(i);
@@ -844,8 +842,7 @@ mod tests {
         // Without ENV_PARAMS there is no group, and every one is entered.
         let envs = [g(ByDefault), g(ByDefault)];
         let got = decide_job_environments(
-            envs.iter().map(|e| (e, Absent, true)),
-            false,
+            envs.iter().map(|e| (e, false, Absent, true)),
             true,
             |_| Some(true),
             |_| panic!("nothing is superseded"),
@@ -853,8 +850,7 @@ mod tests {
         assert!(got.iter().all(|d| d.status == Known(Entered)));
         // One that does not decide gets step 4's status alone.
         let got = decide_job_environments(
-            envs.iter().map(|e| (e, Absent, false)),
-            true,
+            envs.iter().map(|e| (e, true, Absent, false)),
             true,
             |_| panic!("not asked"),
             |_| panic!("nothing is superseded"),

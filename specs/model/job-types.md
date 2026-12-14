@@ -42,8 +42,20 @@ pub struct Job {
     pub parameters: IndexMap<String, JobParameter>,      // Insertion-ordered
     pub steps: Vec<Step>,
     pub job_environments: Option<Vec<Environment>>,
+    pub job_environment_documents: Option<Vec<Document>>, // ENV_PARAMS; skipped when None
 }
 ```
+
+`job_environments` are the Environments of the Job in its Environment order (Template Schemas
+§1.1 item 7): those of the Environment Templates attached to the submission, in the scheduler's
+order, then the Job Template's `jobEnvironments`. `job_environment_documents` names the document
+that declares each, index for index: `EnvironmentTemplate { index, label }` for an attached one
+(see [Document](#environment-parameter-values-env_params)) and `JobTemplate` for the Job
+Template's own. `create_job_with_environment_templates` writes `Some` exactly when an Environment
+Template is attached, and `create_job` and that function with none attached write `None`, which
+is not serialized, so such a Job serializes without the key. It takes part in `PartialEq` and
+`Hash`. A Session enters a Step's Environments by the `(document, environment)` keys
+`Job::entered_job_environments` gives, which read it when the Step has no statuses.
 
 `parameters` uses `IndexMap` (not `HashMap`) so its order is deterministic. `create_job`
 lists the entries of the `JobParameterValues` it was given for the job template's
@@ -132,14 +144,15 @@ pub struct EnvironmentRef {
 }
 ```
 
-Environment names are unique only within a document (Template Schemas §3.2.1 item 4), so each
-of these keys an Environment by `(document, environment)`. Job creation attaches no
-Environment Templates, so it writes only `JobTemplate`; `EnvironmentTemplate` names an Environment Template attached to a
-submission, `index` its 0-based attachment index. `Display` names the document as error paths
+Environment names are unique only within a document (Template Schemas §3.2.1 items 3 and 4), so
+each of these keys an Environment by `(document, environment)`. `EnvironmentTemplate` names an
+Environment Template attached to the submission
+(`create_job_with_environment_templates`), `index` its 0-based attachment index and `label` the
+label the caller gave it; `JobTemplate` names the Job Template, and is all `create_job` writes. `Display` names the document as error paths
 do: `JobTemplate`, the label, or `EnvironmentTemplate[i]`.
 
 `Step::environment_parameters` holds the Step's effective values (§3.2.2): one
-`EnvironmentParameterValues` for each Job Environment its Sessions enter that declares
+`EnvironmentParameterValues` for each Environment of the Job its Sessions enter that declares
 `envParameterDefinitions`, in the order a Session enters them. `values` has one entry per
 parameter, keyed by the bare parameter name, with the parameter's own expression type in `type`
 (`path` for PATH, `list[path]` for LIST[PATH], `int`, ...), so a Session knows which values to
@@ -152,7 +165,8 @@ The Job Environments a Step's Sessions enter are those that apply to the Step by
 `Job::job_environments` order. The
 Step's [`environment_statuses`](#environment-statuses-env_params) are the only record of them, and
 three methods read them. `Job::entered_job_environments(&self, step)` lists them as
-`EnvironmentRef`s: every Job Environment, in order, when the statuses are `None`, else the
+`EnvironmentRef`s: every Job Environment, in order, each named by its entry of
+`job_environment_documents` (`JobTemplate` when that is `None`), when the statuses are `None`, else the
 statuses' `Entered` rows whose scope is not `Step`, in the statuses' order (the Job's order for
 a Job from `create_job`), read as written: a decoded Step's rows are not checked against
 `job_environments`. It is on `Job` because only the Job knows its Job Environments.
@@ -207,7 +221,7 @@ pub struct SupersedingEnvironment {       // serde: {"document": {"kind": "JobTe
     pub scope: EnvironmentScope,
 }
 
-#[non_exhaustive] pub enum EnvironmentScope { Job, Step }          // serde: "JOB", "STEP"
+#[non_exhaustive] pub enum EnvironmentScope { Attached, Job, Step } // serde: "ATTACHED", "JOB", "STEP"
 #[non_exhaustive] pub enum EnvironmentStatus {                     // serde: "ENTERED", "DECLINED",
     Entered, Declined, Disabled, Superseded,                       //   "DISABLED", "SUPERSEDED"
     #[serde(other, skip_serializing)] Unrecognized,                // any other variant name; not written
@@ -222,8 +236,10 @@ pub struct OptionalEntryNotFound {        // serde: {"stepTemplateDependencyInde
 `Step::environment_statuses` records what job creation decided about the Step's Environments
 (Template Schemas §7.4.1 steps 3, 4 and 6), so a consumer of the Job, such as a scheduler that
 reports each Step's Environments, has it after the call that created the Job. `environments`
-lists every Environment the Step considered, in the Job's Environment order (`jobEnvironments`,
-then the Step's `stepEnvironments`), with `scope` saying which, and `status` whether its
+lists every Environment the Step considered, in the Job's Environment order (the attached
+Environments, scope `Attached`, then `jobEnvironments`, scope `Job`, then the Step's
+`stepEnvironments`, scope `Step`), each with its `document` (`EnvironmentTemplate` exactly for an
+`Attached` row), with `scope` saying which, and `status` whether its
 Sessions enter it (`Entered`), a disabled `environment:` entry declines it (`Declined`, a
 `BY_DEFAULT` Environment), its own `enableIf` is `false` for the Step (`Disabled`), or an earlier
 member of its `exclusiveGroup` remains in the Step's set (`Superseded`). An
@@ -243,17 +259,17 @@ template's `dependencies` (the path `steps[i] -> dependencies[j]`); `job::Step::
 keeps only the `step:` entries, so it is not an index into that list.
 [job-creation.md](job-creation.md#the-result) gives how each status is decided.
 
-Job creation writes `Some` exactly when the Job Template lists `ENV_PARAMS`, even for a Step
-that considered no Environment (an empty `environments`). `None` means a Job Template without
-`ENV_PARAMS`: every Job Environment behaves as `ALWAYS` (§4 item 4), so the Step's Sessions
-enter every Job Environment and every Step Environment. The field is
+Job creation writes `Some` exactly when the Job Template or an attached Environment Template
+lists `ENV_PARAMS`, even for a Step that considered no Environment (an empty `environments`).
+`None` means no document of the Job lists `ENV_PARAMS`: every Environment behaves as `ALWAYS` (§4
+item 4), so the Step's Sessions enter every Job Environment and every Step Environment. The field is
 `#[serde(default, skip_serializing_if = "Option::is_none")]`, so such a Job serializes as it
 did before the field existed, and a Step's JSON round-trips `Some` of an empty list. It takes
 part in the derived `PartialEq` and `Hash` of `Step`. The serialized names of the variants and
 fields are a stored contract: a scheduler may persist them. `StepEnvironmentStatus` names the
 Environment `environment`, as `EnvironmentRef` and `EnvironmentParameterValues` do, so a
 Step's statuses and its values key it the same way. Both enums are `#[non_exhaustive]`, since
-attached Environment Templates will add a scope. `Entered` is the only status whose
+a later version may add a variant. `Entered` is the only status whose
 Job Environment a Session enters: for a row of a scope other than `Step`, every other status,
 including one a later version adds, means it is not entered. So a reader decodes a status it does
 not know as `EnvironmentStatus::Unrecognized` and treats it as not entered, and a reader built
@@ -265,7 +281,8 @@ for a Job from `create_job` the `Entered` ones are exactly those, and a `Disable
 `step_environments`. Job creation never writes
 `Unrecognized`, and serializing it is an error, so a reader cannot write back a status it lost.
 An unknown `scope` or `document` kind names an Environment the reader cannot identify, so it
-rejects the whole Step.
+rejects the whole Step: neither has a fallback, so a reader built before `Attached` rejects a Step
+with an attached row rather than read it as a Job Environment.
 Job creation reports no warnings: `optional_entries_not_found` is where a consumer learns of an
 optional entry that had no effect (§3.2.1 item 2).
 

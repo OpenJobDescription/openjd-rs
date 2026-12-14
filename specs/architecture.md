@@ -126,7 +126,8 @@ Expression language implementation. No dependency on any other workspace crate. 
 Core template library. Depends on openjd-expr. Provides:
 - YAML/JSON template parsing and deserialization (serde)
 - Schema validation (structural + cross-field constraints, including format string checks)
-- Job creation (`create_job`): parameter resolution and format string evaluation
+- Job creation (`create_job`, and `create_job_with_environment_templates` with attached
+  Environment Templates): parameter resolution and format string evaluation
 - Parameter space iteration and the step dependency graph
 - Capability definitions for host requirements
 - All v2023-09 model types

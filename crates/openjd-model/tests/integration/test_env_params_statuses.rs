@@ -640,7 +640,7 @@ fn a_stored_step_with_a_later_status_decodes_and_cannot_be_written_back() {
     assert!(err.to_string().contains("Unrecognized"), "{err}");
     let mut base = serde_json::to_value(decoded_step(Some(vec![]))).unwrap();
     for bad in [
-        row("A", "ATTACHED", "ENTERED"),
+        row("A", "LATER_SCOPE", "ENTERED"),
         serde_json::json!({
             "document": {"kind": "ServiceTemplate"},
             "environment": "A",

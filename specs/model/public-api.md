@@ -20,9 +20,10 @@ worker-host-agnostic way. An `openjd-model` caller's typical flow is:
 4. Call [`preprocess_job_parameters`] to coerce inputs against the
    merged parameter definitions.
 5. Call [`create_job`] with the preprocessed values and the
-   [`ValidationContext`]. The result is an owned [`job::Job`] ready for
-   the session runtime, with each Step's Environment statuses on it
-   (ENV_PARAMS).
+   [`ValidationContext`], or [`create_job_with_environment_templates`] with
+   the Environment Templates the scheduler attaches as well. The result is
+   an owned [`job::Job`] ready for the session runtime, with each Step's
+   Environment statuses on it (ENV_PARAMS).
 
 Beyond that core flow, the crate exposes low-level building blocks —
 symbol-table construction, step dependency graphs, lazy parameter-space
@@ -198,6 +199,26 @@ pub fn create_job(
     ctx: &ValidationContext,
 ) -> Result<job::Job, ModelError>;
 
+pub fn create_job_with_environment_templates(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    job_parameter_values: &JobParameterValues,
+    ctx: &ValidationContext,
+) -> Result<job::Job, ModelError>;
+
+#[derive(Debug, Clone, Copy)]
+pub struct AttachedEnvironmentTemplate<'a> {
+    pub template: &'a EnvironmentTemplate,
+    pub label: Option<&'a str>,           // names the document in messages
+}
+
+impl<'a> AttachedEnvironmentTemplate<'a> {
+    #[must_use] pub fn new(template: &'a EnvironmentTemplate) -> Self;     // no label
+    #[must_use] pub fn with_label(self, label: &'a str) -> Self;
+}
+
+impl<'a> From<&'a EnvironmentTemplate> for AttachedEnvironmentTemplate<'a>; // `new`
+
 pub fn preprocess_job_parameters(
     job_template: &JobTemplate,
     input_values: &JobParameterInputValues,
@@ -268,6 +289,37 @@ Job Environment is an error unless it has `required: false`, when it has
 no effect and the Step's statuses record it. The steps,
 their checks and the error order are in
 [job-creation.md](job-creation.md#environments-and-their-values-env_params).
+
+[`create_job_with_environment_templates`] is `create_job` over a Job
+Template and the Environment Templates the scheduler attaches to its
+submission, in the scheduler's order (Template Schemas §7.4, §3.2.1). With
+no attachment it is `create_job`, result and errors alike. Each attachment
+is an [`AttachedEnvironmentTemplate`]: the decoded template and an optional
+label that names its document in messages, typically the path it was read
+from (without one it is `EnvironmentTemplate[i]`, its 0-based position;
+`new` and `From` give none, `with_label` sets one). `job_parameter_values`
+should come from [`preprocess_job_parameters`] with the same templates.
+
+Each attachment's `environment` is an Environment of the Job, before the
+Job Template's `jobEnvironments` (§1.1 item 7): the Job's `job_environments`
+list the attached ones first, `job::Job::job_environment_documents` names
+each one's document, and `Job.EnvNames` lists them all. An `environment:`
+entry names a Job Environment first, then an attachment (§3.2.1): a
+required entry that names neither, and an enabled entry naming an
+Environment two or more attachments define, are errors; an optional entry
+that names nothing is recorded in the Step's statuses. Each attachment is
+checked and evaluated under its own profile (one that does not list
+`ENV_PARAMS` behaves as `activation: ALWAYS` with no `enableIf`, §4 item 4)
+with the caller limits of `ctx`, which also apply to its size. A Step's
+`environment_statuses` are `Some` when the Job Template or any attachment
+lists `ENV_PARAMS`, with an `Attached` row for each attached Environment the
+Step considers. With attachments every check failure is reported in one
+`ModelError::ModelValidation` for `Submission`, every path starting with its
+document (`JobTemplate -> steps[0] -> ...`, `conda.yaml -> environment ->
+...`); a caller limit and a failure to resolve a Step's own host
+requirements or parameter space keep their own forms. It reports no
+warnings. See
+[job-creation.md](job-creation.md#create_job_with_environment_templates).
 
 [`preprocess_job_parameters`] implements the parameter coercion and
 default-value pipeline from spec §2: type coercion, constraint checks,
@@ -644,6 +696,10 @@ pub struct job::Job {
     pub parameters: IndexMap<String, JobParameter>,
     pub steps: Vec<Step>,
     pub job_environments: Option<Vec<Environment>>,
+    /// The document declaring each `job_environments` entry, index for
+    /// index: `None` with no Environment Template attached (every entry is
+    /// the Job Template's). Serde: skipped when `None`.
+    pub job_environment_documents: Option<Vec<Document>>,
 }
 
 // `parameters` order: the entries `create_job` was given for the job
@@ -652,8 +708,9 @@ pub struct job::Job {
 
 impl job::Job {
     /// The Job Environments `step` (one of `steps`) enters: every one, in
-    /// `job_environments` order, when its `environment_statuses` is `None`,
-    /// else its `Entered` rows of a scope other than `Step`, in the
+    /// `job_environments` order, each named by its entry of
+    /// `job_environment_documents` (the Job Template when that is `None`),
+    /// when its `environment_statuses` is `None`, else its `Entered` rows of a scope other than `Step`, in the
     /// statuses' order (which is `job_environments` order for a created
     /// Job), read as written.
     #[must_use] pub fn entered_job_environments(&self, step: &job::Step) -> Vec<EnvironmentRef>;
@@ -800,13 +857,13 @@ pub struct job::StepEnvironmentStatus {
 pub struct job::SupersedingEnvironment {
     pub document: Document,
     pub environment: String,
-    pub scope: EnvironmentScope,                // job creation writes `Job`
+    pub scope: EnvironmentScope,                // job creation writes `Attached` or `Job`
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[non_exhaustive]
-pub enum job::EnvironmentScope { Job, Step }          // "JOB", "STEP"
+pub enum job::EnvironmentScope { Attached, Job, Step } // "ATTACHED", "JOB", "STEP"; no fallback
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -830,8 +887,8 @@ pub struct job::OptionalEntryNotFound {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct job::DiscardedHostRequirement {
-    /// The Job Environment whose `hostRequirements` held it; `None` for the
-    /// Step's own. Serde: default, skipped when `None`.
+    /// The Environment of the Job whose `hostRequirements` held it; `None`
+    /// for the Step's own. Serde: default, skipped when `None`.
     pub environment: Option<EnvironmentRef>,
     pub kind: HostRequirementKind,
     pub name: String,                          // its resolved capability name
@@ -843,17 +900,19 @@ pub enum job::HostRequirementKind { Amount, Attribute } // "AMOUNT", "ATTRIBUTE"
 
 ```
 
-A Step *considers* every `ALWAYS` and `BY_DEFAULT` Job Environment, every
-`ON_REQUEST` one an enabled entry of the Step requests, and each of its Step
-Environments. Job creation lists them in `StepEnvironmentStatuses::environments`
-with `scope` `Job`, then `Step`, each with one status:
+A Step *considers* every `ALWAYS` and `BY_DEFAULT` Environment of the Job,
+every `ON_REQUEST` one an enabled entry of the Step requests, and each of its
+Step Environments. Job creation lists them in
+`StepEnvironmentStatuses::environments` with `scope` `Attached` (an attached
+Environment Template's, whose `document` is `EnvironmentTemplate`), then
+`Job`, then `Step`, each with one status:
 
 | `EnvironmentStatus` | Meaning |
 |---|---|
 | `Entered` | Job creation decided the Step's Sessions enter it. For a row of a scope other than `Step`, the only status whose Job Environment is entered. |
 | `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
 | `Disabled` | Its own `enableIf` is `false` for the Step (§4 item 6). A Step Environment with it is not in `job::Step::step_environments`. |
-| `Superseded` | An earlier Job Environment of its `exclusiveGroup` remains in the Step's set (§4 item 7); `superseded_by` names it. |
+| `Superseded` | An earlier Environment of its `exclusiveGroup`, attached or a Job Environment, remains in the Step's set (§4 item 7); `superseded_by` names it. |
 | `Unrecognized` | A status this version does not know, read from JSON a later version wrote; for a row of a scope other than `Step`, the Job Environment is not entered. Job creation never writes it. |
 
 `Entered` is the only status whose Job Environment is entered. The `Entered`
@@ -861,7 +920,8 @@ items of a scope other than `Step` are the Job Environments
 `job::Job::entered_job_environments` lists. The Step Environments a Session
 enters are `job::Step::step_environments`; job creation gives each a `Step`
 row that is `Entered`, and a Step Environment it disabled a `Disabled` row. An unknown `scope` or `document` kind rejects the
-Step. A Job Template that does not list `ENV_PARAMS` gets `None`: every Job
+Step, so a reader that does not know `ATTACHED` rejects a Step with attached
+rows. A Job none of whose documents lists `ENV_PARAMS` gets `None`: every
 Environment behaves as `ALWAYS`, and a disabled entry in a template built in
 code has no effect (§4 item 4).
 

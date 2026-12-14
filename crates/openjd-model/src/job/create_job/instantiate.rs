@@ -45,7 +45,7 @@ pub(super) fn instantiate_step<'a>(
     let mut step_symtab = sub.symtab.clone();
 
     let step_name = st.name.clone();
-    let step_path = path_index(&path_field(&[], "steps"), step_index);
+    let step_path = path_index(&path_field(&sub.job_path, "steps"), step_index);
 
     if has_expr {
         step_symtab.set(
