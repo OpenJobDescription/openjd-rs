@@ -130,24 +130,31 @@ const OUTSIDE: &[(&str, &str)] = &[
     ),
 ];
 
-fn assert_refused(template: &str, message: &str) {
+/// Where a decode error in the one parameter definition of [`int_param`] or
+/// [`expr_param`] is reported.
+const PARAM_AT: &str = "parameterDefinitions[0]";
+/// Where a decode error in the one task parameter of [`int_range`] or
+/// [`chunk_count`] is reported.
+const TASK_PARAM_AT: &str = "steps[0] -> parameterSpace -> taskParameterDefinitions[0]";
+
+fn assert_refused(template: &str, at: &str, message: &str) {
     let err = decode(template).expect_err(&format!("expected a refusal for:\n{template}"));
-    assert_eq!(err, format!("{PREFIX}{message}"), "for:\n{template}");
+    assert_eq!(err, format!("{PREFIX}{at}: {message}"), "for:\n{template}");
 }
 
 #[test]
 fn int_default_outside_the_range_is_refused() {
     for (v, m) in OUTSIDE {
-        assert_refused(&int_param(&format!("default: {v}")), m);
+        assert_refused(&int_param(&format!("default: {v}")), PARAM_AT, m);
     }
 }
 
 #[test]
 fn int_min_max_and_allowed_values_outside_the_range_are_refused() {
     for (v, m) in OUTSIDE {
-        assert_refused(&int_param(&format!("minValue: {v}")), m);
-        assert_refused(&int_param(&format!("maxValue: {v}")), m);
-        assert_refused(&int_param(&format!("allowedValues: [1, {v}]")), m);
+        assert_refused(&int_param(&format!("minValue: {v}")), PARAM_AT, m);
+        assert_refused(&int_param(&format!("maxValue: {v}")), PARAM_AT, m);
+        assert_refused(&int_param(&format!("allowedValues: [1, {v}]")), PARAM_AT, m);
     }
 }
 
@@ -158,6 +165,7 @@ fn int_user_interface_step_outside_the_range_is_refused() {
             &int_param(&format!(
                 "userInterface: {{control: SPIN_BOX, singleStepDelta: {v}}}"
             )),
+            PARAM_AT,
             m,
         );
     }
@@ -166,13 +174,19 @@ fn int_user_interface_step_outside_the_range_is_refused() {
 #[test]
 fn list_int_values_outside_the_range_are_refused() {
     for (v, m) in OUTSIDE {
-        assert_refused(&expr_param("LIST[INT]", &format!("default: [1, {v}]")), m);
+        assert_refused(
+            &expr_param("LIST[INT]", &format!("default: [1, {v}]")),
+            PARAM_AT,
+            m,
+        );
         assert_refused(
             &expr_param("LIST[INT]", &format!("item: {{minValue: {v}}}")),
+            PARAM_AT,
             m,
         );
         assert_refused(
             &expr_param("LIST[LIST[INT]]", &format!("default: [[1, {v}]]")),
+            PARAM_AT,
             m,
         );
     }
@@ -181,14 +195,14 @@ fn list_int_values_outside_the_range_are_refused() {
 #[test]
 fn task_range_element_outside_the_range_is_refused() {
     for (v, m) in OUTSIDE {
-        assert_refused(&int_range(&format!("[1, {v}]")), m);
+        assert_refused(&int_range(&format!("[1, {v}]")), TASK_PARAM_AT, m);
     }
 }
 
 #[test]
 fn chunk_count_outside_the_range_is_refused() {
     for (v, m) in OUTSIDE {
-        assert_refused(&chunk_count(v), m);
+        assert_refused(&chunk_count(v), TASK_PARAM_AT, m);
     }
 }
 
@@ -212,10 +226,13 @@ fn the_range_ends_and_integral_floats_are_accepted() {
 
 #[test]
 fn a_fractional_number_keeps_its_own_message() {
-    for template in [int_param("default: 2.5"), int_range("[2.5]")] {
+    for (template, at) in [
+        (int_param("default: 2.5"), PARAM_AT),
+        (int_range("[2.5]"), TASK_PARAM_AT),
+    ] {
         assert_eq!(
             decode(&template).unwrap_err(),
-            format!("{PREFIX}Expected integer, got float: 2.5")
+            format!("{PREFIX}{at}: Expected integer, got float: 2.5")
         );
     }
 }
@@ -341,5 +358,116 @@ steps:
             format!("Validation error: {message} or integer string."),
             "{l} {ll}"
         );
+    }
+}
+
+/// `decoded` is the refusal `expected_prefix` followed by `m`, the message for
+/// one value of [`OUTSIDE`]: every decoder of an `<integer>` field gives the
+/// same message, and only the path in front of it differs.
+fn assert_refused_where(decoded: Result<(), String>, expected_prefix: &str, m: &str) {
+    let err = decoded.expect_err("expected a refusal");
+    assert_eq!(err, format!("{expected_prefix}{m}"));
+}
+
+/// An Environment Template's `parameterDefinitions` decode through the same
+/// `FlexInt` as a Job Template's (Template Schemas §1.1 and §2.1).
+#[test]
+fn environment_template_int_default_outside_the_range_is_refused() {
+    use openjd_model::decode_environment_template;
+    for (v, m) in OUTSIDE {
+        let template = format!(
+            "specificationVersion: environment-2023-09
+parameterDefinitions:
+- {{name: P, type: INT, default: {v}}}
+environment:
+  name: E
+  variables: {{V: x}}
+"
+        );
+        let decoded =
+            decode_environment_template(yaml_val(&template), None, &CallerLimits::default())
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+        assert_refused_where(
+            decoded,
+            "Validation error: 'environment-2023-09' failed checks: parameterDefinitions[0]: ",
+            m,
+        );
+    }
+}
+
+/// A FLOAT parameter's `userInterface.decimals` is an `<integer>` field too.
+#[test]
+fn float_user_interface_decimals_outside_the_range_is_refused() {
+    for (v, m) in OUTSIDE {
+        let template = format!(
+            "specificationVersion: jobtemplate-2023-09
+name: T
+parameterDefinitions:
+- {{name: P, type: FLOAT, userInterface: {{control: SPIN_BOX, decimals: {v}}}}}
+steps:
+- name: S
+  script:
+    actions:
+      onRun: {{command: foo}}
+"
+        );
+        assert_refused(&template, PARAM_AT, m);
+    }
+}
+
+/// With `ENV_PARAMS`, a Job Environment's `envParameterDefinitions` and the
+/// values a Step's `dependencies` entry gives them are `<integer>` fields for
+/// an INT parameter, and refuse a value outside the range the same way.
+#[test]
+fn env_params_int_values_outside_the_range_are_refused() {
+    let limits = CallerLimits {
+        accept_unreleased_env_params: true,
+        ..CallerLimits::default()
+    };
+    let decode_env = |default: &str, given: &str| {
+        let template = format!(
+            "specificationVersion: jobtemplate-2023-09
+extensions: [ENV_PARAMS, EXPR]
+name: T
+jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {{name: Count, type: INT, default: {default}}}
+  variables: {{V: x}}
+steps:
+- name: S
+  dependencies: [{{environment: E, parameters: {{Count: {given}}}}}]
+  script:
+    actions:
+      onRun: {{command: foo}}
+"
+        );
+        decode_job_template(yaml_val(&template), Some(&["ENV_PARAMS", "EXPR"]), &limits)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    let head = "Model validation error: 1 validation error for JobTemplate\n";
+    for (v, m) in OUTSIDE {
+        assert_refused_where(
+            decode_env(v, "1"),
+            &format!(
+                "{head}jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\t\
+                 is not a valid INT value: "
+            ),
+            m,
+        );
+        assert_refused_where(
+            decode_env("1", v),
+            &format!(
+                "{head}steps[0] -> dependencies[0] -> parameters -> Count:\n\t\
+                 is not a valid INT value: "
+            ),
+            m,
+        );
+    }
+    // The range ends themselves are values the parameter takes.
+    for v in ["9223372036854775807", "-9223372036854775808", "' 7 '"] {
+        decode_env(v, v).unwrap_or_else(|e| panic!("{v} should decode: {e}"));
     }
 }
