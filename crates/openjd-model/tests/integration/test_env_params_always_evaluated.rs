@@ -396,7 +396,7 @@ fn without_env_params_no_enable_if_is_evaluated_for_the_job() {
 /// Step's Step Environment, runs under the caller's budgets. With a value
 /// unresolved the evaluator takes both branches of a conditional, and both
 /// count, so a total over the budget is a budget error, reported though
-/// every concrete value would fit (Mark, 2026-12-10); one that fits creates
+/// every concrete value would fit; one that fits creates
 /// the Job. A budget error of an expression that reads nothing unresolved
 /// is reported the same way.
 #[test]

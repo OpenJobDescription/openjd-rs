@@ -879,7 +879,7 @@ considered here, so its `enableIf` is not evaluated for the Step.
   peak memory, and a budget exceeded that way is a budget error, reported as any other error
   is, even where every concrete value would fit. This departs from §4 items 6 and 7 and §7.6
   rule 6, which report only an error that holds whatever the unresolved values are; it is one
-  rule that is simple and bounds the work (Mark, 2026-12-10). Template validation counts its
+  rule that is simple and bounds the work. Template validation counts its
   evaluations the same way, with its values unresolved (and its Job Parameters too, which then
   cost nothing), so a Job's actual Job Parameter values can make an evaluation dearer than at
   template validation, and job creation can reject on budget a template that `openjd check`
