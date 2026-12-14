@@ -121,14 +121,20 @@ fn step_statuses(
             // A `jobEnvironments` entry whose name an earlier one has (a
             // template-validation error) takes the first's decision, its
             // group's included (`Environments::reached_environment`), so
-            // its row records the first's group.
-            let first = sub.candidates[envs.reached_environment(c)].environment;
+            // its row records the first's group. An Environment from a
+            // document that does not list `ENV_PARAMS` has no group (§4
+            // item 4), whatever was set in code.
+            let first = &sub.candidates[envs.reached_environment(c)];
             Some(job::StepEnvironmentStatus {
                 document: cand.document.clone(),
                 environment: cand.environment.name.clone(),
                 scope: scope_of(&cand.document),
                 status,
-                exclusive_group: first.effective_exclusive_group().map(str::to_string),
+                exclusive_group: first
+                    .environment
+                    .effective_exclusive_group()
+                    .filter(|_| first.lists_env_params)
+                    .map(str::to_string),
                 superseded_by: decided.superseded_by.map(|w| {
                     let winner = &sub.candidates[w];
                     job::SupersedingEnvironment {

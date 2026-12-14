@@ -276,7 +276,8 @@ evaluation it performs runs under the caller's evaluation budgets
 
 It takes the Template Schemas §7.4.1 steps for every Job Template, whether
 or not it lists `ENV_PARAMS`, and records on each Step what they decided
-about its Environments: with `ENV_PARAMS`, `job::Step::environment_statuses`,
+about its Environments: when a document of the Job lists `ENV_PARAMS`,
+`job::Step::environment_statuses`,
 which `job::Job::entered_job_environments` reads (see
 [job-types.md](job-types.md#environment-statuses-env_params)), and
 `job::Step::discarded_host_requirements`; and each Step's `host_requirements`
@@ -748,8 +749,9 @@ pub struct job::Step {
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
     /// Its own resolved requirements, or, when an Environment of the Job it
-    /// enters has requirements (`ENV_PARAMS`), its combined host requirements
-    /// (§3.3.3); `None` with ENV_PARAMS when every one was discarded.
+    /// enters has requirements (from a document that lists `ENV_PARAMS`), its
+    /// combined host requirements (§3.3.3); `None` when every one was
+    /// discarded (each from a document that lists `ENV_PARAMS`).
     pub host_requirements: Option<HostRequirements>,
     pub dependencies: Option<Vec<StepDependency>>,
     /// The step-scope symbols (non-PATH `Param.*`, `RawParam.*`, `Job.Name`,
@@ -861,8 +863,9 @@ pub struct job::StepEnvironmentStatus {
     pub scope: EnvironmentScope,
     pub status: EnvironmentStatus,
     /// The Environment's `exclusiveGroup`, whatever its status (none for an
-    /// `ALWAYS` one, whose group has no effect; the first's for an entry
-    /// named like an earlier one).
+    /// `ALWAYS` one or one from a document that does not list `ENV_PARAMS`,
+    /// whose group has no effect; the first's for an entry named like an
+    /// earlier one).
     /// Serde: default, skipped when `None`.
     pub exclusive_group: Option<String>,
     /// For a `Superseded` row, the member of its group the Step enters.
@@ -1595,7 +1598,7 @@ Re-exported at the crate root (see
 also available via the `create_job::` module path:
 
 ```rust
-/// Convert a template Environment to a job Environment, optionally
+/// Convert a template Environment to a `job::Environment`, optionally
 /// filtering the symbol table to only the symbols this environment
 /// references. When `symtab` is `Some`, the returned Environment's
 /// `resolved_symtab` field carries the filtered table so that the

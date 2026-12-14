@@ -348,7 +348,7 @@ where `resolved_symtab`, `identifier` and `os_env_vars` are all optional:
    run after it returns — `exit_environment` when it is given no table, and the RFC 0008
    wrap hooks, which resolve a wrap environment's own scope off the stored
    `Environment` — use the same table whichever route was used. When a caller supplies both, the argument wins, being the
-   more specific input for this entry. A Job Environment from `create_job` carries its
+   more specific input for this entry. An Environment of the Job from `create_job` carries its
    own table, so it needs no argument.
 3. Pushes the environment onto `environments_entered` (LIFO stack). From here on, a
    failure fails the action and leaves the environment on the stack
@@ -412,8 +412,8 @@ where `resolved_symtab`, `identifier` and `os_env_vars` are all optional:
 
 ### Why LIFO enforcement
 
-Environments represent nested scopes — a step environment entered after a job environment
-depends on the job environment's variables. Exiting out of order would leave the session
+Environments represent nested scopes — a step environment entered after an Environment of the Job
+depends on that Environment's variables. Exiting out of order would leave the session
 in an inconsistent state. The Python library enforces this, and the Rust crate matches.
 
 ## Task Execution

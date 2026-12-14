@@ -16,14 +16,15 @@
 //! - **All-or-nothing.** An environment that defines any of the three
 //!   wrap hooks must define all three.
 //! - **Single-layer.** At most one environment in the session stack
-//!   (the job environments and each step's step environments; with
-//!   `ENV_PARAMS`, each step's Environment set: the job environments its
-//!   sessions enter, by `activation` and its `environment:` entries, plus
-//!   its step environments, less any whose `enableIf` is `false`) may
-//!   define any wrap hook. With `ENV_PARAMS`, template validation counts
-//!   only the Environments certainly entered, and job creation checks the
-//!   final set. Both decide each Environment's status with
-//!   [`decide_job_environments`] and build a Step's layers from it with
+//!   (the `jobEnvironments` entries and each step's step environments; in
+//!   a Job Template that lists `ENV_PARAMS`, each step's Environment set:
+//!   the `jobEnvironments` entries its sessions enter, by `activation` and
+//!   its `environment:` entries, plus its step environments, less any whose
+//!   `enableIf` is `false`) may define any wrap hook. Template validation
+//!   of a Job Template that lists `ENV_PARAMS` counts only the Environments
+//!   certainly entered, and job creation checks each step's final set over
+//!   the Environments of the Job, attached ones included. Both decide each
+//!   Environment's status with [`decide_job_environments`] and build a Step's layers from it with
 //!   [`wrap_layers`], and report it with [`report_wrap_layers`], once for
 //!   Steps with the same layers.
 //! - **EXPR prerequisite.** A template that lists `WRAP_ACTIONS` in

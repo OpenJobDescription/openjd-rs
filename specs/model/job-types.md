@@ -42,7 +42,7 @@ pub struct Job {
     pub parameters: IndexMap<String, JobParameter>,      // Insertion-ordered
     pub steps: Vec<Step>,
     pub job_environments: Option<Vec<Environment>>,
-    pub job_environment_documents: Option<Vec<Document>>, // ENV_PARAMS; skipped when None
+    pub job_environment_documents: Option<Vec<Document>>, // Some when attached; skipped when None
 }
 ```
 
@@ -95,7 +95,7 @@ pub struct Step {
     pub script: StepScript,
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
-    pub host_requirements: Option<HostRequirements>,     // Combined with ENV_PARAMS (§3.3.3)
+    pub host_requirements: Option<HostRequirements>,     // Combined (§3.3.3)
     pub dependencies: Option<Vec<StepDependency>>,
     pub resolved_symtab: Option<SerializedSymbolTable>,
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>, // ENV_PARAMS
@@ -250,7 +250,8 @@ Step Environment, which cannot have one), and a `Superseded` row names the membe
 the Step's Sessions enter (`superseded_by`), by the `document`, `environment` and `scope` of that
 member's own row; `superseded_by` is `None` for every other status. Both are skipped in JSON when
 `None`, so a row without a group has neither key. A group that has no effect (on an `ALWAYS`
-Environment, which template validation rejects) is not written, and a `jobEnvironments` entry
+Environment, or one from a document that does not list `ENV_PARAMS`, either of which template
+validation rejects) is not written, and a `jobEnvironments` entry
 named like an earlier one (also a template-validation error) records the first's group, whose
 decision it takes. A Step Environment is `Entered` or `Disabled`, and only the `Entered` ones
 are in the Step's `step_environments`.
@@ -550,8 +551,8 @@ are unique. In a combined set an amount names a capability once, and so does
 `attr.worker.os.family` or `attr.worker.cpu.arch`; any other attribute may appear more than once,
 when more than one source names it: an `allOf` entry when any source requires a value outright,
 then any number of `anyOf` entries of two or more values each. A host must satisfy every entry.
-The Environments' own requirements are not stored. With `ENV_PARAMS` a Step whose requirements
-were all discarded has `None`.
+The Environments' own requirements are not stored. A Step whose requirements were all discarded
+(each from a document that lists `ENV_PARAMS`) has `None`.
 
 ### StepDependency
 

@@ -2,8 +2,9 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! Attaching Environment Templates to a Job (`ENV_PARAMS`, Template
-//! Schemas §3.2.1 "Resolving External Environments").
+//! Attaching Environment Templates to a Job (Template Schemas §7.4), and
+//! resolving `environment:` entries against them (`ENV_PARAMS`, §3.2.1
+//! "Resolving External Environments").
 //!
 //! A submission combines one Job Template with zero or more Environment
 //! Templates that the scheduler attaches, in the scheduler's order

@@ -62,7 +62,7 @@ src/
     ├── environment_status.rs # Step::environment_statuses and its types (ENV_PARAMS)
     ├── create_job/           # Job creation pipeline
     │   ├── mod.rs            # create_job() and create_job_with_environment_templates() entry points
-    │   ├── external.rs       # ENV_PARAMS: attached Environment Templates, entry name resolution
+    │   ├── external.rs       # Attached Environment Templates (§7.4), entry name resolution (ENV_PARAMS)
     │   ├── parameters.rs     # Parameter merging, preprocessing, symbol table
     │   ├── instantiate.rs    # Template → job type conversion
     │   ├── env_params.rs     # ENV_PARAMS: the §7.4.1 step functions, effective values

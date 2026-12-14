@@ -354,7 +354,7 @@ fn check_dependencies(job: &Job) {
             let named = a.iter_named().count();
             oracle!(
                 named == a.iter_actions().count() && a.has_any_action() == (named > 0),
-                "job environment action helpers disagree: {named} named actions"
+                "Environment of the Job action helpers disagree: {named} named actions"
             );
             // The wrap hooks are a subset of the named actions.
             let hooks = a
@@ -364,7 +364,7 @@ fn check_dependencies(job: &Job) {
                 .count();
             oracle!(
                 a.has_any_wrap_hook() == (hooks > 0) && hooks <= named,
-                "job environment wrap hooks: {hooks} of {named} named actions"
+                "Environment of the Job wrap hooks: {hooks} of {named} named actions"
             );
         }
     }

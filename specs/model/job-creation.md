@@ -400,8 +400,9 @@ requirements](#step-8-combined-host-requirements)).
    - Step-level let bindings (template scope; a failure is reported at
      `steps[i] -> let[j]` — see the carried-forward checks below)
 3. With EXPR extension: inject `Job.Name` (before step instantiation) and `Step.Name` (per
-   step) into the symbol table, and with ENV_PARAMS `Job.EnvNames` (Template Schemas §7.3.1), a
-   `list[string]` of the names of the Environments of the Job, in the Job's Environment order
+   step) into the symbol table, and, when the Job Template lists ENV_PARAMS, `Job.EnvNames`
+   (Template Schemas §7.3.1; an attached field that reads it gets it too), a `list[string]` of
+   the names of the Environments of the Job, in the Job's Environment order
    (the attached ones, then the `jobEnvironments` entries in written order), whatever their
    `activation`; a shared name repeats, and Step Environments are not listed. It is concrete
    before any TEMPLATE-scope expression, including a Step's `let`, but not in the scope of the
@@ -474,7 +475,7 @@ violation that depends only on parameter values —
 decidable and fails at submission instead of on every worker (task
 execution remains the enforcement boundary). The
 walk covers step scripts (`onRun` + embedded files), step environments,
-and job environments — including the RFC 0008 wrap hooks, with their
+and the Environments of the Job — including the RFC 0008 wrap hooks, with their
 `WrappedAction.*` scopes seeded unresolved, exactly as in pass 8.
 
 The check symbol tables mirror what the session runtime binds at run
@@ -557,7 +558,7 @@ diagnostic from this stage names a synthesized node.
 
 **Aggregation.** Like pass 8, job creation reports every check failure
 in the template at once: one `ValidationErrors` collection is threaded
-through the job environments and every step and converted to a single
+through the Environments of the Job and every step and converted to a single
 `ModelError::ModelValidation`
 once, together with the errors of the §7.4.1 steps and before them, as the
 Validation key of [Error order](#error-order) says; the caller-limit
@@ -1221,8 +1222,8 @@ the order they were found, and a caller limit only when there are none.
 A Job Template that does not list `ENV_PARAMS` with an attachment that does has no entries, so no
 entry reaches the attachment ([Unreachable attachments](#create_job_with_environment_templates)),
 but the attachment's own `enableIf`, `exclusiveGroup` and `hostRequirements` are read: steps 4 to
-8 decide it as they decide any Environment of the Job, so steps 5, 6 and 8 can file errors for
-it, for `Submission`.
+8 decide it as they decide any Environment of the Job, so steps 5 to 8 can file errors for it,
+for `Submission`.
 
 ### create_job_with_environment_templates
 
@@ -1370,7 +1371,7 @@ reads them, or, with none, lists every Environment of the Job with its document 
 pub fn convert_environment(env: &template::Environment) -> job::Environment
 ```
 
-Converts a template environment to a resolved job environment. Takes 1 argument and is
+Converts a template environment to a resolved `job::Environment`. Takes 1 argument and is
 infallible. Environment variables and script fields remain as FormatString (session-scope).
 
 A separate `convert_environment_with_symtab` function accepts an optional `&SymbolTable`

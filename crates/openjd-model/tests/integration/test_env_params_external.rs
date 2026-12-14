@@ -2745,6 +2745,23 @@ fn attached_e(status: &str) -> serde_json::Value {
 // attachment that lists it keeps its own fields under a Job Template that
 // does not.
 
+/// The reverse: an attachment from a template that does not list
+/// ENV_PARAMS, with an `activation: BY_DEFAULT` and an `exclusiveGroup` set
+/// in code (template validation rejects both), behaves as ALWAYS with no
+/// group under a Job Template that lists it (§4 item 4), so its row is
+/// entered and records no group.
+#[test]
+fn a_plain_attachments_exclusive_group_set_in_code_is_not_recorded() {
+    let mut plain = env_ok(
+        "specificationVersion: environment-2023-09\nenvironment: {name: E, variables: {V: x}}\n",
+    );
+    plain.environment.activation = Some(openjd_model::template::EnvironmentActivation::ByDefault);
+    plain.environment.exclusive_group = Some("g".to_string());
+    let job =
+        crate::env_params_common::Attached::of(job_ok(&jt_step("")), vec![plain], &[]).create_ok();
+    assert_eq!(statuses_json(&job, 0), attached_e("ENTERED"));
+}
+
 /// Step 8: the attachment's `min: 1` combines with the Step's own `max: 4`.
 #[test]
 fn a_plain_job_templates_step_combines_an_attachments_host_requirements() {

@@ -139,8 +139,9 @@ pub struct StepEnvironmentStatus {
     /// The Environment's `exclusiveGroup` (Template Schemas §4 item 7),
     /// whatever its `status`; `None` for one without, which includes every
     /// Step Environment (the field is not permitted there), and for one
-    /// whose group has no effect (an `activation: ALWAYS` one, which
-    /// template validation rejects with a group). A `jobEnvironments` entry
+    /// whose group has no effect (an `activation: ALWAYS` one, or one from
+    /// a document that does not list `ENV_PARAMS`, either of which template
+    /// validation rejects with a group). A `jobEnvironments` entry
     /// whose name an earlier one has (a template-validation error) records
     /// the first's, whose decision it takes. Not serialized when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

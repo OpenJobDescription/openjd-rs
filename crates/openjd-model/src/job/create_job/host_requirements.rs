@@ -7,13 +7,14 @@
 //! [`resolve_host_requirements`] resolves one `hostRequirements` object and
 //! re-checks, on the resolved values, the §3.3.1 / §3.3.2 constraints that
 //! template validation could not apply to format strings. It serves a
-//! Step's own requirements and, with `ENV_PARAMS`, an Environment's (§4
-//! item 5), which differ only in where their errors are reported
-//! ([`Site`]).
+//! Step's own requirements and, from a document that lists `ENV_PARAMS`,
+//! an Environment's (§4 item 5), which differ only in where their errors
+//! are reported ([`Site`]).
 //!
 //! [`combine_step_host_requirements`] is the last stage of §7.4.1 Job
-//! creation with `ENV_PARAMS`: it resolves each Environment's requirements,
-//! attached or a `jobEnvironments` entry's, under its own document's profile, once
+//! creation (step 8): it resolves the requirements of each Environment
+//! whose document lists `ENV_PARAMS`, attached or a `jobEnvironments`
+//! entry's, under its own document's profile, once
 //! for each distinct set of values among the Steps whose
 //! Sessions enter it, and combines them with each Step's own into the
 //! Step's combined host requirements (§3.3.3), which replace
@@ -410,8 +411,9 @@ pub(super) fn resolve_host_requirements(
         })
         .transpose()?;
 
-    // §3.3 item 4: with ENV_PARAMS, what is left of an empty list, or of an
-    // object with no requirements, is no requirements.
+    // §3.3 item 4: when the requirements' document lists ENV_PARAMS, what is
+    // left of an empty list, or of an object with no requirements, is no
+    // requirements.
     let amounts = amounts.filter(|a| !env_params || !a.is_empty());
     let attributes = attributes.filter(|a| !env_params || !a.is_empty());
     let requirements = (!env_params || amounts.is_some() || attributes.is_some()).then_some(
@@ -522,9 +524,9 @@ fn check_resolved_amount_bounds(
     // Decode enforces "at least one of min or max" on field *presence*,
     // but a whole-field expression resolving to null under the `float?`
     // target means "bound unset" — so a present field can still resolve
-    // away. With ENV_PARAMS such an amount is discarded before this check
-    // (§3.3). Without it, the rule is re-applied on the resolved values;
-    // otherwise the job would carry a boundless amount requirement that
+    // away. When the requirements' document lists ENV_PARAMS such an amount
+    // is discarded before this check (§3.3). Without it, the rule is
+    // re-applied on the resolved values; otherwise the job would carry a boundless amount requirement that
     // matches every worker. The "after resolution" suffix distinguishes this from the
     // decode-time message: the author *did* provide the field.
     if min.is_none() && max.is_none() {

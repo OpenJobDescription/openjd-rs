@@ -236,7 +236,8 @@ fn an_optional_entry_that_names_nothing_is_not_found() {
 
 /// Two `jobEnvironments` entries with one name (a template-validation
 /// error, reachable only by editing a decoded template): an entry reaches
-/// only the first, so a disabled one declines both (§7.4.1 step 4), and the
+/// only the first, so a disabled one declines both and an enabled one
+/// requests both (§7.4.1 step 4), and the
 /// second gets no values and no decision of its own (steps 5 and 6), and
 /// the single-layer rule counts the Environments by name.
 #[test]
@@ -266,6 +267,31 @@ fn a_duplicated_job_environment_name_gets_no_decision_of_its_own() {
         created.entered_job_environments(&created.steps[0]),
         [job_env_ref("A"), job_env_ref("A")]
     );
+    // An entry that requests an ON_REQUEST one reaches only the first, and
+    // the second follows it: both are entered, with an entry that has no
+    // enableIf, with one whose enableIf is true for the Job `J`, and with
+    // the Environment's own enableIf true for `J`.
+    for (own, dependency) in [
+        ("", "{environment: A}"),
+        ("", "{environment: A, enableIf: \"Job.Name == 'J'\"}"),
+        (", enableIf: \"Job.Name == 'J'\"", "{environment: A}"),
+    ] {
+        let requested = format!(
+            "{HEAD}jobEnvironments:\n- {{name: A, activation: ON_REQUEST{own}, variables: {{V: \
+             v}}}}\nsteps:\n- name: S\n  dependencies: [{dependency}]\n  {RUN}\n"
+        );
+        let created = duplicated(&requested).unwrap();
+        assert_eq!(
+            statuses(&created, 0),
+            ["job A@JobTemplate: entered", "job A@JobTemplate: entered"],
+            "{own} {dependency}"
+        );
+        assert_eq!(
+            created.entered_job_environments(&created.steps[0]),
+            [job_env_ref("A"), job_env_ref("A")],
+            "{own} {dependency}"
+        );
+    }
     // The first's own enableIf disables it, and the second follows it.
     let disabled = format!(
         "{HEAD}parameterDefinitions: [{{name: U, type: STRING, default: 'no'}}]\n\

@@ -91,7 +91,7 @@ pub struct Job {
     pub job_environments: Option<Vec<Environment>>,
     /// The document that declares each entry of
     /// [`job_environments`](Self::job_environments), index for index
-    /// (`ENV_PARAMS`, Template Schemas §1.1 item 7):
+    /// (Template Schemas §1.1 item 7, §7.4):
     /// [`Document::EnvironmentTemplate`] for an Environment Template
     /// attached to the submission, whose Environments come first, and
     /// [`Document::JobTemplate`] for the Job Template's own. `None` when no
@@ -147,9 +147,10 @@ pub struct Step {
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
     /// The Step's resolved `hostRequirements`. When an Environment of the Job
-    /// the Step's Sessions enter has `hostRequirements` (`ENV_PARAMS`), these
-    /// are its **combined** host requirements (Template Schemas §3.3.3):
-    /// its own and those of every Environment of the Job its Sessions enter, each
+    /// the Step's Sessions enter has `hostRequirements` (from a document that
+    /// lists `ENV_PARAMS`), these are its **combined** host requirements
+    /// (Template Schemas §3.3.3): its own and those of every Environment of
+    /// the Job its Sessions enter, each
     /// Environment's resolved with this Step's effective values,
     /// normalized per capability (names compared ignoring case). A
     /// scheduler reads the combined set here; the Environments' own
@@ -205,7 +206,8 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_statuses: Option<StepEnvironmentStatuses>,
     /// The host requirements that resolved to nothing for this Step and
-    /// were discarded (`ENV_PARAMS`, Template Schemas §3.3): the Step's own
+    /// were discarded (each from a document that lists `ENV_PARAMS`,
+    /// Template Schemas §3.3): the Step's own
     /// first, then each entered Environment of the Job's, in the Job's Environment
     /// order, each in written order with amounts first. Empty for a Step
     /// with none, and then not serialized.

@@ -99,11 +99,13 @@ impl EvalBudgets {
 ///
 /// Job creation takes the steps of Template Schemas §7.4.1 over the Job
 /// Template, and records on each Step what it decided about the Step's
-/// Environments (with `ENV_PARAMS`, [`job::Step::environment_statuses`],
+/// Environments (when a document of the Job lists `ENV_PARAMS`,
+/// [`job::Step::environment_statuses`],
 /// which [`job::Job::entered_job_environments`] reads), the Step's
 /// effective Environment parameter values
-/// ([`job::Step::environment_parameters`]), and, with `ENV_PARAMS`, the
-/// host requirements that resolved to nothing and were discarded
+/// ([`job::Step::environment_parameters`]), and the host requirements, each
+/// from a document that lists `ENV_PARAMS`, that resolved to nothing and
+/// were discarded
 /// ([`job::Step::discarded_host_requirements`]); a Step's
 /// `host_requirements` are its combined host requirements (§3.3.3) when an
 /// Environment of the Job it enters has requirements. In particular, with
@@ -282,7 +284,8 @@ pub(super) struct Submission<'a> {
     /// The resolved `Job.Name`.
     pub(super) job_name: String,
     /// The Job Template's TEMPLATE scope (§7.3.1): the Job Parameters,
-    /// with `EXPR` `Job.Name`, and with `ENV_PARAMS` `Job.EnvNames`.
+    /// with `EXPR` `Job.Name`, and, when the Job Template lists `ENV_PARAMS`,
+    /// `Job.EnvNames`.
     pub(super) symtab: SymbolTable,
     /// [`symtab`](Self::symtab) without `Job.EnvNames`: the base of a
     /// `jobEnvironments` entry's carried-forward checks when its fields do not read it,
