@@ -125,8 +125,9 @@ jobs:
   # Start the release train of openjd-model-for-python (the Python bindings) as soon as a crate it builds on is
   # published, instead of waiting for that repo's weekly check of crates.io. The dispatch only starts its
   # release_train.yml on its default branch; that workflow checks crates.io itself and decides whether there is
-  # work. The token is a bot-owned fine-grained token with Actions read and write only on the OpenJD repos the
-  # train starts. Without it the job does nothing and the weekly check still picks the release up.
+  # work. The token is RELEASE_TRAIN_TOKEN, the organization's one release-train token (fine-grained, Actions read
+  # and write on the repos the train starts). Without it the job does nothing and the weekly check still picks the
+  # release up.
   release-train-dispatch:
     name: Start the openjd-model release train
     needs: release-plz-release
@@ -137,12 +138,12 @@ jobs:
     steps:
       - name: Wait for the crates on crates.io, then dispatch
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TRAIN_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TRAIN_TOKEN }}
           RELEASES_JSON: ${{ needs.release-plz-release.outputs.releases }}
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ]; then
-            echo "::notice::RELEASE_TRAIN_DISPATCH_TOKEN is not set; openjd-model-for-python picks the release up on its weekly run."
+            echo "::notice::RELEASE_TRAIN_TOKEN is not set; openjd-model-for-python picks the release up on its weekly run."
             exit 0
           fi
           # The crates openjd-model-for-python builds on, as <name>/<version> for the crates.io API.
