@@ -13,7 +13,8 @@ use super::Document;
 /// whether the Step's Sessions enter it, and if not, which decision of
 /// Template Schemas §7.4.1 left it out.
 ///
-/// Serialized as `"ENTERED"`, `"DECLINED"` or `"DISABLED"`. `Entered` is the only status
+/// Serialized as `"ENTERED"`, `"DECLINED"`, `"DISABLED"` or `"SUPERSEDED"`.
+/// `Entered` is the only status
 /// whose Job Environment a Session enters: for a row of a scope other than
 /// [`EnvironmentScope::Step`], every other status, including any a later
 /// version adds, means it is not entered. So a reader decodes a status it
@@ -37,6 +38,12 @@ pub enum EnvironmentStatus {
     /// 6). A Step Environment with this status is not in the Step's
     /// `step_environments`.
     Disabled,
+    /// An earlier Environment of its `exclusiveGroup` (§4 item 7) remains
+    /// in the Step's set (§7.4.1 step 6), which
+    /// [`StepEnvironmentStatus::superseded_by`] names. Its own `enableIf`
+    /// is still evaluated for the Step, unless it reads a missing value,
+    /// only so that its errors are reported.
+    Superseded,
     /// A status this version does not know, decoded from JSON that a later
     /// version wrote: for a row of a scope other than
     /// [`EnvironmentScope::Step`], the Job Environment is not entered. The
@@ -81,6 +88,40 @@ pub struct StepEnvironmentStatus {
     pub scope: EnvironmentScope,
     /// What job creation decided about it ([`EnvironmentStatus`]).
     pub status: EnvironmentStatus,
+    /// The Environment's `exclusiveGroup` (Template Schemas §4 item 7),
+    /// whatever its `status`; `None` for one without, which includes every
+    /// Step Environment (the field is not permitted there), and for one
+    /// whose group has no effect (an `activation: ALWAYS` one, which
+    /// template validation rejects with a group). A `jobEnvironments` entry
+    /// whose name an earlier one has (a template-validation error) records
+    /// the first's, whose decision it takes. Not serialized when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_group: Option<String>,
+    /// For a [`Superseded`](EnvironmentStatus::Superseded) one, the member
+    /// of its `exclusiveGroup` the Step's Sessions enter: the earliest one
+    /// in the Job's Environment order that remains in the Step's set
+    /// (§7.4.1 step 6). `None` for every other `status`. Not serialized when
+    /// `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<SupersedingEnvironment>,
+}
+
+/// The Environment that superseded another for a Step
+/// ([`StepEnvironmentStatus::superseded_by`]): a Job Environment, since a
+/// Step Environment has no `exclusiveGroup`. `document`, `environment` and
+/// `scope` are those of the winner's own row, so it can be matched on the
+/// same three fields.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupersedingEnvironment {
+    /// The document that declares it, as in
+    /// [`StepEnvironmentStatus::document`].
+    pub document: Document,
+    /// The Environment's `name`.
+    pub environment: String,
+    /// Its part of the Job's Environment order: job creation writes
+    /// [`EnvironmentScope::Job`].
+    pub scope: EnvironmentScope,
 }
 
 /// An enabled `environment:` entry with `required: false` that resolved to
@@ -148,29 +189,44 @@ impl StepEnvironmentStatuses {
 mod tests {
     use super::*;
 
+    /// A Job Template row for `environment` of `scope` with `status`, with
+    /// no group.
+    fn row(
+        environment: &str,
+        scope: EnvironmentScope,
+        status: EnvironmentStatus,
+    ) -> StepEnvironmentStatus {
+        StepEnvironmentStatus {
+            document: Document::JobTemplate,
+            environment: environment.to_string(),
+            scope,
+            status,
+            exclusive_group: None,
+            superseded_by: None,
+        }
+    }
+
     /// The persisted JSON of each status shape, and its round trip.
     #[test]
     fn statuses_serialize_as_documented_and_round_trip() {
         let full = StepEnvironmentStatuses {
             environments: vec![
+                row("A", EnvironmentScope::Job, EnvironmentStatus::Declined),
+                row("B", EnvironmentScope::Job, EnvironmentStatus::Disabled),
                 StepEnvironmentStatus {
-                    document: Document::JobTemplate,
-                    environment: "A".to_string(),
-                    scope: EnvironmentScope::Job,
-                    status: EnvironmentStatus::Declined,
+                    exclusive_group: Some("G".to_string()),
+                    ..row("C", EnvironmentScope::Job, EnvironmentStatus::Entered)
                 },
                 StepEnvironmentStatus {
-                    document: Document::JobTemplate,
-                    environment: "B".to_string(),
-                    scope: EnvironmentScope::Job,
-                    status: EnvironmentStatus::Disabled,
+                    exclusive_group: Some("G".to_string()),
+                    superseded_by: Some(SupersedingEnvironment {
+                        document: Document::JobTemplate,
+                        environment: "C".to_string(),
+                        scope: EnvironmentScope::Job,
+                    }),
+                    ..row("D", EnvironmentScope::Job, EnvironmentStatus::Superseded)
                 },
-                StepEnvironmentStatus {
-                    document: Document::JobTemplate,
-                    environment: "L".to_string(),
-                    scope: EnvironmentScope::Step,
-                    status: EnvironmentStatus::Entered,
-                },
+                row("L", EnvironmentScope::Step, EnvironmentStatus::Entered),
             ],
             optional_entries_not_found: vec![OptionalEntryNotFound {
                 step_template_dependency_index: 2,
@@ -181,6 +237,9 @@ mod tests {
             r#"{"environments":["#,
             r#"{"document":{"kind":"JobTemplate"},"environment":"A","scope":"JOB","status":"DECLINED"},"#,
             r#"{"document":{"kind":"JobTemplate"},"environment":"B","scope":"JOB","status":"DISABLED"},"#,
+            r#"{"document":{"kind":"JobTemplate"},"environment":"C","scope":"JOB","status":"ENTERED","exclusiveGroup":"G"},"#,
+            r#"{"document":{"kind":"JobTemplate"},"environment":"D","scope":"JOB","status":"SUPERSEDED","exclusiveGroup":"G","#,
+            r#""supersededBy":{"document":{"kind":"JobTemplate"},"environment":"C","scope":"JOB"}},"#,
             r#"{"document":{"kind":"JobTemplate"},"environment":"L","scope":"STEP","status":"ENTERED"}],"#,
             r#""optionalEntriesNotFound":[{"stepTemplateDependencyIndex":2,"#,
             r#""environment":"Missing"}]}"#
@@ -204,7 +263,7 @@ mod tests {
                 r#"{{"document":{{"kind":"JobTemplate"}},"environment":"A","scope":"{scope}","status":"{status}"}}"#
             )
         };
-        for status in ["SUPERSEDED", "", "entered", "Entered"] {
+        for status in ["LATER", "", "entered", "Entered", "superseded"] {
             let decoded: StepEnvironmentStatus = serde_json::from_str(&row("JOB", status)).unwrap();
             assert_eq!(
                 decoded.status,
@@ -220,17 +279,25 @@ mod tests {
                 .to_string(),
             "the enum variant EnvironmentStatus::Unrecognized cannot be serialized"
         );
+        // A key a later version adds to a row is ignored, so a reader built
+        // before `exclusiveGroup` and `supersededBy` read such a row.
+        let later = r#"{"document":{"kind":"JobTemplate"},"environment":"A","scope":"JOB","status":"LATER","laterKey":{"a":1}}"#;
+        let decoded: StepEnvironmentStatus = serde_json::from_str(later).unwrap();
+        assert_eq!(decoded.status, EnvironmentStatus::Unrecognized);
+        let later = later.replace("LATER", "ENTERED");
+        let decoded: StepEnvironmentStatus = serde_json::from_str(&later).unwrap();
+        assert_eq!(decoded.status, EnvironmentStatus::Entered);
         // The status itself is lost: two unknown statuses decode equal.
-        let [a, b] = ["SUPERSEDED", "NOT_KNOWN"].map(|status| {
+        let [a, b] = ["LATER", "NOT_KNOWN"].map(|status| {
             serde_json::from_str::<StepEnvironmentStatus>(&row("JOB", status)).unwrap()
         });
         assert_eq!(a, b);
         // A number is not a status of any version. serde also reads a unit
-        // variant from a one-key map, so `{"SUPERSEDED": null}` is an
+        // variant from a one-key map, so `{"LATER": null}` is an
         // unknown status too, and `{"ENTERED": 5}` is not one.
         assert!(serde_json::from_str::<EnvironmentStatus>("1").is_err());
         assert_eq!(
-            serde_json::from_str::<EnvironmentStatus>(r#"{"SUPERSEDED":null}"#).unwrap(),
+            serde_json::from_str::<EnvironmentStatus>(r#"{"LATER":null}"#).unwrap(),
             EnvironmentStatus::Unrecognized
         );
         assert!(serde_json::from_str::<EnvironmentStatus>(r#"{"ENTERED":5}"#).is_err());

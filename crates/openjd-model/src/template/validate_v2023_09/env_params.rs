@@ -192,7 +192,10 @@ impl IndexedJobEnvironment<'_> {
     ///   disabled;
     /// - the Environment applies to the Step (constraint 7);
     /// - the Environment has no `exclusiveGroup` (§4 item 7): an attached
-    ///   Environment of its group may come first and supersede it;
+    ///   Environment of its group may come first and supersede it. This is
+    ///   the rule [`decide_job_environments`](crate::template::decide_job_environments)
+    ///   applies with `earlier_documents_known` `false` for the single-layer
+    ///   rule; a validator given the attachments would change both;
     /// - and it is certainly entered ([`Environment::step_status`]: its
     ///   `activation` is `ALWAYS`, which cannot be disabled, or its own
     ///   `enableIf` is known not to disable it for the Step,

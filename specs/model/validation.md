@@ -868,19 +868,21 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
     its own `enableIf` is known not to disable it for the step (see [Known enableIf
     values](#known-enableif-values-env_params));
   - but no Job Environment with an `exclusiveGroup`, which an attached Environment of its
-    group may supersede (§4 item 7);
+    group may supersede (§4 item 7), though one is known to be superseded, so not entered,
+    where an earlier one of its group would be known to be entered by the bullets above;
   - and each `stepEnvironments` entry whose `enableIf` is known to be `true`.
 
   Those layers depend on the step, so none are named once for every step. An environment
   whose entry or `enableIf` is not known here is not counted. Two `ON_REQUEST`
   wrapping environments requested by different steps are valid. Pass 10 decides each
-  environment's status for the step with `Environment::step_status`, the rule job creation's
-  §7.4.1 steps 4 and 6 decide with, and builds the step's layers from those statuses with
-  `wrap_layers`, the function job creation's single-layer check builds them with, so wherever a
-  status is known here job creation decides the same one
-  ([job-creation.md](job-creation.md#step-7-value-checks-and-the-single-layer-rule)). Job
-  creation does not yet apply the `exclusiveGroup` rule, so it counts a grouped environment
-  the step enters, which pass 10 leaves not known.
+  environment's status for the step with `decide_job_environments`, the rule job creation's
+  §7.4.1 steps 4 and 6 decide with, passing that the documents before the Job Template's own
+  (the Environment Templates to be attached) are not known, and builds the step's layers from
+  those statuses with `wrap_layers`, the function job creation's single-layer check builds them
+  with, so wherever a status is known here job creation decides the same one
+  ([job-creation.md](job-creation.md#step-7-value-checks-and-the-single-layer-rule)). So two
+  wrapping environments of one group are valid here, and job creation counts only the one it
+  enters.
 
 The single-layer rule runs only in the job-template path. An environment template defines
 one environment, so the rule is trivially satisfied for an isolated env template; if

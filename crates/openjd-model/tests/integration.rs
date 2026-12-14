@@ -27,6 +27,8 @@ mod test_combination_expr;
 mod test_create_job;
 #[path = "integration/test_embedded.rs"]
 mod test_embedded;
+#[path = "integration/test_env_params_always_evaluated.rs"]
+mod test_env_params_always_evaluated;
 #[path = "integration/test_env_params_as_written.rs"]
 mod test_env_params_as_written;
 #[path = "integration/test_env_params_decline.rs"]
@@ -39,6 +41,8 @@ mod test_env_params_env_template_job_params;
 mod test_env_params_environment_enable_if;
 #[path = "integration/test_env_params_error_order.rs"]
 mod test_env_params_error_order;
+#[path = "integration/test_env_params_exclusive_group.rs"]
+mod test_env_params_exclusive_group;
 #[path = "integration/test_env_params_host_requirements.rs"]
 mod test_env_params_host_requirements;
 #[path = "integration/test_env_params_job_creation.rs"]

@@ -511,13 +511,21 @@ fn what_a_step_enters_comes_from_its_statuses_alone() {
                 },
             ),
             (
-                "an unknown status is not entered",
+                "a superseded row is not entered",
                 Case {
                     job_environments: two,
                     rows: Some(vec![
-                        row("A", "JOB", "SUPERSEDED"),
-                        row("B", "JOB", "ENTERED"),
+                        row("A", "JOB", "ENTERED"),
+                        row("B", "JOB", "SUPERSEDED"),
                     ]),
+                    entered: &["A"],
+                },
+            ),
+            (
+                "an unknown status is not entered",
+                Case {
+                    job_environments: two,
+                    rows: Some(vec![row("A", "JOB", "LATER"), row("B", "JOB", "ENTERED")]),
                     entered: &["B"],
                 },
             ),
@@ -588,6 +596,10 @@ fn steps_enter_the_same_job_environments_by_their_entered_rows() {
         row("A", "JOB", "ENTERED"),
         row("A", "STEP", "ENTERED"),
     ]));
+    let e = decoded_step(Some(vec![
+        row("A", "JOB", "ENTERED"),
+        row("B", "JOB", "LATER"),
+    ]));
     let ab = decoded_step(Some(vec![
         row("A", "JOB", "ENTERED"),
         row("B", "JOB", "ENTERED"),
@@ -597,7 +609,7 @@ fn steps_enter_the_same_job_environments_by_their_entered_rows() {
         row("A", "JOB", "ENTERED"),
     ]));
     let none = decoded_step(None);
-    for other in [&b, &c, &d] {
+    for other in [&b, &c, &d, &e] {
         assert!(a.enters_same_job_environments(other));
         assert!(other.enters_same_job_environments(&a));
     }

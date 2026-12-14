@@ -59,16 +59,39 @@ fn step_statuses(
     sub: &super::Submission<'_>,
     state: StepState<'_>,
 ) -> job::StepEnvironmentStatuses {
+    // A `jobEnvironments` entry whose name an earlier one has (a
+    // template-validation error) takes the first's decision, its group's
+    // included (`Environments::reached_environment`), so its row records the
+    // first's group.
+    let mut first_of_name = std::collections::HashMap::new();
+    for c in &sub.candidates {
+        first_of_name
+            .entry(c.environment.name.as_str())
+            .or_insert(c.environment);
+    }
     let job_envs = sub
         .candidates
         .iter()
         .zip(&state.envs)
         .filter_map(|(c, decided)| {
+            let status = decided.status?;
+            debug_assert!(
+                decided.superseded_by.is_none() || status == job::EnvironmentStatus::Superseded,
+                "a winner is recorded only for a superseded Environment"
+            );
             Some(job::StepEnvironmentStatus {
                 document: job::Document::JobTemplate,
                 environment: c.environment.name.clone(),
                 scope: job::EnvironmentScope::Job,
-                status: decided.status?,
+                status,
+                exclusive_group: first_of_name[c.environment.name.as_str()]
+                    .effective_exclusive_group()
+                    .map(str::to_string),
+                superseded_by: decided.superseded_by.map(|w| job::SupersedingEnvironment {
+                    document: job::Document::JobTemplate,
+                    environment: sub.candidates[w].environment.name.clone(),
+                    scope: job::EnvironmentScope::Job,
+                }),
             })
         });
     let step = state
@@ -86,6 +109,10 @@ fn step_statuses(
             } else {
                 job::EnvironmentStatus::Disabled
             },
+            // Template validation rejects `exclusiveGroup` on a
+            // `stepEnvironments` entry, so none is superseded.
+            exclusive_group: None,
+            superseded_by: None,
         });
     job::StepEnvironmentStatuses {
         environments: job_envs.chain(step).collect(),
@@ -97,12 +124,11 @@ fn step_statuses(
 /// Environment set (§7.4.1 step 7): the Job Environments its Sessions
 /// enter and its Step Environments whose own `enableIf` is not `false`, as
 /// steps 4 and 6 decided them, built with [`wrap_layers`] as template
-/// validation builds them (§7.6 rule 5, from what it knows). This check
-/// also covers an `enableIf` known only at job creation, on an entry or an
-/// Environment. It does not yet apply an Environment's `exclusiveGroup`:
-/// every Job Environment the Step enters counts, so it can reject a Job
-/// whose template validation passed.
-/// Steps with the same layers get one error, filed under the first.
+/// validation builds them (§7.6 rule 5, from what it knows): the Step's
+/// final set, without a disabled or superseded one. This check also covers
+/// an `enableIf` known only at job creation, on an entry or an
+/// Environment, and an `exclusiveGroup` that template validation does not
+/// decide. Steps with the same layers get one error, filed under the first.
 fn check_wrap_layers(
     sub: &super::Submission<'_>,
     states: &[StepState<'_>],
