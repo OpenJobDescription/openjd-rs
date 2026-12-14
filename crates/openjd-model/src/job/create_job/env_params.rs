@@ -535,19 +535,19 @@ impl<'a> DeclaringEnvironment<'a> {
         base: &SymbolTable,
         ctx: &ValidationContext,
     ) -> bool {
-        // Only a Job Template that lists ENV_PARAMS has groups, so only its
-        // Environments are superseded.
-        let not_false = match self.env.enable_if.as_ref() {
-            None => true,
+        // The requirements are resolved unless the enableIf evaluates to
+        // false; a result that is unresolved or failed is not false.
+        let evaluates_to_false = match self.env.enable_if.as_ref() {
+            None => false,
             Some(field) => match field.as_bool() {
-                Some(b) => b,
-                None => !matches!(
+                Some(b) => !b,
+                None => matches!(
                     self.evaluate_enable_if(field, pending, step_name, base, ctx, true),
                     Some(Ok(Some(false)))
                 ),
             },
         };
-        not_false && pending.missing.is_empty()
+        !evaluates_to_false && pending.missing.is_empty()
     }
 
     /// Evaluate the expression `field`, this Environment's `enableIf`, for
