@@ -329,12 +329,14 @@ impl<'a> DeclaringEnvironment<'a> {
     /// error. The value checks (constraint 6, §4.5 item 3) are kept in the
     /// result, for [`commit_values`](Self::commit_values) to report.
     ///
-    /// Before any Job Parameter value is known (`known`), no value is
-    /// computed: no `default` is resolved (a literal one is checked by
+    /// Before any Job Parameter value is known (`known`), no `default` is
+    /// resolved (a literal one is checked by
     /// [`check_definitions`](Self::check_definitions)), each supplied
-    /// literal is converted and checked, and each format string is checked
-    /// only against the single-expression rule for a list-typed parameter
-    /// ([`tv::check_list_format_string`]); those checks wait for
+    /// literal is converted and checked, and so is each format string that
+    /// reads only what the Step's `symtab` holds then (`Job.EnvNames` and
+    /// `Step.Name`, [`reads_only`]); any other format string is checked only
+    /// against the single-expression rule for a list-typed parameter
+    /// ([`tv::check_list_format_string`]). Those checks wait for
     /// `commit_values` too.
     pub(crate) fn values_for_step(
         &self,
@@ -363,8 +365,13 @@ impl<'a> DeclaringEnvironment<'a> {
                 Some((s, value)) => {
                     let path = path_field(&path_field(&s.entry_path, "parameters"), def.name());
                     let mut scratch = ValidationErrors::default();
-                    let v = match (value, known) {
-                        (EnvironmentParameterValue::FormatString(fs), true) => {
+                    let v = match value {
+                        // Before the Job is created, a format string that
+                        // reads a value not known then is checked only
+                        // against the single-expression rule.
+                        EnvironmentParameterValue::FormatString(fs)
+                            if known && !reads_only(fs, s.symtab) =>
+                        {
                             tv::check_list_format_string(
                                 def.job_param_type(),
                                 fs,
@@ -375,11 +382,11 @@ impl<'a> DeclaringEnvironment<'a> {
                         }
                         _ => resolve_value(def, value, s.symtab, budgets, &path, &mut scratch),
                     };
-                    let ok = scratch.is_empty() && !known;
+                    let ok = scratch.is_empty() && v.is_some();
                     pending
                         .deferred
                         .extend(scratch.errors.into_iter().map(Deferred::Error));
-                    (v.filter(|_| !known), ok)
+                    (v, ok)
                 }
                 None if def.default.is_none() => {
                     pending.missing.push(def.name());
@@ -815,6 +822,25 @@ pub(crate) fn report_missing_parameters(
         step_path,
         tv::missing_parameters_message(step, missing, why, &HashSet::new()),
     );
+}
+
+/// Whether every symbol `fs` reads (references) is bound in `symtab`: the
+/// symbol itself, or a prefix of it, such as `Job.EnvNames` for
+/// `Job.EnvNames.foo`, is a value there. `check_environment_templates`
+/// resolves such a value before the Job is created, as job creation does.
+fn reads_only(fs: &FormatString, symtab: &SymbolTable) -> bool {
+    fs.accessed_symbols().iter().all(|symbol| {
+        let mut prefix = symbol.as_str();
+        loop {
+            if symtab.get_value(prefix).is_some() {
+                return true;
+            }
+            match prefix.rsplit_once('.') {
+                Some((head, _)) => prefix = head,
+                None => return false,
+            }
+        }
+    })
 }
 
 /// Convert one written value (a `default` or an entry value) to the

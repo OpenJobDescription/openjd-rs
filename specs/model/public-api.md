@@ -359,11 +359,13 @@ and `Job.EnvNames` the combined Job's, reporting with job creation's
 messages and paths only the violations that are then certain. Its error is
 of the form job creation's is: one `ModelValidation`, for `JobTemplate`
 without an attachment and `Submission` with one, or the label check's
-`DecodeValidation`. On success it returns the [`SubmissionWarning`]s, the
-conditions §3.2.1 says an implementation should warn of, which job creation
-does not report: an attachment named like a `jobEnvironments` entry (item
-4) or like a `stepEnvironments` entry of a Step (item 5), and an enabled
-`required: false` entry that names nothing (item 2). A warning displays as
+`DecodeValidation`, or, for Job Parameter definitions that do not merge, the
+same `Compatibility` error as job creation's. On success it returns the
+[`SubmissionWarning`]s, which job creation does not report: the conditions
+§3.2.1 says an implementation should warn of, an attachment named like a
+`jobEnvironments` entry (item 4) or like a `stepEnvironments` entry of a
+Step (item 5), and an enabled `required: false` entry that names nothing
+(item 2, which says only that it is ignored). A warning displays as
 `path: message`, as an error does. `ctx` gives the caller limits; the Job
 Template is checked under its own profile, each attachment under its own.
 [`known_environment_statuses`] returns, per Step, what the same pass knows

@@ -985,7 +985,12 @@ pub(super) fn check_literal_combined_host_requirements(
 ) {
     use super::staged::{Stage, NO_SINGLE_INDEX};
     let no_symbols = SymbolTable::new();
-    // Each Environment's literal requirements, resolved once.
+    // Each Environment's literal requirements, resolved once. A literal
+    // requirement evaluates no expression, so its resolution's errors are
+    // template validation's (a reserved capability name, an unknown
+    // standard value), which decoding has reported; one that fails is not
+    // combined, as job creation, which reports such an error, combines
+    // nothing from it either.
     let env_requirements: Vec<Option<job::HostRequirements>> = sub
         .candidates
         .iter()

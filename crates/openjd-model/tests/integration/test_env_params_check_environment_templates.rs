@@ -453,7 +453,29 @@ fn what_check_rejects() {
                         "{environment: A, parameters: {N: \"{{Param.P}}\"}}",
                     ),
                     &[&a_on_request],
-                    Gives::Later(vec![below]),
+                    Gives::Later(vec![below.clone()]),
+                ),
+            ),
+            (
+                "constraint 6: a value Job.EnvNames decides, below the minimum",
+                case(
+                    &one_step(
+                        "",
+                        "{environment: A, parameters: {N: \"{{ len(Job.EnvNames) - 1 }}\"}}",
+                    ),
+                    &[&a_on_request],
+                    Gives::Same(vec![below.clone()]),
+                ),
+            ),
+            (
+                "constraint 6: a value that also reads a Job Parameter is left to job creation",
+                case(
+                    &one_step(
+                        "parameterDefinitions: [{name: P, type: INT, default: 1}]\n",
+                        "{environment: A, parameters: {N: \"{{ len(Job.EnvNames) - Param.P }}\"}}",
+                    ),
+                    &[&a_on_request],
+                    Gives::Later(vec![below.clone()]),
                 ),
             ),
             (
@@ -695,6 +717,25 @@ fn layers_and_host_requirements_with_the_attachments() {
         "{HEAD}steps:\n- name: S\n  hostRequirements: {{amounts: [{{name: amount.worker.gpu, \
          max: 1}}]}}\n  {RUN}\n"
     );
+    let vcpu = |min: u32, extra: &str| {
+        format!(
+            "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+             FEATURE_BUNDLE_1]\nparameterDefinitions: [{{name: M, type: INT, default: 1}}]\n\
+             environment:\n  name: Big\n  hostRequirements:\n    amounts:\n    - {{name: \
+             amount.worker.vcpu, min: {min}}}{extra}\n  variables: {{V: v}}\n"
+        )
+    };
+    let vcpu_max_4 = format!(
+        "{HEAD}steps:\n- name: S\n  hostRequirements: {{amounts: [{{name: amount.worker.vcpu, \
+         max: 4}}]}}\n  {RUN}\n"
+    );
+    let vcpu_conflict = amount_conflict(
+        "JobTemplate -> steps[0]",
+        "S",
+        "amount.worker.vcpu",
+        "EnvironmentTemplate[0] -> environment -> hostRequirements (Environment 'Big') requires \
+         min 8, and JobTemplate -> steps[0] -> hostRequirements requires max 4",
+    );
     table(
         &[
             (
@@ -745,6 +786,31 @@ fn layers_and_host_requirements_with_the_attachments() {
                          a valid INT value: Cannot parse 'abc' as integer"
                             .to_string(),
                     ]),
+                ),
+            ),
+            (
+                "a Step's literal requirement beside one with a format-string minimum",
+                case(
+                    &format!(
+                        "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+                         FEATURE_BUNDLE_1]\nname: J\nparameterDefinitions: [{{name: M, type: INT, \
+                         default: 1}}]\nsteps:\n- name: S\n  hostRequirements:\n    amounts:\n    \
+                         - {{name: amount.worker.vcpu, max: 4}}\n    - {{name: \
+                         amount.worker.memory, min: \"{{{{Param.M}}}}\"}}\n  {RUN}\n"
+                    ),
+                    &[&vcpu(8, "")],
+                    Gives::Same(vec![vcpu_conflict.clone()]),
+                ),
+            ),
+            (
+                "an attachment's literal requirement beside one with a format-string maximum",
+                case(
+                    &vcpu_max_4,
+                    &[&vcpu(
+                        8,
+                        "\n    - {name: amount.worker.memory, max: \"{{Param.M}}\"}",
+                    )],
+                    Gives::Same(vec![vcpu_conflict]),
                 ),
             ),
             (
@@ -892,6 +958,17 @@ fn the_statuses_known_before_the_job_is_created() {
                     ),
                     &[&plain_attached("A")],
                     &[&[("A", Entered), ("J", Disabled), ("K", Entered)]],
+                ),
+            ),
+            (
+                "a jobEnvironments entry whose enableIf is not known, superseded",
+                row(
+                    &format!(
+                        "{HEAD}{F}jobEnvironments:\n- {{name: J, exclusiveGroup: G, enableIf: \
+                         \"Param.F\", variables: {{V: v}}}}\n{STEP}"
+                    ),
+                    &[&grouped("")],
+                    &[&[("A", Entered), ("J", Superseded)]],
                 ),
             ),
             (
@@ -1158,4 +1235,129 @@ fn a_job_environment_named_like_an_earlier_one_combines_as_at_job_creation() {
             "{checked}"
         );
     }
+}
+
+/// The resolved-value checks come in job creation's order: an attached
+/// Environment's, then a `jobEnvironments` entry's, then a Step's.
+#[test]
+fn errors_from_job_env_names_in_job_creations_order() {
+    let step = "steps:\n- name: S\n  script: {actions: {onRun: {command: x, timeout: \
+                \"{{ len(Job.EnvNames) - 2 }}\"}}}\n";
+    let jt = timeout_job("{{ len(Job.EnvNames) - 3 }}").replace(STEP, step);
+    let a = "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+             FEATURE_BUNDLE_1]\nenvironment:\n  name: A\n  script:\n    actions:\n      onEnter: \
+             {command: x, timeout: \"{{ len(Job.EnvNames) - 5 }}\"}\n";
+    same_as_create(
+        &jt,
+        &[a],
+        &[],
+        &[
+            "EnvironmentTemplate[0] -> environment -> script -> actions -> onEnter -> timeout:\n\t\
+             timeout must be > 0.",
+            "JobTemplate -> jobEnvironments[0] -> script -> actions -> onEnter -> timeout:\n\t\
+             timeout must be > 0.",
+            "JobTemplate -> steps[0] -> script -> actions -> onRun -> timeout:\n\ttimeout must be \
+             > 0.",
+        ],
+    );
+}
+
+/// The resolved-value checks run under the caller's budgets for every
+/// document, whether or not it lists `ENV_PARAMS`, as job creation's do.
+#[test]
+fn every_document_is_checked_under_the_callers_budgets() {
+    let cost = "{{ 1 + 1 + 1 + 1 + 1 }}";
+    let jt = format!(
+        "specificationVersion: jobtemplate-2023-09\nextensions: [EXPR, FEATURE_BUNDLE_1]\nname: \
+         J\nsteps:\n- name: S\n  script: {{actions: {{onRun: {{command: x, timeout: \
+         \"{cost}\"}}}}}}\n"
+    );
+    let a = format!(
+        "specificationVersion: environment-2023-09\nextensions: [EXPR, FEATURE_BUNDLE_1]\n\
+         environment:\n  name: A\n  script:\n    actions:\n      onEnter: {{command: x, \
+         timeout: \"{cost}\"}}\n"
+    );
+    for envs in [vec![plain_attached("B")], vec![a.clone()]] {
+        let jt = if envs[0] == a {
+            format!("{PLAIN_HEAD}{STEP}")
+        } else {
+            jt.clone()
+        };
+        let refs: Vec<&str> = envs.iter().map(String::as_str).collect();
+        let s = attached(&jt, &refs, &[]);
+        let ctx = template_ctx(&s.jt).with_caller_limits(CallerLimits {
+            max_eval_operations: Some(2),
+            ..Default::default()
+        });
+        let checked = check_environment_templates(&s.jt, &s.attachments(), &ctx).unwrap_err();
+        let created = s.create_with(&ctx).unwrap_err();
+        assert_eq!(checked.to_string(), created.to_string());
+    }
+}
+
+/// An `enableIf` is decided per Step at job creation, with messages of its
+/// own, so one that exceeds the caller's budget is left to job creation:
+/// `check` passes, and job creation fails, at each `enableIf` site.
+#[test]
+fn an_enable_if_over_the_budget_is_left_to_job_creation() {
+    let read = "\"len(Job.EnvNames) > 1\"";
+    let a = |enable_if: &str| {
+        format!("{ENV_HEAD}environment:\n  name: A\n{enable_if}  variables: {{V: v}}\n")
+    };
+    let sites = [
+        (format!("{HEAD}{STEP}"), a(&format!("  enableIf: {read}\n"))),
+        (
+            format!("{HEAD}jobEnvironments:\n- {{name: J, enableIf: {read}, variables: {{V: v}}}}\n{STEP}"),
+            a(""),
+        ),
+        (one_step("", &format!("{{environment: A, enableIf: {read}}}")), a("")),
+        (
+            format!(
+                "{HEAD}steps:\n- name: S\n  stepEnvironments: [{{name: L, enableIf: {read}, \
+                 variables: {{V: v}}}}]\n  {RUN}\n"
+            ),
+            a(""),
+        ),
+    ];
+    for (jt, env) in sites {
+        let s = attached(&jt, &[&env], &[]);
+        let ctx = template_ctx(&s.jt).with_caller_limits(CallerLimits {
+            max_eval_operations: Some(1),
+            ..Default::default()
+        });
+        assert_eq!(
+            check_environment_templates(&s.jt, &s.attachments(), &ctx).unwrap(),
+            vec![],
+            "{jt}"
+        );
+        assert!(s.create_with(&ctx).is_err(), "{jt}");
+    }
+}
+
+/// Job Parameter definitions that do not merge (§1.2.1) need no value, so
+/// `check` rejects them with job creation's error.
+#[test]
+fn job_parameter_definitions_that_do_not_merge() {
+    let jt = format!("{HEAD}parameterDefinitions: [{{name: X, type: INT, default: 1}}]\n{STEP}");
+    let a = format!(
+        "{ENV_HEAD}parameterDefinitions: [{{name: X, type: STRING}}]\nenvironment: {{name: A, \
+         variables: {{V: v}}}}\n"
+    );
+    let s = attached(&jt, &[], &[]);
+    let et = crate::env_params_common::env_ok(&a);
+    let attachments = [openjd_model::AttachedEnvironmentTemplate::new(&et)];
+    let checked =
+        check_environment_templates(&s.jt, &attachments, &template_ctx(&s.jt)).unwrap_err();
+    let created = openjd_model::create_job(
+        &s.jt,
+        &attachments,
+        &openjd_model::JobParameterValues::new(),
+        &template_ctx(&s.jt),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(checked, ModelError::Compatibility(_)),
+        "{checked:?}"
+    );
+    assert_eq!(checked.to_string(), created.to_string());
 }
