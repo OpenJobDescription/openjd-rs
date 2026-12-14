@@ -637,7 +637,9 @@ pub(crate) const EVERY_ATTACHED_ENVIRONMENT: &str =
 /// and paths; one that reads anything else is left to job creation (an
 /// `enableIf` there is what template validation knows of it, §7.6 rule 5).
 /// It rejects only a submission job creation rejects for every Job
-/// Parameter value. Beyond that it is best effort: its errors are job
+/// Parameter value, unless the caller's budgets are exceeded only because
+/// an evaluation with a value unresolved counts both branches of an
+/// `if`/`else`. Beyond that it is best effort: its errors are job
 /// creation's where it can know them, and it may report fewer, name fewer
 /// Steps, or miss a check job creation makes. A known gap: a Step `let`
 /// binding or an aborting field that reads a Job Parameter and fails for
@@ -1087,7 +1089,12 @@ fn check_fields_with_env_names(
     let kept = |e: &crate::error::ValidationError| {
         !e.path.iter().any(|p| {
             matches!(p, PathElement::Field(f) if f == "enableIf" || f == "hostRequirements"
-                || f == "parameters" || f == "parameterSpace")
+                || f == "parameters" || f == "parameterSpace"
+                // An Environment parameter's `default` is resolved per
+                // Step that takes it (§4.5 item 1), or checked as a literal
+                // with the definitions; pass 8 reports a budget error for one
+                // no Step may take.
+                || f == "envParameterDefinitions")
         })
     };
     let prefix = |prefix: &[PathElement], mut e: crate::error::ValidationError| {

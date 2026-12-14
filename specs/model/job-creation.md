@@ -1407,7 +1407,8 @@ takes what template validation knows of it (§7.6 rule 5), with the list known. 
   value the list makes invalid (an action `timeout` of `{{ len(Job.EnvNames) - 3 }}` with one
   attachment) is the error job creation gives, at its path starting with its document: the
   attachments' first, then the `jobEnvironments` entries', then the Steps'. The other fields pass
-  8 checks (`enableIf`, `hostRequirements`, an entry's `parameters`, `parameterSpace`) are evaluated
+  8 checks (`enableIf`, `hostRequirements`, an entry's `parameters`, `parameterSpace`, and an
+  Environment parameter's `default`, checked as at job creation) are evaluated
   in their own steps below, as job creation evaluates them;
 - each Step, before step 2: its known scope. A `let` binding that reads only what is known and
   fails is the error job creation gives (the carried-forward checks above report it), and, as at
@@ -1519,7 +1520,8 @@ field that reads a value not known before then (a Job Parameter, `Job.Name`, or 
 them), a `hostRequirements` or `parameterSpace` with such an item, a field evaluated once for the
 Job when a Step may evaluate it, or a caller limit; one whose Job is created passes it,
 unless `ctx`'s evaluation budgets are exceeded only because an evaluation with a value unresolved
-counts both branches of an `if`/`else`, which job creation, with the value concrete, does not.
+counts both branches of an `if`/`else` (and the other operands a concrete value would skip),
+against the operation or memory budget, which job creation, with the value concrete, does not.
 
 ### convert_environment
 

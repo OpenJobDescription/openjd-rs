@@ -2116,3 +2116,26 @@ fn evaluation_site_shapes() {
     assert!(created.contains(enable_if), "{created}");
     assert!(!checked.contains("'S1'"), "{checked}");
 }
+
+/// An Environment parameter's `default` that no Step takes is not
+/// evaluated at job creation, so `check` does not reject it under a tight
+/// budget either.
+#[test]
+fn a_default_no_step_takes_under_a_tight_budget() {
+    let jt = format!("{HEAD}{STEP}");
+    let a = format!(
+        "{ENV_HEAD}parameterDefinitions: [{{name: P, type: INT, default: 1}}]\nenvironment:\n  \
+         name: A\n  activation: ON_REQUEST\n  envParameterDefinitions: [{{name: N, type: INT, \
+         default: \"{{{{Param.P + 1}}}}\"}}]\n  variables: {{V: v}}\n"
+    );
+    let s = attached(&jt, &[&a], &[]);
+    let ctx = template_ctx(&s.jt).with_caller_limits(CallerLimits {
+        max_eval_operations: Some(1),
+        ..Default::default()
+    });
+    s.create_with(&ctx).unwrap();
+    assert_eq!(
+        check_environment_templates(&s.jt, &s.attachments(), &ctx).unwrap(),
+        vec![]
+    );
+}

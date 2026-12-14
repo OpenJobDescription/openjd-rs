@@ -359,7 +359,9 @@ before any are known (Template Schemas §3.2, last paragraph): the same
 of them; any other `enableIf` as template validation knows it, §7.6 rule
 5), each field that reads only those evaluated by job creation's own
 resolvers. It rejects only a submission job creation rejects for every Job
-Parameter value. Beyond that it is best effort: its errors are job
+Parameter value, unless `ctx`'s evaluation budgets are exceeded only because
+an evaluation with a value unresolved counts both branches of an
+`if`/`else`. Beyond that it is best effort: its errors are job
 creation's, with its messages and paths, where it can know them, and it
 may report fewer, name fewer Steps, or miss a check job creation makes. A
 known gap: a Step `let` binding or an aborting field that reads a Job
