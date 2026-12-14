@@ -350,3 +350,272 @@ fn embedded_file_name_with_dot_rejected() {
         "Expected invalid-identifier error for a dotted embedded file name, got: {msg}"
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+// Embedded file names `x` and `x.y` in one script
+// ══════════════════════════════════════════════════════════════
+//
+// `x.y` is not an `<Identifier>`, and `Task.File.x.y` / `Env.File.x.y`
+// would nest under the path `x` binds. Validation reports the name error
+// and nothing else: `x` still resolves, and no panic escapes from the
+// symbol-table insert. Both orders are covered, because which name binds
+// first decides which insert conflicts.
+
+const DOTTED_PAIRS: [(&str, &str); 2] = [("x", "x.y"), ("x.y", "x")];
+
+fn files_json(first: &str, second: &str) -> String {
+    format!(
+        r#"[{{"name": "{first}", "type": "TEXT", "data": "a"}}, {{"name": "{second}", "type": "TEXT", "data": "b"}}]"#
+    )
+}
+
+fn dotted_index(first: &str) -> usize {
+    if first.contains('.') {
+        0
+    } else {
+        1
+    }
+}
+
+fn dotted_name_error(template_kind: &str, files_path: &str, first: &str) -> String {
+    format!(
+        "Model validation error: 1 validation error for {template_kind}\n\
+         {files_path}[{}] -> name:\n\t'x.y' is not a valid identifier.",
+        dotted_index(first)
+    )
+}
+
+#[test]
+fn step_script_files_x_and_x_dot_y_is_a_name_error() {
+    for (first, second) in DOTTED_PAIRS {
+        let files = files_json(first, second);
+        let err = decode_job_template(
+            yaml_val(&format!(
+                r#"{{
+                "specificationVersion": "jobtemplate-2023-09",
+                "name": "J",
+                "steps": [{{"name": "S", "script": {{
+                    "embeddedFiles": {files},
+                    "actions": {{"onRun": {{"command": "{{{{Task.File.x}}}}"}}}}
+                }}}}]
+            }}"#
+            )),
+            None,
+            &CallerLimits::default(),
+        )
+        .expect_err("expected a validation error")
+        .to_string();
+        assert_eq!(
+            err,
+            dotted_name_error("JobTemplate", "steps[0] -> script -> embeddedFiles", first),
+            "files {first}, {second}"
+        );
+    }
+}
+
+#[test]
+fn job_env_files_x_and_x_dot_y_is_a_name_error() {
+    for (first, second) in DOTTED_PAIRS {
+        let files = files_json(first, second);
+        let err = decode_job_template(
+            yaml_val(&format!(
+                r#"{{
+                "specificationVersion": "jobtemplate-2023-09",
+                "name": "J",
+                "jobEnvironments": [{{"name": "E", "script": {{
+                    "embeddedFiles": {files},
+                    "actions": {{"onEnter": {{"command": "{{{{Env.File.x}}}}"}}}}
+                }}}}],
+                "steps": [{{"name": "S", "script": {{"actions": {{"onRun": {{"command": "echo"}}}}}}}}]
+            }}"#
+            )),
+            None,
+            &CallerLimits::default(),
+        )
+        .expect_err("expected a validation error")
+        .to_string();
+        assert_eq!(
+            err,
+            dotted_name_error(
+                "JobTemplate",
+                "jobEnvironments[0] -> script -> embeddedFiles",
+                first
+            ),
+            "files {first}, {second}"
+        );
+    }
+}
+
+#[test]
+fn step_env_files_x_and_x_dot_y_is_a_name_error() {
+    for (first, second) in DOTTED_PAIRS {
+        let files = files_json(first, second);
+        let err = decode_job_template(
+            yaml_val(&format!(
+                r#"{{
+                "specificationVersion": "jobtemplate-2023-09",
+                "name": "J",
+                "steps": [{{
+                    "name": "S",
+                    "stepEnvironments": [{{"name": "E", "script": {{
+                        "embeddedFiles": {files},
+                        "actions": {{"onEnter": {{"command": "{{{{Env.File.x}}}}"}}}}
+                    }}}}],
+                    "script": {{"actions": {{"onRun": {{"command": "echo"}}}}}}
+                }}]
+            }}"#
+            )),
+            None,
+            &CallerLimits::default(),
+        )
+        .expect_err("expected a validation error")
+        .to_string();
+        assert_eq!(
+            err,
+            dotted_name_error(
+                "JobTemplate",
+                "steps[0] -> stepEnvironments[0] -> script -> embeddedFiles",
+                first
+            ),
+            "files {first}, {second}"
+        );
+    }
+}
+
+#[test]
+fn env_template_files_x_and_x_dot_y_is_a_name_error() {
+    for (first, second) in DOTTED_PAIRS {
+        let files = files_json(first, second);
+        let err = decode_environment_template(
+            yaml_val(&format!(
+                r#"{{
+                "specificationVersion": "environment-2023-09",
+                "environment": {{"name": "E", "script": {{
+                    "embeddedFiles": {files},
+                    "actions": {{"onEnter": {{"command": "{{{{Env.File.x}}}}"}}}}
+                }}}}
+            }}"#
+            )),
+            None,
+            &CallerLimits::default(),
+        )
+        .expect_err("expected a validation error")
+        .to_string();
+        assert_eq!(
+            err,
+            dotted_name_error(
+                "EnvironmentTemplate",
+                "environment -> script -> embeddedFiles",
+                first
+            ),
+            "files {first}, {second}"
+        );
+    }
+}
+
+/// A lone `x.y` is still bound, so format string validation adds no
+/// "Undefined variable" error to the name's own. (In a step script the
+/// structural `Task.File.*` reference check, which reads `x` as the file
+/// name, reports the reference separately.)
+#[test]
+fn referenced_lone_dotted_file_name_is_one_name_error() {
+    let step = decode_job_template(
+        yaml_val(
+            r#"{
+            "specificationVersion": "jobtemplate-2023-09",
+            "name": "J",
+            "steps": [{"name": "S", "script": {
+                "embeddedFiles": [{"name": "x.y", "type": "TEXT", "data": "a"}],
+                "actions": {"onRun": {"command": "{{Task.File.x.y}}"}}
+            }}]
+        }"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .expect_err("expected a validation error")
+    .to_string();
+    assert_eq!(
+        step,
+        "Model validation error: 2 validation errors for JobTemplate\n\
+         steps[0] -> script:\n\treferences undefined embedded file 'x'.\n\
+         steps[0] -> script -> embeddedFiles[0] -> name:\n\t'x.y' is not a valid identifier."
+    );
+    let env = decode_environment_template(
+        yaml_val(
+            r#"{
+            "specificationVersion": "environment-2023-09",
+            "environment": {"name": "E", "script": {
+                "embeddedFiles": [{"name": "x.y", "type": "TEXT", "data": "a"}],
+                "actions": {"onEnter": {"command": "{{Env.File.x.y}}"}}
+            }}
+        }"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .expect_err("expected a validation error")
+    .to_string();
+    assert_eq!(
+        env,
+        "Model validation error: 1 validation error for EnvironmentTemplate\n\
+         environment -> script -> embeddedFiles[0] -> name:\n\t'x.y' is not a valid identifier."
+    );
+}
+
+#[test]
+fn empty_file_name_is_a_name_error() {
+    let err = decode_job_template(
+        yaml_val(
+            r#"{
+            "specificationVersion": "jobtemplate-2023-09",
+            "name": "J",
+            "steps": [{"name": "S", "script": {
+                "embeddedFiles": [{"name": "", "type": "TEXT", "data": "a"}],
+                "actions": {"onRun": {"command": "echo"}}
+            }}]
+        }"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .expect_err("expected a validation error")
+    .to_string();
+    assert_eq!(
+        err,
+        "Model validation error: 1 validation error for JobTemplate\n\
+         steps[0] -> script -> embeddedFiles[0] -> name:\n\t'' is not a valid identifier."
+    );
+}
+
+/// With `x` bound, `x.y` is dropped, so a reference to it is reported at
+/// the reference as well.
+#[test]
+fn referenced_dropped_file_name_is_reported_at_the_reference() {
+    let err = decode_environment_template(
+        yaml_val(
+            r#"{
+            "specificationVersion": "environment-2023-09",
+            "environment": {"name": "E", "script": {
+                "embeddedFiles": [
+                    {"name": "x", "type": "TEXT", "data": "a"},
+                    {"name": "x.y", "type": "TEXT", "data": "b"}
+                ],
+                "actions": {"onEnter": {"command": "{{Env.File.x.y}}"}}
+            }}
+        }"#,
+        ),
+        None,
+        &CallerLimits::default(),
+    )
+    .expect_err("expected a validation error")
+    .to_string();
+    assert_eq!(
+        err,
+        "Model validation error: 2 validation errors for EnvironmentTemplate\n\
+         environment -> script -> embeddedFiles[1] -> name:\n\t'x.y' is not a valid identifier.\n\
+         environment -> script -> actions -> onEnter -> command:\n\t\
+         Failed to parse interpolation expression at [0, 16]. Cannot access attribute 'y' on path\n  \
+         Env.File.x.y\n  ~~~~~~~~~~~^"
+    );
+}
