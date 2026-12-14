@@ -1411,8 +1411,8 @@ takes what template validation knows of it (§7.6 rule 5), with the list known. 
   in their own steps below, as job creation evaluates them;
 - each Step, before step 2: its known scope. A `let` binding that reads only what is known and
   fails is the error job creation gives (the carried-forward checks above report it), and, as at
-  job creation, it leaves the Step uninstantiable, so only the Validation errors and step 2's are
-  reported. Its own `hostRequirements` that read only the known scope are resolved by job
+  job creation, it leaves the Step uninstantiable: none of the later steps' errors is reported for
+  it, and for the other Steps only the Validation errors and step 2's are. Its own `hostRequirements` that read only the known scope are resolved by job
   creation's resolver, and its `parameterSpace`, when every range does; a failure there is the
   abort job creation returns, alone;
 - step 2: an entry's `enableIf` that reads only the known scope is resolved as at job creation, so
@@ -1428,9 +1428,10 @@ takes what template validation knows of it (§7.6 rule 5), with the list known. 
   whose values an entry not known to be enabled may supply gets no values and no constraint 7
   check for the Step;
 - step 6: a Step Environment's `enableIf` as an entry's at step 2. An Environment of the Job's own
-  `enableIf`, where the Environment certainly applies to the Step and it reads only `Job.EnvNames`
-  and the Step's values for it that are known, is decided by job creation's evaluator, with its
-  errors and its `ALWAYS` rule (§4 item 4) reported as job creation reports them; any other is
+  `enableIf`, where step 4 leaves the Environment `Entered` for the Step and the `enableIf` reads
+  only `Job.EnvNames` and the Step's values for it that are known, is decided by job creation's
+  evaluator, with its errors and its `ALWAYS` rule (§4 item 4) reported as job creation reports
+  them, and so is a superseded one's that reads only those, only to report its error (§4 item 7); any other is
   what is known of it for the Step, by the rule template validation reads
   (`known_enable_if_for_step`): `true`, not evaluated, where it reads a value of the Step's that is
   missing or a literal that does not convert (§3.2.2 item 2), and not known where it reads a
@@ -1448,7 +1449,8 @@ takes what template validation knows of it (§7.6 rule 5), with the list known. 
 - step 8: each Environment's requirements that read only `Job.EnvNames` (with a document that lists
   `ENV_PARAMS`) are resolved by job creation's resolver for the Steps that certainly enter it,
   grouped by their values for it as job creation groups them, where every such Step's values are
-  known, with job creation's message; then each Step's own known requirements and those of each
+  known, with job creation's message, at the path of each requirement as written; then each Step's
+  own known requirements and those of each
   Environment it certainly enters are combined, leaving out those job creation skips: one whose
   `enableIf` is not evaluated, and one with parameters that gets no values (an attachment an entry
   not known to be disabled names ambiguously, and a `jobEnvironments` entry whose name an earlier

@@ -1585,3 +1585,131 @@ fn a_step_let_that_certainly_fails() {
     assert!(checked.contains("1 validation error"), "{checked}");
     assert!(checked.contains("steps[0] -> let[0]"), "{checked}");
 }
+
+/// More shapes of the one rule, each a submission that `check` rejects with
+/// exactly job creation's error text: a known requirement after one that
+/// reads a Job Parameter keeps its index in the path (amounts, attributes,
+/// a Step's and an attachment's); a Step `let` that certainly fails hides
+/// the Step's own entry `enableIf` error and its parameter space; a
+/// superseded Environment's `enableIf` that reads only `Job.EnvNames` is
+/// evaluated to report its error; an `enableIf` that reads
+/// `Env.RawParam.*`; and an associative parameter space that `Job.EnvNames`
+/// makes uneven.
+#[test]
+fn more_shapes_fail_as_at_job_creation() {
+    let fb = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+              FEATURE_BUNDLE_1]\nname: J\nparameterDefinitions: [{name: Z, type: INT, default: \
+              0}]\n";
+    let env_fb = "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+                  FEATURE_BUNDLE_1]\nparameterDefinitions: [{name: Z, type: INT, default: 0}]\n";
+    let fails_let = "  let: [\"z = 10 // (len(Job.EnvNames) - 1)\"]\n";
+    let a = plain_attached("A");
+    let cases: Vec<(&str, String, Vec<String>)> =
+        vec![
+            (
+                "a Step's known amount after one that reads a Job Parameter",
+                format!(
+                    "{fb}steps:\n- name: S\n  hostRequirements:\n    amounts:\n    - {{name: \
+                 amount.worker.gpu, max: \"{{{{ Param.Z + 100 }}}}\"}}\n    - {{name: \
+                 amount.worker.vcpu, min: \"{{{{ len(Job.EnvNames) - 2 }}}}\"}}\n  {RUN}\n"
+                ),
+                vec![a.clone()],
+            ),
+            (
+                "a Step's known attribute after one that reads a Job Parameter",
+                format!(
+                    "{fb}steps:\n- name: S\n  hostRequirements:\n    attributes:\n    - {{name: \
+                 attr.worker.cpu.arch, anyOf: [\"{{{{ 'x86_64' if Param.Z == 0 else 'arm64' \
+                 }}}}\"]}}\n    - {{name: attr.worker.os.family, anyOf: [\"{{{{ Job.EnvNames[0] \
+                 }}}}\"]}}\n  {RUN}\n"
+                ),
+                vec![a.clone()],
+            ),
+            (
+                "an attachment's known amount after one that reads a Job Parameter",
+                format!("{HEAD}{STEP}"),
+                vec![format!(
+                "{env_fb}environment:\n  name: B\n  hostRequirements:\n    amounts:\n    - {{name: \
+                 amount.worker.gpu, max: \"{{{{ Param.Z + 100 }}}}\"}}\n    - {{name: \
+                 amount.worker.vcpu, min: \"{{{{ 10 // (len(Job.EnvNames) - 1) }}}}\"}}\n  \
+                 variables: {{V: v}}\n"
+            )],
+            ),
+            (
+                "a failing let hides the Step's own entry enableIf error",
+                format!(
+                    "{HEAD}steps:\n- name: S\n{fails_let}  dependencies: [{{environment: A, \
+                 enableIf: \"Job.EnvNames[9] == 'x'\"}}]\n  {RUN}\n"
+                ),
+                vec![attached_env("A", "ON_REQUEST", "  variables: {V: v}\n")],
+            ),
+            (
+                "a failing let hides the Step's parameter space",
+                format!(
+                    "{HEAD}steps:\n- name: S\n{fails_let}  parameterSpace:\n    \
+                 taskParameterDefinitions: [{{name: T, type: INT, range: [\"{{{{ 10 // \
+                 (len(Job.EnvNames) - 1) }}}}\"]}}]\n  {RUN}\n"
+                ),
+                vec![a.clone()],
+            ),
+            (
+                "a superseded attachment's enableIf that reads only Job.EnvNames",
+                format!("{HEAD}{STEP}"),
+                vec![
+                attached_env("GA", "BY_DEFAULT", "  exclusiveGroup: G\n  variables: {V: v}\n"),
+                attached_env(
+                    "GB",
+                    "BY_DEFAULT",
+                    "  exclusiveGroup: G\n  enableIf: \"10 // (len(Job.EnvNames) - 2) > 0\"\n  \
+                     variables: {V: v}\n",
+                ),
+            ],
+            ),
+            (
+                "an enableIf that reads Env.RawParam",
+                one_step("", "{environment: A, parameters: {P: '5'}}"),
+                vec![attached_env(
+                    "A",
+                    "ON_REQUEST",
+                    "  enableIf: \"10 // (int(Env.RawParam.P) - 5) > 0\"\n  \
+                 envParameterDefinitions: [{name: P, type: STRING}]\n  variables: {V: v}\n",
+                )],
+            ),
+            (
+                "an associative parameter space Job.EnvNames makes uneven",
+                format!(
+                "{HEAD}steps:\n- name: S\n  parameterSpace:\n    taskParameterDefinitions:\n    \
+                 - {{name: T, type: INT, range: \"{{{{ range(len(Job.EnvNames)) }}}}\"}}\n    - \
+                 {{name: U, type: INT, range: [1, 2, 3]}}\n    combination: \"(T, U)\"\n  {RUN}\n"
+            ),
+                vec![a.clone()],
+            ),
+        ];
+    let mut failures = Vec::new();
+    for (name, jt, envs) in &cases {
+        let refs: Vec<&str> = envs.iter().map(String::as_str).collect();
+        let s = attached(jt, &refs, &[]);
+        let checked = check(&s).map_err(|e| e.to_string());
+        let created =
+            openjd_model::create_job(&s.jt, &s.attachments(), &s.params, &template_ctx(&s.jt))
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+        match (&checked, &created) {
+            (Err(c), Err(j)) if c == j => {}
+            _ => failures.push(format!(
+                "{name}:\n  check: {checked:?}\n  create: {created:?}"
+            )),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // A Step whose let certainly fails has no fixed set.
+    let jt = format!(
+        "{HEAD}steps:\n- name: S\n{fails_let}  dependencies: [{{environment: A}}]\n  {RUN}\n"
+    );
+    let s = attached(
+        &jt,
+        &[&attached_env("A", "ON_REQUEST", "  variables: {V: v}\n")],
+        &[],
+    );
+    assert_eq!(rows(&known(&s), 0), want(&[("A", NotKnown)]));
+}

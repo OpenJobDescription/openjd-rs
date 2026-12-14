@@ -638,7 +638,8 @@ pub(crate) const EVERY_ATTACHED_ENVIRONMENT: &str =
 /// `enableIf` there is what template validation knows of it, §7.6 rule 5).
 /// It rejects only a submission job creation rejects for every Job
 /// Parameter value, and each error it reports is one job creation reports
-/// for some value. Each attachment's label must name
+/// for some value, except that a Step `let` binding that fails only for
+/// some values hides that Step's later errors at job creation. Each attachment's label must name
 /// its document unambiguously, as at job creation. `ctx` supplies the
 /// caller limits; the Job Template is checked under its own profile and
 /// each attachment under its own. Returns the warnings
@@ -732,10 +733,17 @@ fn known_steps(
             }
         }
         let mut state = StepState::new(&sub, i, st, symtab, Vec::new());
-        super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged);
-        // A Step whose `let` binding fails cannot be instantiated, so it
-        // has no fixed set, as a stopped Step has none.
-        state.stopped |= failed;
+        if failed {
+            // A Step whose `let` binding fails cannot be instantiated, so job
+            // creation takes none of §7.4.1's steps for it and reports none
+            // of their errors; its statuses are taken only to list what it
+            // may consider, and it has no fixed set, as a stopped Step has
+            // none.
+            super::take_job_creation_steps(&sub, &envs, &mut state, &mut StagedErrors::default());
+            state.stopped = true;
+        } else {
+            super::take_job_creation_steps(&sub, &envs, &mut state, &mut staged);
+        }
         let_failed.push(failed);
         own_requirements.push(own);
         states.push(state);
@@ -747,31 +755,22 @@ fn known_steps(
         super::env_params::report_enable_if_errors(&sub, &envs, &mut staged);
         super::env_params::report_unreachable_attachments(&envs, &states, &mut staged);
         super::statuses::check_wrap_layers(&sub, &states, &mut staged);
-        // Job creation skips the requirements of an Environment that
-        // declares parameters and has no values for the Step (§3.3.3): one
-        // an entry not known to be disabled names ambiguously, and a
-        // `jobEnvironments` entry whose name an earlier one has when that
-        // one, whose values it is given, has none; and of one whose
-        // `enableIf` is not evaluated, whose values fail, and which that
-        // `enableIf` decides once they are fixed.
-        let declares = |c: usize| envs.get(c).declares_parameters();
-        let skipped = |s: usize, c: usize| {
-            let state = &states[s];
-            let first = envs.reached_environment(c);
-            let has_values = first == c
-                || state.enters_job_environment(first)
-                    && declares(first)
-                    && !state.enable_if_not_evaluated(first);
-            state.enable_if_not_evaluated(c)
-                || declares(c) && (state.names_environment_ambiguously(c) || !has_values)
-        };
+        // Job creation stops a Step whose entry names an Environment two or
+        // more attachments define, whether the entry is enabled (§3.2.1 item
+        // 3) or, for an `ALWAYS` one, disabled, so it combines none of their
+        // requirements; the requirements of one whose values are not known
+        // for the Step (a value fails, so its `enableIf` is not evaluated,
+        // or a `jobEnvironments` entry named like an earlier one that has
+        // none) are left out by `values_of`.
         super::host_requirements::check_known_combined_host_requirements(
             &sub,
             &own_requirements,
             // A `jobEnvironments` entry whose name an earlier one has gets
             // the first's values, as at job creation.
             |s, c| states[s].envs[envs.reached_environment(c)].values.as_ref(),
-            |s, c| states[s].enters_job_environment(c) && !skipped(s, c),
+            |s, c| {
+                states[s].enters_job_environment(c) && !states[s].names_environment_ambiguously(c)
+            },
             &mut staged,
         );
     }
@@ -878,13 +877,20 @@ fn known_step_fields(
         .and_then(|hr| super::host_requirements::known_part(hr, symtab))
     {
         own = super::host_requirements::resolve_host_requirements(
-            &hr,
+            &hr.requirements,
             symtab,
             sub.ctx,
             &super::host_requirements::Site::step(i, &st.name, sub.model_name(), &sub.job_path),
             sub.budgets,
             sub.lists_env_params,
-        )?
+        )
+        .map_err(|e| match e {
+            ModelError::ModelValidation(mut ve) => {
+                hr.original_paths(&mut ve.errors);
+                ModelError::ModelValidation(ve)
+            }
+            other => other,
+        })?
         .requirements;
     }
     if let Some(ps) = &st.parameter_space {

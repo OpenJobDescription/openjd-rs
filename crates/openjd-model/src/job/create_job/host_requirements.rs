@@ -932,37 +932,83 @@ pub(super) fn combine_step_host_requirements(
 
 /// The requirements of `hr` whose format strings read only values known
 /// in `symtab` ([`super::env_params::reads_only`]; a literal reads none),
-/// so they resolve the same whatever the values not yet known are; `None`
-/// when there are none.
+/// so they resolve the same whatever the values not yet known are, with
+/// each one's index in `hr`'s `amounts` or `attributes`
+/// ([`KnownPart::original_paths`]); `None` when there are none.
 pub(super) fn known_part(
     hr: &template::HostRequirements,
     symtab: &SymbolTable,
-) -> Option<template::HostRequirements> {
+) -> Option<KnownPart> {
     let known = |fs: &openjd_expr::FormatString| super::env_params::reads_only(fs, symtab);
-    let amounts: Vec<template::AmountRequirement> = hr
+    let (amount_index, amounts): (Vec<usize>, Vec<template::AmountRequirement>) = hr
         .amounts
         .iter()
         .flatten()
-        .filter(|a| known(&a.name) && a.min.iter().chain(&a.max).all(known))
-        .cloned()
-        .collect();
+        .enumerate()
+        .filter(|(_, a)| known(&a.name) && a.min.iter().chain(&a.max).all(known))
+        .map(|(i, a)| (i, a.clone()))
+        .unzip();
     let values_known = |v: &template::AttributeValues| match v {
         template::AttributeValues::List(items) => items.iter().all(known),
         template::AttributeValues::Expression(fs) => known(fs),
     };
-    let attributes: Vec<template::AttributeRequirement> = hr
+    let (attribute_index, attributes): (Vec<usize>, Vec<template::AttributeRequirement>) = hr
         .attributes
         .iter()
         .flatten()
-        .filter(|a| {
+        .enumerate()
+        .filter(|(_, a)| {
             known(&a.name) && a.any_of.iter().all(values_known) && a.all_of.iter().all(values_known)
         })
-        .cloned()
-        .collect();
-    (!amounts.is_empty() || !attributes.is_empty()).then(|| template::HostRequirements {
-        amounts: (!amounts.is_empty()).then_some(amounts),
-        attributes: (!attributes.is_empty()).then_some(attributes),
+        .map(|(i, a)| (i, a.clone()))
+        .unzip();
+    (!amounts.is_empty() || !attributes.is_empty()).then(|| KnownPart {
+        requirements: template::HostRequirements {
+            amounts: (!amounts.is_empty()).then_some(amounts),
+            attributes: (!attributes.is_empty()).then_some(attributes),
+        },
+        amount_index,
+        attribute_index,
     })
+}
+
+/// A [`known_part`] of a `hostRequirements` object.
+pub(super) struct KnownPart {
+    /// The requirements known before the Job is created.
+    pub(super) requirements: template::HostRequirements,
+    /// Each of `requirements`' amounts' index in the object's `amounts`.
+    amount_index: Vec<usize>,
+    /// Each of `requirements`' attributes' index in the object's
+    /// `attributes`.
+    attribute_index: Vec<usize>,
+}
+
+impl KnownPart {
+    /// `errors`, resolved from [`requirements`](Self::requirements), with
+    /// each path's `amounts[i]` or `attributes[i]` below its
+    /// `hostRequirements` made the requirement's index in the object as
+    /// written, so that each path is the one job creation gives.
+    pub(super) fn original_paths(&self, errors: &mut [crate::error::ValidationError]) {
+        for e in errors {
+            let Some(at) = e
+                .path
+                .iter()
+                .position(|p| matches!(p, PathElement::Field(f) if f == "hostRequirements"))
+            else {
+                continue;
+            };
+            let index = match e.path.get(at + 1) {
+                Some(PathElement::Field(f)) if f == "amounts" => &self.amount_index,
+                Some(PathElement::Field(f)) if f == "attributes" => &self.attribute_index,
+                _ => continue,
+            };
+            if let Some(PathElement::Index(i)) = e.path.get_mut(at + 2) {
+                if let Some(original) = index.get(*i) {
+                    *i = *original;
+                }
+            }
+        }
+    }
 }
 
 /// §7.4.1 step 8 for `check_environment_templates`, before any Job
@@ -1034,16 +1080,19 @@ pub(super) fn check_known_combined_host_requirements<'v>(
         }
         for (values, group) in groups.groups() {
             let names: Vec<&str> = group.iter().map(|s| steps[*s].name.as_str()).collect();
-            match resolve_for_group(sub, source, &hr, values.as_ref(), &names) {
+            match resolve_for_group(sub, source, &hr.requirements, values.as_ref(), &names) {
                 Ok((requirements, _)) => {
                     for &s in group {
                         resolved[s][c] = requirements.clone();
                     }
                 }
-                Err(ve) => staged
-                    .at(Stage::Step8, group[0], c)
-                    .errors
-                    .extend(ve.errors),
+                Err(mut ve) => {
+                    hr.original_paths(&mut ve.errors);
+                    staged
+                        .at(Stage::Step8, group[0], c)
+                        .errors
+                        .extend(ve.errors);
+                }
             }
         }
     }
