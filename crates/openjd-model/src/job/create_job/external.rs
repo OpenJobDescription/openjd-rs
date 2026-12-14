@@ -39,7 +39,10 @@ use crate::template::{self, EnvironmentActivation, EnvironmentTemplate, KnownApp
 /// starts or ends with a space or `->`, or contains ` -> ` (which separate
 /// the elements of an error path); `JobTemplate`; another attachment's
 /// label; and `EnvironmentTemplate[j]`, the positional name of another
-/// attachment `j` that has no label.
+/// attachment `j` that has no label. Labels are caller-trusted queue
+/// configuration, so look-alike characters, such as confusables and
+/// `Default_Ignorable_Code_Point` fillers (U+3164 HANGUL FILLER), and
+/// private-use and unassigned code points are accepted.
 #[derive(Debug, Clone, Copy)]
 pub struct AttachedEnvironmentTemplate<'a> {
     /// The decoded, validated template.
@@ -115,13 +118,15 @@ pub(super) fn check_labels(attached: &[AttachedEnvironmentTemplate<'_>]) -> Resu
 /// [`MAX_LABEL_LEN`](AttachedEnvironmentTemplate::MAX_LABEL_LEN) bytes.
 ///
 /// A label is text a reader takes for the document's name, so it may not
-/// hold characters that are invisible or change how the text around them
-/// reads: control (Unicode general category `Cc`, which includes U+0085)
-/// and format (`Cf`, such as U+200B ZERO WIDTH SPACE and U+202E
-/// RIGHT-TO-LEFT OVERRIDE) characters, and separators (`Zs`, `Zl`, `Zp`)
-/// other than U+0020 SPACE, which may not start or end it. Nor may it
-/// start or end with `->`, or contain ` -> `, which separate the elements
-/// of an error path.
+/// hold control (Unicode general category `Cc`, which includes U+0085),
+/// format (`Cf`, such as U+200B ZERO WIDTH SPACE and U+202E RIGHT-TO-LEFT
+/// OVERRIDE) or separator (`Zs`, `Zl`, `Zp`) characters other than U+0020
+/// SPACE, which may not start or end it. Nor may it start or end with
+/// `->`, or contain ` -> `, which separate the elements of an error path.
+/// Labels are caller-trusted queue configuration: look-alike characters,
+/// such as confusables and `Default_Ignorable_Code_Point` fillers (U+3164
+/// HANGUL FILLER), and private-use (`Co`) and unassigned (`Cn`) code
+/// points, are accepted.
 fn label_problem(
     label: &str,
     index: usize,
@@ -185,8 +190,17 @@ fn label_problem(
     })
 }
 
-/// Whether `c` is a format character, Unicode general category `Cf`
-/// (Unicode 15.0), which Rust's standard library does not classify.
+/// Whether `c` is a format character, Unicode general category `Cf`, which
+/// Rust's standard library does not classify.
+///
+/// The ranges are the `Cf` code points of Unicode 16.0.0 (the same set as
+/// 15.0.0), the version openjd-expr's Unicode tables are pinned to,
+/// generated with CPython 3.14's `unicodedata` as `tests::REJECTED` says.
+/// They are a subset of openjd-expr's `NONPRINTABLE`
+/// (`crates/openjd-expr/src/functions/unicode_tables.rs`, the code points
+/// `repr_py` escapes), which is crate-private; `tests` checks every `char`
+/// against it through `ExprValue::repr_python`, so regenerating either
+/// table on another Unicode version fails there.
 fn is_format_character(c: char) -> bool {
     const FORMAT: &[(u32, u32)] = &[
         (0x00AD, 0x00AD),
@@ -567,3 +581,104 @@ pub(crate) const EVERY_ATTACHED_ENVIRONMENT: &str =
     "every attached Environment with activation ALWAYS, each one with \
      activation BY_DEFAULT that the Step does not decline, and each one \
      with activation ON_REQUEST that the Step requests; Template Schemas §3.2.1";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openjd_expr::ExprValue;
+
+    /// The code points of Unicode 16.0.0's general categories `Cc`, `Cf`,
+    /// `Zs` (less U+0020), `Zl` and `Zp`, with the kind of character the
+    /// label rule names. Generated with CPython 3.14's `unicodedata`
+    /// (`unidata_version` 16.0.0, the version of openjd-expr's tables):
+    ///
+    /// ```text
+    /// import unicodedata as u
+    /// kind = {'Cc': 'control', 'Cf': 'format', 'Zs': 'separator',
+    ///         'Zl': 'separator', 'Zp': 'separator'}
+    /// rows, s = [], None
+    /// for cp in range(0x110001):
+    ///     k = kind.get(u.category(chr(cp))) if cp < 0x110000 and cp != 0x20 else None
+    ///     if s and (k != s[2] or cp != s[1] + 1): rows.append(s); s = None
+    ///     if k: s = (s[0], cp, k) if s else (cp, cp, k)
+    /// for a, b, k in rows: print(f'(0x{a:04X}, 0x{b:04X}, "{k}"),')
+    /// ```
+    const REJECTED: &[(u32, u32, &str)] = &[
+        (0x0000, 0x001F, "control"),
+        (0x007F, 0x009F, "control"),
+        (0x00A0, 0x00A0, "separator"),
+        (0x00AD, 0x00AD, "format"),
+        (0x0600, 0x0605, "format"),
+        (0x061C, 0x061C, "format"),
+        (0x06DD, 0x06DD, "format"),
+        (0x070F, 0x070F, "format"),
+        (0x0890, 0x0891, "format"),
+        (0x08E2, 0x08E2, "format"),
+        (0x1680, 0x1680, "separator"),
+        (0x180E, 0x180E, "format"),
+        (0x2000, 0x200A, "separator"),
+        (0x200B, 0x200F, "format"),
+        (0x2028, 0x2029, "separator"),
+        (0x202A, 0x202E, "format"),
+        (0x202F, 0x202F, "separator"),
+        (0x205F, 0x205F, "separator"),
+        (0x2060, 0x2064, "format"),
+        (0x2066, 0x206F, "format"),
+        (0x3000, 0x3000, "separator"),
+        (0xFEFF, 0xFEFF, "format"),
+        (0xFFF9, 0xFFFB, "format"),
+        (0x110BD, 0x110BD, "format"),
+        (0x110CD, 0x110CD, "format"),
+        (0x13430, 0x1343F, "format"),
+        (0x1BCA0, 0x1BCA3, "format"),
+        (0x1D173, 0x1D17A, "format"),
+        (0xE0001, 0xE0001, "format"),
+        (0xE0020, 0xE007F, "format"),
+    ];
+
+    /// The number of code points of Unicode 16.0.0's categories `Co`
+    /// (private use) and `Cn` (unassigned), from the same `unicodedata`:
+    /// `sum(u.category(chr(cp)) in ('Co', 'Cn') for cp in range(0x110000))`.
+    const PRIVATE_USE_AND_UNASSIGNED: usize = 957_001;
+
+    /// The label rule rejects exactly [`REJECTED`], naming each character's
+    /// kind, and accepts every other `char`. Checked against openjd-expr's
+    /// printability table through its public API (`repr_python` escapes a
+    /// code point exactly when it is in `NONPRINTABLE`, category `C*` or
+    /// `Z*` less U+0020): every rejected character is one it escapes, and
+    /// the characters it escapes that the rule accepts number exactly the
+    /// `Co` and `Cn` code points, the rest of `C*` (`Cs` is not a `char`).
+    #[test]
+    fn a_label_rejects_exactly_control_format_and_separator_characters() {
+        let mut accepted_escaped = 0usize;
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            let cp = u32::from(c);
+            let kind = REJECTED
+                .iter()
+                .find(|(lo, hi, _)| (*lo..=*hi).contains(&cp))
+                .map(|(_, _, kind)| *kind);
+            let problem = label_problem(&format!("a{c}b"), 0, &[]);
+            assert_eq!(
+                problem,
+                kind.map(|k| format!("contains the {k} character U+{cp:04X}")),
+                "U+{cp:04X}"
+            );
+            let escaped = !matches!(c, '\'' | '\\')
+                && ExprValue::String(c.to_string()).repr_python() != format!("ExprValue('{c}')");
+            if kind.is_some() {
+                assert!(
+                    escaped,
+                    "U+{cp:04X} is rejected but printable for openjd-expr"
+                );
+            } else if escaped {
+                accepted_escaped += 1;
+            }
+        }
+        assert_eq!(
+            accepted_escaped, PRIVATE_USE_AND_UNASSIGNED,
+            "openjd-expr's NONPRINTABLE is not Unicode 16.0.0's C* and Z* less U+0020: \
+             regenerate REJECTED, PRIVATE_USE_AND_UNASSIGNED and is_format_character \
+             on its version"
+        );
+    }
+}

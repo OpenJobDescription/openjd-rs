@@ -1106,15 +1106,16 @@ only the Validation errors and step 2's are reported for them.
 The errors outside these keys are aborts: each stops job creation at once and is returned alone,
 and the errors filed so far are dropped. The contract the doc comments and
 [public-api.md](public-api.md) state is: every `ModelValidation` is for `JobTemplate` or
-`Submission`, with paths starting with its document, except a caller limit's, which is for
-`Template` with no path; every other abort is its check's own error, which is not
-`ModelValidation`. Without an attachment the model is `JobTemplate` and paths are relative to
-the Job Template; with one it is `Submission`, and a path starts with `JobTemplate`, or the
-attachment's label or `EnvironmentTemplate[i]`
+`Submission`, with paths starting with its document when Environment Templates are attached,
+and relative to the Job Template otherwise, except a caller limit's, which is for `Template` with
+no path; every other abort is its check's own error, which is not `ModelValidation`. Without an
+attachment the model is `JobTemplate`; with one it is `Submission`, and a path starts with
+`JobTemplate`, or the attachment's label or `EnvironmentTemplate[i]`
 ([create_job_with_environment_templates](#create_job_with_environment_templates)). The aborts,
 in the order job creation reaches them, each with its form; the examples are pinned, without and
 with an attachment where both apply, by `every_error_has_the_documented_form` in
-`tests/integration/test_env_params_external.rs`:
+`tests/integration/test_env_params_external.rs`, and the order of aborts 1 to 6, by a submission
+with two adjacent ones at once, by `of_two_aborts_the_earlier_in_the_documented_order_wins`:
 
 1. With an Environment Template attached, an attachment's label that cannot name its document:
    a `DecodeValidation` error naming the attachment's index, "The label of attached Environment
@@ -1162,13 +1163,15 @@ with an attachment where both apply, by `every_error_has_the_documented_form` in
 
 The remaining `Err` returns are internal invariants no input reaches: setting `Job.Name` and
 `Job.EnvNames` in the TEMPLATE-scope symbol tables (names the Job Parameters cannot take, since
-their symbols are all under `Param.` and `RawParam.`); seeding a check symbol table (`Step.Name`,
-`Session.*`, `Task.*`, `Env.File.*`, whose names template validation makes identifiers); the
-standard capability names of a specification revision other than the one the context check has
+`build_symbol_table` binds each one only as `Param.<name>` and `RawParam.<name>`); seeding a
+check symbol table (`Step.Name`, `Session.*`, `Task.*`, `Env.File.*`, whose names template
+validation makes identifiers); the standard capability names of a specification revision other than the one the context check has
 matched; a Step with neither a script nor a SimpleAction, which decoding rejects; and the
 `DecodeValidation` error "internal error: a step was skipped without a recorded error", for a Step
-left uninstantiable with nothing filed, which cannot happen, since only a `let` binding that
-failed, and was filed, leaves a Step uninstantiable.
+left uninstantiable with nothing filed, which cannot happen: `instantiate_step` returns no Step
+only when `step_let_failed`, which it sets only when the Step's `let` bindings added an error to
+the `Stage::Validation` errors, and `discard_after(Stage::Step2)` keeps those, so
+`StagedErrors::finish` returns them first.
 
 For example, take a Job Template `lic.yaml` that lists `ENV_PARAMS`, with a BOOL Job Parameter
 `UseLic`, the Job Environment `Lic`, with the INT parameter `Seats` without a `default`, and a
@@ -1248,18 +1251,27 @@ order, with a `DecodeValidation` error naming the attachment's index, "The label
 Environment Template 1 is 'q.yaml', the label of attached Environment Template 0.": a label longer
 than `AttachedEnvironmentTemplate::MAX_LABEL_LEN`, 1,024 bytes (enough for a file path relative to a
 queue's configuration, or most absolute ones; without a cap a Job and its errors grow as Steps times
-attachments times label length); an empty one; one with a character that is invisible or changes how
-the text around it reads, a control or format character (Unicode general categories `Cc`, which
-includes U+0085, and `Cf`, such as U+200B ZERO WIDTH SPACE and U+202E RIGHT-TO-LEFT OVERRIDE) or a
-separator other than U+0020 SPACE (`Zs`, `Zl`, `Zp`, such as U+00A0 and U+2028); one that starts or
+attachments times label length); an empty one; one with a control, format or separator character
+other than U+0020 SPACE (Unicode general categories `Cc`, which includes U+0085; `Cf`, such as
+U+200B ZERO WIDTH SPACE and U+202E RIGHT-TO-LEFT OVERRIDE; and `Zs`, `Zl` and `Zp`, such as U+00A0
+and U+2028); one that starts or
 ends with a space or with `->`, or contains ` -> `, which separate the elements of an error path;
 `JobTemplate`; another attachment's label; and `EnvironmentTemplate[j]`, the positional name of
 another attachment `j` that has no label. A positional name spelled otherwise, such as
 `EnvironmentTemplate[01]`, and one whose attachment has a label, name no other document and are
-accepted. openjd-model has no name rule to reuse for this (template names reject only `Cc`), so
-the rule is the smallest that covers these characters: `char::is_control`, `char::is_whitespace`
-other than U+0020 (which is `Zs`, `Zl` and `Zp` once `Cc` is excluded), and a table of the `Cf`
-code points of Unicode 15.0, which Rust's standard library does not classify. `DecodeValidation`
+accepted. Labels are caller-trusted queue configuration, not user input: the rule keeps a label
+from faking a path or reordering the text around it, and look-alike characters are out of its
+scope, so confusables, `Default_Ignorable_Code_Point` fillers such as U+3164 HANGUL FILLER, and
+private-use (`Co`) and unassigned (`Cn`) code points are accepted. openjd-model has no name rule
+to reuse for this (template names reject only `Cc`), and openjd-expr's printability table
+(`NONPRINTABLE`, every `C*` and `Z*` code point but U+0020) is crate-private and also rejects
+`Co` and `Cn`, so the rule is the smallest that covers these characters: `char::is_control`,
+`char::is_whitespace` other than U+0020 (which is `Zs`, `Zl` and `Zp` once `Cc` is excluded), and
+a table of the `Cf` code points of Unicode 16.0.0 (the same set as 15.0.0), the version
+openjd-expr's tables are pinned to, which Rust's standard library does not classify. A unit test
+in `external.rs` walks every `char` and checks the rule against a list of the `Cc`, `Cf`, `Zs`,
+`Zl` and `Zp` code points generated with CPython's `unicodedata` 16.0.0, and that list against
+`NONPRINTABLE` through `ExprValue::repr_python`. `DecodeValidation`
 is the form of the pipeline's other caller-argument errors, such as `preprocess_job_parameters`'
 template directory.
 

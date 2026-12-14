@@ -1668,9 +1668,10 @@ struct Site<'a> {
 
 /// Every error job creation returns has the form `specs/model/job-creation.md`,
 /// "Error order", gives it: a check failure is one `ModelValidation` for
-/// `JobTemplate` without an attachment and `Submission` with one, every path
-/// starting with its document (a Step's own host requirements that break a
-/// rule once resolved, here); a caller limit's is a `ModelValidation` for
+/// `JobTemplate` without an attachment, with paths relative to the Job
+/// Template, and for `Submission` with one, every path starting with its
+/// document (a Step's own host requirements that break one or two rules once
+/// resolved, here); a caller limit's is a `ModelValidation` for
 /// `Template` with no path; and every other abort is its check's own error,
 /// which is not `ModelValidation`. Each site is tried without and with an
 /// attachment where both apply, and without one `create_job` gives the same
@@ -1953,6 +1954,35 @@ fn every_error_has_the_documented_form() {
             },
         ),
         (
+            "a Step's own host requirements that break two rules once resolved",
+            Site {
+                submission: Box::new(move |with| {
+                    preprocessed(
+                        step(
+                            "  hostRequirements: {amounts: [{name: amount.worker.gpu, min: \
+                             \"{{Param.K}}\", max: \"{{Param.K}}\"}]}\n",
+                        ),
+                        with,
+                        &[("K", "-1")],
+                    )
+                }),
+                variant: "ModelValidation",
+                messages: Box::new(|with| {
+                    let (model, doc) = if with {
+                        ("Submission", "JobTemplate -> ")
+                    } else {
+                        ("JobTemplate", "")
+                    };
+                    vec![format!(
+                        "Model validation error: 2 validation errors for {model}\n{doc}steps[0] \
+                         -> hostRequirements -> amounts[0] -> min:\n\tmust be non-negative.\n\
+                         {doc}steps[0] -> hostRequirements -> amounts[0] -> max:\n\tmust be \
+                         positive."
+                    )]
+                }),
+            },
+        ),
+        (
             "a Step's parameter space that resolves to no integer",
             Site {
                 submission: Box::new(move |with| {
@@ -2052,6 +2082,214 @@ fn every_error_has_the_documented_form() {
                     .expect_err("expected create_job to fail");
                 assert_eq!(base.to_string(), e.to_string(), "create_job");
             }
+        }
+        assert!(tried > 0);
+    });
+}
+
+/// Two aborts of one submission at once: the earlier in
+/// `specs/model/job-creation.md`, "Error order", wins. That order is the
+/// label, the context, conflicting parameter definitions, a parameter
+/// constraint, binding the values' names, then the Job name. Each row also
+/// creates the submission without the earlier abort, to show the later one
+/// is there.
+#[test]
+fn of_two_aborts_the_earlier_in_the_documented_order_wins() {
+    // A context with every extension `HEAD` lists but ENV_PARAMS.
+    let without_env_params = || {
+        let mut exts = openjd_model::Extensions::new();
+        exts.insert(openjd_model::ModelExtension::Expr);
+        openjd_model::ValidationContext::with_extensions(
+            openjd_model::SpecificationRevision::V2023_09,
+            exts,
+        )
+        .with_caller_limits(CallerLimits {
+            accept_unreleased_env_params: true,
+            ..Default::default()
+        })
+    };
+    let missing_env_params = "Compatibility error: create_job requires a context enabling \
+                              every extension the template declares: missing ENV_PARAMS. An \
+                              application that does not support an extension should reject \
+                              the template at decode via its supported-extensions list.";
+    let a = env("name: A");
+    let docs = |with: bool| if with { vec![a.as_str()] } else { Vec::new() };
+    // `N` as an INT of at least 5, defined by the Job Template.
+    let n_at_least_5 =
+        jt_step("parameterDefinitions: [{name: N, type: INT, minValue: 5, default: 7}]\n");
+    // An Environment Template defining `N` as a STRING.
+    let n_string = et_head(
+        "parameterDefinitions: [{name: N, type: STRING, default: x}]\n\
+         environment: {name: A, variables: {V: v}}\n",
+    );
+    // A Job Template named `{{ 1 // Param.Z }}`, which fails for Z = 0.
+    let divided_name = jt_with(
+        "ENV_PARAMS, EXPR",
+        &format!("parameterDefinitions: [{{name: Z, type: INT, default: 1}}]\n{STEP}"),
+    )
+    .replace("name: J\n", "name: \"{{ 1 // Param.Z }}\"\n");
+    let unbindable = [
+        "Expression error: Cannot set 'Param.X.Y': 'X' is not a table".to_string(),
+        "Expression error: Cannot set 'Param.X': 'X' is not a table".to_string(),
+    ];
+    let ctx_of = |s: crate::env_params_common::Attached| -> Created {
+        let ctx = template_ctx(&s.jt);
+        Some((s, ctx))
+    };
+    struct Pair<'a> {
+        /// The submission with both aborts, without and with an
+        /// attachment; `None` where the pair needs an attachment.
+        both: Box<dyn Fn(bool) -> Created + 'a>,
+        /// The same submission without the earlier abort.
+        later_only: Box<dyn Fn(bool) -> Created + 'a>,
+        /// The earlier abort's message (one of these).
+        earlier: Vec<String>,
+        /// The later abort's message (one of these).
+        later: Vec<String>,
+    }
+    let rows: Vec<(&str, Pair)> = vec![
+        (
+            "a label that cannot name its document, then the context",
+            Pair {
+                both: Box::new(|with| {
+                    with.then(|| {
+                        let s = attached(&[HEAD, STEP].concat(), &[&a], &[]).labelled(&[Some("")]);
+                        (s, without_env_params())
+                    })
+                }),
+                later_only: Box::new(|with| {
+                    with.then(|| {
+                        (
+                            attached(&[HEAD, STEP].concat(), &[&a], &[]),
+                            without_env_params(),
+                        )
+                    })
+                }),
+                earlier: vec![
+                    "Validation error: The label of attached Environment Template 0 is empty."
+                        .to_string(),
+                ],
+                later: vec![missing_env_params.to_string()],
+            },
+        ),
+        (
+            "the context, then conflicting parameter definitions",
+            Pair {
+                both: Box::new(|with| {
+                    with.then(|| {
+                        let s = with_values(&n_at_least_5, &[&n_string], int_values(&[("N", 7)]));
+                        (s, without_env_params())
+                    })
+                }),
+                later_only: Box::new(|with| {
+                    with.then(|| with_values(&n_at_least_5, &[&n_string], int_values(&[("N", 7)])))
+                        .and_then(ctx_of)
+                }),
+                earlier: vec![missing_env_params.to_string()],
+                later: vec![
+                    "Compatibility error: Parameter 'N' has conflicting types: 'STRING' in \
+                     EnvironmentTemplate[0] and 'INT' in JobTemplate"
+                        .to_string(),
+                ],
+            },
+        ),
+        (
+            "conflicting parameter definitions, then a parameter constraint",
+            Pair {
+                both: Box::new(|with| {
+                    with.then(|| with_values(&n_at_least_5, &[&n_string], int_values(&[("N", 1)])))
+                        .and_then(ctx_of)
+                }),
+                later_only: Box::new(|with| {
+                    with.then(|| with_values(&n_at_least_5, &[&a], int_values(&[("N", 1)])))
+                        .and_then(ctx_of)
+                }),
+                earlier: vec![
+                    "Compatibility error: Parameter 'N' has conflicting types: 'STRING' in \
+                     EnvironmentTemplate[0] and 'INT' in JobTemplate"
+                        .to_string(),
+                ],
+                later: vec![
+                    "Validation error: Parameter 'N': value 1 is less than minimum 5".to_string(),
+                ],
+            },
+        ),
+        (
+            "a parameter constraint, then values whose names cannot all be bound",
+            Pair {
+                both: Box::new(|with| {
+                    ctx_of(with_values(
+                        &n_at_least_5,
+                        &docs(with),
+                        int_values(&[("N", 1), ("X", 1), ("X.Y", 2)]),
+                    ))
+                }),
+                later_only: Box::new(|with| {
+                    ctx_of(with_values(
+                        &n_at_least_5,
+                        &docs(with),
+                        int_values(&[("N", 7), ("X", 1), ("X.Y", 2)]),
+                    ))
+                }),
+                earlier: vec![
+                    "Validation error: Parameter 'N': value 1 is less than minimum 5".to_string(),
+                ],
+                later: unbindable.to_vec(),
+            },
+        ),
+        (
+            "values whose names cannot all be bound, then a Job name that fails to resolve",
+            Pair {
+                both: Box::new(|with| {
+                    ctx_of(with_values(
+                        &divided_name,
+                        &docs(with),
+                        int_values(&[("Z", 0), ("X", 1), ("X.Y", 2)]),
+                    ))
+                }),
+                later_only: Box::new(|with| {
+                    ctx_of(with_values(
+                        &divided_name,
+                        &docs(with),
+                        int_values(&[("Z", 0)]),
+                    ))
+                }),
+                earlier: unbindable.to_vec(),
+                later: vec![
+                    "Format string error: Failed to resolve job name: Division by zero\n  1 // \
+                     Param.Z\n  ~~^~~~~~~~~~"
+                        .to_string(),
+                ],
+            },
+        ),
+    ];
+    table(&rows, |pair| {
+        let mut tried = 0;
+        for with in [false, true] {
+            let (Some((both, both_ctx)), Some((later, later_ctx))) =
+                ((pair.both)(with), (pair.later_only)(with))
+            else {
+                continue;
+            };
+            tried += 1;
+            let e = both
+                .create_with(&both_ctx)
+                .expect_err("expected job creation to fail")
+                .to_string();
+            assert!(
+                pair.earlier.contains(&e),
+                "with an attachment: {with}: {e}\nexpected one of {:#?}",
+                pair.earlier
+            );
+            let e = later
+                .create_with(&later_ctx)
+                .expect_err("expected job creation to fail")
+                .to_string();
+            assert!(
+                pair.later.contains(&e),
+                "without the earlier abort, with an attachment: {with}: {e}\nexpected one of {:#?}",
+                pair.later
+            );
         }
         assert!(tried > 0);
     });

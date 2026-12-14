@@ -114,10 +114,11 @@ impl EvalBudgets {
 /// The check failures are reported together in one `ModelValidation`, in
 /// the order of §7.4.1's steps; an abort stops job creation at once with
 /// one error. Every `ModelValidation` is for `JobTemplate` or
-/// `Submission`, with paths starting with its document, except a caller
-/// limit's, which is for `Template` with no path; every other abort is its
-/// check's own error, which is not `ModelValidation`. With no attachment, as here, the model
-/// is `JobTemplate` and paths are relative to the Job Template. The
+/// `Submission`, with paths starting with its document when Environment
+/// Templates are attached, and relative to the Job Template otherwise,
+/// except a caller limit's, which is for `Template` with no path; every
+/// other abort is its check's own error, which is not `ModelValidation`.
+/// With no attachment, as here, the model is `JobTemplate`. The
 /// steps, and the aborts in order with the form of each, are in
 /// `specs/model/job-creation.md`, "create_job" and "Error order".
 ///
@@ -157,10 +158,12 @@ pub fn create_job(
 /// The check failures are reported together in one `ModelValidation`, in
 /// the order of §7.4.1's steps; an abort stops job creation at once with
 /// one error. Every `ModelValidation` is for `JobTemplate` or
-/// `Submission`, with paths starting with its document, except a caller
-/// limit's, which is for `Template` with no path; every other abort is its
-/// check's own error, which is not `ModelValidation`. With attachments the model is
-/// `Submission`, and a path starts with `JobTemplate`, or the
+/// `Submission`, with paths starting with its document when Environment
+/// Templates are attached, and relative to the Job Template otherwise,
+/// except a caller limit's, which is for `Template` with no path; every
+/// other abort is its check's own error, which is not `ModelValidation`.
+/// With attachments the model is `Submission`, and a path starts with
+/// `JobTemplate`, or the
 /// attachment's label or `EnvironmentTemplate[i]`. Job creation reports
 /// no warnings. The aborts, in order with the form of each, are in
 /// `specs/model/job-creation.md`, "Error order"; what the attachments

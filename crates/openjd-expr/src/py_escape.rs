@@ -84,6 +84,12 @@ fn select_quote(value: &str) -> char {
 ///
 /// Below `U+0080` the answer is fixed for all time, so that range is decided
 /// arithmetically and skips the table lookup.
+///
+/// openjd-model's attachment-label rule (`job/create_job/external.rs`) rejects
+/// the `Cc`, `Cf`, `Zs`, `Zl` and `Zp` part of this set with its own `Cf`
+/// table; its test checks that table against this one through
+/// `ExprValue::repr_python`, so a regeneration on another Unicode version
+/// fails there too.
 pub(crate) fn is_non_printable(c: char) -> bool {
     if c.is_ascii() {
         return (c as u32) < 0x20 || c == '\x7f';
