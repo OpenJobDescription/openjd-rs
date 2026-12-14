@@ -792,8 +792,8 @@ pub(super) fn combine_step_host_requirements(
         let mut partial: ByValues<super::env_params::SupersededValues<'_>, usize> =
             ByValues::default();
         for (s, step) in job.steps.iter().enumerate() {
-            if !states[s].enters(e) {
-                let Some(sv) = states[s].superseded_values(e, envs.get(e)) else {
+            if !states[s].enters_job_environment(e) {
+                let Some(sv) = states[s].values_for_superseded_environment(e, envs.get(e)) else {
                     continue;
                 };
                 let key = sv
@@ -830,7 +830,7 @@ pub(super) fn combine_step_host_requirements(
                 Ok((requirements, discarded)) => {
                     for &s in steps {
                         // A superseded Environment's are not combined.
-                        if !states[s].enters(e) {
+                        if !states[s].enters_job_environment(e) {
                             continue;
                         }
                         resolved[s][e] = requirements.clone();

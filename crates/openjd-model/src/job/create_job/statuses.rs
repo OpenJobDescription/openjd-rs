@@ -155,7 +155,7 @@ fn check_wrap_layers(
         // has (a template-validation error) the first's decision, so each
         // counts exactly when the Step's statuses mark it `Entered`.
         let job = sub.candidates.iter().enumerate().map(|(c, cand)| {
-            let status = if state.enters(c) {
+            let status = if state.enters_job_environment(c) {
                 KnownStatus::Known(Entered)
             } else {
                 KnownStatus::NotConsidered

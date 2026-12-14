@@ -1107,7 +1107,7 @@ pub(crate) struct StepState<'a> {
 
 /// A Step's values for a Job Environment superseded for it, with which its
 /// `hostRequirements` are resolved for the Step
-/// ([`StepState::superseded_values`]).
+/// ([`StepState::values_for_superseded_environment`]).
 pub(crate) struct SupersededValues<'d> {
     /// The values that convert; `None` for an Environment that declares
     /// no parameters.
@@ -1191,7 +1191,7 @@ impl<'a> StepState<'a> {
 
     /// Whether the Step's Sessions enter Job Environment `c`: never for a
     /// [`stopped`](Self::stopped) Step.
-    pub(crate) fn enters(&self, c: usize) -> bool {
+    pub(crate) fn enters_job_environment(&self, c: usize) -> bool {
         !self.stopped && self.envs[c].status == Some(EnvironmentStatus::Entered)
     }
 
@@ -1202,7 +1202,7 @@ impl<'a> StepState<'a> {
     /// and the name and type of each of the others, which fail to resolve
     /// or do not convert, and are read as `unresolved[T]` (§4 item 7).
     /// `None` when they are not resolved for the Step.
-    pub(crate) fn superseded_values<'d>(
+    pub(crate) fn values_for_superseded_environment<'d>(
         &self,
         c: usize,
         de: &DeclaringEnvironment<'d>,
@@ -1238,7 +1238,7 @@ impl<'a> StepState<'a> {
 
     /// What the Step's enabled entry for Job Environment `c` supplies, if
     /// it has one; `none` stands in for an entry without `parameters`.
-    fn supplied<'s>(
+    fn supplied_for_environment<'s>(
         &'s self,
         c: usize,
         none: &'s BTreeMap<String, EnvironmentParameterValue>,
@@ -1420,7 +1420,7 @@ pub(crate) fn step5_effective_values<'a>(
         }
         let de = envs.get(c);
         let pending = de.values_for_step(
-            state.supplied(c, &none).as_ref(),
+            state.supplied_for_environment(c, &none).as_ref(),
             &sub.default_symtab,
             sub.budgets,
             staged.at(Stage::Step5, state.index, c),
