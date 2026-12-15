@@ -60,6 +60,9 @@ fn strip_family_without_chars_charges_the_string_only() {
     for f in ["strip", "lstrip", "rstrip"] {
         let expr = format!("{f}(S)");
         assert_eq!(ops(&expr, &s, ""), 1 + s.len().div_ceil(256), "{expr}");
+        // Exactly one 256-byte block, and one byte more.
+        assert_eq!(ops(&expr, &" ".repeat(256), ""), 2, "{expr}");
+        assert_eq!(ops(&expr, &" ".repeat(257), ""), 3, "{expr}");
     }
 }
 

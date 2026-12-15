@@ -91,6 +91,8 @@ impl CharSet {
         ctx.check_memory(other_count.saturating_mul(std::mem::size_of::<char>()))?;
         let mut other = Vec::with_capacity(other_count);
         other.extend(chars.chars().filter(|c| !c.is_ascii()));
+        // The allocation is the one `check_memory` was asked about.
+        debug_assert_eq!(other.len(), other_count);
         other.sort_unstable();
         other.dedup();
         Ok(Self { ascii, other })
