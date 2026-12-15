@@ -1623,7 +1623,10 @@ impl Session {
                 if p.environment != env.name {
                     return Err(SessionError::InvalidEnvironmentParameters {
                         environment: env.name.clone(),
-                        reason: format!("the values are for Environment '{}'.", p.environment),
+                        reason: format!(
+                            "the values are for Environment '{}'.",
+                            shortened(&p.environment)
+                        ),
                     });
                 }
                 Some(self.environment_parameter_symbols(&env.name, p)?)
@@ -2031,8 +2034,10 @@ impl Session {
 
         // ENV_PARAMS: the onExit binds the values the Environment was
         // entered with (How Jobs Are Run, Environment Parameters), not anything the caller passes now.
-        // This rebuilds the symbols enter built from the same stored values,
-        // so it cannot fail here once enter succeeded.
+        // This rebuilds the symbols enter built from the same stored values.
+        // It cannot fail here once enter succeeded: the only check that
+        // depends on more than the values is the length check of path
+        // mapping, which reads the unmapped value, and that is unchanged.
         let env_param_symbols = self.stored_environment_parameter_symbols(identifier)?;
 
         // Evaluate env vars BEFORE removing from tracking (matching Python)
@@ -3042,8 +3047,9 @@ impl Session {
     /// §4.5).
     ///
     /// Each transport entry is `{name, type, value}` with a bare parameter
-    /// name, and each is decoded on its own so an error names its
-    /// parameter. A `path` value is the unmapped string as the Job stores
+    /// name and the type of an Environment parameter, and each is decoded on
+    /// its own so an error names its parameter (quoting at most 100
+    /// characters of a name or type). A `path` value is the unmapped string as the Job stores
     /// it, of any form (Template Schemas §4.5 item 3): `Env.RawParam` gets
     /// it unchanged as a `string`, and
     /// `Env.Param` gets it path-mapped with the Session's rules as a `path`
@@ -3068,15 +3074,21 @@ impl Session {
         let reason = |e: E| match e {
             E::NotAnArray => "the values table is not a JSON array of entries.".to_string(),
             E::NoName(index) => format!("entry {index} has no string 'name'."),
-            E::NoType(name) => format!("parameter '{name}' has no string 'type'."),
+            E::NoType(name) => format!("parameter '{}' has no string 'type'.", shortened(&name)),
             E::BadType {
                 name,
                 type_str,
                 reason,
             } => format!(
-                "parameter '{name}': type '{type_str}' is not an expression type ({reason})."
+                "parameter '{}': type '{}' is not an expression type ({reason}).",
+                shortened(&name),
+                shortened(&type_str)
             ),
-            E::NoValue(name) => format!("parameter '{name}' has no 'value'."),
+            E::NoValue(name) => format!("parameter '{}' has no 'value'.", shortened(&name)),
+            E::TooManyEntries(n) => format!(
+                "the values table has {n} entries, more than the limit of {}.",
+                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+            ),
             other => other.to_string(),
         };
         let mut layer = SymbolTable::new();
@@ -3084,26 +3096,39 @@ impl Session {
         for entry in params.values.entries().map_err(|e| invalid(reason(e)))? {
             let entry = entry.map_err(|e| invalid(reason(e)))?;
             let (name, ty, value) = (entry.name, &entry.ty, entry.value);
+            let quoted = shortened(name);
             if !openjd_model::template::is_identifier(name) {
                 // A dotted name is most likely a full symbol such as
                 // `Env.Param.X`; say what the key should be.
                 return Err(invalid(if name.contains('.') {
                     format!(
-                        "'{name}' is not a parameter name; each entry must be keyed by the bare name."
+                        "'{quoted}' is not a parameter name; each entry must be keyed by the bare name."
                     )
                 } else {
                     format!(
-                        "'{name}' is not a parameter name; a name is a letter or '_' followed by \
+                        "'{quoted}' is not a parameter name; a name is a letter or '_' followed by \
                          letters, digits, or '_'."
                     )
                 }));
             }
             if !seen.insert(name) {
                 return Err(invalid(format!(
-                    "parameter '{name}' appears more than once."
+                    "parameter '{quoted}' appears more than once."
                 )));
             }
-            let in_parameter = |e: String| invalid(format!("parameter '{name}': {e}"));
+            let in_parameter = |e: String| invalid(format!("parameter '{quoted}': {e}"));
+            // Only the type of an Environment parameter, which is any Job
+            // Parameter type available with EXPR (Template Schemas §4.5),
+            // can come from job creation; any other expression type is
+            // rejected rather than bound without path mapping.
+            if !openjd_model::JobParameterType::from_spec_str(&ty.to_string())
+                .is_some_and(|t| t.expr_type() == *ty)
+            {
+                return Err(in_parameter(format!(
+                    "type '{}' is not the type of an Environment parameter.",
+                    shortened(&ty.to_string())
+                )));
+            }
             // A path value is the unmapped string as given: a POSIX `path`
             // keeps its separators.
             let unmapped =
@@ -3705,6 +3730,16 @@ struct WrapEnvironmentScope {
     /// `ENV_PARAMS`: the wrap environment's own `Env.Param.*` /
     /// `Env.RawParam.*`, built from the values it was entered with.
     env_param_symbols: Option<SymbolTable>,
+}
+
+/// At most the first 100 characters of `text`, with `...` when it is
+/// longer, so that an error message quoting a caller's value stays short.
+fn shortened(text: &str) -> Cow<'_, str> {
+    const MAX_CHARS: usize = 100;
+    match text.char_indices().nth(MAX_CHARS) {
+        Some((end, _)) => Cow::Owned(format!("{}...", &text[..end])),
+        None => Cow::Borrowed(text),
+    }
 }
 
 /// `ENV_PARAMS`: `base` with an Environment's own `Env.Param.*` /

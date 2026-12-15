@@ -231,7 +231,10 @@ impl Session {
     ///
     /// Fails with `SessionError::InvalidEnvironmentParameters`, before
     /// any state is recorded, when `parameters.environment != env.name`
-    /// or the table is not one entry per bare parameter name.
+    /// or the table is not one entry per bare parameter name of an
+    /// Environment parameter type, and with `SessionError::Runtime`,
+    /// also before any state is recorded, when a PATH value or a
+    /// LIST[PATH] element is longer than path mapping's `MAX_PATH_LEN`.
     pub async fn enter_environment_with_parameters(
         &mut self,
         env: &Environment,

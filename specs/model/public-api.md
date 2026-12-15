@@ -1182,7 +1182,7 @@ pub type Extensions = HashSet<ModelExtension>;
 their default allowlist. `EnvParams` is not in it, and `"ENV_PARAMS".parse::<ModelExtension>()`
 fails as for any unknown name. Decoding accepts a template that lists `ENV_PARAMS` only with
 the `#[doc(hidden)]` opt-in `CallerLimits::accept_unreleased_env_params` (below), which only
-this crate's tests set. Both are unstable and may change in any release. See
+the workspace's own tests set (openjd-model's and openjd-sessions'). Both are unstable and may change in any release. See
 [README.md](README.md#specification-version-coverage).
 
 ```rust
@@ -1270,7 +1270,7 @@ pub struct CallerLimits {
     /// Not a limit: accept a template that lists `ENV_PARAMS`, whose
     /// support is not complete. Default `false`, under which decoding
     /// reports `ENV_PARAMS` as unsupported even when
-    /// `supported_extensions` lists it. Only this crate's own tests set
+    /// `supported_extensions` lists it. Only the workspace's own tests set
     /// it; it goes away once the extension is fully supported.
     #[doc(hidden)]
     pub accept_unreleased_env_params: bool,

@@ -417,7 +417,9 @@ path mapping does not re-check constraints (§4.5 item 3).
 Before any state for the Environment is recorded, the Session checks that
 `parameters.environment == env.name` and that `parameters.values` reads, through
 `SerializedSymbolTable::entries` (openjd-expr), as one transport entry per bare parameter
-name (an `<Identifier>`, no repeats). Otherwise it returns
+name (matching `[A-Za-z_][A-Za-z0-9_]*`, the `<Identifier>` pattern with no length limit,
+and no repeats) whose `type` is that of an Environment parameter (§4.5: any Job Parameter
+type available with `EXPR`). Otherwise it returns
 `SessionError::InvalidEnvironmentParameters` and stays `Ready` (see
 [error-handling.md](error-handling.md#invalidenvironmentparameters)).
 
@@ -428,7 +430,7 @@ Parameters) by `openjd_model::job::bind_environment_parameter`, with the Session
 |------|--------------------|-----------------------|
 | `path` | the string path-mapped with the Session's rules, as a host-format `path` | the string as given, as a `string` |
 | `list[path]` | each element mapped, as a `list[path]` | the elements as given, as a `list[string]` |
-| any other | the decoded value | the same value |
+| any other parameter type | the decoded value | the same value |
 
 A PATH value is stored as job creation resolved it, of any form (§4.5 item 3). A rule maps it
 when it matches the rule's `source_path` in its `source_path_format`, as for `Param.*`. A
@@ -443,6 +445,10 @@ Environment's. When an outer wrap hook replaces this Environment's `onEnter` or 
 wrapped action (`WrappedAction.*`) resolves in this Environment's scope, with its values, and
 the hook resolves in the wrapping Environment's scope, with the wrapping Environment's
 values.
+
+The layer is in the action's whole scope, so it is also there when the action's `timeout`
+and `cancelation` resolve. Template validation rejects an `Env.Param.*` or `Env.RawParam.*`
+reference in either field (§7.3.1), so only a hand-built `job::Environment` can reach this.
 
 **Stored values.** The Session keeps `parameters` with the entered Environment until it is
 exited. `exit_environment` binds the stored values for `onExit`, and every wrap hook of the
@@ -465,7 +471,10 @@ that a Step's values equal them before running its Tasks in this Session.
 3. Sets `ending_only = true` unless `keep_session_running` is true
 4. Pops the environment from `environments_entered` and removes it, with its stored
    Environment parameter values (ENV_PARAMS), so its variable changes no longer apply.
-   This happens before anything that can fail, so a failed exit still counts as an exit
+   This happens before anything that can fail, so a failed exit still counts as an exit.
+   (The symbols of the stored values are rebuilt before this step, but that cannot fail
+   once enter succeeded: the only check that reads more than the values is path mapping's
+   length check, which reads the unmapped value)
 5. Builds the symbol table from the `resolved_symtab` argument, or, when it is absent,
    from the one stored on the environment at enter (§ Enter step 2), or from scratch
    when neither exists. If the argument fails, for example because the table can't be

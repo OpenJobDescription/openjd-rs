@@ -162,8 +162,9 @@ can't undo, `clear_ending_only()` refuses and leaves the session `ReadyEnding`; 
 Returned by `enter_environment_with_parameters` (ENV_PARAMS) when its values name
 another Environment, or their table is not one transport entry per bare parameter name:
 the table is not a JSON array or has more than `MAX_SYMBOL_TABLE_ENTRIES` entries, or an
-entry has no string `name`, a name that is not an `<Identifier>` or repeats, no string
-`type` or one that is not an expression type, no `value`, or a value that does not decode
+entry has no string `name`, a name that does not match `[A-Za-z_][A-Za-z0-9_]*` or repeats,
+no string `type`, one that is not an expression type, or one that is not the type of an
+Environment parameter (a Job Parameter type available with `EXPR`), no `value`, or a value that does not decode
 with its type (a `path` that is not a string, a `list[path]` that is not a list of
 strings). `environment` is the name of the Environment being entered, and `reason` names
 the entry or parameter at fault. The check runs before any state for the Environment is

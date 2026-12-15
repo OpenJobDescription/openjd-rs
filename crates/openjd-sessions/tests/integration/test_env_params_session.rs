@@ -461,7 +461,17 @@ async fn enter_err(values: EnvironmentParameterValues) -> String {
         matches!(err, SessionError::InvalidEnvironmentParameters { .. }),
         "unexpected error {err:?}"
     );
+    assert_identifier_is_free(&mut session, &e, "rejected values").await;
     err.to_string()
+}
+
+/// The identifier `e` is not recorded: entering `env` under it again
+/// without values succeeds.
+async fn assert_identifier_is_free(session: &mut Session, env: &Environment, case: &str) {
+    let again = session
+        .enter_environment_with_parameters(env, None, None, Some("e"), None)
+        .await;
+    assert!(again.is_ok(), "{case}: re-entering under 'e': {again:?}");
 }
 
 /// The onWrapTaskRun and onWrapEnvExit hooks, like onWrapEnvEnter, do not
@@ -1495,6 +1505,57 @@ async fn an_invalid_values_table_is_rejected_with_its_reason() {
             ),
             "parameter 'T' has no 'value'.".into(),
         ),
+        // A type that parses but is no Environment parameter type is
+        // rejected, not bound without path mapping.
+        (
+            values(
+                "E",
+                json!([{"name": "D", "type": "list[list[path]]", "value": [["/a"]]}]),
+            ),
+            "parameter 'D': type 'list[list[path]]' is not the type of an Environment parameter."
+                .into(),
+        ),
+        (
+            values("E", json!([{"name": "D", "type": "list[nulltype]", "value": []}])),
+            "parameter 'D': type 'list[nulltype]' is not the type of an Environment parameter."
+                .into(),
+        ),
+        (
+            values("E", json!([{"name": "D", "type": "nulltype", "value": null}])),
+            "parameter 'D': type 'nulltype' is not the type of an Environment parameter.".into(),
+        ),
+        // A long name or type is quoted only up to 100 characters.
+        (
+            string_values("E", &format!("A.{}", "b".repeat(200)), "t"),
+            format!(
+                "'A.{}...' is not a parameter name; each entry must be keyed by the bare name.",
+                "b".repeat(98)
+            ),
+        ),
+        (
+            values(
+                "E",
+                json!([{"name": "T", "type": format!("{}int{}", "list[".repeat(100), "]".repeat(100)), "value": []}]),
+            ),
+            format!(
+                "parameter 'T': type '{}...' is not an expression type (Type nesting depth exceeded).",
+                "list[".repeat(20)
+            ),
+        ),
+        (
+            values(
+                "E",
+                serde_json::Value::Array(vec![
+                    json!({"name": "T", "type": "string", "value": "a"});
+                    openjd_expr::MAX_SYMBOL_TABLE_ENTRIES + 1
+                ]),
+            ),
+            format!(
+                "the values table has {} entries, more than the limit of {}.",
+                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES + 1,
+                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+            ),
+        ),
     ];
     // ASCII only, as the model's `<Identifier>` rule (Template Schemas §7.1).
     for name in ["1A", "a-b", "ab-c", "a_b-", "", "aé", "éa"] {
@@ -1552,6 +1613,7 @@ async fn a_path_value_over_the_path_mapping_limit_is_rejected() {
         assert!(session.environments_entered().is_empty(), "{name}");
         assert_eq!(session.environment_parameters("e"), None, "{name}");
         assert!(session.action_status().is_none(), "{name}");
+        assert_identifier_is_free(&mut session, &e, name).await;
     }
 }
 

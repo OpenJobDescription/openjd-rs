@@ -79,7 +79,7 @@ Currently implements `2023-09` with extensions:
   constraints 2 to 9 and literal values, and of the §3.3 host-requirement rules ENV_PARAMS relaxes
   ([validation.md](validation.md#pass-11-env_params-gating)). Decoding accepts a template that
   lists it only when the caller sets `CallerLimits::accept_unreleased_env_params`, a
-  `#[doc(hidden)]` opt-in that only this crate's tests set; for every other caller the name is
+  `#[doc(hidden)]` opt-in that only the workspace's own tests set; for every other caller the name is
   unsupported, as on a build without the extension. It is not in `ModelExtension::ALL`, and
   `ModelExtension`'s `FromStr` does not parse it. Job creation decides each Step's Environments of the Job by
   their `activation` and the Step's entries, computes and checks each Step's effective values for
