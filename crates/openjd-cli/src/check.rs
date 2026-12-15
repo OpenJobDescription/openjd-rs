@@ -96,8 +96,19 @@ fn check_with_environments(
     attached: &[openjd_model::AttachedEnvironmentTemplate<'_>],
     ctx: &openjd_model::ValidationContext,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    for merged in openjd_model::merge_job_parameter_definitions(job_template, attached)? {
-        merged.validate_satisfiable()?;
+    // Every merged definition whose constraints no value meets, one line
+    // each, as `preprocess_job_parameters` reports them for `openjd run`.
+    let unsatisfiable: Vec<String> =
+        openjd_model::merge_job_parameter_definitions(job_template, attached)?
+            .iter()
+            .filter_map(|merged| merged.validate_satisfiable().err())
+            .map(|e| match e {
+                openjd_model::ModelError::Compatibility(message) => message,
+                other => other.to_string(),
+            })
+            .collect();
+    if !unsatisfiable.is_empty() {
+        return Err(openjd_model::ModelError::DecodeValidation(unsatisfiable.join("\n")).into());
     }
     let warnings = openjd_model::check_environment_templates(job_template, attached, ctx)?;
     crate::common::print_submission_warnings(&warnings);

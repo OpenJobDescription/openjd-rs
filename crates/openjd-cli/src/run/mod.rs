@@ -178,8 +178,9 @@ impl RunContext {
             }
             // The Environment's own frozen table carries the symbols job
             // creation resolved for it (`Job.Name`, `Job.EnvNames`, and an
-            // attached Environment's own `Param.*`); a Session builds an
-            // Environment's scope from the table it is given.
+            // attached Environment's own `Param.*`). The Session would use
+            // it when given none; it is passed, and kept for the exit, so
+            // the enter and the exit name the same table.
             self.enter_environment(
                 target.env,
                 &target.env.name,

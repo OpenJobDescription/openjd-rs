@@ -282,7 +282,8 @@ fn install_signal_handler(cancel_token: CancellationToken) -> Arc<AtomicBool> {
 /// without `activation: ON_REQUEST`, Environment `enableIf`, disabled
 /// `environment:` entries, or Environment parameter values gives every
 /// Step the same targets, so the
-/// Session enters each Job Environment once, as before `ENV_PARAMS`.
+/// Session enters each Job Environment once, as for a Job without
+/// `ENV_PARAMS`.
 async fn run_workload(
     ctx: &mut RunContext,
     args: &RunArgs,

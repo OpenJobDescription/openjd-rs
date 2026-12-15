@@ -131,6 +131,7 @@
 "openjd_expr::function_library::PortableRegex::as_str" = "an accessor for custom EvalContext implementations; covered by tests/integration/test_function_library.rs"
 "openjd_expr::function_library::PortableRegex::compile_ops" = "the operations a custom EvalContext's portable regex cache may charge a hit; the evaluator's cache charges a hit none, and the fuzz targets use the evaluator or the default, uncached hook. Covered by tests/integration/test_function_library.rs"
 # --- ENV_PARAMS (RFC 0010) ---------------------------------------------------
+"openjd_model::AttachedEnvironmentTemplate::is_valid_label" = "for callers that label attachments with text they do not control (openjd-cli labels each --environment file with its path); job creation applies the same rule, label_problem, to every label it is given, and the fuzz targets label attachments only with fixed names"
 "openjd_model::SubmissionWarning::<Display>::fmt" = "check_environment_templates warns only for a Job Template that lists ENV_PARAMS with an optional entry that names no Environment, or an attachment named like a jobEnvironments or stepEnvironments entry, and no committed corpus input is such a submission; the model target checks the display of every warning it gets"
 "openjd_model::template::EnvironmentActivation::as_str" = "accessor for callers; nothing in the library calls it, and only a document that lists ENV_PARAMS gives an activation a meaning"
 "openjd_model::template::EnvironmentParameterDefinition::type_name" = "accessor for callers; nothing in the library calls it yet"

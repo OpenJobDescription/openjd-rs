@@ -455,7 +455,7 @@ fn with_both_environments_attached_a_step_enters_the_first_attached() {
 fn optional_entries_are_satisfied_without_any_environment() {
     let (stdout, stderr) = run_video(&[]);
     // No Environment declares parameters, so every Step has equal (no)
-    // values and the Job runs in one Session, as before ENV_PARAMS.
+    // values and the Job runs in one Session, as a Job without ENV_PARAMS does.
     assert_one_session(&stdout);
     assert_lacks(&stdout, "Entering Environment");
     assert_lacks(&stdout, "Starting a new Session");
@@ -1597,11 +1597,94 @@ fn check_with_environments_rejects_merged_constraints_no_value_meets() {
     ];
     for (job, env, message) in &rows {
         run_ok(&["check", job]);
-        for command in ["check", "run"] {
-            let (_, stderr) = run_fails(&[command, job, "--environment", env]);
-            assert_contains(&stderr, message);
-        }
+        // `check` prints the merge's error alone; `run` prints it first,
+        // then what it finds checking the default as a value.
+        let (_, stderr) = run_fails(&["check", job, "--environment", env]);
+        assert_eq!(stderr, format!("ERROR: Validation error: {message}\n"));
+        let (_, stderr) = run_fails(&["run", job, "--environment", env]);
+        assert!(
+            stderr.starts_with(&format!("ERROR: Validation error: {message}\n")),
+            "{stderr}"
+        );
     }
+}
+
+#[test]
+fn an_environment_path_that_is_not_a_valid_label_is_named_by_position() {
+    // A path job creation cannot take as a label (one with ' -> ', one that
+    // starts with a space) or a repeat of an earlier path names its document
+    // by position, so `run` accepts every path the shell can pass, for a Job
+    // Template with or without ENV_PARAMS, and an error about it names it
+    // `EnvironmentTemplate[i]`.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("x -> y")).unwrap();
+    let env = |name: &str, var: &str| {
+        write_file(
+            &dir,
+            name,
+            &format!(
+                "specificationVersion: environment-2023-09\nenvironment:\n  name: E{var}\n  \
+                 script: {{actions: {{onEnter: {}}}}}\n",
+                py_print(&format!("ENTER E{var}"))
+            ),
+        )
+    };
+    let arrow = env("x -> y/a.yaml", "1");
+    let lead = env(" lead.yaml", "2");
+    let plain = format!(
+        "specificationVersion: jobtemplate-2023-09\nname: J\nsteps:\n- name: S\n  script: \
+         {{actions: {{onRun: {}}}}}\n",
+        py_print("TASK S")
+    );
+    let jobs = [
+        write_file(&dir, "plain.yaml", &plain),
+        write_file(
+            &dir,
+            "envp.yaml",
+            &jt(&plain.replace("specificationVersion: jobtemplate-2023-09\nname: J\n", "")),
+        ),
+    ];
+    for job in &jobs {
+        let (stdout, _) = run_ok(&[
+            "run",
+            job,
+            "--environment",
+            &arrow,
+            "--environment",
+            &lead,
+            "--environment",
+            &arrow,
+        ]);
+        assert_eq!(
+            lifecycle_markers(&stdout),
+            [
+                "ENTER E1",
+                "ENTER E2",
+                "ENTER E1",
+                "Running step 'S'",
+                "TASK S"
+            ],
+            "{stdout}"
+        );
+    }
+    // An error from job creation names an unlabelled document by position.
+    let wrap = |name: &str| {
+        write_file(
+            &dir,
+            &format!("x -> y/{name}.yaml"),
+            &format!(
+                "specificationVersion: environment-2023-09\nextensions: [WRAP_ACTIONS, EXPR]\n\
+                 environment: {{name: {name}, script: {{actions: {{onWrapEnvEnter: {{command: x}}, \
+                 onWrapTaskRun: {{command: x}}, onWrapEnvExit: {{command: x}}}}}}}}\n"
+            ),
+        )
+    };
+    let (w1, w2) = (wrap("W1"), wrap("W2"));
+    let (_, stderr) = run_fails(&["run", &jobs[0], "--environment", &w1, "--environment", &w2]);
+    assert_contains(
+        &stderr,
+        "'W1' (EnvironmentTemplate[0]), 'W2' (EnvironmentTemplate[1])",
+    );
 }
 
 #[test]
@@ -2743,14 +2826,19 @@ fn summary_without_env_params_is_unchanged() {
 
 #[test]
 fn context_help_and_extensions_accept_env_params() {
-    for template in [
-        fixture("video-sfm-composite.yaml"),
-        templates_dir()
-            .join("wrap_simple_job.yaml")
-            .to_str()
-            .unwrap()
-            .to_string(),
-    ] {
+    // `run <template> --help` decodes with every extension in
+    // `ModelExtension::ALL` by default, so a Job Template that lists
+    // WRAP_ACTIONS gets its usage too.
+    let dir = tempfile::tempdir().unwrap();
+    let wrap = write_file(
+        &dir,
+        "wrap.yaml",
+        "specificationVersion: jobtemplate-2023-09\nextensions: [WRAP_ACTIONS, EXPR]\nname: J\n\
+         jobEnvironments:\n- name: W\n  script: {actions: {onWrapEnvEnter: {command: x}, \
+         onWrapTaskRun: {command: x}, onWrapEnvExit: {command: x}}}\nsteps:\n- name: S\n  \
+         script: {actions: {onRun: {command: x}}}\n",
+    );
+    for template in [fixture("video-sfm-composite.yaml"), wrap] {
         let (stdout, _) = run_ok(&["run", &template, "--help"]);
         assert!(stdout.starts_with("usage: openjd run "), "{stdout}");
     }

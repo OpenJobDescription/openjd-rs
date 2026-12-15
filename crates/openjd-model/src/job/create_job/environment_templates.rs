@@ -95,6 +95,16 @@ impl<'a> AttachedEnvironmentTemplate<'a> {
         self.label = Some(label);
         self
     }
+
+    /// Whether job creation accepts `label` on its own: every rule of the
+    /// type's documentation except the two that depend on the other
+    /// attachments, which a caller checks across its attachments: another
+    /// attachment's label, and `EnvironmentTemplate[j]`, the positional
+    /// name of another attachment `j` that has no label.
+    #[must_use]
+    pub fn is_valid_label(label: &str) -> bool {
+        label_problem(label, 0, &[]).is_none()
+    }
 }
 
 impl<'a> From<&'a EnvironmentTemplate> for AttachedEnvironmentTemplate<'a> {

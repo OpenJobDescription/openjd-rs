@@ -271,7 +271,8 @@ exits them once after the last.
 Job creation gives each Job Environment, attached or the Job Template's own, a
 `resolved_symtab` holding the TEMPLATE-scope values it was resolved with (see
 [job-creation.md](../model/job-creation.md#the-result)). The CLI passes that table when it
-enters or exits the Environment, so its `onEnter`, `onExit`, and `variables` see `Job.Name`
+enters or exits the Environment (the Session would also use it when given none, see
+[session.md § Enter](../sessions/session.md#enter) step 2), so its `onEnter`, `onExit`, and `variables` see `Job.Name`
 and `Job.EnvNames` (with `EXPR`), and the session's RFC 0008 wrap-hook dispatch merges it into hook scope,
 so a wrap hook sees an Environment Template's own `Param.*`/`RawParam.*` values.
 
@@ -310,16 +311,19 @@ and not exited.
 ## Environment Templates and Environment Parameters (ENV_PARAMS)
 
 Each `--environment` file is an Environment Template that the scheduler attaches, in the
-order given (§3.2.1), labeled with its path as given so that messages name it. A file that
-does not parse or validate fails the run with `Environment Template '<path>': <error>`. The
-CLI merges the Job Parameter definitions of all the documents (`preprocess_job_parameters`,
-§1.2.1, with the attached templates, so its messages name each document by its label too),
-then calls `openjd_model::create_job` with the attached templates, the merged values, and the
-Job Template's default validation context with the CLI's caller limits. It does so for every Job Template, whether or not a document lists
-`ENV_PARAMS`. Job creation resolves the `environment:` entries against the attached
-Environments, fixes each Step's Environment set, and computes each Step's effective values
-(Template Schemas §7.4.1; see
-[job-creation.md](../model/job-creation.md#environments-and-their-values-env_params)).
+order given (§3.2.1), labeled with its path as given when job creation accepts that as a
+label (`AttachedEnvironmentTemplate::is_valid_label`), the path does not repeat an earlier
+one, and it does not start with `EnvironmentTemplate[`; otherwise it is named by its
+position, `EnvironmentTemplate[i]`, so any path works and one file may be given twice. A
+file that does not parse or validate fails the run with `Environment Template '<path>':
+<error>`. The CLI merges the Job Parameter definitions of all the documents
+(`preprocess_job_parameters`, §1.2.1, with the attached templates, so its messages name each
+document by its label too), then calls `openjd_model::create_job` with the attached templates,
+the merged values, and the Job Template's default validation context with the CLI's caller
+limits. It does so for every Job Template, whether or not a document lists `ENV_PARAMS`. Job
+creation resolves the `environment:` entries against the attached Environments, fixes each
+Step's Environment set, and computes each Step's effective values (Template Schemas §7.4.1;
+see [job-creation.md](../model/job-creation.md#environments-and-their-values-env_params)).
 
 What the CLI adds:
 

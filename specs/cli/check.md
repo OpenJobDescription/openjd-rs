@@ -7,7 +7,8 @@ OpenJD 2023-09 specification. It reports whether the template passes all validat
 or prints the first error encountered.
 
 This is the simplest command — it parses, detects the template type, validates, and prints
-a success or error message. No job instantiation or parameter processing occurs. With
+a success or error message. No job instantiation occurs, and Job Parameter definitions are
+read only with `--environment`, to merge them. With
 `ENV_PARAMS`, the success message follows lines naming the Environments that each Step
 certainly leaves out ([Disabled Environments](#disabled-environments)), and `--environment`
 checks a Job Template against the Environment Templates a queue would attach ([Checking
@@ -97,29 +98,34 @@ Step 'S': enableIf: false disables Environments 'Off' (jobEnvironments), 'Scratc
 Step 'S': exclusiveGroup 'G' supersedes Environment 'B' (jobEnvironments) with 'A' (jobEnvironments) for its Sessions.
 ```
 
-Environments are named in Session order and labeled by where they come from: an attached
-one with its path, then `jobEnvironments`, then the Step's `stepEnvironments`. An
-Environment whose state is not certain is not listed, nor is one that the Step declines
-with a disabled entry (§3.2 item 3.2). A Job Template with no such Environment prints only
-the success line. The lines are informational: a listed Environment still applies to the
-Step (§3.2 constraint 7). `openjd summary` shows each Step's Environments with the Job
-Parameter values (see [summary.md](summary.md)).
+Environments are named in Session order and labeled by where they come from: an attached one
+with its document's name (its path, or `EnvironmentTemplate[i]`), then `jobEnvironments`,
+then the Step's `stepEnvironments`. An Environment whose state is not certain is not listed,
+nor is one that the Step declines with a disabled entry (§3.2 item 3.2). A Job Template with
+no such Environment prints only the success line. The lines are informational: a listed
+Environment still applies to the Step (§3.2 constraint 7). `openjd summary` shows each
+Step's Environments with the Job Parameter values (see [summary.md](summary.md)).
 
 ## Checking against Environment Templates
 
 §3.2 lets a validator that is given the Environment Templates a queue will attach check
 constraints 5–7 before the Job is created. `--environment` does that for a Job Template. The
-templates are attached in the order given, each labeled with its path as given, and a file
-that does not parse or validate is named in the error (`Environment Template '<path>':
-...`). `check` then:
+templates are attached in the order given, each labeled with its path as given when job
+creation accepts that as a label (`AttachedEnvironmentTemplate::is_valid_label`), the path
+does not repeat an earlier one, and it does not start with `EnvironmentTemplate[`; otherwise
+it is named by its position, `EnvironmentTemplate[i]`, so any path works and one file may be
+given twice (as for `openjd run`, see [run.md](run.md)), and a file that does not parse or
+validate is named in the error (`Environment Template '<path>': ...`). `check` then:
 
 1. merges the Job Parameter definitions of the Job Template and the Environment Templates
    (`openjd_model::merge_job_parameter_definitions`, §1.2.1), so a conflicting definition is
    reported as `openjd run` reports it, and checks that each merged definition's constraints
    can be met (`MergedParameterDefinition::validate_satisfiable`: a range with no values, no
-   common `allowedValues`, or a STRING default outside them), which `openjd run` also reports
-   for its values. A default that breaks another merged constraint, such as a list default
-   longer than the merged `maxLength`, is checked only by `openjd run`, with the values;
+   common `allowedValues`, or a STRING default outside them). It reports every such
+   definition, one line each, as one `Validation error`, the lines `openjd run` prints first;
+   `openjd run` then adds what it finds checking each value. A default that breaks another
+   merged constraint, such as a list default longer than the merged `maxLength`, is checked
+   only by `openjd run`, as a value;
 2. runs `openjd_model::check_environment_templates`, the checks of job creation that need
    no Job Parameter values (see
    [job-creation.md](../model/job-creation.md#check_environment_templates)), and prints its

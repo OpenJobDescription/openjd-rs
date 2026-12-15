@@ -212,6 +212,10 @@ impl<'a> AttachedEnvironmentTemplate<'a> {
     pub const MAX_LABEL_LEN: usize = 1024;                                // bytes
     #[must_use] pub fn new(template: &'a EnvironmentTemplate) -> Self;     // no label
     #[must_use] pub fn with_label(self, label: &'a str) -> Self;
+    /// Whether job creation accepts `label` on its own: every label rule
+    /// except a repeat of another attachment's label and another
+    /// unlabeled attachment's positional name.
+    #[must_use] pub fn is_valid_label(label: &str) -> bool;
 }
 
 impl<'a> From<&'a EnvironmentTemplate> for AttachedEnvironmentTemplate<'a>; // `new`

@@ -259,7 +259,10 @@ Returned by `createJob`. All format strings are resolved.
 | `parameters` | `Map<string, ExprValue>` |
 
 `Job.enteredJobEnvironments(stepIndex)` returns the Job Environments the Step at that 0-based index
-enters, as `{document, environment}[]` (see below).
+enters, as `{document, environment}[]` (see below). `stepIndex` is a `number`, checked before it
+is used: one that is not a whole number naming a Step (negative, fractional, `NaN`, `Infinity` or
+past the last Step) throws `step index <n> is out of range for a Job with <m> Steps`, and a value
+that is not a `number` (a `bigint` or a string included) throws `step index must be a number`.
 
 #### `Job.toJSON()` with `ENV_PARAMS`
 
@@ -283,7 +286,7 @@ of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-v
   of the Job Environments a Step enters:
   `Job.enteredJobEnvironments(stepIndex)` lists them as `{document, environment}` objects, in the
   Job's Environment order, every Job Environment for a Step without `environmentStatuses`, and
-  throws for an index that names no Step (see [job-types.md](../model/job-types.md#environment-statuses-env_params)).
+  throws for an index that names no Step, as above (see [job-types.md](../model/job-types.md#environment-statuses-env_params)).
 - `discardedHostRequirements`, present only for a Step with host requirements that resolved to
   nothing and were discarded (Template Schemas §3.3): a list of `{environment, kind, name}`, the
   Step's own first (no `environment`), then each entered Environment's, with `kind` `AMOUNT` or

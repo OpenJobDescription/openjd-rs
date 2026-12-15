@@ -306,10 +306,8 @@ pub enum EnvironmentActivation {  // serde: SCREAMING_SNAKE_CASE
 
 The ENV_PARAMS fields have the meaning §4 items 3–7 give them. Pass 11 rejects each without
 ENV_PARAMS, and every one but `enableIf` on a `stepEnvironments` entry, and checks them (see
-[validation.md](validation.md#pass-11-env_params-gating)). Job creation reads `activation` and
-`envParameterDefinitions` (see
-[job-creation.md](job-creation.md#environments-and-their-values-env_params)); it does not read
-the others.
+[validation.md](validation.md#pass-11-env_params-gating)). Job creation reads all of them (see
+[job-creation.md](job-creation.md#environments-and-their-values-env_params)).
 
 `activation()` applies the default `BY_DEFAULT` (§4 item 4). An unrecognized value, another
 case (`always`) included, is a decode error naming the three values.

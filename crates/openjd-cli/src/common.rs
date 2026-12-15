@@ -273,21 +273,43 @@ pub fn read_environment_templates(
     Ok(templates)
 }
 
-/// How messages name each `--environment` document: its path as given.
-pub fn environment_labels(paths: &[std::path::PathBuf]) -> Vec<String> {
-    paths.iter().map(|p| p.display().to_string()).collect()
+/// How messages name each `--environment` document: its path as given,
+/// when job creation accepts that as a label
+/// ([`AttachedEnvironmentTemplate::is_valid_label`](openjd_model::AttachedEnvironmentTemplate::is_valid_label)),
+/// it does not repeat an earlier path, and it does not start with
+/// `EnvironmentTemplate[`, the form of a positional name. Otherwise `None`,
+/// so the document is named by its position, `EnvironmentTemplate[i]`: any
+/// path the shell can pass works, and the same file may be given twice.
+pub fn environment_labels(paths: &[std::path::PathBuf]) -> Vec<Option<String>> {
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .iter()
+        .map(|p| {
+            let label = p.display().to_string();
+            (openjd_model::AttachedEnvironmentTemplate::is_valid_label(&label)
+                && !label.starts_with("EnvironmentTemplate[")
+                && seen.insert(label.clone()))
+            .then_some(label)
+        })
+        .collect()
 }
 
 /// The Environment Templates as attached to a submission, in order, each
-/// labeled with its path.
+/// with its label from [`environment_labels`].
 pub fn attach_environment_templates<'a>(
     templates: &'a [openjd_model::template::EnvironmentTemplate],
-    labels: &'a [String],
+    labels: &'a [Option<String>],
 ) -> Vec<openjd_model::AttachedEnvironmentTemplate<'a>> {
     templates
         .iter()
         .zip(labels)
-        .map(|(t, label)| openjd_model::AttachedEnvironmentTemplate::new(t).with_label(label))
+        .map(|(t, label)| {
+            let attached = openjd_model::AttachedEnvironmentTemplate::new(t);
+            match label {
+                Some(label) => attached.with_label(label),
+                None => attached,
+            }
+        })
         .collect()
 }
 

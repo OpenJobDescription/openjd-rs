@@ -62,7 +62,7 @@ normalization from the run module.
 `caller_limits`, and extension parsing, the helpers that keep `run`, `check`, and `summary`
 consistent for `--environment`: the job-creation validation context, reading the
 Environment Templates and attaching them as `AttachedEnvironmentTemplate`s labeled with
-their paths, printing submission warnings, and formatting one Environment's parameter values
+their paths where a path is a valid label (by position otherwise), printing submission warnings, and formatting one Environment's parameter values
 for display.
 
 ## Entry Point Flow

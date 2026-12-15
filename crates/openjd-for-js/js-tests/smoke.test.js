@@ -730,6 +730,16 @@ describe("createJob", () => {
     expect(() => job.enteredJobEnvironments(1)).toThrow(
       "step index 1 is out of range for a Job with 1 Steps",
     );
+    // A number that names no Step throws, whatever its form: wasm-bindgen
+    // would wrap it modulo 2^32 as a `usize`.
+    for (const index of [-1, 1.5, 2 ** 32, 2 ** 32 + 1, 2 ** 53, NaN, Infinity]) {
+      expect(() => job.enteredJobEnvironments(index)).toThrow(
+        `step index ${index} is out of range for a Job with 1 Steps`,
+      );
+    }
+    for (const index of ["0", 0n, null, undefined]) {
+      expect(() => job.enteredJobEnvironments(index)).toThrow("step index must be a number");
+    }
     job.free();
     opts.free();
     template.free();
