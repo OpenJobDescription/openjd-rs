@@ -1,0 +1,612 @@
+specificationVersion: jobtemplate-2023-09
+name: J
+steps:
+- name: S0
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: &e
+  - name: E
+    variables:
+      V: v
+- name: S1
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S2
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S3
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S4
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S5
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S6
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S7
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S8
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S9
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S10
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S11
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S12
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S13
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S14
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S15
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S16
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S17
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S18
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S19
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S20
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S21
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S22
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S23
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S24
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S25
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S26
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S27
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S28
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S29
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S30
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S31
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S32
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S33
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S34
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S35
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S36
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S37
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S38
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S39
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S40
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S41
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S42
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S43
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S44
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S45
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S46
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S47
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S48
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S49
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S50
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S51
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S52
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S53
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S54
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S55
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S56
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S57
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S58
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S59
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S60
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S61
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S62
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S63
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S64
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S65
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S66
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S67
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S68
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S69
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S70
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S71
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S72
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S73
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S74
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S75
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S76
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S77
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S78
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S79
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S80
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S81
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S82
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S83
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S84
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S85
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S86
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S87
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S88
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S89
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S90
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S91
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S92
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S93
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S94
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S95
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S96
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S97
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S98
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S99
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e
+- name: S100
+  script:
+    actions:
+      onRun:
+        command: x
+  stepEnvironments: *e

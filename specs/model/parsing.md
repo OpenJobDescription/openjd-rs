@@ -24,6 +24,12 @@ pub fn decode_template(
     caller_limits: &CallerLimits,
 ) -> Result<DecodedTemplate, ModelError>
 
+pub fn document_string_to_value(
+    document: &str,
+    doc_type: DocumentType,
+    caller_limits: &CallerLimits,
+) -> Result<serde_json::Value, ModelError>
+
 pub fn document_string_to_object(
     document: &str,
     doc_type: DocumentType,
@@ -53,11 +59,70 @@ live in the `parse` module; passes 5–11 live in the `validate_v2023_09` module
 
 ### Pass 1: Raw Parsing
 
-`document_string_to_object` parses a raw string into a `serde_json::Value` tree. The
-`DocumentType` parameter selects the parser: `serde_json::from_str` for JSON, or
+`document_string_to_value` parses a raw string into a `serde_json::Value` tree of any
+shape, and `document_string_to_object` parses it the same way and then requires a mapping.
+Both call one private parser, `parse_document`, so every OpenJD document file, templates,
+job parameter files and the CLI's `--tasks` files, gets the same settings and budgets. (The
+CLI parses inline `-p '{...}'` and `--tasks '[...]'` JSON and `--path-mapping-rules` JSON
+with `serde_json::from_str` directly; JSON has no aliases, and the recursion limit is the
+same.) The `DocumentType` parameter selects the parser: `serde_json::from_str` for JSON,
+whose recursion limit lets a document nest 127 levels, or
 `serde_saphyr::from_str_with_options` for YAML, which deserializes YAML straight into a
-`serde_json::Value` with a nesting-depth budget of `MAX_DOCUMENT_DEPTH` (128). This pass catches syntax errors
-(malformed YAML, invalid JSON).
+`serde_json::Value` with the options `yaml_parser_options` builds. This pass catches syntax
+errors (malformed YAML, invalid JSON) and budget breaches.
+
+YAML aliases and merge keys are expanded while the document is parsed, and each replayed
+event is charged to the budget as an event read from the text. The budgets are serde-saphyr's
+default `Budget` and `AliasLimits`, except that `yaml_parser_options` sets `max_depth` and
+turns off `enforce_alias_anchor_ratio` (below):
+
+| Budget | Value | Breach |
+|---|---|---|
+| Nesting depth of the source, including an alias's content at the depth where the alias is used and each nested merged mapping | `MAX_DOCUMENT_DEPTH` (128) | `Depth { depth: 129 }` |
+| Nodes (mappings, sequences and scalars), replayed ones included | 250,000 | `Nodes { nodes: 250001 }` |
+| Events, comments and replayed events included | 1,000,000 | `Events { events: 1000001 }` |
+| Scalar text, replayed scalars included | 64 MiB | `ScalarBytes { total_scalar_bytes: ... }` |
+| Events copied into open anchors, in total for the document, counted once per enclosing anchor | 1,000,000 | `RecordedAnchorEvents { recorded_anchor_events: 1000001 }` |
+| Bytes of scalars the parser copies into open anchors, in total for the document | 64 MiB | `RecordedAnchorBytes { recorded_anchor_bytes: ... }` |
+| Aliases (`*a` in the text) | 50,000 | `Aliases { aliases: 50001 }` |
+| Anchors (`&a` in the text) | 50,000 | `Anchors { anchors: 50001 }` |
+| Merge keys (`<<`), replayed ones included | 10,000 | `MergeKeys { merge_keys: 10001 }` |
+| Comment text | 64 MiB | `CommentBytes { total_comment_bytes: ... }` |
+| Documents in the stream | 1,024 | `Documents { documents: 1025 }` |
+| Replayed alias events | 1,000,000 | `alias replay limit exceeded: total_replayed_events=1000001 > 1000000` |
+
+serde-saphyr also caps the alias replay stack (64), buffered comment events, simple-key
+lookahead and flow nesting. `tests/integration/test_yaml_parser_budgets.rs` breaches each
+budget in the table with a bounded document and pins its full message, except the comment
+text and document budgets, which need a 64 MiB input or a multi-document stream that
+`from_str_with_options` refuses first, and the replay budget, which can't be reached. A
+replayed event is a mapping or sequence start or a scalar, each charged as a node, or the end
+of a replayed mapping or sequence (serde-saphyr `live_events.rs`, the replay branch of
+`next_impl`), and the replay count is checked before each node is charged, so the node
+budget stops a document after at most about 500,002 replayed events.
+`aliases_of_empty_lists_stop_at_the_node_budget` shows it on the document with the most
+replayed events per node. Comments are events but
+not nodes, so a document of more than a million comment lines reaches the event budget.
+Nested anchors record each event once per enclosing anchor, so 100 nested anchored lists
+around 10,000 scalars reach the recorded-event budget with about 10,100 nodes. A merge key
+replays every alias it merges, so merging many aliases into one mapping reaches the node
+budget although the result is small.
+
+An anchor can be aliased any number of times within these budgets: `yaml_parser_options`
+turns off serde-saphyr's alias/anchor ratio heuristic (`enforce_alias_anchor_ratio`), which
+rejects a document with at least 100 aliases and more than ten aliases per anchor. That check
+(serde-saphyr's `check_post_scan_heuristics`, called from `BudgetEnforcer::finalize`) runs
+after the document has been parsed and expanded, so it limits no parse work, and YAML
+writers such as PyYAML's `safe_dump` emit one anchor for an object that many steps share. The
+Python implementation's `document_string_to_object` parses YAML with PyYAML, which has none
+of these budgets; its `_v1` decoders call this crate's `document_string_to_object`, so they
+have all of them.
+
+The error is `ModelError::DecodeValidation`, `"The document is not a valid YAML document
+consisting of key-value pairs. <error>"` from `document_string_to_object` and the same
+without `consisting of key-value pairs` from `document_string_to_value`, where `<error>`
+is the parser's message with its location, for example `error: line 251 column 3: budget
+breached: Nodes { nodes: 250001 }` followed by a source snippet.
 
 The two formats stop at different depths, counting the top-level object as one level:
 
@@ -84,8 +149,8 @@ strict booleans:
   `!!bool tRUE` or `!!float .NAn`, is a syntax error.
 
 Integers don't strictly follow the Core schema: `1_000` and `0b101` are read as integers, and
-`0755` as the float 755.0. Job parameter files and `--tasks` files in the CLI resolve scalars
-the same way.
+`0755` as the float 755.0. Job parameter files and `--tasks` files in the CLI go through the
+same parser, so they resolve scalars the same way.
 
 Callers typically handle this pass themselves — the `decode_*` functions accept a
 pre-parsed `serde_json::Value`.

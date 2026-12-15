@@ -178,6 +178,40 @@ fn decode_job_template_str_yaml_rejects_deep_nesting() {
     // The invariant we care about is "does not crash the host."
 }
 
+/// One anchor aliased by 199 steps decodes, as PyYAML `safe_dump` writes a
+/// `stepEnvironments` list that every step shares (openjd-rs#451).
+#[test]
+fn decode_job_template_str_yaml_accepts_one_anchor_aliased_by_199_steps() {
+    let mut doc = String::from("specificationVersion: jobtemplate-2023-09\nname: J\nsteps:\n");
+    for i in 0..200 {
+        doc.push_str(&format!(
+            "- name: S{i}\n  script:\n    actions:\n      onRun:\n        command: x\n"
+        ));
+        doc.push_str(if i == 0 {
+            "  stepEnvironments: &e\n  - name: E\n    variables:\n      V: v\n"
+        } else {
+            "  stepEnvironments: *e\n"
+        });
+    }
+    let template = decode_job_template_str(&doc, Some(JsDocumentType::Yaml), None, None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(template.step_count(), 200);
+}
+
+/// An environment template's 150 variables can share one anchored value.
+#[test]
+fn decode_environment_template_str_yaml_accepts_one_anchor_aliased_150_times() {
+    let mut doc = String::from(
+        "specificationVersion: environment-2023-09\nenvironment:\n  name: E\n  variables:\n    \
+         V0: &v shared\n",
+    );
+    for i in 1..=150 {
+        doc.push_str(&format!("    V{i}: *v\n"));
+    }
+    decode_environment_template_str(&doc, Some(JsDocumentType::Yaml), None, None)
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
 /// Malformed YAML returns a structured error (not a panic).
 #[test]
 fn decode_job_template_str_rejects_malformed_yaml() {

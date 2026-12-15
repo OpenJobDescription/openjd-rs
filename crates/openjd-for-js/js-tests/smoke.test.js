@@ -121,6 +121,24 @@ describe("decodeJobTemplate depth budget (F2)", () => {
   });
 });
 
+// A YAML writer emits one anchor for an object that many steps share
+// (openjd-rs#451), and the YAML parser takes any number of aliases of it.
+describe("decodeJobTemplate YAML aliases", () => {
+  it("accepts one anchor aliased by 199 steps", () => {
+    let doc = "specificationVersion: jobtemplate-2023-09\nname: J\nsteps:\n";
+    for (let i = 0; i < 200; i++) {
+      doc += `- name: S${i}\n  script:\n    actions:\n      onRun:\n        command: x\n`;
+      doc +=
+        i === 0
+          ? "  stepEnvironments: &e\n  - name: E\n    variables:\n      V: v\n"
+          : "  stepEnvironments: *e\n";
+    }
+    const t = mod.decodeJobTemplate(doc, mod.DocumentType.Yaml);
+    expect(t.stepCount).toBe(200);
+    t.free();
+  });
+});
+
 describe("decodeJobTemplateFromObject", () => {
   it("accepts a pre-parsed JS object (parity with Python *_dict)", () => {
     const obj = {
