@@ -2394,9 +2394,9 @@ fn job_parameters_list_the_job_templates_first() {
 
 /// An attachment's label is checked before anything else: it names its
 /// document in every path, status row and message, so it is capped,
-/// non-empty, free of control, format and separator characters other than
-/// a space between others, and of `->` where it could read as a path
-/// separator, and names one document only.
+/// non-empty, made of printable characters (`openjd_expr::is_printable`)
+/// with spaces only between others, free of `->` where it could read as a
+/// path separator, and names one document only.
 #[test]
 fn an_attachments_label_is_checked_first() {
     let cap = AttachedEnvironmentTemplate::MAX_LABEL_LEN;
@@ -2455,11 +2455,11 @@ fn an_attachments_label_is_checked_first() {
         ),
         (
             "a right-to-left override",
-            (vec![Some("a\u{202e}b")], character("format", "202E")),
+            (vec![Some("a\u{202e}b")], character("non-printable", "202E")),
         ),
         (
             "a zero-width space",
-            (vec![Some("a\u{200b}b")], character("format", "200B")),
+            (vec![Some("a\u{200b}b")], character("non-printable", "200B")),
         ),
         (
             "a line separator",
@@ -2468,6 +2468,18 @@ fn an_attachments_label_is_checked_first() {
         (
             "a no-break space",
             (vec![Some("a\u{a0}b")], character("separator", "00A0")),
+        ),
+        (
+            "a private-use character",
+            (vec![Some("a\u{e000}b")], character("non-printable", "E000")),
+        ),
+        (
+            "an unassigned code point",
+            (vec![Some("a\u{378}b")], character("non-printable", "0378")),
+        ),
+        (
+            "a printable look-alike filler",
+            (vec![Some("a\u{3164}b")], None),
         ),
         ("a space between others", (vec![Some("my env.yaml")], None)),
         ("a leading space", (vec![Some(" a")], space.clone())),

@@ -1270,27 +1270,21 @@ order, with a `DecodeValidation` error naming the attachment's index, "The label
 Environment Template 1 is 'q.yaml', the label of attached Environment Template 0.": a label longer
 than `AttachedEnvironmentTemplate::MAX_LABEL_LEN`, 1,024 bytes (enough for a file path relative to a
 queue's configuration, or most absolute ones; without a cap a Job and its errors grow as Steps times
-attachments times label length); an empty one; one with a control, format or separator character
-other than U+0020 SPACE (Unicode general categories `Cc`, which includes U+0085; `Cf`, such as
-U+200B ZERO WIDTH SPACE and U+202E RIGHT-TO-LEFT OVERRIDE; and `Zs`, `Zl` and `Zp`, such as U+00A0
-and U+2028); one that starts or
+attachments times label length); an empty one; one with a character that is not printable
+(`openjd_expr::is_printable`, Python's `str.isprintable`: Unicode general categories `Cc`, which
+includes U+0085; `Cf`, such as U+200B ZERO WIDTH SPACE and U+202E RIGHT-TO-LEFT OVERRIDE; `Co`,
+private use; `Cn`, unassigned; and `Zs`, `Zl` and `Zp`, such as U+00A0 and U+2028, other than
+U+0020 SPACE), named by its code point, and as a control or separator character when
+`char::is_control` or `char::is_whitespace` says it is one; one that starts or
 ends with a space or with `->`, or contains ` -> `, which separate the elements of an error path;
 `JobTemplate`; another attachment's label; and `EnvironmentTemplate[j]`, the positional name of
 another attachment `j` that has no label. A positional name spelled otherwise, such as
 `EnvironmentTemplate[01]`, and one whose attachment has a label, name no other document and are
 accepted. Labels are caller-trusted queue configuration, not user input: the rule keeps a label
 from faking a path or reordering the text around it, and look-alike characters are out of its
-scope, so confusables, `Default_Ignorable_Code_Point` fillers such as U+3164 HANGUL FILLER, and
-private-use (`Co`) and unassigned (`Cn`) code points are accepted. openjd-model has no name rule
-to reuse for this (template names reject only `Cc`), and openjd-expr's printability table
-(`NONPRINTABLE`, every `C*` and `Z*` code point but U+0020) is crate-private and also rejects
-`Co` and `Cn`, so the rule is the smallest that covers these characters: `char::is_control`,
-`char::is_whitespace` other than U+0020 (which is `Zs`, `Zl` and `Zp` once `Cc` is excluded), and
-a table of the `Cf` code points of Unicode 16.0.0 (the same set as 15.0.0), the version
-openjd-expr's tables are pinned to, which Rust's standard library does not classify. A unit test
-in `environment_templates.rs` walks every `char` and checks the rule against a list of the `Cc`, `Cf`, `Zs`,
-`Zl` and `Zp` code points generated with CPython's `unicodedata` 16.0.0, and that list against
-`NONPRINTABLE` through `ExprValue::repr_python`. `DecodeValidation`
+scope, so confusables and `Default_Ignorable_Code_Point` fillers such as U+3164 HANGUL FILLER are
+accepted. The printability rule is openjd-expr's, the one `repr_py` escapes by, on the Unicode
+version its tables are pinned to (16.0.0). `DecodeValidation`
 is the form of the pipeline's other caller-argument errors, such as `preprocess_job_parameters`'
 template directory.
 

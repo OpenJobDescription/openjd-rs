@@ -320,12 +320,13 @@ with the caller limits of `ctx`, which also apply to its size. A Step's
 `environment_statuses` are `Some` when the Job Template or any attachment
 lists `ENV_PARAMS`, with an `Attached` row for each attached Environment the
 Step considers. A label must name its document unambiguously (at most
-`AttachedEnvironmentTemplate::MAX_LABEL_LEN` bytes, non-empty, without
-control, format or separator characters other than U+0020, not starting
-or ending with a space or `->`, without ` -> `, not `JobTemplate`, and
-naming one document; labels are caller-trusted queue configuration, so
-look-alike characters, such as confusables and `Default_Ignorable_Code_Point`
-fillers, are accepted), and each Job Parameter value is checked against the
+`AttachedEnvironmentTemplate::MAX_LABEL_LEN` bytes, non-empty, with every
+character printable by `openjd_expr::is_printable`, so without control,
+format, private-use, unassigned or separator characters other than U+0020,
+not starting or ending with a space or `->`, without ` -> `, not
+`JobTemplate`, and naming one document; labels are caller-trusted queue
+configuration, so look-alike characters, such as confusables and
+`Default_Ignorable_Code_Point` fillers, are accepted), and each Job Parameter value is checked against the
 definitions of every document, merged. Errors follow `create_job`'s
 contract: every `ModelValidation` is for `JobTemplate` or `Submission`, with
 paths starting with its document when Environment Templates are attached,

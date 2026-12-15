@@ -1838,6 +1838,22 @@ internally when the profile's `HostContext` is `WithRules(..)` or
 public so that advanced callers building a custom library from scratch
 can layer host-context functions onto their own skeleton.
 
+## Printability (`is_printable`)
+
+```rust
+/// Python's `str.isprintable` for one character: false for Unicode general
+/// categories `C*` and `Z*`, except U+0020 SPACE, on Unicode 16.0.0.
+#[must_use]
+pub fn is_printable(c: char) -> bool;
+```
+
+The rule `repr_py` and `ExprValue::repr_python` escape by
+([function-library.md](function-library.md), `repr_py`), read from the same
+generated `NONPRINTABLE` table, so it changes only when the tables are
+regenerated on another Unicode version. It is public so that other crates
+check text against the same rule rather than a copy: openjd-model's
+attachment labels ([job-creation.md](../model/job-creation.md)) use it.
+
 ## Re-exports at the Crate Root
 
 ```rust
@@ -1853,6 +1869,7 @@ pub use format_string::{
 };
 pub use function_library::{EvalContext, FunctionLibrary};
 pub use path_mapping::{InvalidPathMappingRule, PathFormat, PathMapper, PathMappingRule};
+pub use py_escape::is_printable;
 pub use profile::{ExprExtension, ExprProfile, ExprRevision, HostContext};
 pub use range_expr::{RangeExpr, RangeExprError, MAX_RANGE_EXPR_CHUNKS, MAX_RANGE_EXPR_LEN};
 pub use symbol_table::{

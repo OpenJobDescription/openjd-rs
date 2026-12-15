@@ -83,18 +83,41 @@ fn select_quote(value: &str) -> char {
 /// `C*` or `Z*`, except `U+0020`.
 ///
 /// Below `U+0080` the answer is fixed for all time, so that range is decided
-/// arithmetically and skips the table lookup.
-///
-/// openjd-model's attachment-label rule (`job/create_job/environment_templates.rs`) rejects
-/// the `Cc`, `Cf`, `Zs`, `Zl` and `Zp` part of this set with its own `Cf`
-/// table; its test checks that table against this one through
-/// `ExprValue::repr_python`, so a regeneration on another Unicode version
-/// fails there too.
+/// arithmetically and skips the table lookup. [`is_printable`] is its public
+/// negation.
 pub(crate) fn is_non_printable(c: char) -> bool {
     if c.is_ascii() {
         return (c as u32) < 0x20 || c == '\x7f';
     }
     in_table(NONPRINTABLE, c)
+}
+
+/// Whether `c` is printable, as Python's `str.isprintable` answers for a
+/// one-character string: every character except those of the Unicode general
+/// categories `C*` (control `Cc`, format `Cf`, private use `Co` and unassigned
+/// `Cn`; no `char` is a surrogate, `Cs`) and `Z*` (separators `Zs`, `Zl` and
+/// `Zp`), with U+0020 SPACE printable.
+///
+/// The categories are those of Unicode 16.0.0, the version the crate's
+/// generated Unicode tables are pinned to (`UNICODE_VERSION`, which a unit test
+/// asserts), so the answer can change only when the tables are regenerated.
+/// `repr_py` and [`ExprValue::repr_python`] write a character other than a
+/// quote, a backslash, `\n`, `\r` and `\t` as a numeric escape exactly when
+/// it is not printable.
+///
+/// ```
+/// use openjd_expr::is_printable;
+///
+/// assert!(is_printable('a'));
+/// assert!(is_printable(' '));
+/// assert!(!is_printable('\u{a0}')); // NO-BREAK SPACE, Zs
+/// assert!(!is_printable('\u{200b}')); // ZERO WIDTH SPACE, Cf
+/// ```
+///
+/// [`ExprValue::repr_python`]: crate::ExprValue::repr_python
+#[must_use]
+pub fn is_printable(c: char) -> bool {
+    !is_non_printable(c)
 }
 
 /// Write `c` as CPython's numeric escape, narrowest form that fits. The widest,
@@ -421,6 +444,29 @@ mod tests {
     }
 
     #[test]
+    fn is_printable_is_python_isprintable_for_one_character() {
+        // `crate::is_printable`, so the test also pins the re-export. The
+        // expected values are CPython 3.14's `chr(cp).isprintable()`.
+        for (c, printable, what) in [
+            ('a', true, "Ll"),
+            (' ', true, "U+0020 SPACE, the Zs exception"),
+            ('\u{200b}', false, "ZERO WIDTH SPACE, Cf"),
+            ('\u{202e}', false, "RIGHT-TO-LEFT OVERRIDE, Cf"),
+            ('\u{a0}', false, "NO-BREAK SPACE, Zs"),
+            ('\u{e000}', false, "private use, Co"),
+            ('\u{378}', false, "unassigned, Cn"),
+            ('\u{85}', false, "NEXT LINE, Cc"),
+        ] {
+            assert_eq!(
+                crate::is_printable(c),
+                printable,
+                "U+{:04X} ({what})",
+                c as u32
+            );
+        }
+    }
+
+    #[test]
     fn ascii_fast_path_agrees_with_the_table() {
         // The fast path is an optimisation, so it must return exactly what the
         // generated table would. Skipping this range is only safe while so.
@@ -444,8 +490,8 @@ mod tests {
             crate::functions::unicode_tables::UNICODE_VERSION,
             "16.0.0",
             "NONPRINTABLE was regenerated on a different Unicode version; \
-             confirm the repr_py expectations still match CPython and update \
-             this assertion"
+             confirm the repr_py expectations still match CPython, and update \
+             this assertion and the version is_printable's doc comment names"
         );
     }
 
