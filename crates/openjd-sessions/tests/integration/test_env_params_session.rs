@@ -1415,6 +1415,113 @@ async fn names_with_underscores_and_digits_are_accepted() {
     }
 }
 
+/// Every name, type, value or error text from the values that a rejection
+/// quotes is cut to its first 100 characters and `...`, at each place a
+/// message quotes one, on a character boundary.
+#[tokio::test]
+async fn every_quoted_input_is_cut_to_100_characters() {
+    use serde_json::json;
+    fn cut(s: &str) -> String {
+        format!("{}...", s.chars().take(100).collect::<String>())
+    }
+    let long = "n".repeat(101);
+    let long_type = "x".repeat(101);
+    // Parses, as a union whose display is 106 characters, and is no
+    // Environment parameter type.
+    let union = "list[list[string]] | list[list[float]] | list[list[path]] | list[list[bool]] \
+                 | list[range_expr] | nulltype";
+    let union_shown =
+        "list[list[bool]] | list[list[float]] | list[list[path]] | list[list[string]] \
+                       | list[range_expr] | nulltype";
+    let rows: Vec<(&str, EnvironmentParameterValues, String)> = vec![
+        (
+            "another Environment's name",
+            string_values(&"é".repeat(101), "Tag", "t"),
+            format!(
+                "the values are for Environment '{}'.",
+                cut(&"é".repeat(101))
+            ),
+        ),
+        (
+            "no type",
+            values("E", json!([{"name": long, "value": "a"}])),
+            format!("parameter '{}' has no string 'type'.", cut(&long)),
+        ),
+        (
+            "a type that does not parse",
+            values(
+                "E",
+                json!([{"name": long, "type": long_type, "value": "a"}]),
+            ),
+            format!(
+                "parameter '{}': type '{}' is not an expression type ({}).",
+                cut(&long),
+                cut(&long_type),
+                cut(&format!("Unknown type string: {long_type}"))
+            ),
+        ),
+        (
+            "no value",
+            values("E", json!([{"name": long, "type": "string"}])),
+            format!("parameter '{}' has no 'value'.", cut(&long)),
+        ),
+        (
+            "a type that is no Environment parameter type",
+            values("E", json!([{"name": "T", "type": union, "value": []}])),
+            format!(
+                "parameter 'T': type '{}' is not the type of an Environment parameter.",
+                cut(union_shown)
+            ),
+        ),
+        (
+            "a repeated name",
+            values(
+                "E",
+                json!([
+                    {"name": long, "type": "string", "value": "a"},
+                    {"name": long, "type": "string", "value": "b"},
+                ]),
+            ),
+            format!("parameter '{}' appears more than once.", cut(&long)),
+        ),
+        (
+            "a value that does not convert",
+            values(
+                "E",
+                json!([{"name": "N", "type": "int", "value": "9".repeat(200)}]),
+            ),
+            format!(
+                "parameter 'N': {}",
+                cut(&format!("Cannot convert '{}", "9".repeat(200)))
+            ),
+        ),
+        (
+            "a name of exactly 100 characters",
+            string_values("E", &format!("A.{}", "b".repeat(98)), "t"),
+            format!(
+                "'A.{}' is not a parameter name; each entry must be keyed by the bare name.",
+                "b".repeat(98)
+            ),
+        ),
+        (
+            "a cut after a multi-byte character",
+            string_values("E", &format!("{}€x", "b".repeat(99)), "t"),
+            format!(
+                "'{}€...' is not a parameter name; a name is a letter or '_' followed by \
+                 letters, digits, or '_'.",
+                "b".repeat(99)
+            ),
+        ),
+    ];
+    for (case, values, expected) in rows {
+        assert_eq!(
+            enter_err(values).await,
+            format!("{INVALID}{expected}"),
+            "{case}"
+        );
+    }
+}
+
 /// Each malformed values table is rejected with its own reason, before any
 /// state is recorded (see [`enter_err`]).
 #[tokio::test]

@@ -472,9 +472,9 @@ that a Step's values equal them before running its Tasks in this Session.
 4. Pops the environment from `environments_entered` and removes it, with its stored
    Environment parameter values (ENV_PARAMS), so its variable changes no longer apply.
    This happens before anything that can fail, so a failed exit still counts as an exit.
-   (The symbols of the stored values are rebuilt before this step, but that cannot fail
-   once enter succeeded: the only check that reads more than the values is path mapping's
-   length check, which reads the unmapped value)
+   The symbols of the stored values are rebuilt before this step, but that cannot fail
+   once enter succeeded: the only step that reads more than the values is path mapping,
+   which reads the current rules, and it fails only on the unmapped value's length.
 5. Builds the symbol table from the `resolved_symtab` argument, or, when it is absent,
    from the one stored on the environment at enter (§ Enter step 2), or from scratch
    when neither exists. If the argument fails, for example because the table can't be

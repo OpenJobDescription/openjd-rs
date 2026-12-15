@@ -2035,9 +2035,9 @@ impl Session {
         // ENV_PARAMS: the onExit binds the values the Environment was
         // entered with (How Jobs Are Run, Environment Parameters), not anything the caller passes now.
         // This rebuilds the symbols enter built from the same stored values.
-        // It cannot fail here once enter succeeded: the only check that
-        // depends on more than the values is the length check of path
-        // mapping, which reads the unmapped value, and that is unchanged.
+        // It cannot fail here once enter succeeded: the only step that reads
+        // more than the values is path mapping, which reads the current
+        // rules, and it fails only on the unmapped value's length.
         let env_param_symbols = self.stored_environment_parameter_symbols(identifier)?;
 
         // Evaluate env vars BEFORE removing from tracking (matching Python)
@@ -3048,8 +3048,9 @@ impl Session {
     ///
     /// Each transport entry is `{name, type, value}` with a bare parameter
     /// name and the type of an Environment parameter, and each is decoded on
-    /// its own so an error names its parameter (quoting at most 100
-    /// characters of a name or type). A `path` value is the unmapped string as the Job stores
+    /// its own so an error names its parameter. Each name, type, value or
+    /// error text from the caller that a message quotes is cut to its first
+    /// 100 characters, followed by `...` ([`shortened`]). A `path` value is the unmapped string as the Job stores
     /// it, of any form (Template Schemas §4.5 item 3): `Env.RawParam` gets
     /// it unchanged as a `string`, and
     /// `Env.Param` gets it path-mapped with the Session's rules as a `path`
@@ -3080,9 +3081,10 @@ impl Session {
                 type_str,
                 reason,
             } => format!(
-                "parameter '{}': type '{}' is not an expression type ({reason}).",
+                "parameter '{}': type '{}' is not an expression type ({}).",
                 shortened(&name),
-                shortened(&type_str)
+                shortened(&type_str),
+                shortened(&reason)
             ),
             E::NoValue(name) => format!("parameter '{}' has no 'value'.", shortened(&name)),
             E::TooManyEntries(n) => format!(
@@ -3116,7 +3118,9 @@ impl Session {
                     "parameter '{quoted}' appears more than once."
                 )));
             }
-            let in_parameter = |e: String| invalid(format!("parameter '{quoted}': {e}"));
+            // A conversion error can quote the whole value, so it is shortened too.
+            let in_parameter =
+                |e: String| invalid(format!("parameter '{quoted}': {}", shortened(&e)));
             // Only the type of an Environment parameter, which is any Job
             // Parameter type available with EXPR (Template Schemas §4.5),
             // can come from job creation; any other expression type is
@@ -3124,8 +3128,8 @@ impl Session {
             if !openjd_model::JobParameterType::from_spec_str(&ty.to_string())
                 .is_some_and(|t| t.expr_type() == *ty)
             {
-                return Err(in_parameter(format!(
-                    "type '{}' is not the type of an Environment parameter.",
+                return Err(invalid(format!(
+                    "parameter '{quoted}': type '{}' is not the type of an Environment parameter.",
                     shortened(&ty.to_string())
                 )));
             }
@@ -5315,6 +5319,31 @@ mod typed_param_seeding_tests {
                  Cannot convert 'x' to int: invalid digit found in string",
                 "run {run}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod shortened_tests {
+    use super::shortened;
+
+    /// `shortened` keeps a text of at most 100 characters and cuts a longer
+    /// one after its 100th character, which may be multi-byte.
+    #[test]
+    fn cuts_after_the_100th_character() {
+        let rows = [
+            ("a".repeat(100), "a".repeat(100)),
+            ("a".repeat(101), format!("{}...", "a".repeat(100))),
+            ("é".repeat(100), "é".repeat(100)),
+            ("é".repeat(101), format!("{}...", "é".repeat(100))),
+            (
+                format!("{}€x", "a".repeat(99)),
+                format!("{}€...", "a".repeat(99)),
+            ),
+            (String::new(), String::new()),
+        ];
+        for (text, expected) in rows {
+            assert_eq!(shortened(&text), expected, "{text}");
         }
     }
 }

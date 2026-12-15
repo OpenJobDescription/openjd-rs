@@ -1222,8 +1222,10 @@ pub enum SessionError {
 
     /// ENV_PARAMS: `enter_environment_with_parameters` was given values
     /// for another Environment, or a table that is not one entry per
-    /// bare parameter name in transport form. Raised before any state is
-    /// recorded; the session stays Ready.
+    /// bare parameter name in transport form, each of an Environment
+    /// parameter type. Raised before any state is recorded; the session
+    /// stays Ready. `reason` quotes at most 100 characters of each name,
+    /// type, value or error text it repeats.
     InvalidEnvironmentParameters { environment: String, reason: String },
 }
 ```
