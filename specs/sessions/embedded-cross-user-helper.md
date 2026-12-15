@@ -997,8 +997,9 @@ Additional token-focused tests added in `helper/tests/test_helper_protocol.rs`:
   **`test_helper_rejects_non_unicode_auth_token`** — an unknown argument,
   or an `--auth-token` value, that isn't valid Unicode exits the same way. The helper reads its arguments
   with `std::env::args_os`, so no argument can make it panic.
-- **`test_helper_runs_from_non_utf8_path`** (Unix) — the helper started
-  through a path that isn't valid UTF-8 (its `argv[0]`) runs a command.
+- **`test_helper_runs_from_non_utf8_path`** (Unix except macOS) — the
+  helper started through a path that isn't valid UTF-8 (its `argv[0]`)
+  runs a command.
 
 ## Resolved Decisions
 
