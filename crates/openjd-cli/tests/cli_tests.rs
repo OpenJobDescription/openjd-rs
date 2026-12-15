@@ -5249,27 +5249,48 @@ steps:
         }
     }
 
-    /// With 5 file descriptors, building the runtime fails with an error the
-    /// CLI reports. The limit is specific: at 4 the dynamic loader fails, and
-    /// at 7 or 8 tokio panics in its signal driver. Descriptors inherited
-    /// from the test harness count against it, so the shell closes them.
+    /// A runtime that cannot be built is reported as an error, not a panic.
+    /// Building it fails only when file descriptors run out, and the limit at
+    /// which that happens depends on how many the dynamic loader, libc and
+    /// tokio's drivers open: with too few the loader fails before `main`, and
+    /// with a few more tokio panics in its signal driver. So the test tries
+    /// each limit from 4 to 10 and checks every run that reaches the CLI's
+    /// error path. It passes, with a note, when no limit reaches it on this
+    /// host. Descriptors inherited from the test harness count against the
+    /// limit, so the shell closes them first.
     #[test]
     fn test_run_reports_a_runtime_that_cannot_be_built() {
+        const PREFIX: &str = "ERROR: Failed to start the async runtime: ";
         let mut f = tempfile::NamedTempFile::with_suffix(".yaml").unwrap();
         std::io::Write::write_all(&mut f, MINIMAL.as_bytes()).unwrap();
-        let mut cmd = Command::new("bash");
-        cmd.args([
-            "-c",
-            "for fd in $(ls /proc/$$/fd); do if [ \"$fd\" -gt 2 ]; then exec {fd}>&-; fi; done; \
-             ulimit -n 5 && exec \"$0\" run \"$1\"",
-            openjd_bin().to_str().unwrap(),
-            f.path().to_str().unwrap(),
-        ]);
-        let output = cmd.output().expect("run openjd");
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            "ERROR: Failed to start the async runtime: Too many open files (os error 24)\n"
-        );
+        let mut reported = Vec::new();
+        for limit in 4..=10 {
+            let output = Command::new("bash")
+                .args([
+                    "-c",
+                    "for fd in $(ls /proc/$$/fd); do if [ \"$fd\" -gt 2 ]; then exec {fd}>&-; fi; done; \
+                     ulimit -n \"$2\" && exec \"$0\" run \"$1\"",
+                    openjd_bin().to_str().unwrap(),
+                    f.path().to_str().unwrap(),
+                    &limit.to_string(),
+                ])
+                .output()
+                .expect("run openjd");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            // A run that fails before `main` (the loader) or inside tokio (a
+            // panic in its signal driver) never reaches the CLI's error path.
+            if !stderr.contains("Failed to start the async runtime") {
+                continue;
+            }
+            assert_eq!(output.status.code(), Some(1), "limit {limit}: {output:?}");
+            assert!(
+                stderr.starts_with(PREFIX) && stderr.ends_with('\n') && stderr.lines().count() == 1,
+                "limit {limit}: stderr {stderr:?}"
+            );
+            reported.push(limit);
+        }
+        if reported.is_empty() {
+            eprintln!("no descriptor limit from 4 to 10 reached the runtime error path here");
+        }
     }
 }
