@@ -55,7 +55,7 @@ fn current_profile_succeeds_on_simple_template() {
     let params = preprocess_posix_defaults(&jt);
 
     let ctx = ValidationContext::from_profile(ModelProfile::current());
-    let job = create_job(&jt, &params, &ctx).unwrap();
+    let job = create_job(&jt, &[], &params, &ctx).unwrap();
 
     assert_eq!(job.name, "SimpleJob");
     assert_eq!(job.steps.len(), 1);
@@ -83,7 +83,7 @@ fn latest_profile_populates_expr_symbols_in_symtab() {
     let params = preprocess_posix_defaults(&jt);
 
     let ctx = ValidationContext::from_profile(ModelProfile::latest());
-    let job = create_job(&jt, &params, &ctx).unwrap();
+    let job = create_job(&jt, &[], &params, &ctx).unwrap();
 
     assert_eq!(job.name, "RenderJob");
 
@@ -134,7 +134,7 @@ fn context_missing_declared_extension_is_rejected() {
     let params = preprocess_posix_defaults(&jt);
 
     let ctx = ValidationContext::from_profile(ModelProfile::current());
-    let err = create_job(&jt, &params, &ctx).unwrap_err();
+    let err = create_job(&jt, &[], &params, &ctx).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Compatibility error: create_job requires a context enabling every extension the \
@@ -165,7 +165,7 @@ fn context_missing_several_declared_extensions_lists_them_sorted() {
     let params = preprocess_posix_defaults(&jt);
 
     let ctx = ValidationContext::from_profile(ModelProfile::current());
-    let err = create_job(&jt, &params, &ctx).unwrap_err();
+    let err = create_job(&jt, &[], &params, &ctx).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Compatibility error: create_job requires a context enabling every extension the \

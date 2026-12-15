@@ -80,7 +80,7 @@ fn check_agreement(
         let Ok(params) = crate::preprocess_job_parameters(jt, input, &[], &opts) else {
             continue;
         };
-        let Ok(created) = crate::create_job(jt, &params, &ctx) else {
+        let Ok(created) = crate::create_job(jt, &[], &params, &ctx) else {
             continue;
         };
         compared += 1;

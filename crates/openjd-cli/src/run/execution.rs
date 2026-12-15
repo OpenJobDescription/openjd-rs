@@ -132,7 +132,7 @@ fn prepare_run(args: &RunArgs) -> Result<PreparedRun, RunError> {
     let revision_ctx = job_template
         .default_validation_context()
         .with_caller_limits(crate::common::caller_limits());
-    let job = openjd_model::create_job(&job_template, &param_values, &revision_ctx)
+    let job = openjd_model::create_job(&job_template, &[], &param_values, &revision_ctx)
         .map_err(|e| format!("{e}\n\n{}", crate::help::format_help(&job_template, path)))?;
 
     Ok(PreparedRun {

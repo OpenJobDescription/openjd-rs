@@ -51,9 +51,8 @@ pub struct Job {
 order, then the Job Template's `jobEnvironments`. `job_environment_documents` names the document
 that declares each, index for index: `EnvironmentTemplate { index, label }` for an attached one
 (see [Document](#environment-parameter-values-env_params)) and `JobTemplate` for the Job
-Template's own. `create_job_with_environment_templates` writes `Some` exactly when an Environment
-Template is attached, and `create_job` and that function with none attached write `None`, which
-is not serialized, so such a Job serializes without the key. It takes part in `PartialEq` and
+Template's own. `create_job` writes `Some` exactly when an Environment Template is attached, and
+`None` with none attached, which is not serialized, so such a Job serializes without the key. It takes part in `PartialEq` and
 `Hash`. A Session enters a Step's Environments by the `(document, environment)` keys
 `Job::entered_job_environments` gives, which read it when the Step has no statuses.
 
@@ -146,9 +145,9 @@ pub struct EnvironmentRef {
 
 Environment names are unique only within a document (Template Schemas §3.2.1 items 3 and 4), so
 each of these keys an Environment by `(document, environment)`. `EnvironmentTemplate` names an
-Environment Template attached to the submission
-(`create_job_with_environment_templates`), `index` its 0-based attachment index and `label` the
-label the caller gave it; `JobTemplate` names the Job Template, and is all `create_job` writes. `Display` names the document as error paths
+Environment Template attached to the submission (`create_job`'s `attached`), `index` its 0-based
+attachment index and `label` the label the caller gave it; `JobTemplate` names the Job Template,
+and is all `create_job` writes with nothing attached. `Display` names the document as error paths
 do: `JobTemplate`, the label, or `EnvironmentTemplate[i]`.
 
 `Step::environment_parameters` holds the Step's effective values (§3.2.2): one

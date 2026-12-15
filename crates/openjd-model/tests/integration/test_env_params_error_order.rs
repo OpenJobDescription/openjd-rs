@@ -566,7 +566,7 @@ fn order_step_2_by_entry_index_in_an_edited_template() {
     let e = deps[0].clone();
     deps.insert(2, e);
     let values = job_params(&jt, &[]);
-    assert_message(openjd_model::create_job(&jt, &values, &template_ctx(&jt)), "Model validation error: 3 validation errors for JobTemplate\nsteps[0] -> dependencies[1] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~\nsteps[0] -> dependencies[2] -> environment:\n\tduplicate environment dependency 'E'.\nsteps[0] -> dependencies[3] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~");
+    assert_message(openjd_model::create_job(&jt, &[], &values, &template_ctx(&jt)), "Model validation error: 3 validation errors for JobTemplate\nsteps[0] -> dependencies[1] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~\nsteps[0] -> dependencies[2] -> environment:\n\tduplicate environment dependency 'E'.\nsteps[0] -> dependencies[3] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~");
 }
 
 // ── An error of steps 2 to 4 stops its Step, and only its Step ───────
@@ -671,7 +671,7 @@ fn a_later_steps_step_2_to_4_error_stops_that_step_not_the_first() {
     let f = deps[1].clone();
     deps.push(f);
     let values = job_params(&jt, &[]);
-    assert_message(openjd_model::create_job(&jt, &values, &template_ctx(&jt)), "Model validation error: 2 validation errors for JobTemplate\nsteps[1] -> dependencies[2] -> environment:\n\tduplicate environment dependency 'F'.\nsteps[0] -> dependencies[0] -> parameters -> P:\n\tParameter 'P': value 1 is less than minimum 5");
+    assert_message(openjd_model::create_job(&jt, &[], &values, &template_ctx(&jt)), "Model validation error: 2 validation errors for JobTemplate\nsteps[1] -> dependencies[2] -> environment:\n\tduplicate environment dependency 'F'.\nsteps[0] -> dependencies[0] -> parameters -> P:\n\tParameter 'P': value 1 is less than minimum 5");
 }
 
 // ── A Step that cannot be instantiated ───────────────────────────────
@@ -833,7 +833,7 @@ fn the_caller_limits_are_checked_only_when_there_is_no_other_error() {
                 assert_message(Submission::of(jt, &[]).create_with(&ctx), &row.expected);
             } else {
                 let values = job_params(&jt, &[]);
-                assert_message(openjd_model::create_job(&jt, &values, &ctx), &row.expected);
+                assert_message(openjd_model::create_job(&jt, &[], &values, &ctx), &row.expected);
             }
         },
     );

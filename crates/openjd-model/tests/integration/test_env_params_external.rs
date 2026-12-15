@@ -2,7 +2,7 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! `ENV_PARAMS` at submission: `create_job_with_environment_templates`
+//! `ENV_PARAMS` at submission: `create_job` with attached Environment Templates
 //! resolving `environment:` entries against attached Environment Templates
 //! (Template Schemas §3.2.1), deciding their status for each Step (§4,
 //! §7.4.1), computing their effective values (§3.2.2), and checking
@@ -1310,6 +1310,7 @@ fn a_wrap_layer_clash_that_exists_only_with_an_attachment() {
     // Alone, the Job Template has one layer.
     assert!(openjd_model::create_job(
         &job_ok(&jt),
+        &[],
         &crate::env_params_common::job_params(&job_ok(&jt), &[]),
         &template_ctx(&job_ok(&jt)),
     )
@@ -1378,7 +1379,7 @@ fn with_nothing_attached_the_job_is_create_jobs() {
     let s = attached(jt, &[], &[]);
     let err = s.create().unwrap_err();
     // The same error, for `JobTemplate`, at the Job Template's paths.
-    let plain = openjd_model::create_job(&s.jt, &s.params, &template_ctx(&s.jt)).unwrap_err();
+    let plain = openjd_model::create_job(&s.jt, &[], &s.params, &template_ctx(&s.jt)).unwrap_err();
     assert_eq!(err.to_string(), plain.to_string());
     assert!(
         err.to_string().contains("for JobTemplate\nsteps[0]"),
@@ -1390,7 +1391,7 @@ fn with_nothing_attached_the_job_is_create_jobs() {
     assert_eq!(job.job_environment_documents, None);
     assert_eq!(
         job,
-        openjd_model::create_job(&s.jt, &s.params, &template_ctx(&s.jt)).unwrap()
+        openjd_model::create_job(&s.jt, &[], &s.params, &template_ctx(&s.jt)).unwrap()
     );
     assert!(!serde_json::to_string(&job)
         .unwrap()
@@ -1755,19 +1756,14 @@ fn every_error_has_the_documented_form() {
                     Some((s, ctx))
                 }),
                 variant: "Compatibility",
-                // Named by the function a caller calls with this argument.
-                messages: Box::new(|with| {
-                    let function = if with {
-                        "create_job_with_environment_templates"
-                    } else {
-                        "create_job"
-                    };
-                    vec![format!(
-                        "Compatibility error: {function} requires a context enabling every \
-                         extension the template declares: missing ENV_PARAMS. An application \
-                         that does not support an extension should reject the template at \
-                         decode via its supported-extensions list."
-                    )]
+                messages: Box::new(|_| {
+                    vec![
+                        "Compatibility error: create_job requires a context enabling every \
+                          extension the template declares: missing ENV_PARAMS. An application \
+                          that does not support an extension should reject the template at \
+                          decode via its supported-extensions list."
+                            .to_string(),
+                    ]
                 }),
             },
         ),
@@ -2086,7 +2082,7 @@ fn every_error_has_the_documented_form() {
                 }
             }
             if !with {
-                let base = openjd_model::create_job(&s.jt, &s.params, &ctx)
+                let base = openjd_model::create_job(&s.jt, &[], &s.params, &ctx)
                     .expect_err("expected create_job to fail");
                 assert_eq!(base.to_string(), e.to_string(), "create_job");
             }
@@ -2116,8 +2112,7 @@ fn of_two_aborts_the_earlier_in_the_documented_order_wins() {
             ..Default::default()
         })
     };
-    // Every pair below has an attachment, so the message names that function.
-    let missing_env_params = "Compatibility error: create_job_with_environment_templates \
+    let missing_env_params = "Compatibility error: create_job \
                               requires a context enabling every extension the template \
                               declares: missing ENV_PARAMS. An \
                               application that does not support an extension should reject \

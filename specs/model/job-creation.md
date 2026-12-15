@@ -106,9 +106,8 @@ pub struct PathParameterOptions<'a> {
   by the submitting client and the job may be created elsewhere from the joined values. A relative
   default therefore passes both only if `allowedValues` contains both the default as written and its
   joined path. `preprocess_job_parameters` checks every merged parameter, including those contributed
-  only by environment templates; `create_job_with_environment_templates` re-checks every parameter
-  of the Job Template and the attached Environment Templates, merged (`create_job`, with none
-  attached, the Job Template's own).
+  only by environment templates; `create_job` re-checks every parameter of the Job Template and the
+  attached Environment Templates, merged (with none attached, the Job Template's own).
 
 **Value coercion:**
 - `coerce_from_str` — Parses string input (CLI): numeric parsing that ignores white space
@@ -120,8 +119,7 @@ pub struct PathParameterOptions<'a> {
 
 **Round trip:** a value `preprocess_job_parameters` returns should be a value it accepts as input.
 Both its input and output types are public, so a caller can hand its output straight back to it.
-`create_job_with_environment_templates`, and so `create_job`, re-runs `check_constraints` over each
-value it is given, against the definitions of the Job Template and of the attached Environment
+`create_job` re-runs `check_constraints` over each value it is given, against the definitions of the Job Template and of the attached Environment
 Templates, merged (§1.2.1), before anything but the attachments' labels, the context and a conflict
 between the definitions, which holds for every caller. A RANGE_EXPR
 value reaches it as a `range_expr`, whose spelling as
@@ -172,6 +170,7 @@ mapping is applied at session time. `RawParam.*` for PATH types is forced to STR
 ```rust
 pub fn create_job(
     job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
 ) -> Result<job::Job, ModelError>
@@ -179,11 +178,11 @@ pub fn create_job(
 
 Full template instantiation pipeline. It runs every stage below, including [the §7.4.1
 steps](#environments-and-their-values-env_params), and returns the Job
-([The result](#the-result)). It is
-[`create_job_with_environment_templates`](#create_job_with_environment_templates) with no
-Environment Template attached, so everything below holds for both; that section gives what
-attachments change. Environment templates should already be
-merged into `job_parameter_values` via `preprocess_job_parameters` before calling this
+([The result](#the-result)). `attached` lists the Environment Templates a scheduler attaches to
+the submission, in its order; `&[]` creates a Job from the Job Template alone. Everything below
+holds with or without attachments, and [Attached Environment
+Templates](#attached-environment-templates) gives what they change. Environment templates should
+already be merged into `job_parameter_values` via `preprocess_job_parameters` before calling this
 function. `ctx` carries the model profile and the `CallerLimits` that apply to this job
 instance (it has no path policy: every TEMPLATE-scope field evaluates with POSIX semantics,
 Expression Language §1.2.1). Its revision must match the template's and its extensions must cover every extension the
@@ -632,8 +631,8 @@ Job creation takes the steps of Template Schemas §7.4.1 over the Job Template, 
 every Job Template, whether or not it lists `ENV_PARAMS` (see [Without
 ENV_PARAMS](#without-env_params)). The **Environments of the Job**, in the Job's Environment order
 (§1.1 item 7), are the attached Environment Templates' Environments, in the scheduler's order
-([create_job_with_environment_templates](#create_job_with_environment_templates); none for
-`create_job`), then the **`jobEnvironments` entries**, the Job Template's own, in written order;
+([Attached Environment Templates](#attached-environment-templates); none when `attached` is
+empty), then the **`jobEnvironments` entries**, the Job Template's own, in written order;
 a Step's `stepEnvironments` follow them. "Job Environment" is used only in public names, such as
 `Job::job_environments`, `Job::entered_job_environments` and `Step::enters_job_environment`, where
 it means an Environment of the Job. Paths below are a `jobEnvironments` entry's (`jobEnvironments[k] -> ...`);
@@ -1123,7 +1122,7 @@ and relative to the Job Template otherwise, except a caller limit's, which is fo
 no path; every other abort is its check's own error, which is not `ModelValidation`. Without an
 attachment the model is `JobTemplate`; with one it is `Submission`, and a path starts with
 `JobTemplate`, or the attachment's label or `EnvironmentTemplate[i]`
-([create_job_with_environment_templates](#create_job_with_environment_templates)). The aborts,
+([Attached Environment Templates](#attached-environment-templates)). The aborts,
 in the order job creation reaches them, each with its form; the examples are pinned, without and
 with an attachment where both apply, by `every_error_has_the_documented_form` in
 `tests/integration/test_env_params_external.rs`, and the order of aborts 1 to 6, by a submission
@@ -1132,11 +1131,10 @@ with two adjacent ones at once, by `of_two_aborts_the_earlier_in_the_documented_
 1. With an Environment Template attached, an attachment's label that cannot name its document:
    a `DecodeValidation` error naming the attachment's index, "The label of attached Environment
    Template 0 is empty." (**Labels** under
-   [create_job_with_environment_templates](#create_job_with_environment_templates)).
+   [Attached Environment Templates](#attached-environment-templates)).
 2. A context whose revision or extensions do not match the Job Template: a `Compatibility`
    error, "create_job requires a context enabling every extension the template declares:
-   missing ENV_PARAMS. ...", or, with an Environment Template attached,
-   "create_job_with_environment_templates requires a context enabling every extension ...".
+   missing ENV_PARAMS. ...", with or without an Environment Template attached.
 3. A Job Parameter that the Job Template and the attachments define with conflicting types,
    `objectType` or `dataFlow`: a `Compatibility` error naming each document, "Parameter 'N' has
    conflicting types: 'STRING' in EnvironmentTemplate[0] and 'INT' in JobTemplate" (with a label,
@@ -1220,26 +1218,17 @@ the errors of its documents' own checks, for `JobTemplate` (`Submission` with an
 the order they were found, and a caller limit only when there are none.
 
 A Job Template that does not list `ENV_PARAMS` with an attachment that does has no entries, so no
-entry reaches the attachment ([Unreachable attachments](#create_job_with_environment_templates)),
+entry reaches the attachment ([Unreachable attachments](#attached-environment-templates)),
 but the attachment's own `enableIf`, `exclusiveGroup` and `hostRequirements` are read: steps 4 to
 8 decide it as they decide any Environment of the Job, so steps 5 to 8 can file errors for it,
 for `Submission`.
 
-### create_job_with_environment_templates
-
-```rust
-pub fn create_job_with_environment_templates(
-    job_template: &JobTemplate,
-    attached: &[AttachedEnvironmentTemplate<'_>],
-    job_parameter_values: &JobParameterValues,
-    ctx: &ValidationContext,
-) -> Result<job::Job, ModelError>
-```
+### Attached Environment Templates
 
 Job creation over a Job Template and the Environment Templates a scheduler attaches to its
-submission, in the scheduler's order (Template Schemas §7.4, §3.2.1, §3.2.2). `create_job` is
-this function with `&[]`, and with nothing attached every rule, result and message above is
-unchanged. `job_parameter_values` should come from `preprocess_job_parameters` with the same
+submission, `create_job`'s `attached`, in the scheduler's order (Template Schemas §7.4, §3.2.1,
+§3.2.2). With nothing attached every rule, result and message above holds for the Job Template
+alone. `job_parameter_values` should come from `preprocess_job_parameters` with the same
 Environment Templates, so it holds the parameters they define. Job creation re-checks each value
 against the definitions of the Job Template and every attachment, merged (§1.2.1), as
 `preprocess_job_parameters` checks it, so a value that breaks an attachment's constraint, and a

@@ -61,7 +61,7 @@ src/
     ├── mod.rs                # Job, Step, StepScript, Environment, etc.
     ├── environment_status.rs # Step::environment_statuses and its types (ENV_PARAMS)
     ├── create_job/           # Job creation pipeline
-    │   ├── mod.rs            # create_job() and create_job_with_environment_templates() entry points
+    │   ├── mod.rs            # create_job() entry point
     │   ├── environment_templates.rs # Attached Environment Templates (§7.4), entry name resolution (ENV_PARAMS)
     │   ├── parameters.rs     # Parameter merging, preprocessing, symbol table
     │   ├── instantiate.rs    # Template → job type conversion
@@ -80,8 +80,7 @@ The crate re-exports a curated public API from `lib.rs`:
 
 **Functions:**
 - `decode_job_template`, `decode_environment_template`, `decode_template` — Template parsing
-- `create_job` — Full job instantiation pipeline
-- `create_job_with_environment_templates` — The same, with attached Environment Templates
+- `create_job` — Full job instantiation pipeline, with any attached Environment Templates
 - `preprocess_job_parameters` — Parameter validation and coercion
 - `merge_job_parameter_definitions` — Cross-template parameter merging
 - `build_symbol_table` — Symbol table construction from parameter values

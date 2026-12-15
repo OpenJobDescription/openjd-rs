@@ -690,6 +690,6 @@ fn a_stored_step_with_a_later_status_decodes_and_cannot_be_written_back() {
 fn a_context_enabling_env_params_adds_no_statuses() {
     let jt = submission(&plain(), &[]).jt;
     let ctx = openjd_model::ValidationContext::from_profile(openjd_model::ModelProfile::latest());
-    let job = openjd_model::create_job(&jt, &job_params(&jt, &[]), &ctx).unwrap();
+    let job = openjd_model::create_job(&jt, &[], &job_params(&jt, &[]), &ctx).unwrap();
     assert_no_statuses(&job);
 }

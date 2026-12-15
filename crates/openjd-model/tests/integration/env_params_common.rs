@@ -16,8 +16,8 @@ use openjd_model::job::{
 use openjd_model::template::parse::{document_string_to_object, DocumentType};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
-    create_job, create_job_with_environment_templates, decode_environment_template,
-    decode_job_template, AttachedEnvironmentTemplate, CallerLimits, ModelError, ValidationContext,
+    create_job, decode_environment_template, decode_job_template, AttachedEnvironmentTemplate,
+    CallerLimits, ModelError, ValidationContext,
 };
 
 // ---------------------------------------------------------------------
@@ -423,7 +423,7 @@ impl Submission {
     /// Create the Job under `ctx`, and check [`assert_statuses_agree`] on
     /// it.
     pub fn create_with(&self, ctx: &ValidationContext) -> Result<Job, ModelError> {
-        let job = create_job(&self.jt, &self.params, ctx)?;
+        let job = create_job(&self.jt, &[], &self.params, ctx)?;
         assert_statuses_agree(&self.jt, &job);
         Ok(job)
     }
@@ -646,12 +646,7 @@ impl Attached {
     /// Create the Job under `ctx`, and check [`assert_statuses_agree_with`]
     /// on it.
     pub fn create_with(&self, ctx: &ValidationContext) -> Result<Job, ModelError> {
-        let job = create_job_with_environment_templates(
-            &self.jt,
-            &self.attachments(),
-            &self.params,
-            ctx,
-        )?;
+        let job = create_job(&self.jt, &self.attachments(), &self.params, ctx)?;
         assert_statuses_agree_with(&self.jt, &self.envs, &job);
         Ok(job)
     }

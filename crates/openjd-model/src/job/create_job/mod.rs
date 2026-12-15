@@ -80,12 +80,15 @@ impl EvalBudgets {
     }
 }
 
-/// Create an instantiated Job from a validated JobTemplate and preprocessed
-/// parameter values, with no Environment Template attached.
+/// Create an instantiated Job from a validated JobTemplate, the
+/// Environment Templates the scheduler attaches to its submission, in the
+/// scheduler's order (Template Schemas §7.4), and preprocessed parameter
+/// values. Pass `&[]` for `attached` to create a Job from the Job Template
+/// alone.
 ///
-/// Environment template parameters should already be merged into
-/// `job_parameter_values` via [`preprocess_job_parameters`] before calling
-/// this function.
+/// `job_parameter_values` should come from [`preprocess_job_parameters`]
+/// with the same Job Template and attachments, so it holds the parameters
+/// every document defines, with their defaults.
 ///
 /// `ctx` carries the specification revision, enabled extensions, and caller
 /// limits that apply to this job instance. Its revision must match the
@@ -98,9 +101,9 @@ impl EvalBudgets {
 /// on this queue").
 ///
 /// Job creation takes the steps of Template Schemas §7.4.1 over the Job
-/// Template, and records on each Step what it decided about the Step's
-/// Environments (when a document of the Job lists `ENV_PARAMS`,
-/// [`job::Step::environment_statuses`],
+/// Template and its attachments, and records on each Step what it decided
+/// about the Step's Environments (when a document of the Job lists
+/// `ENV_PARAMS`, [`job::Step::environment_statuses`],
 /// which [`job::Job::entered_job_environments`] reads), the Step's
 /// effective Environment parameter values
 /// ([`job::Step::environment_parameters`]), and the host requirements, each
@@ -110,52 +113,23 @@ impl EvalBudgets {
 /// `host_requirements` are its combined host requirements (§3.3.3) when an
 /// Environment of the Job it enters has requirements. In particular, with
 /// `ENV_PARAMS` an enabled `environment:` entry that names no
-/// `jobEnvironments` entry is an error unless it has `required: false`,
+/// Environment of the Job is an error unless it has `required: false`,
 /// when it has no effect and the Step's statuses record it.
-///
-/// The check failures are reported together in one `ModelValidation`, in
-/// the order of §7.4.1's steps; an abort stops job creation at once with
-/// one error. Every `ModelValidation` is for `JobTemplate` or
-/// `Submission`, with paths starting with its document when Environment
-/// Templates are attached, and relative to the Job Template otherwise,
-/// except a caller limit's, which is for `Template` with no path; every
-/// other abort is its check's own error, which is not `ModelValidation`.
-/// With no attachment, as here, the model is `JobTemplate`. The
-/// steps, and the aborts in order with the form of each, are in
-/// `specs/model/job-creation.md`, "create_job" and "Error order".
-///
-/// This is [`create_job_with_environment_templates`] with no attachment.
-pub fn create_job(
-    job_template: &JobTemplate,
-    job_parameter_values: &JobParameterValues,
-    ctx: &ValidationContext,
-) -> Result<job::Job, ModelError> {
-    create_job_with_environment_templates(job_template, &[], job_parameter_values, ctx)
-}
-
-/// Create an instantiated Job from a validated JobTemplate and the
-/// Environment Templates the scheduler attaches to its submission, in the
-/// scheduler's order (Template Schemas §7.4), as [`create_job`] does for a
-/// Job Template alone. `job_parameter_values` should come from
-/// [`preprocess_job_parameters`] with the same Environment Templates.
 ///
 /// Each attached Environment is an Environment of the Job, before the Job
 /// Template's `jobEnvironments` in the Job's Environment order (§1.1 item
 /// 7): the Job's `job_environments` list them first, with
 /// [`job::Job::job_environment_documents`] naming each one's document, and
 /// `Job.EnvNames` lists them too. An `environment:` entry names a
-/// `jobEnvironments` entry first, then an attachment (§3.2.1). Each attachment is
-/// checked and evaluated under its own profile (an attachment that does
-/// not list `ENV_PARAMS` behaves as `activation: ALWAYS` with no
-/// `enableIf`, §4 item 4) and the caller limits of `ctx`; a Step's
-/// `environment_statuses` are `Some` when the Job Template or any
-/// attachment lists `ENV_PARAMS`.
-///
-/// With no attachment this is [`create_job`] exactly. Each attachment's
-/// label must name its document unambiguously
-/// ([`AttachedEnvironmentTemplate`]), and each Job Parameter value is
-/// checked against the definitions of every document, merged
-/// ([`merge_job_parameter_definitions`]).
+/// `jobEnvironments` entry first, then an attachment (§3.2.1). Each
+/// attachment is checked and evaluated under its own profile (an
+/// attachment that does not list `ENV_PARAMS` behaves as `activation:
+/// ALWAYS` with no `enableIf`, §4 item 4) and the caller limits of `ctx`;
+/// a Step's `environment_statuses` are `Some` when the Job Template or any
+/// attachment lists `ENV_PARAMS`. Each attachment's label must name its
+/// document unambiguously ([`AttachedEnvironmentTemplate`]), and each Job
+/// Parameter value is checked against the definitions of every document,
+/// merged ([`merge_job_parameter_definitions`]).
 ///
 /// The check failures are reported together in one `ModelValidation`, in
 /// the order of §7.4.1's steps; an abort stops job creation at once with
@@ -164,13 +138,13 @@ pub fn create_job(
 /// Templates are attached, and relative to the Job Template otherwise,
 /// except a caller limit's, which is for `Template` with no path; every
 /// other abort is its check's own error, which is not `ModelValidation`.
-/// With attachments the model is `Submission`, and a path starts with
-/// `JobTemplate`, or the
-/// attachment's label or `EnvironmentTemplate[i]`. Job creation reports
-/// no warnings. The aborts, in order with the form of each, are in
-/// `specs/model/job-creation.md`, "Error order"; what the attachments
-/// change is in "create_job_with_environment_templates".
-pub fn create_job_with_environment_templates(
+/// With no attachment the model is `JobTemplate`; with attachments it is
+/// `Submission`, and a path starts with `JobTemplate`, or the attachment's
+/// label or `EnvironmentTemplate[i]`. Job creation reports no warnings.
+/// The steps, and the aborts in order with the form of each, are in
+/// `specs/model/job-creation.md`, "create_job" and "Error order"; what
+/// the attachments change is in "Attached Environment Templates".
+pub fn create_job(
     job_template: &JobTemplate,
     attached: &[AttachedEnvironmentTemplate<'_>],
     job_parameter_values: &JobParameterValues,
@@ -324,8 +298,7 @@ impl<'a> Submission<'a> {
     /// the Job Template and the attachments, merged, resolve `Job.Name`,
     /// build the symbol tables and the candidates, and file the
     /// carried-forward checks of every Environment of the Job in `staged`
-    /// ([`Stage::Validation`]). Each `Err` is an abort of
-    /// [`create_job_with_environment_templates`].
+    /// ([`Stage::Validation`]). Each `Err` is an abort of [`create_job`].
     fn new(
         job_template: &'a JobTemplate,
         attached: &'a [AttachedEnvironmentTemplate<'a>],
@@ -333,7 +306,7 @@ impl<'a> Submission<'a> {
         ctx: &'a ValidationContext,
         staged: &mut StagedErrors,
     ) -> Result<Self, ModelError> {
-        check_context_compatible(job_template, ctx, !attached.is_empty())?;
+        check_context_compatible(job_template, ctx)?;
         // Validate parameter values against the constraints of every
         // document, merged (§1.2.1), as `preprocess_job_parameters` checks
         // them, so a value for an attachment's parameter is checked too.
@@ -611,26 +584,19 @@ fn env_names_value(names: &[String]) -> ExprValue {
 /// same revision, and at least the template's extensions enabled. Anything
 /// less makes evaluation ambiguous (an error could be a context artifact
 /// instead of a template defect), which is why evaluation errors can be
-/// reported strictly. The message names `create_job`, or, `with_attached`,
-/// `create_job_with_environment_templates`.
+/// reported strictly.
 fn check_context_compatible(
     job_template: &JobTemplate,
     ctx: &ValidationContext,
-    with_attached: bool,
 ) -> Result<(), ModelError> {
     let template_profile = job_template.profile();
-    let function = if with_attached {
-        "create_job_with_environment_templates"
-    } else {
-        "create_job"
-    };
     // Unreachable until a second SpecificationRevision variant exists
     // (V2023_09 is the only one today, so both sides are always equal);
     // written now so revision coverage doesn't silently go missing when
     // one is added. No test can pin this error message until then.
     if ctx.profile.revision() != template_profile.revision() {
         return Err(ModelError::Compatibility(format!(
-            "{function} requires a context matching the template's specification revision: \
+            "create_job requires a context matching the template's specification revision: \
              the template is {}, but the context is {}.",
             template_profile.revision(),
             ctx.profile.revision(),
@@ -649,7 +615,7 @@ fn check_context_compatible(
     missing.sort_unstable();
     if !missing.is_empty() {
         return Err(ModelError::Compatibility(format!(
-            "{function} requires a context enabling every extension the template declares: \
+            "create_job requires a context enabling every extension the template declares: \
              missing {}. An application that does not support an extension should reject \
              the template at decode via its supported-extensions list.",
             missing.join(", "),

@@ -1107,7 +1107,7 @@ fn parse_and_create(template_json: &str, params: &[(&str, &str)]) -> job::Job {
         },
     )
     .unwrap();
-    create_job(&jt, &processed, &jt.default_validation_context()).unwrap()
+    create_job(&jt, &[], &processed, &jt.default_validation_context()).unwrap()
 }
 
 fn parse_and_create_err(template_json: &str, params: &[(&str, &str)]) -> String {
@@ -1144,7 +1144,7 @@ fn create_job_err_from_values(
         Err(e) => return e.to_string(),
         Ok(p) => p,
     };
-    create_job(&jt, &processed, &jt.default_validation_context())
+    create_job(&jt, &[], &processed, &jt.default_validation_context())
         .unwrap_err()
         .to_string()
 }
@@ -1490,7 +1490,7 @@ fn test_create_job_numeric_range_list_follows_template_expr_not_context() {
     )
     .unwrap();
     let ctx = openjd_model::ValidationContext::from_profile(openjd_model::ModelProfile::latest());
-    let job = create_job(&jt, &processed, &ctx).unwrap();
+    let job = create_job(&jt, &[], &processed, &ctx).unwrap();
     assert_eq!(frame_int_list(&job), vec![8]);
 }
 
@@ -3176,7 +3176,7 @@ fn test_uneven_parameter_space_association() {
         },
     )
     .unwrap();
-    let result = create_job(&jt, &processed, &jt.default_validation_context());
+    let result = create_job(&jt, &[], &processed, &jt.default_validation_context());
     // The error may occur at create_job or at iteration time
     match result {
         Err(e) => {
@@ -4325,7 +4325,7 @@ fn test_create_job_range_expr_length_without_env_params_ignores_canonical_form()
     input.insert("Foo".into(), openjd_expr::ExprValue::String("1-3:2".into()));
     let processed =
         preprocess_job_parameters(&jt, &input, &[], &range_expr_path_options(&td)).unwrap();
-    create_job(&jt, &processed, &jt.default_validation_context()).unwrap();
+    create_job(&jt, &[], &processed, &jt.default_validation_context()).unwrap();
 }
 
 #[test]
@@ -4348,7 +4348,7 @@ fn test_create_job_range_expr_length_with_env_params_checks_canonical_form() {
     )]
     .into_iter()
     .collect();
-    let err = create_job(&jt, &processed, &jt.default_validation_context()).unwrap_err();
+    let err = create_job(&jt, &[], &processed, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': canonical form '1-3' length 3 exceeds maximum 2"
@@ -5481,7 +5481,7 @@ fn zero_dimension_parameter_space() {
     );
     let jt = decode_job_template(template, None, &CallerLimits::default()).unwrap();
     let params: HashMap<String, openjd_model::JobParameterValue> = HashMap::new();
-    let job = create_job(&jt, &params, &jt.default_validation_context()).unwrap();
+    let job = create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
     let step = &job.steps[0];
     if let Some(ref space) = step.parameter_space {
         let iter = openjd_model::StepParameterSpaceIterator::new(space).unwrap();
@@ -5551,7 +5551,7 @@ fn resolved_symtab_includes_raw_param_for_referenced_path_param() {
         },
     )
     .unwrap();
-    let job = create_job(&jt, &processed, &jt.default_validation_context()).unwrap();
+    let job = create_job(&jt, &[], &processed, &jt.default_validation_context()).unwrap();
     let symtab = job.steps[0]
         .resolved_symtab
         .as_ref()
@@ -5609,7 +5609,7 @@ fn script_let_binding_param_dependent_division_by_zero_is_caught() {
         },
     )
     .unwrap();
-    let result = openjd_model::create_job(&jt, &params, &jt.default_validation_context());
+    let result = openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context());
     assert!(
         result.is_err(),
         "Script-level let binding '100 / Param.Divisor' with Divisor=0 should error at create_job"
@@ -5663,7 +5663,7 @@ fn script_let_binding_syntax_error_is_caught() {
     // This should be caught either at validation or create_job time
     if let Ok(jt) = result {
         let params = std::collections::HashMap::new();
-        let result = openjd_model::create_job(&jt, &params, &jt.default_validation_context());
+        let result = openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context());
         assert!(
             result.is_err(),
             "Script-level let binding with syntax error should produce an error"
@@ -5721,7 +5721,7 @@ fn range_expression_evaluation_error_is_caught() {
     )
     .unwrap();
     // "5" is a valid range expression (single value), so this succeeds
-    let result = openjd_model::create_job(&jt, &params, &jt.default_validation_context());
+    let result = openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context());
     assert!(
         result.is_ok(),
         "Single int as range expression should work: {:?}",
@@ -6042,7 +6042,8 @@ fn create_job_rejects_int_below_min() {
             value: openjd_expr::ExprValue::Int(5),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': value 5 is less than minimum 10"
@@ -6065,7 +6066,8 @@ fn create_job_rejects_int_above_max() {
             value: openjd_expr::ExprValue::Int(200),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': value 200 exceeds maximum 100"
@@ -6088,7 +6090,8 @@ fn create_job_rejects_string_exceeding_max_length() {
             value: openjd_expr::ExprValue::String("too long".into()),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': value length 8 exceeds maximum 5"
@@ -6111,7 +6114,8 @@ fn create_job_accepts_value_within_constraints() {
             value: openjd_expr::ExprValue::Int(50),
         },
     );
-    let job = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap();
+    let job =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
     assert_eq!(job.name, "test");
 }
 
@@ -6139,7 +6143,8 @@ fn create_job_rejects_interpolated_name_exceeding_128_chars() {
             value: openjd_expr::ExprValue::String(long_name),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Job name exceeds maximum length of 128 characters (got 200)"
@@ -6166,7 +6171,8 @@ fn create_job_allows_name_at_max_length() {
             value: openjd_expr::ExprValue::String(name_128.clone()),
         },
     );
-    let job = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap();
+    let job =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
     assert_eq!(job.name, name_128);
 }
 
@@ -6208,7 +6214,8 @@ fn create_job_rejects_list_int_too_short() {
             value: openjd_expr::ExprValue::ListInt(vec![1]),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': list length 1 is less than minimum 2"
@@ -6231,7 +6238,8 @@ fn create_job_rejects_list_int_too_long() {
             value: openjd_expr::ExprValue::ListInt(vec![1, 2, 3, 4, 5]),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': list length 5 exceeds maximum 3"
@@ -6254,7 +6262,8 @@ fn create_job_rejects_list_int_item_below_min() {
             value: openjd_expr::ExprValue::ListInt(vec![-5]),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': item[0] value -5 is less than minimum 0"
@@ -6279,7 +6288,8 @@ fn create_job_rejects_list_int_item_above_max() {
             value: openjd_expr::ExprValue::ListInt(vec![200]),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': item[0] value 200 exceeds maximum 100"
@@ -6304,7 +6314,8 @@ fn create_job_rejects_list_int_item_not_in_allowed() {
             value: openjd_expr::ExprValue::ListInt(vec![99]),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': item[0] value 99 is not in allowed values"
@@ -6329,7 +6340,7 @@ fn create_job_accepts_list_int_within_constraints() {
             value: openjd_expr::ExprValue::ListInt(vec![1, 50, 100]),
         },
     );
-    openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap();
+    openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -6352,7 +6363,8 @@ fn create_job_rejects_list_string_too_short() {
             value: openjd_expr::ExprValue::ListString(vec!["a".into()], 0),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': list length 1 is less than minimum 2"
@@ -6377,7 +6389,8 @@ fn create_job_rejects_list_string_item_too_long() {
             value: openjd_expr::ExprValue::ListString(vec!["abcdef".into()], 0),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': item[0] length 6 exceeds maximum 3"
@@ -6402,7 +6415,8 @@ fn create_job_rejects_list_string_item_not_in_allowed() {
             value: openjd_expr::ExprValue::ListString(vec!["xyz".into()], 0),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': item[0] value 'xyz' is not in allowed values"
@@ -6427,7 +6441,7 @@ fn create_job_accepts_list_string_within_constraints() {
             value: openjd_expr::ExprValue::ListString(vec!["hello".into(), "world".into()], 0),
         },
     );
-    openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap();
+    openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -6454,7 +6468,8 @@ fn create_job_rejects_list_float_item_below_min() {
             ]),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': item[0] value -5 is less than minimum 0"
@@ -6482,7 +6497,7 @@ fn create_job_accepts_list_float_within_constraints() {
             ]),
         },
     );
-    openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap();
+    openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -6505,7 +6520,8 @@ fn create_job_rejects_list_bool_too_long() {
             value: openjd_expr::ExprValue::ListBool(vec![true, false, true]),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': list length 3 exceeds maximum 2"
@@ -6530,7 +6546,7 @@ fn create_job_accepts_list_bool_within_constraints() {
             value: openjd_expr::ExprValue::ListBool(vec![true, false]),
         },
     );
-    openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap();
+    openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -6561,7 +6577,8 @@ fn create_job_rejects_list_list_int_outer_too_long() {
             ),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': list length 3 exceeds maximum 2"
@@ -6590,7 +6607,8 @@ fn create_job_rejects_list_list_int_inner_too_long() {
             ),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': item[0] length 5 exceeds maximum 3"
@@ -6619,7 +6637,8 @@ fn create_job_rejects_list_list_int_inner_item_below_min() {
             ),
         },
     );
-    let err = openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+    let err =
+        openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Validation error: Parameter 'Foo': item[0][0] value -1 is less than minimum 0"
@@ -6651,7 +6670,7 @@ fn create_job_accepts_list_list_int_within_constraints() {
             ),
         },
     );
-    openjd_model::create_job(&jt, &params, &jt.default_validation_context()).unwrap();
+    openjd_model::create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -7601,7 +7620,7 @@ fn test_create_job_range_element_list_param_flattens() {
         &openjd_model::PathParameterOptions::new(td.template(), td.cwd()),
     )
     .unwrap();
-    let job = create_job(&jt, &processed, &jt.default_validation_context()).unwrap();
+    let job = create_job(&jt, &[], &processed, &jt.default_validation_context()).unwrap();
     let joined = |n: &str| {
         std::path::Path::new(td.template())
             .join(n)
@@ -8434,7 +8453,7 @@ fn path_round_trip(template_json: &str, name: &str, td: &TestDirs) -> (String, S
     let again = preprocess_again(&jt, &filled, td)
         .expect("a value the first pass returned must be one the second pass accepts");
     assert_carried_through(&again);
-    openjd_model::create_job(&jt, &again, &jt.default_validation_context())
+    openjd_model::create_job(&jt, &[], &again, &jt.default_validation_context())
         .expect("create_job re-checks constraints against the same joined value");
     let as_string = |values: &openjd_model::JobParameterValues| match &values[name].value {
         openjd_expr::ExprValue::String(s) => s.clone(),
@@ -8578,7 +8597,7 @@ fn submitted_relative_path_is_checked_joined_at_every_stage() {
         "P arrived as {:?} on the second pass, expected {joined}",
         again["P"].value
     );
-    openjd_model::create_job(&jt, &again, &jt.default_validation_context())
+    openjd_model::create_job(&jt, &[], &again, &jt.default_validation_context())
         .expect("create_job measures the same joined value");
 }
 
@@ -8611,7 +8630,7 @@ fn submitted_relative_path_not_allowed_once_joined_is_refused_by_preprocess_and_
             value: openjd_expr::ExprValue::String(joined.clone()),
         },
     );
-    let err = openjd_model::create_job(&jt, &joined_values, &jt.default_validation_context())
+    let err = openjd_model::create_job(&jt, &[], &joined_values, &jt.default_validation_context())
         .expect_err("create_job checks the same joined value");
     assert_eq!(err.to_string(), format!("Validation error: {expected}"));
 }
@@ -9219,7 +9238,7 @@ fn submitted_numeric_parameter_values_ignore_white_space() {
             // The values reach a job.
             let v: serde_json::Value = serde_saphyr::from_str(&template).unwrap();
             let jt = decode_job_template(v, Some(&["EXPR"]), &CallerLimits::default()).unwrap();
-            create_job(&jt, &values, &jt.default_validation_context()).unwrap();
+            create_job(&jt, &[], &values, &jt.default_validation_context()).unwrap();
         }
     }
 }
@@ -9939,7 +9958,7 @@ fn create_job_orders_parameters_by_template_definition_then_name() {
             },
         )
         .unwrap();
-        let job = create_job(&jt, &processed, &jt.default_validation_context()).unwrap();
+        let job = create_job(&jt, &[], &processed, &jt.default_validation_context()).unwrap();
         let names: Vec<&str> = job.parameters.keys().map(String::as_str).collect();
         assert_eq!(names, expected, "run {run}");
         for (key, param) in &job.parameters {

@@ -40,9 +40,8 @@ use openjd_expr::{
 use openjd_model::job::{Document, Job, Step};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
-    capabilities, create_job, create_job_with_environment_templates, decode_environment_template,
-    decode_job_template, decode_template, evaluate_let_bindings, merge_job_parameter_definitions,
-    preprocess_job_parameters,
+    capabilities, create_job, decode_environment_template, decode_job_template, decode_template,
+    evaluate_let_bindings, merge_job_parameter_definitions, preprocess_job_parameters,
     template::parse::{document_string_to_object, document_string_to_value},
     AttachedEnvironmentTemplate, CallerLimits, DocumentType, JobParameterInputValues,
     JobParameterType, JobParameterValues, ModelError, ModelExtension, PathParameterOptions,
@@ -250,7 +249,7 @@ pub fn pipeline(
     if !env_templates.is_empty() {
         attached(template, env_templates, &values, &ctx, source);
     }
-    let job = match create_job(template, &values, &ctx) {
+    let job = match create_job(template, &[], &values, &ctx) {
         Ok(j) => j,
         Err(e) => {
             if let Some(x) = model_static_error(&e) {
@@ -262,7 +261,7 @@ pub fn pipeline(
             return;
         }
     };
-    match create_job(template, &values, &ctx) {
+    match create_job(template, &[], &values, &ctx) {
         Ok(j2) => {
             oracle!(j2 == job, "create_job is nondeterministic");
             oracle!(hash_of(&j2) == hash_of(&job), "equal jobs hash differently");
@@ -451,11 +450,8 @@ fn attached(
             s.replace(&format!("EnvironmentTemplate[{i}]"), &labels[i])
         })
     };
-    let created = create_job_with_environment_templates(template, &plain, values, ctx);
-    let job = match (
-        created,
-        create_job_with_environment_templates(template, &labelled, values, ctx),
-    ) {
+    let created = create_job(template, &plain, values, ctx);
+    let job = match (created, create_job(template, &labelled, values, ctx)) {
         (Ok(_), Ok(job)) => job,
         (Err(e), Err(el)) => {
             oracle!(
@@ -474,14 +470,14 @@ fn attached(
             return;
         }
     };
-    match create_job_with_environment_templates(template, &labelled, values, ctx) {
+    match create_job(template, &labelled, values, ctx) {
         Ok(again) => oracle!(
             again == job,
-            "create_job_with_environment_templates is nondeterministic"
+            "create_job with attachments is nondeterministic"
         ),
         Err(e) => oracle!(
             false,
-            "create_job_with_environment_templates succeeded once then failed: {e}"
+            "create_job with attachments succeeded once then failed: {e}"
         ),
     }
     let environments = job.job_environments.as_deref().unwrap_or_default();

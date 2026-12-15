@@ -68,7 +68,7 @@ fn job_with_float_param(float_literal: &str) -> Job {
     let mut input: JobParameterInputValues = HashMap::new();
     input.insert("F".to_string(), ExprValue::String(float_literal.into()));
     let params = preprocess(&jt, &input);
-    create_job(&jt, &params, &jt.default_validation_context()).unwrap()
+    create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap()
 }
 
 fn full_job() -> Job {
@@ -115,7 +115,7 @@ fn full_job() -> Job {
     );
     let jt = decode_job_template(template, None, &CallerLimits::default()).unwrap();
     let params = preprocess(&jt, &Default::default());
-    create_job(&jt, &params, &jt.default_validation_context()).unwrap()
+    create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap()
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -157,7 +157,7 @@ fn different_param_value_unequal() {
         ));
         let jt = decode_job_template(t, None, &CallerLimits::default()).unwrap();
         let params = preprocess(&jt, &Default::default());
-        create_job(&jt, &params, &jt.default_validation_context()).unwrap()
+        create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap()
     };
     let a = template(1);
     let b = template(2);

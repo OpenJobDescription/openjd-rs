@@ -276,7 +276,7 @@ steps:
         let mut input = JobParameterInputValues::new();
         input.insert("V".into(), openjd_expr::ExprValue::String(value.into()));
         let params = preprocess_job_parameters(&jt, &input, &[], &options).unwrap();
-        let result = create_job(&jt, &params, &jt.default_validation_context());
+        let result = create_job(&jt, &[], &params, &jt.default_validation_context());
         match problem {
             None => {
                 result.unwrap_or_else(|e| panic!("{value:?}: {e}"));

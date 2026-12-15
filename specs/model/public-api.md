@@ -19,9 +19,9 @@ worker-host-agnostic way. An `openjd-model` caller's typical flow is:
 3. Build a [`ModelProfile`] and a [`JobParameterInputValues`] from user input.
 4. Call [`preprocess_job_parameters`] to coerce inputs against the
    merged parameter definitions.
-5. Call [`create_job`] with the preprocessed values and the
-   [`ValidationContext`], or [`create_job_with_environment_templates`] with
-   the Environment Templates the scheduler attaches as well. The result is
+5. Call [`create_job`] with the Environment Templates the scheduler
+   attaches, if any, the preprocessed values and the [`ValidationContext`].
+   The result is
    an owned [`job::Job`] ready for the session runtime, with each Step's
    Environment statuses on it (ENV_PARAMS).
 
@@ -195,12 +195,6 @@ resolved `f64` bounds). See
 ```rust
 pub fn create_job(
     job_template: &JobTemplate,
-    job_parameter_values: &JobParameterValues,
-    ctx: &ValidationContext,
-) -> Result<job::Job, ModelError>;
-
-pub fn create_job_with_environment_templates(
-    job_template: &JobTemplate,
     attached: &[AttachedEnvironmentTemplate<'_>],
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
@@ -296,10 +290,9 @@ Without an attachment the model is `JobTemplate`. The aborts, in order with the 
 their checks in
 [job-creation.md](job-creation.md#environments-and-their-values-env_params).
 
-[`create_job_with_environment_templates`] is `create_job` over a Job
-Template and the Environment Templates the scheduler attaches to its
-submission, in the scheduler's order (Template Schemas §7.4, §3.2.1). With
-no attachment it is `create_job`, result and errors alike. Each attachment
+`attached` lists the Environment Templates the scheduler attaches to the
+submission, in the scheduler's order (Template Schemas §7.4, §3.2.1);
+`&[]` creates the Job from the Job Template alone. Each attachment
 is an [`AttachedEnvironmentTemplate`]: the decoded template and an optional
 label that names its document in messages, typically the path it was read
 from (without one it is `EnvironmentTemplate[i]`, its 0-based position;
@@ -328,17 +321,12 @@ not starting or ending with a space or `->`, without ` -> `, not
 configuration, so look-alike characters, such as confusables and
 `Default_Ignorable_Code_Point` fillers, are accepted), and each Job
 Parameter value is checked against the definitions of every document,
-merged. Errors follow `create_job`'s
-contract: every `ModelValidation` is for `JobTemplate` or `Submission`, with
-paths starting with its document when Environment Templates are attached,
-and relative to the Job Template otherwise, except a caller limit's, which
-is for `Template` with no path; every other abort is its check's own error,
-which is not `ModelValidation`. With attachments the model is `Submission`, and
+merged. With attachments the model of a `ModelValidation` is `Submission`, and
 every path starts with its document (`JobTemplate -> steps[0] -> ...`,
 `conda.yaml -> environment -> ...`). The aborts, in order with the form of
 each, are in [job-creation.md](job-creation.md#error-order), "Error order".
 It reports no warnings. See
-[job-creation.md](job-creation.md#create_job_with_environment_templates).
+[job-creation.md](job-creation.md#attached-environment-templates).
 
 [`preprocess_job_parameters`] implements the parameter coercion and
 default-value pipeline from spec §2: type coercion, constraint checks,

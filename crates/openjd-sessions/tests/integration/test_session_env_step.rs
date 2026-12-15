@@ -683,7 +683,7 @@ fn job_with_job_environment() -> (
     )
     .unwrap();
     let ctx = template.default_validation_context();
-    let job = openjd_model::create_job::create_job(&template, &params, &ctx).unwrap();
+    let job = openjd_model::create_job::create_job(&template, &[], &params, &ctx).unwrap();
     (job, params)
 }
 

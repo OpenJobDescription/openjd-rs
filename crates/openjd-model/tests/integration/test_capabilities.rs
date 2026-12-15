@@ -396,7 +396,7 @@ fn create_job_with(
             allow_uri_path_values: true,
         },
     )?;
-    openjd_model::create_job(&jt, &processed, &jt.default_validation_context())
+    openjd_model::create_job(&jt, &[], &processed, &jt.default_validation_context())
 }
 
 fn resolved_amount_names(job: &openjd_model::job::Job) -> Vec<String> {

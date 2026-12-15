@@ -4,8 +4,7 @@
 
 //! Each Step's Environment statuses, effective Environment parameter
 //! values and discarded host requirements on the Job that
-//! [`create_job_with_environment_templates`](super::create_job_with_environment_templates)
-//! returns, and the last checks of §7.4.1 over each Step's set of
+//! [`create_job`](super::create_job()) returns, and the last checks of §7.4.1 over each Step's set of
 //! Environments as job creation decides it.
 
 use crate::error::ModelError;

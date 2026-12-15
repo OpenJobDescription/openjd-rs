@@ -220,8 +220,6 @@ impl Job {
     /// then the `jobEnvironments` entries) that `step`, one of this Job's
     /// [`steps`](Self::steps), enters (`ENV_PARAMS`, Template Schemas §4
     /// item 4, §3.2.2). For a Job from [`create_job`](crate::create_job())
-    /// or
-    /// [`create_job_with_environment_templates`](crate::create_job_with_environment_templates)
     /// they are, in the order of
     /// [`job_environments`](Self::job_environments): every one with
     /// `activation: ALWAYS` or from a document that does not list
@@ -412,10 +410,9 @@ impl Step {
 /// documents: an attached Environment may share its `name` with a
 /// `jobEnvironments` entry (§3.2.1 item 4) or with another attachment's. A consumer
 /// therefore keys an Environment, and its parameter values, on
-/// `(document, name)`. [`create_job`](crate::create_job()) writes only
-/// `JobTemplate`;
-/// [`create_job_with_environment_templates`](crate::create_job_with_environment_templates)
-/// writes `EnvironmentTemplate` for an attached Environment.
+/// `(document, name)`. [`create_job`](crate::create_job()) writes
+/// `JobTemplate` for a `jobEnvironments` entry and `EnvironmentTemplate` for
+/// an attached Environment.
 ///
 /// `Display` names the document the way the submission-time error paths
 /// do: `JobTemplate`, the attachment's label when it has one (typically the
