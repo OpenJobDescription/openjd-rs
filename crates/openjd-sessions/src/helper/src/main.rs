@@ -52,14 +52,13 @@ fn read_bounded_line(reader: &mut impl BufRead, buf: &mut String) -> std::io::Re
 /// Parse the `--auth-token <TOKEN>` argument from the helper's argv.
 ///
 /// Exits the process with status 2 and a one-line stderr diagnostic if the
-/// option is missing, an argument is unknown, or the value is not exactly
-/// [`AUTH_TOKEN_LEN`] bytes long. No JSON is emitted in either case.
-/// The arguments are read as the operating system holds them, so one that
-/// isn't valid Unicode, such as the helper's own path, never panics.
+/// option is missing or has no value, an argument is unknown, or the value
+/// isn't valid Unicode or isn't exactly [`AUTH_TOKEN_LEN`] bytes long. No
+/// JSON is emitted in any of these cases. The arguments are read as the
+/// operating system holds them, so one that isn't valid Unicode, such as the
+/// helper's own path, doesn't panic.
 fn parse_auth_token_or_exit() -> String {
-    // Expect: <helper_path> --auth-token <VALUE>
-    // Allow future arguments after the token without failing hard here —
-    // additional options would fail at the point they'd be parsed.
+    // Expect: <helper_path> --auth-token <VALUE>; any other argument is refused.
     let mut args = std::env::args_os().skip(1);
     let mut token: Option<std::ffi::OsString> = None;
     while let Some(arg) = args.next() {

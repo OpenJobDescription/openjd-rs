@@ -490,6 +490,14 @@ fn test_helper_rejects_non_unicode_argument() {
 }
 
 #[test]
+fn test_helper_rejects_auth_token_without_value() {
+    let (code, stdout, stderr) = run_helper_to_exit(&["--auth-token".into()]);
+    assert_eq!(code, Some(2), "stderr: {stderr}");
+    assert_eq!(stdout, "");
+    assert_eq!(stderr, "openjd_helper: --auth-token requires a value\n");
+}
+
+#[test]
 fn test_helper_rejects_non_unicode_auth_token() {
     let (code, stdout, stderr) = run_helper_to_exit(&[
         "--auth-token".into(),
