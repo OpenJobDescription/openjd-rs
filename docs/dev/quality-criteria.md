@@ -100,7 +100,7 @@ is 32 bits on wasm32, so a cast that is lossless on a 64-bit host can truncate
 there. For example, task, chunk, and value counts are 64-bit on wasm32
 (#482), and `ExprType` nesting depth is bounded (#578). Algorithms MUST NOT be
 `O(N²)` when `O(N)` is readily available. Performance is balanced against
-readability, not maximized. A change made for performance follows Q14.
+readability, not maximized. A change made for performance follows Q18.
 
 **Q7. Python reference parity.** Where a crate has a Python equivalent (listed
 in the `eval-crate` skill's Python Reference Branch table), divergences in
@@ -335,8 +335,8 @@ For example, two tests in #650 passed on Linux and failed on Windows CI: one
 built POSIX paths and evaluated them in the host's format, and one matched LF
 line ends in a fixture that Windows checked out with CRLF.
 
-**Q14. Performance changes.** A change made for performance, and every speed
-or memory claim such a change makes, MUST meet these rules. Q14 judges
+**Q18. Performance changes.** A change made for performance, and every speed
+or memory claim such a change makes, MUST meet these rules. Q18 judges
 changes; a whole-crate evaluation does not apply it.
 `skills/implement-change/SKILL.md` § "Performance guideline" gives the
 techniques and tools.
@@ -349,9 +349,10 @@ techniques and tools.
   evaluations, or allocations) measured on both sides. Wall time supports a
   claim only when the two binaries run interleaved, with a null test (the same
   binary at two paths) and a no-op control, a command that runs none of the
-  changed code (`openjd --help` for the CLI). A count without a time
-  confirmation is not enough either: a change can do less work and still run
-  slower.
+  changed code (`openjd --help` for the CLI). When every command runs the
+  changed code, as a change to the CLI's start-up does, the claim says so and
+  rests on the null test. A count without a time confirmation is not enough
+  either: a change can do less work and still run slower.
 - **Peak memory does not rise.** A change MUST NOT raise peak memory unless
   it states the increase and bounds it with a named constant, which a
   counting-allocator test pins. A change that keeps a value alive longer
@@ -368,8 +369,8 @@ techniques and tools.
   `async fn` inside a CPU-bound loop adds a state machine per iteration and is
   not neutral.
 
-Q14 does not ask for speed. Q6 still balances performance against
-readability; Q14 governs how a performance change is made and proven.
+Q18 does not ask for speed. Q6 still balances performance against
+readability; Q18 governs how a performance change is made and proven.
 
 ## 3. Evidence
 
@@ -389,12 +390,12 @@ claim needs a specific kind of evidence:
 | "this is fixed" | the test that failed before the fix, now passing |
 | "these two implementations diverge" | the same input run through both paths, with both outputs |
 | "this pair is pinned" | the equivalence test, by name |
-| "output is unchanged" (Q14) | a differential of the old and new code with the invocation count and `0 differences`: the binaries over the conformance templates and edge cases for what the CLI reaches, and library-level probes for other `CallerLimits` and for crates the CLI does not drive |
-| "this is faster" (Q14) | counted work on both sides (for example a callgrind instruction diff), plus interleaved wall time with a null test and a no-op control |
-| "memory is not higher" (Q14) | peak heap from a counting allocator on both sides, the same cases in the same order, and per-process costs measured in their own process |
+| "output is unchanged" (Q18) | a differential of the old and new code with the invocation count and `0 differences`: the binaries over the conformance templates and edge cases for what the CLI reaches, and library-level probes for other `CallerLimits` and for crates the CLI does not drive |
+| "this is faster" (Q18) | counted work on both sides (for example a callgrind instruction diff), plus interleaved wall time with a null test and a no-op control |
+| "memory is not higher" (Q18) | peak heap from a counting allocator on both sides, the same cases in the same order, and per-process costs measured in their own process |
 
 The bug, untested, Python-divergence, dead-code, fixed,
-two-implementation-divergence, other-implementation, and Q14 claims MUST be
+two-implementation-divergence, other-implementation, and Q18 claims MUST be
 established by execution, not by reasoning.
 
 ## 4. Finding labels
@@ -418,7 +419,7 @@ consequence, not the effort needed to fix it.
 | Severity | Meaning | Examples |
 |----------|---------|----------|
 | **high** | Wrong behavior, or a statement people will act on that is false. | Incorrect results, panics on reachable input, conformance violations, security issues, `public-api.md` contradicting the code or the public API listing, a spec that contradicts the code in an area other work relies on, a performance change that alters output or raises peak memory without a stated bound |
-| **medium** | Correct today, but quality has degraded in a way that will cause defects or cost later. | Specified behavior with no test that would catch its breakage, platform-specific behavior with no test on its platform (Q17), misleading or unlocated error messages, inconsistent or ambiguous public naming (Q16), undocumented Python divergences, a rule implemented twice without the cross-references and equivalence pin Q11 requires, avoidable super-linear algorithms on realistic inputs, a performance claim without the evidence Q14 requires, a stated memory bound with no test that fails when it is exceeded, missing `///` docs |
+| **medium** | Correct today, but quality has degraded in a way that will cause defects or cost later. | Specified behavior with no test that would catch its breakage, platform-specific behavior with no test on its platform (Q17), misleading or unlocated error messages, inconsistent or ambiguous public naming (Q16), undocumented Python divergences, a rule implemented twice without the cross-references and equivalence pin Q11 requires, avoidable super-linear algorithms on realistic inputs, a performance claim without the evidence Q18 requires, a stated memory bound with no test that fails when it is exceeded, missing `///` docs |
 | **low** | Polish. | Wording, internal naming, test organization, minor duplication that encodes no rule, idiomatic rewrites with no behavioral effect |
 
 A report's prioritized recommendations MAY reorder findings by value or
@@ -470,7 +471,7 @@ leaving the file behind.
    angles, chosen from: spec fidelity (Q1, Q2, Q8, Q10, Q16), implementation
    correctness (Q3, Q5, Q6, Q11, Q12, Q13, Q14, Q15), test adequacy by
    mutation (Q4, Q17), and Python divergence (Q7), plus, for a performance
-   change only, performance (Q14).
+   change only, performance (Q18).
 2. Each verifier MUST be told that it is one of several and will not see the
    others' results, so that it checks rather than defers.
 3. Each finding comes back labelled as in §4.

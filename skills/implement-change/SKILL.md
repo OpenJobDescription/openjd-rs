@@ -128,6 +128,8 @@ current behavior follow quality-criteria §3: cite `file:line`, or run it.
 - Give behavior that differs by platform a test on every platform that has
   it, and keep each test independent of the host's defaults (Q17), so that
   CI's Linux, macOS, and Windows jobs catch a difference on the first push.
+- For a change made for performance, follow "Performance guideline" below,
+  and back each speed or memory claim with the evidence Q18 requires.
 - Write spec text and comments about the code as it is, not about the change
   or what it replaced. That history goes in the commit message (Q10).
 - Strike through resolved report items in the same change (Q9).
@@ -559,7 +561,7 @@ reviewer asked for):
 
 ## Performance guideline
 
-A change made for performance follows quality-criteria Q14. This section is the
+A change made for performance follows quality-criteria Q18. This section is the
 method, and [`docs/dev/performance.md`](../../docs/dev/performance.md) has the
 commands and scripts. Profiling compiles and measures both sides, so use these
 steps sparingly: only for a change whose purpose is performance.
@@ -570,13 +572,13 @@ steps sparingly: only for a change whose purpose is performance.
    more than once: an expression evaluated at several sites, a symbol table or
    library rebuilt per item, a value cloned only for an error path, a fixed
    per-process cost paid on every CLI call. Splitting or moving a function is
-   presumed neutral; a speed claim for it needs Q14's counted evidence.
+   presumed neutral; a speed claim for it needs Q18's counted evidence.
 2. **Count before and after.** Profile a release build with an instruction
    counter (callgrind works without hardware counters) on at least a minimal
    input and a large one (for the CLI, a minimal template and a large one), and
    compare per function. Instruction counts do not depend on machine load or
    binary layout; `docs/dev/performance.md` says how much they still vary.
-3. **Confirm with time,** with the controls Q14 and §3 name. A count can fall
+3. **Confirm with time,** with the controls Q18 and §3 name. A count can fall
    while time rises: a faster global allocator cut instructions and made short
    CLI runs slower.
 4. **Prove output is unchanged.** Diff the old and new code as §3 describes:
@@ -592,16 +594,17 @@ steps sparingly: only for a change whose purpose is performance.
    constant and measure the real bytes kept, not an estimate.
 6. **Pin memory with a test.** When the change shares, caches, buffers, or
    raises peak memory, add a counting-allocator test (one `#[test]` in its own
-   test binary, as in `crates/openjd-snapshots/tests/decode_memory.rs`) with
-   limits of the old peak plus any stated budget. Put a large temporary at each
-   site that runs after the changed one, and large error text alive across
-   later sites; show the test fails on the regression it guards.
+   test binary, as `crates/openjd-model/tests/validate_memory.rs` is for
+   template validation) with limits of the old peak plus any stated budget.
+   Put a large temporary at each site that runs after the changed one, and
+   large error text alive across later sites; show the test fails on the
+   regression it guards.
 
 ### Performance review by a sub-agent
 
-For a performance change, add one auditor with the performance angle (Q14) to
+For a performance change, add one auditor with the performance angle (Q18) to
 the tier's auditors, who keep their angles, including mutation (Q4), and leave
-Q14 to it. Its brief: build both sides in its own worktrees; rerun the output
+Q18 to it. Its brief: build both sides in its own worktrees; rerun the output
 differential, including library-level probes under `CallerLimits`; check each
 speed claim's counted evidence; and probe peak memory with a large temporary at
 each later site while something from an earlier site is still alive, for each
@@ -622,6 +625,6 @@ audit goes. It never permits skipping one.
 | Dependency or lockfile bump | 1 | Q9 (`cargo deny`, MSRV), Q2 (API breakage in dependents' use), Q8 |
 | Ordinary code change inside one crate | 1 | All criteria, Q4 with at least one mutation per new behavior |
 | Public API change, cross-crate change, or new feature | 2–4 with disjoint angles (§6 "Verifier rules", item 1), each mutation auditor in its own worktree | All criteria |
-| Performance change (`perf:`) | The tier of the code it touches, plus one auditor on the performance angle (§ "Performance guideline") | The tier's criteria, and Q14 for the added auditor |
+| Performance change (`perf:`) | The tier of the code it touches, plus one auditor on the performance angle (§ "Performance guideline") | The tier's criteria, and Q18 for the added auditor |
 
 When in doubt, use the deeper tier.

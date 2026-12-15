@@ -9,7 +9,7 @@
 # in the machine (thermal, other load) hits all of them equally. The first
 # binary is also copied to a temporary path and timed as an extra entry,
 # `<label>-copy`: the null test. Its difference from the original is the noise
-# floor of the measurement (quality-criteria Q14); a difference between real
+# floor of the measurement (quality-criteria Q18); a difference between real
 # binaries smaller than that is not a result. Time is a confirmation; claim
 # work with scripts/perf/profile.py.
 #

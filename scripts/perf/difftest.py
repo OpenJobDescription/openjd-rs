@@ -10,7 +10,7 @@
 # Differential test: run two `openjd` binaries over many templates and compare
 # everything they print.
 #
-# A performance change must not change any output (quality-criteria Q14).
+# A performance change must not change any output (quality-criteria Q18).
 # Every template under each DIR is run through `check`, and job templates also
 # through `summary`, once per extension set. Exit code, stdout and stderr must
 # match exactly. A conformance `*.test.yaml` file contributes its `template:`.

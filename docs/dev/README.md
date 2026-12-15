@@ -20,7 +20,7 @@ process) see [AGENTS.md](../../AGENTS.md).
   how to choose findings to focus on, scope each PR, and drive an agent
   through addressing them between baseline and the next regeneration.
 - [Measuring a performance change](performance.md): the commands and
-  scripts (`scripts/perf/`) behind quality-criteria Q14's evidence.
+  scripts (`scripts/perf/`) behind quality-criteria Q18's evidence.
 
 ## Agent skills
 

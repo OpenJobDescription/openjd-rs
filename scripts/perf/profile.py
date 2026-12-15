@@ -7,7 +7,7 @@
 #
 # Instruction counts do not depend on machine load or binary layout, so a
 # difference between two profiles is a difference in work done
-# (quality-criteria Q14). They still vary a little between runs of the same
+# (quality-criteria Q18). They still vary a little between runs of the same
 # binary; docs/dev/performance.md says how to read a difference. This reads callgrind's output format directly
 # (https://valgrind.org/docs/manual/cl-format.html), so it does not depend on
 # the text layout of `callgrind_annotate`, which changes between releases.

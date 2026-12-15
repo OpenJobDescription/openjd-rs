@@ -1,6 +1,6 @@
 # Measuring a performance change
 
-How to produce the evidence that [quality-criteria Q14](quality-criteria.md)
+How to produce the evidence that [quality-criteria Q18](quality-criteria.md)
 asks of a performance change: unchanged output, counted work, confirming wall
 time, and peak memory. The `implement-change` skill's "Performance guideline"
 says when to use these. They compile and run both sides, so use them for
@@ -86,15 +86,19 @@ scripts/perf/bench.py -n 40 old="$OLD" new="$NEW" -- --help
 The binaries run interleaved, and the first is also timed from a copy at
 another path (`old-copy`): that is the null test, the measurement's noise
 floor. The `--help` run is the no-op control: if it moves, the difference is
-binary layout, not the change. Report medians with the null test's
-difference. Check that time agrees with the count: a change that counts less
-work can still run slower.
+binary layout, not the change. That holds only when `--help` runs none of the
+changed code. A change to the CLI's start-up moves `--help` by the same amount
+as `check`, and then the null test is the only control. Report medians with
+the null test's difference. Check that time agrees with the count: a change
+that counts less work can still run slower.
 
 ## 5. Peak memory
 
 Add a counting-allocator test, in its own test binary with a single `#[test]`
-so nothing else allocates while it measures. Copy the allocator from
-[`crates/openjd-snapshots/tests/decode_memory.rs`](../../crates/openjd-snapshots/tests/decode_memory.rs).
+so nothing else allocates while it measures.
+[`crates/openjd-model/tests/validate_memory.rs`](../../crates/openjd-model/tests/validate_memory.rs)
+is one for template validation; extend it for a change there, or copy its
+allocator for another crate.
 For each case, run the operation inside `peak_during`, and assert the base's
 measured peak plus any budget the change states. Write the test on the change,
 copy it into the base worktree, and record the base's peaks in the limits.
