@@ -1011,8 +1011,8 @@ mod run_with_env {
     }
 
     /// `run` and `summary` preprocess the Job Parameters with every
-    /// `--environment` template, not only the first: a value for a parameter
-    /// only the second one defines is accepted.
+    /// `--environment` template: a value for a parameter only the first one
+    /// defines and one only the second defines are both accepted.
     #[test]
     fn test_every_environment_reaches_preprocessing() {
         use std::io::Write;
@@ -1029,7 +1029,7 @@ mod run_with_env {
             f
         };
         let (a, b) = (
-            env(""),
+            env("parameterDefinitions: [{name: L, type: INT}]\n"),
             env("parameterDefinitions: [{name: M, type: INT}]\n"),
         );
         let template = templates_dir().join("simple_with_j_param.yaml");
@@ -1040,7 +1040,7 @@ mod run_with_env {
         );
         for command in ["run", "summary"] {
             let (code, _, stderr) = run_cli(&[
-                command, template, "-p", "J=j", "-p", "M=3", "--env", a, "--env", b,
+                command, template, "-p", "J=j", "-p", "L=2", "-p", "M=3", "--env", a, "--env", b,
             ]);
             assert_eq!(code, 0, "{command}: stderr: {stderr}");
         }
