@@ -242,7 +242,7 @@ Read-only. Returned by `decodeJobTemplate`.
 | `name` | `string` |
 | `description` | `string \| undefined` |
 | `dependencies` | `StepDependency[]` |
-| `parameterSpace` | `StepParameterSpace \| undefined` |
+| `parameterSpace` | the Job's `job::StepParameterSpace` (resolved task parameter definitions), `undefined` for a Step without one |
 | `script` | `StepScript` |
 | `hostRequirements` | `object \| undefined` |
 | `stepEnvironments` | `EnvironmentTemplate[]` |
@@ -317,10 +317,12 @@ Environments an `enableIf` disables or a group supersedes are left out of
 | Property | Type |
 |----------|------|
 | `name` | `string` |
+| `description` | `string \| undefined` |
 | `script` | `StepScript` |
-| `taskCount` | `number` |
-| `dependencies` | `string[]` |
 | `stepEnvironments` | `Environment[]` |
+| `parameterSpace` | the Job's `job::StepParameterSpace` (resolved task parameter definitions), `undefined` for a Step without one |
+| `dependencies` | `StepDependency[] \| undefined` |
+| `resolvedSymTab` | the transport symbol table, as for `environmentParameters` above |
 | `hostRequirements` | `{amounts, attributes} \| undefined` (see above) |
 
 #### `Environment`

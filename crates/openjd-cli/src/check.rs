@@ -103,7 +103,8 @@ fn check_with_environments(
             .iter()
             .filter_map(|merged| merged.validate_satisfiable().err())
             .map(|e| match e {
-                openjd_model::ModelError::Compatibility(message) => message,
+                openjd_model::ModelError::DecodeValidation(message)
+                | openjd_model::ModelError::Compatibility(message) => message,
                 other => other.to_string(),
             })
             .collect();

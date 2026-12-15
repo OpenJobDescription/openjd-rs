@@ -747,7 +747,7 @@ describe("createJob", () => {
     const threeTemplate = mod.decodeJobTemplate(JSON.stringify(three));
     const threeJob = mod.createJob(threeTemplate, {}, opts);
     expect(threeJob.enteredJobEnvironments(2)).toEqual([]);
-    for (const index of [0.5, 1.5, 2.9]) {
+    for (const index of [0.5, 1.25, 2.9]) {
       expect(() => threeJob.enteredJobEnvironments(index)).toThrow(
         `step index ${index} is out of range for a Job with 3 Steps`,
       );

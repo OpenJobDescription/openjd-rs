@@ -518,7 +518,8 @@ pub enum ModelExtension {
     /// `onWrapEnvExit` on `<EnvironmentActions>`. See RFC 0008.
     WrapActions,
     /// `ENV_PARAMS` — enables `envParameterDefinitions`, `activation`,
-    /// `hostRequirements`, and `enableIf` on `<Environment>`, the `step:`
+    /// `hostRequirements`, `enableIf` and `exclusiveGroup` on
+    /// `<Environment>`, the `step:`
     /// and `environment:` forms of `<StepDependency>`, `Job.EnvNames`, and
     /// the `Env.Param.*` / `Env.RawParam.*` value references. A document
     /// that lists it must also list [`Expr`](Self::Expr) (Template Schemas

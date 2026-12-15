@@ -144,7 +144,8 @@ these sections, in this order, from the combined Job's `job::Step::environment_s
 `job::Step::host_requirements`, and `job::Step::discarded_host_requirements`. When no
 document lists it, none is shown and the summary is the same as without the extension.
 Environments are written `Name (source)`, where the source is the declaring document
-(`JobTemplate`, or the `--environment` path) or `stepEnvironments`, and are listed in the
+(`JobTemplate`, or the `--environment` path, or `EnvironmentTemplate[i]` for one named by
+position, see [run.md](run.md)) or `stepEnvironments`, and are listed in the
 order a Session enters them: attached ones, then the Job Template's, then the Step's.
 
 | Heading | JSON key | Content | Shown |
