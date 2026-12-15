@@ -21,7 +21,8 @@ Rust's `std::process::Command` alone is not a faithful Windows command search:
    with "program not found".
 2. **Legacy fallback search.** When the child environment's PATH has no
    match, `CreateProcessW` falls back to the application directory, system
-   directories, and the *parent process's* PATH — even after `env_clear()`.
+   directories, and the *parent process's* PATH — even when the child's
+   environment sets its own PATH.
    An action's command could silently resolve to a binary the action's
    environment never referenced.
 3. **Working directory.** The Python implementation searches the session

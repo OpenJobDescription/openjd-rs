@@ -968,6 +968,141 @@ async fn test_exit_environment_removes_variables() {
     assert!(r.stdout.contains("REMOVED_VAR=gone"));
 }
 
+// === Host environment variables that are not valid Unicode ===
+//
+// The test runner's own environment can't hold the variables (setting them
+// would race the other tests' threads), so the test runs itself three times
+// over. The `OPENJD_TEST_HOST_ENV_ROLE` variable says which part a process
+// plays:
+//
+// - unset: the test starts this test binary again as the `session` process,
+//   with the variables below in that process's environment;
+// - `session`: runs a task through a `Session`, and the task's command is this
+//   test binary again, as the `task` process;
+// - `task`: checks what it inherited, and prints `HOST_ENV_TASK_OK`.
+
+const HOST_ENV_TEST: &str = "test_session::test_run_task_passes_non_unicode_host_env_through";
+const HOST_ENV_ROLE: &str = "OPENJD_TEST_HOST_ENV_ROLE";
+/// Its value isn't valid Unicode.
+const HOST_ENV_BAD_VALUE: &str = "OPENJD_TEST_HOST_ENV_BAD_VALUE";
+/// Inherited, then unset by the session's environment.
+const HOST_ENV_UNSET: &str = "OPENJD_TEST_HOST_ENV_UNSET";
+
+/// A value that isn't valid Unicode: invalid UTF-8 on Unix, an unpaired
+/// surrogate on Windows. `prefix` and `suffix` are kept around it.
+fn non_unicode(prefix: &str, suffix: &str) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let mut bytes = prefix.as_bytes().to_vec();
+        bytes.push(0xff);
+        bytes.extend_from_slice(suffix.as_bytes());
+        std::ffi::OsString::from_vec(bytes)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let mut wide: Vec<u16> = prefix.encode_utf16().collect();
+        wide.push(0xD800);
+        wide.extend(suffix.encode_utf16());
+        std::ffi::OsString::from_wide(&wide)
+    }
+}
+
+/// The name of a variable whose name isn't valid Unicode either.
+fn host_env_bad_name() -> std::ffi::OsString {
+    non_unicode("OPENJD_TEST_HOST_ENV_", "_NAME")
+}
+
+/// Runs this test binary as the `role` process, filtered to this test alone.
+fn host_env_child(role: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", HOST_ENV_TEST, "--nocapture", "--test-threads=1"]);
+    cmd.env(HOST_ENV_ROLE, role);
+    cmd
+}
+
+#[tokio::test]
+async fn test_run_task_passes_non_unicode_host_env_through() {
+    match std::env::var_os(HOST_ENV_ROLE) {
+        None => {
+            let out = host_env_child("session")
+                .env(HOST_ENV_BAD_VALUE, non_unicode("a", "b"))
+                .env(host_env_bad_name(), "name_value")
+                .env(HOST_ENV_UNSET, "inherited")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success() && stdout.contains("HOST_ENV_SESSION_OK"),
+                "session process failed: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                out.status
+            );
+        }
+        Some(role) if role == "session" => {
+            let tmp = TempDir::new().unwrap();
+            let mut s = Session::new_for_test(tmp.path().to_path_buf());
+            let mut vars = HashMap::new();
+            vars.insert(HOST_ENV_ROLE.to_string(), fs("task"));
+            let env = env_with_vars("env1", vars);
+            s.enter_environment(&env, None, None, None).await.unwrap();
+            let unset = Environment {
+                name: "env2".into(),
+                description: None,
+                script: Some(EnvironmentScript {
+                    let_bindings: None,
+                    actions: EnvironmentActions {
+                        on_enter: Some(action(
+                            "sh",
+                            vec!["-c", &format!("echo openjd_unset_env: {HOST_ENV_UNSET}")],
+                        )),
+                        on_wrap_env_enter: None,
+                        on_wrap_task_run: None,
+                        on_wrap_env_exit: None,
+                        on_exit: None,
+                    },
+                    embedded_files: None,
+                }),
+                variables: None,
+                resolved_symtab: None,
+            };
+            s.enter_environment(&unset, None, None, None).await.unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let exe = exe.to_str().unwrap();
+            let r = s
+                .run_task(
+                    "test_step",
+                    &step(
+                        exe,
+                        vec!["--exact", HOST_ENV_TEST, "--nocapture", "--test-threads=1"],
+                    ),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.state, ActionState::Success, "task output:\n{}", r.stdout);
+            assert!(r.stdout.contains("HOST_ENV_TASK_OK"), "{}", r.stdout);
+            println!("HOST_ENV_SESSION_OK");
+        }
+        Some(role) if role == "task" => {
+            assert_eq!(
+                std::env::var_os(HOST_ENV_BAD_VALUE),
+                Some(non_unicode("a", "b"))
+            );
+            assert_eq!(
+                std::env::var_os(host_env_bad_name()),
+                Some("name_value".into())
+            );
+            assert_eq!(std::env::var_os(HOST_ENV_UNSET), None);
+            println!("HOST_ENV_TASK_OK");
+        }
+        Some(role) => panic!("unknown {HOST_ENV_ROLE}: {role:?}"),
+    }
+}
+
 #[tokio::test]
 async fn test_exit_environment_fail_run() {
     let tmp = TempDir::new().unwrap();
