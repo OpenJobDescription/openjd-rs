@@ -374,7 +374,7 @@ Comparisons decidable by length alone are decided in O(1) with no charge.
 Int↔Float equality is exact, matching Python: the float must be an integer
 exactly representable in i64 whose converted value equals the int
 (`value::float_as_exact_i64`, public, and also the rule behind the
-`float → int` conversion). A widening comparison like `(i as f64) == v` would
+`float → int` conversion and the `int()` function). A widening comparison like `(i as f64) == v` would
 round `i` first, making distinct integers near 2^63 compare equal to the
 same float (`float(2**63) == 2**63 - 1` is False in Python). The same rule
 drives `Hash` (an integral in-range float hashes as its integer) and
@@ -618,8 +618,8 @@ white space, is still an error. Error messages quote the string as given:
 `Cannot convert ' 4 2 ' to int: invalid digit found in string`. The JSON transport
 decoder does not apply this rule (see [JSON Transport Format](#json-transport-format)).
 
-The `int` row is also a function of its own, `value::i64_from_numeric_string(s)`, for a
-caller that reads a numeric string as an `i64` without building an `ExprValue`, as
+The `int` row is also a function of its own, `value::intstring_as_i64(s)`, for a
+caller that reads an integer string as an `i64` without building an `ExprValue`, as
 openjd-model's template decoders do. `from_str_coerce` with an `int` target calls the
 same code, so the two give the same value and the same message.
 

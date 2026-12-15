@@ -263,15 +263,16 @@ outside `[-2^63, 2^63)` is a decode error in every one of them, whichever form i
 a YAML integer (`9223372036854775808`), a YAML float with no fractional part (`1.0e19`), or a
 numeric string (`'9223372036854775808'`). It is never rounded or saturated to another number.
 
-The value rules are openjd-expr's: `value::i64_from_numeric_string` reads a numeric string and
+The value rules are openjd-expr's: `value::intstring_as_i64` reads an integer string and
 `value::float_as_exact_i64` an integral float, the same functions behind the Expression Language's
 `string` and `float` to `int` conversions (2026-02 §1.2.3). `src/numeric.rs` calls them directly
 and adds only the template's own policy:
 
-- `parse_intstring` reads an `<intstring>` through `i64_from_numeric_string` (which is
+- `parse_intstring` reads an `<intstring>` through `intstring_as_i64` (which is
   `ExprValue::from_str_coerce` with an `int` target, the conversion a value submitted for an INT
   parameter goes through), and says whether a refused string was an integer out of range or not
-  an integer. Template decode (`FlexInt`, `IntOrFormatString`), a resolved format string in an
+  an integer. A value submitted for an INT parameter (`coerce_from_str`) is read by
+  `intstring_as_i64` directly. Template decode (`FlexInt`, `IntOrFormatString`), a resolved format string in an
   `<IntRangeList>` or a chunk count, the static check of a resolved numeric field
   (`validate_v2023_09/format_strings/constraints.rs`) and an action's literal `timeout` and
   `notifyPeriodInSeconds` all read through it, each with its own located message.

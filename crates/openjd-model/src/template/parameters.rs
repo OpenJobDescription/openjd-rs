@@ -1038,7 +1038,7 @@ impl JobStringParameterDefinition {
 /// An `i64` that deserializes from YAML integers, integer-valued floats (e.g. `42.0`), or
 /// numeric strings (e.g. `"42"`). Rejects booleans, nulls, non-integer floats, and any
 /// number outside the 64-bit signed range rather than saturating it (see
-/// `crate::numeric::json_number_as_i64` and `crate::numeric::intstring_as_i64`).
+/// `crate::numeric::json_number_as_i64` and `crate::numeric::decode_intstring_as_i64`).
 #[derive(Debug, Clone)]
 pub struct FlexInt(pub i64);
 
@@ -1049,7 +1049,7 @@ impl<'de> Deserialize<'de> for FlexInt {
             serde_json::Value::Number(n) => crate::numeric::json_number_as_i64(n)
                 .map(FlexInt)
                 .map_err(serde::de::Error::custom),
-            serde_json::Value::String(s) => crate::numeric::intstring_as_i64(s)
+            serde_json::Value::String(s) => crate::numeric::decode_intstring_as_i64(s)
                 .map(FlexInt)
                 .map_err(serde::de::Error::custom),
             serde_json::Value::Bool(_) => {

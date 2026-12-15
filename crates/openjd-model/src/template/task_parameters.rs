@@ -347,7 +347,7 @@ impl<'de> Deserialize<'de> for IntOrFormatString {
                         .map(Self::FormatString)
                         .map_err(serde::de::Error::custom)
                 } else {
-                    crate::numeric::intstring_as_i64(s)
+                    crate::numeric::decode_intstring_as_i64(s)
                         .map(Self::Int)
                         .map_err(serde::de::Error::custom)
                 }

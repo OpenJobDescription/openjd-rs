@@ -472,10 +472,10 @@ fn float_as_exact_i64_takes_only_exact_in_range_integers() {
     assert_eq!(float_as_exact_i64(f64::INFINITY), None);
 }
 
-/// The `float` to `int` coercion agrees with `float_as_exact_i64` on every
-/// boundary value: the same integer where it is `Some`, an error where `None`.
+/// The `float` to `int` coercion and the `int()` function agree with
+/// `float_as_exact_i64` on every boundary value: the same integer where it is `Some`, an error where `None`.
 #[test]
-fn float_to_int_coercion_is_float_as_exact_i64() {
+fn float_to_int_coercion_and_int_function_are_float_as_exact_i64() {
     use openjd_expr::value::{float_as_exact_i64, Float64};
     use openjd_expr::{ExprType, PathFormat};
     let below_max = f64::from_bits((i64::MAX as f64).to_bits() - 1);
@@ -493,26 +493,35 @@ fn float_to_int_coercion_is_float_as_exact_i64() {
         -1e19,
         1e300,
     ] {
+        let expected = float_as_exact_i64(v).map(ExprValue::Int);
         let coerced = ExprValue::Float(Float64::new(v).unwrap())
             .coerce(&ExprType::INT, PathFormat::Posix)
             .ok();
-        assert_eq!(coerced, float_as_exact_i64(v).map(ExprValue::Int), "{v}");
+        assert_eq!(coerced, expected, "coerce {v}");
+        // The `int()` function, for a whole number, follows the same rule.
+        if v.fract() == 0.0 {
+            let literal = openjd_expr::value::format_float(v);
+            let called = ParsedExpression::new(&format!("int({literal})"))
+                .and_then(|p| p.evaluate(&SymbolTable::new()))
+                .ok();
+            assert_eq!(called, expected, "int({literal})");
+        }
     }
 }
 
-/// `i64_from_numeric_string` is the `string` to `int` conversion that
+/// `intstring_as_i64` is the `string` to `int` conversion that
 /// `from_str_coerce` applies, with the same value and the same message.
 #[test]
-fn i64_from_numeric_string_is_from_str_coerce_to_int() {
-    use openjd_expr::value::i64_from_numeric_string;
+fn intstring_as_i64_is_from_str_coerce_to_int() {
+    use openjd_expr::value::intstring_as_i64;
     use openjd_expr::{ExprType, PathFormat};
-    assert_eq!(i64_from_numeric_string(" +7 "), Ok(7));
+    assert_eq!(intstring_as_i64(" +7 "), Ok(7));
     assert_eq!(
-        i64_from_numeric_string("\u{3000}-9223372036854775808\n"),
+        intstring_as_i64("\u{3000}-9223372036854775808\n"),
         Ok(i64::MIN)
     );
     assert_eq!(
-        i64_from_numeric_string("9223372036854775808"),
+        intstring_as_i64("9223372036854775808"),
         Err(
             "Cannot convert '9223372036854775808' to int: number too large to fit in target type"
                 .to_string()
@@ -533,10 +542,6 @@ fn i64_from_numeric_string_is_from_str_coerce_to_int() {
         "\u{200b}7",
     ] {
         let coerced = ExprValue::from_str_coerce(s, &ExprType::INT, PathFormat::Posix);
-        assert_eq!(
-            coerced,
-            i64_from_numeric_string(s).map(ExprValue::Int),
-            "{s:?}"
-        );
+        assert_eq!(coerced, intstring_as_i64(s).map(ExprValue::Int), "{s:?}");
     }
 }

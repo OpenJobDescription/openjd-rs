@@ -8,13 +8,13 @@
 //!
 //! The value rules are openjd-expr's, called directly:
 //! [`openjd_expr::value::float_as_exact_i64`] reads an integral float and
-//! [`openjd_expr::value::i64_from_numeric_string`] a numeric string, the same
+//! [`openjd_expr::value::intstring_as_i64`] an integer string, the same
 //! functions behind the Expression Language's `float` and `string` to `int`
 //! conversions (2026-02 §1.2.3). This module adds only what is the template's
 //! own: which refusals are "out of range" rather than "not an integer", the
 //! decode messages, and refusing a float of exactly `-2^63`.
 
-use openjd_expr::value::{float_as_exact_i64, format_float, i64_from_numeric_string};
+use openjd_expr::value::{float_as_exact_i64, format_float, intstring_as_i64};
 
 /// Why a string is not an `<intstring>` this crate can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,14 +28,14 @@ pub(crate) enum IntStringError {
 /// The `i64` an `<intstring>` denotes: a base-10 integer with an optional
 /// sign, with white space around it ignored (Template Schemas §7.5).
 ///
-/// The value is read by [`i64_from_numeric_string`], openjd-expr's `string` to
+/// The value is read by [`intstring_as_i64`], openjd-expr's `string` to
 /// `int` conversion, which also reads a value submitted for an INT parameter
-/// (`ExprValue::from_str_coerce`), so a numeric string reads the same in a
+/// (`coerce_from_str`), so a numeric string reads the same in a
 /// template field, in a resolved format string and as a submitted value. The
 /// error says whether the string was an integer outside the range, so each
 /// caller can say so in its own located message.
 pub(crate) fn parse_intstring(s: &str) -> Result<i64, IntStringError> {
-    match i64_from_numeric_string(s) {
+    match intstring_as_i64(s) {
         Ok(i) => Ok(i),
         Err(_) if is_integer_text(s.trim()) => Err(IntStringError::OutOfRange),
         Err(_) => Err(IntStringError::NotAnInteger),
@@ -95,7 +95,7 @@ pub(crate) fn json_number_as_i64(n: &serde_json::Number) -> Result<i64, String> 
 /// message openjd-expr, and openjd-model-for-python, give for it:
 /// `Cannot convert '9223372036854775808' to int: number too large to fit in
 /// target type`.
-pub(crate) fn intstring_as_i64(s: &str) -> Result<i64, String> {
+pub(crate) fn decode_intstring_as_i64(s: &str) -> Result<i64, String> {
     parse_intstring(s).map_err(|e| match e {
         IntStringError::OutOfRange => {
             let size = if s.trim().starts_with('-') {
@@ -194,9 +194,9 @@ mod tests {
 
     #[test]
     fn intstring_as_i64_messages() {
-        assert_eq!(intstring_as_i64(" +7 "), Ok(7));
+        assert_eq!(decode_intstring_as_i64(" +7 "), Ok(7));
         assert_eq!(
-            intstring_as_i64("-9223372036854775809"),
+            decode_intstring_as_i64("-9223372036854775809"),
             Err(
                 "Cannot convert '-9223372036854775809' to int: number too small to fit in \
                  target type"
@@ -205,7 +205,7 @@ mod tests {
         );
         // The sign is read after the white space is trimmed.
         assert_eq!(
-            intstring_as_i64(" -9223372036854775809 "),
+            decode_intstring_as_i64(" -9223372036854775809 "),
             Err(
                 "Cannot convert ' -9223372036854775809 ' to int: number too small to fit in \
                  target type"
@@ -213,7 +213,7 @@ mod tests {
             )
         );
         assert_eq!(
-            intstring_as_i64("1 000"),
+            decode_intstring_as_i64("1 000"),
             Err("Cannot parse '1 000' as integer".to_string())
         );
     }
@@ -229,7 +229,7 @@ mod tests {
         ] {
             let expr =
                 ExprValue::from_str_coerce(s, &ExprType::INT, PathFormat::Posix).unwrap_err();
-            assert_eq!(intstring_as_i64(s).unwrap_err(), expr, "{s:?}");
+            assert_eq!(decode_intstring_as_i64(s).unwrap_err(), expr, "{s:?}");
         }
     }
 }

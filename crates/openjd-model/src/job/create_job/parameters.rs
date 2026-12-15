@@ -796,6 +796,7 @@ pub(super) fn coerce_to_job_parameter_type(
 /// Coerce a string value to the target type.
 ///
 /// An INT or FLOAT value is an `<intstring>` or `<floatstring>`, parsed by
+/// [`openjd_expr::value::intstring_as_i64`] or
 /// [`openjd_expr::ExprValue::from_str_coerce`]: white space around the number
 /// is ignored (Template Schemas §7.5), and a FLOAT keeps its text without it.
 /// Messages quote `s` as given.
@@ -805,10 +806,10 @@ pub(super) fn coerce_from_str(
 ) -> Result<openjd_expr::ExprValue, String> {
     use openjd_expr::{ExprType, ExprValue, PathFormat};
     Ok(match param_type {
-        JobParameterType::Int => {
-            ExprValue::from_str_coerce(s, &ExprType::INT, PathFormat::Posix)
-                .map_err(|_| format!("Value '{s}' is not a valid integer or integer string."))?
-        }
+        JobParameterType::Int => ExprValue::Int(
+            openjd_expr::value::intstring_as_i64(s)
+                .map_err(|_| format!("Value '{s}' is not a valid integer or integer string."))?,
+        ),
         JobParameterType::Float => {
             ExprValue::from_str_coerce(s, &ExprType::FLOAT, PathFormat::Posix)
                 .map_err(|_| format!("Value '{s}' is not a valid float."))?

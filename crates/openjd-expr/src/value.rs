@@ -94,25 +94,25 @@ pub(crate) fn float_fits_i64(v: f64) -> bool {
 /// does, so `2^63` is `None` rather than `i64::MAX`.
 ///
 /// This is the one home of the rule for reading a float as an integer. The
-/// `float` to `int` conversion (Expression Language §1.2.3: an error "if value
-/// cannot be represented exactly"), int-float equality and hashing all use
-/// it, and so do openjd-model's template decoders, so a template field and an
-/// expression read an integral float the same way.
+/// implicit `float` to `int` conversion (Expression Language §1.2.3: an error
+/// "if value cannot be represented exactly"), the `int()` function, int-float
+/// equality and hashing all use it.
 pub fn float_as_exact_i64(v: f64) -> Option<i64> {
     (v.fract() == 0.0 && float_fits_i64(v)).then_some(v as i64)
 }
 
-/// The `i64` a numeric string denotes: the `string` to `int` conversion of
-/// Expression Language §1.2.3, a base-10 integer with an optional sign. White
-/// space around it is ignored, as for the `<intstring>` of Template Schemas
-/// §7.5, and white space is what [`str::trim`] removes (the Unicode
+/// The `i64` an integer string denotes: the `string` to `int` conversion of
+/// Expression Language §1.2.3, a base-10 integer with an optional sign, the
+/// `<intstring>` of Template Schemas §7.5. A string with a fraction or an
+/// exponent, such as `"1.5"`, is an error. White space around the integer is
+/// ignored, and white space is what [`str::trim`] removes (the Unicode
 /// `White_Space` property).
 ///
 /// This is the one home of the rule. [`ExprValue::from_str_coerce`] with an
 /// `int` target is this function, and the error is the message it gives,
 /// quoting `s` as given: `Cannot convert '9223372036854775808' to int: number
 /// too large to fit in target type`.
-pub fn i64_from_numeric_string(s: &str) -> Result<i64, String> {
+pub fn intstring_as_i64(s: &str) -> Result<i64, String> {
     i64_from_number_text(s.trim(), s)
 }
 
