@@ -980,7 +980,7 @@ async fn test_exit_environment_removes_variables() {
 // - `session`: runs a task through a `Session`, and the task's command is this
 //   test binary again, as the `task` process. Then it runs a task by a bare
 //   command name, which a search of a PATH that holds a directory whose name
-//   isn't valid Unicode still finds;
+//   isn't valid Unicode still finds (except on macOS, below);
 // - `task`: checks what it inherited, and prints `HOST_ENV_TASK_OK`.
 
 const HOST_ENV_TEST: &str = "test_session::test_run_task_passes_non_unicode_host_env_through";
@@ -1053,8 +1053,13 @@ async fn test_run_task_passes_non_unicode_host_env_through() {
     match std::env::var_os(HOST_ENV_ROLE) {
         None => {
             let tmp = TempDir::new().unwrap();
-            let bad_dir = tmp.path().join(non_unicode("bin", ""));
-            let mut path_dirs = vec![bad_dir];
+            // macOS file systems refuse names that aren't valid UTF-8, so a
+            // PATH there can't name such a directory, and its PATH search
+            // isn't tested with one.
+            let mut path_dirs = Vec::new();
+            if !cfg!(target_os = "macos") {
+                path_dirs.push(tmp.path().join(non_unicode("bin", "")));
+            }
             path_dirs.extend(std::env::split_paths(
                 &std::env::var_os("PATH").unwrap_or_default(),
             ));
@@ -1078,6 +1083,10 @@ async fn test_run_task_passes_non_unicode_host_env_through() {
             );
         }
         Some(role) if role == "session" => {
+            // The task learns its role only from the session's `set` below.
+            // Without that, it would inherit this value and fail, rather
+            // than run the session part again, and again.
+            std::env::set_var(HOST_ENV_ROLE, "task-without-the-session-set");
             let tmp = TempDir::new().unwrap();
             let mut s = Session::new_for_test(tmp.path().to_path_buf());
             let mut vars = HashMap::new();

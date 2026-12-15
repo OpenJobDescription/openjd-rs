@@ -513,7 +513,8 @@ fn test_helper_rejects_non_unicode_auth_token() {
 
 /// The helper's own path, its `argv[0]`, isn't valid UTF-8 when the directory
 /// it is installed in isn't. The helper still starts and serves commands.
-#[cfg(unix)]
+/// macOS file systems refuse such names, so the case can't arise there.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn test_helper_runs_from_non_utf8_path() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
