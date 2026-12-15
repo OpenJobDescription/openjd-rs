@@ -63,11 +63,11 @@ pub fn lower_fn(ctx: Ctx, a: &[ExprValue]) -> R {
 /// and `rstrip`. Python treats `chars` as a set of code points, so a
 /// character repeated in it changes nothing.
 ///
-/// Each membership test is constant time for ASCII and a binary search
-/// over the distinct non-ASCII characters otherwise, so trimming is linear
-/// in the length of the string whatever the length of `chars`. Building the
-/// set is linear in the length of `chars`, plus sorting its non-ASCII
-/// characters.
+/// Each membership test is a table lookup for ASCII and a binary search
+/// over the distinct non-ASCII characters otherwise (at most 1,111,936 of
+/// them, about 20 steps), so trimming costs a bounded amount per character
+/// of the string whatever the length of `chars`. Building the set reads
+/// `chars` twice and sorts its non-ASCII characters.
 struct CharSet {
     ascii: [bool; 128],
     /// The non-ASCII characters, sorted and without repeats.

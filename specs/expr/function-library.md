@@ -157,8 +157,9 @@ enforcing the separation between evaluation control flow and pure function logic
 
 ### Charging Every String Argument
 
-A string function charges `count_string_ops` for the combined length of
-every string argument it reads, and its work stays linear in that length:
+A string function that reads the whole of a second string argument charges
+`count_string_ops` for the combined length of its arguments, so its work per
+charged operation stays bounded:
 
 - `find`, `rfind`, `index`, `rindex`, `count`, and `split`/`rsplit` with a
   separator charge `len(s) + len(sub)`. The standard library's substring
@@ -169,9 +170,15 @@ every string argument it reads, and its work stays linear in that length:
 - `strip`, `lstrip` and `rstrip` with a `chars` argument charge
   `len(s) + len(chars)`. They build a `CharSet` from `chars` (a 128-entry
   table for ASCII and a sorted, deduplicated `Vec<char>` for the rest, whose
-  size is checked with `check_memory` first), so each character trimmed
-  costs one table lookup or one binary search, not a scan of `chars`.
-  Without `chars` they charge `len(s)`.
+  size is checked with `check_memory` after the charge and before it is
+  allocated), so each character trimmed costs one table lookup or one
+  binary search over at most the 1,111,936 non-ASCII scalar values, not a
+  scan of `chars`. Building the set reads `chars` twice and sorts its
+  non-ASCII characters. Without `chars` they charge `len(s)`.
+
+`startswith`, `endswith`, `removeprefix` and `removesuffix` charge `len(s)`
+only: they compare at most `len(s)` bytes of their second argument, and a
+longer one cannot match.
 
 The charge is one rounded-up total, so a short second argument usually adds
 nothing: `find('hello', 'l')` charges one string operation, as `len(s)`

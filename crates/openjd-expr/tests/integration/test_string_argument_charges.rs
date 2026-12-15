@@ -2,15 +2,16 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! String functions charge for every string argument they read, and their
-//! work stays linear in the lengths they charge.
+//! String functions charge for every string argument they read in full,
+//! and their work stays within a small factor of what they charge.
 //!
 //! `strip`, `lstrip` and `rstrip` with a `chars` argument test each
 //! character of the string against `chars`; the substring functions
-//! (`find`, `rfind`, `index`, `rindex`, `count`, `split`, `rsplit`,
-//! `replace`) prepare their search over the whole substring, even one longer
-//! than the string. Each charges `ceil((len(s) + len(arg)) / 256)` string
-//! operations, plus the call's own operation.
+//! (`find`, `rfind`, `index`, `rindex`, `count`, `split`, `rsplit`) prepare
+//! their search over the whole substring, even one longer than the string.
+//! Each charges `ceil((len(s) + len(arg)) / 256)` string operations, plus
+//! the call's own operation. `replace` charges
+//! `ceil(max(len(s) + len(old), len(output)) / 256)`.
 
 use openjd_expr::*;
 use std::time::Duration;
@@ -120,12 +121,88 @@ fn substring_functions_charge_the_substring() {
 }
 
 #[test]
-fn substring_functions_charge_a_short_substring_as_before() {
+fn substring_functions_charge_nothing_extra_for_a_substring_in_the_last_block() {
     // A substring within the string's last 256-byte block adds nothing.
     let s = "a".repeat(1000);
     assert_eq!(ops("find(S, CH)", &s, "aa"), 1 + 1000usize.div_ceil(256));
     assert_eq!(ops("count(S, CH)", &s, "aa"), 5);
     assert_eq!(ops("split(S, CH)", &s, "aa"), 5);
+}
+
+#[test]
+fn substring_functions_charge_the_sum_of_both_lengths() {
+    // 256 + 256 bytes is 2 string operations; either length alone, or the
+    // larger of the two, is 1.
+    let s = "a".repeat(256);
+    for expr in [
+        "find(S, CH)",
+        "rfind(S, CH)",
+        "index(S, CH)",
+        "rindex(S, CH)",
+        "count(S, CH)",
+        "split(S, CH)",
+        "rsplit(S, CH)",
+        "split(S, CH, 1)",
+        "rsplit(S, CH, 1)",
+        "replace(S, CH, 'x')",
+    ] {
+        assert_eq!(ops(expr, &s, &s), 3, "{expr}");
+    }
+}
+
+#[test]
+fn replace_charges_the_output_when_it_is_larger() {
+    // 256 replacements of 1 byte by 4: the output is 1,024 bytes, 4 string
+    // operations, more than the 257 bytes read.
+    let s = "a".repeat(256);
+    assert_eq!(ops("replace(S, CH, 'bbbb')", &s, "a"), 5);
+}
+
+// ── The chars set's memory ──
+
+fn strip_with_limits(ch: &str, ops: usize, mem: usize) -> Result<EvalResult, ExpressionError> {
+    let mut st = SymbolTable::new();
+    st.set("S", ExprValue::String("x".to_string())).unwrap();
+    st.set("CH", ExprValue::String(ch.to_string())).unwrap();
+    ParsedExpression::new("strip(S, CH)")?
+        .with_operation_limit(ops)
+        .with_memory_limit(mem)
+        .evaluate_with_metrics(&[&st])
+}
+
+#[test]
+fn strip_chars_set_checks_memory_for_its_non_ascii_characters() {
+    // 1,000 non-ASCII characters are held as 4,000 bytes of `char`.
+    let non_ascii = "é".repeat(1000);
+    let e = strip_with_limits(&non_ascii, 1_000_000, 3_000).unwrap_err();
+    assert_eq!(
+        e.to_string().lines().next(),
+        Some("Expression memory usage (4000 bytes) exceeded limit (3000 bytes)"),
+        "{e}"
+    );
+    assert!(strip_with_limits(&non_ascii, 1_000_000, 4_000).is_ok());
+    // ASCII characters take the table, which needs no allocation: 2,000 of
+    // them, 8,000 bytes as `char`, fit under the same limit.
+    let ascii = "b".repeat(2000);
+    assert_eq!(
+        strip_with_limits(&ascii, 1_000_000, 3_000)
+            .unwrap()
+            .value
+            .to_display_string(),
+        "x"
+    );
+}
+
+#[test]
+fn strip_charges_operations_before_building_the_chars_set() {
+    // Over both limits: the operation limit is reported, because the call
+    // charges for reading chars before it allocates the set.
+    let e = strip_with_limits(&"é".repeat(1000), 2, 3_000).unwrap_err();
+    assert_eq!(
+        e.to_string().lines().next(),
+        Some("Expression operation count (9) exceeded limit (2)"),
+        "{e}"
+    );
 }
 
 // ── Results match Python's str methods ──
@@ -243,16 +320,21 @@ fn strip_family_with_chars_is_linear() {
 #[test]
 fn strip_family_with_non_ascii_chars_is_linear() {
     // The same with non-ASCII characters, which take the sorted-set path.
+    // S repeats the largest character of CH, so it sorts last in the set:
+    // a scan of the set from the start costs its whole length per lookup.
     let pool: Vec<char> = (0x4e00u32..0x4e00 + 40_000)
         .filter_map(char::from_u32)
         .collect();
-    let expr = ParsedExpression::new("strip(S, CH)").unwrap();
-    assert_linear("strip non-ASCII", 4_000, Duration::from_secs(2), |n| {
-        let ch: String = pool[..n].iter().chain(std::iter::once(&'é')).collect();
-        let mut st = SymbolTable::new();
-        st.set("S", ExprValue::String("é".repeat(n))).unwrap();
-        st.set("CH", ExprValue::String(ch)).unwrap();
-        let r = expr.evaluate_with_metrics(&[&st]).unwrap();
-        assert_eq!(r.value.to_display_string(), "");
-    });
+    for f in ["strip", "lstrip", "rstrip"] {
+        let expr = ParsedExpression::new(&format!("{f}(S, CH)")).unwrap();
+        assert_linear(f, 4_000, Duration::from_secs(2), |n| {
+            let ch: String = pool[..n].iter().collect();
+            let mut st = SymbolTable::new();
+            st.set("S", ExprValue::String(pool[n - 1].to_string().repeat(n)))
+                .unwrap();
+            st.set("CH", ExprValue::String(ch)).unwrap();
+            let r = expr.evaluate_with_metrics(&[&st]).unwrap();
+            assert_eq!(r.value.to_display_string(), "");
+        });
+    }
 }
