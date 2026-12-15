@@ -2778,7 +2778,8 @@ fn an_attachments_label_is_checked_first() {
         label(0, "is empty")
     );
     // Before `preprocess_job_parameters` checks the template directory, and
-    // before `merge_job_parameter_definitions` and it check a conflict.
+    // before `merge_job_parameter_definitions`, `check_environment_templates`
+    // and it check a conflict.
     let n = |ty: &str| {
         et_head(&format!("parameterDefinitions: [{{name: N, type: {ty}}}]\nenvironment: {{name: A, variables: {{V: v}}}}\n"))
     };
@@ -2803,6 +2804,16 @@ fn an_attachments_label_is_checked_first() {
     );
     assert_eq!(
         conflicting.merge().unwrap_err().to_string(),
+        label(0, "is empty")
+    );
+    assert_eq!(
+        openjd_model::check_environment_templates(
+            &conflicting.jt,
+            &attachments,
+            &template_ctx(&conflicting.jt),
+        )
+        .unwrap_err()
+        .to_string(),
         label(0, "is empty")
     );
 }
