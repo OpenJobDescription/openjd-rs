@@ -1009,6 +1009,42 @@ mod run_with_env {
             assert!(stderr.contains(expected), "{command}: stderr: {stderr}");
         }
     }
+
+    /// `run` and `summary` preprocess the Job Parameters with every
+    /// `--environment` template, not only the first: a value for a parameter
+    /// only the second one defines is accepted.
+    #[test]
+    fn test_every_environment_reaches_preprocessing() {
+        use std::io::Write;
+        use tempfile::NamedTempFile;
+        let env = |definitions: &str| {
+            let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+            write!(
+                f,
+                "specificationVersion: environment-2023-09\n\
+                 {definitions}\
+                 environment: {{name: E, variables: {{V: v}}}}\n"
+            )
+            .unwrap();
+            f
+        };
+        let (a, b) = (
+            env(""),
+            env("parameterDefinitions: [{name: M, type: INT}]\n"),
+        );
+        let template = templates_dir().join("simple_with_j_param.yaml");
+        let (template, a, b) = (
+            template.to_str().unwrap(),
+            a.path().to_str().unwrap(),
+            b.path().to_str().unwrap(),
+        );
+        for command in ["run", "summary"] {
+            let (code, _, stderr) = run_cli(&[
+                command, template, "-p", "J=j", "-p", "M=3", "--env", a, "--env", b,
+            ]);
+            assert_eq!(code, 0, "{command}: stderr: {stderr}");
+        }
+    }
 }
 
 // ============================================================
