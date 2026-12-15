@@ -2406,6 +2406,8 @@ fn an_attachments_label_is_checked_first() {
     // `é` is two bytes in UTF-8, so these are 1,024 and 1,025 bytes long.
     let longest_multibyte = format!("{}é", "a".repeat(cap - 2));
     let too_long_multibyte = format!("{}é", "a".repeat(cap - 1));
+    // U+200B is three bytes, so this is 1,025 bytes long.
+    let too_long_non_printable = format!("\u{200b}{}", "l".repeat(cap - 2));
     let label = |i: usize, reason: &str| {
         format!("Validation error: The label of attached Environment Template {i} {reason}.")
     };
@@ -2496,6 +2498,24 @@ fn an_attachments_label_is_checked_first() {
             (
                 vec![Some("a\u{a0}b\u{200b}")],
                 character("separator", "00A0"),
+            ),
+        ),
+        (
+            "a non-printable first character, a byte order mark",
+            (vec![Some("\u{feff}a")], character("non-printable", "FEFF")),
+        ),
+        (
+            "a non-printable last character",
+            (vec![Some("a\u{1}")], character("control", "0001")),
+        ),
+        (
+            "over the cap, with a non-printable character: the length first",
+            (
+                vec![Some(&*too_long_non_printable)],
+                Some(label(
+                    0,
+                    "is 1025 bytes long, more than the limit of 1024 bytes",
+                )),
             ),
         ),
         (
