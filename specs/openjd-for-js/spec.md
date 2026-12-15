@@ -315,9 +315,11 @@ Environments an `enableIf` disables or a group supersedes are left out of
 #### `Step`
 
 `Job.toJSON()` gives each Step these keys, and no others. A type ending in `| undefined` is that
-of a key whose value can be `undefined`; the others always have a value. A test
-(`js-tests/spec_tables.test.js`) reads this table and the `Environment` table and checks them
-against `toJSON()`.
+of a key whose value can be `undefined`; the others always have a value. Each row's type is its
+first code span: `string`; `Map` or `Map<...>`; `T[]`, an array of `T`; `{a, b: T}`, an object
+with no keys but those (`b` of type `T`); or a type named in this section, an object. A test
+(`js-tests/spec_tables.test.js`) reads this table and the `Environment` table, and checks each
+row's key, type and `| undefined` against `toJSON()`.
 
 | Property | Type |
 |----------|------|
@@ -328,7 +330,7 @@ against `toJSON()`.
 | `parameterSpace` | `{taskParameterDefinitions: Map, combination} \| undefined` |
 | `hostRequirements` | `{amounts, attributes} \| undefined` (see above) |
 | `dependencies` | `StepDependency[] \| undefined` |
-| `resolvedSymTab` | `SymbolTableEntry[]`: the transport symbol table, each entry a `Map` with keys `name`, `type` and `value` |
+| `resolvedSymTab` | `Map[]`: the transport symbol table, one `Map` per entry, with keys `name`, `type` and `value` |
 | `environmentParameters` | `{document, environment, values}[] \| undefined` (see above) |
 | `environmentStatuses` | `{environments, optionalEntriesNotFound} \| undefined` (see above) |
 | `discardedHostRequirements` | `{environment, kind, name}[] \| undefined` (see above) |
@@ -344,7 +346,7 @@ The keys of each Environment in a Step's `stepEnvironments` and a Job's `jobEnvi
 | `description` | `string \| undefined` |
 | `script` | `EnvironmentScript \| undefined` |
 | `variables` | `Map<string, string> \| undefined` |
-| `resolvedSymTab` | `SymbolTableEntry[] \| undefined`: as for `Step`, set for an Environment of the Job |
+| `resolvedSymTab` | `Map[] \| undefined`: as for `Step`, set for an Environment of the Job |
 
 #### `Action`
 
