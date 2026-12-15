@@ -3049,8 +3049,8 @@ impl Session {
     /// Each transport entry is `{name, type, value}` with a bare parameter
     /// name and the type of an Environment parameter, and each is decoded on
     /// its own so an error names its parameter. Each name, type, value or
-    /// error text from the caller that a message quotes is cut to its first
-    /// 100 characters, followed by `...` ([`shortened`]). A `path` value is the unmapped string as the Job stores
+    /// error text from the caller that a message quotes keeps at most its
+    /// first and last 50 characters ([`shortened`]). A `path` value is the unmapped string as the Job stores
     /// it, of any form (Template Schemas §4.5 item 3): `Env.RawParam` gets
     /// it unchanged as a `string`, and
     /// `Env.Param` gets it path-mapped with the Session's rules as a `path`
@@ -3157,7 +3157,8 @@ impl Session {
                     .decode(host)
                     .map_err(|e| in_parameter(format!("{e}.")))?
             };
-            let key = format!("Env.Param.{name}");
+            // Only the path-length error quotes the key.
+            let key = format!("Env.Param.{quoted}");
             let mut map = |raw: &str| {
                 self.apply_path_mapping_to_string(&key, raw)
                     .map(|m| ExprValue::new_path(m, host))
@@ -3167,7 +3168,7 @@ impl Session {
                 name,
                 &value,
                 Some(&mut map),
-                invalid,
+                |e| invalid(shortened(&e).into_owned()),
             )?;
         }
         Ok(layer)
@@ -3736,14 +3737,19 @@ struct WrapEnvironmentScope {
     env_param_symbols: Option<SymbolTable>,
 }
 
-/// At most the first 100 characters of `text`, with `...` when it is
-/// longer, so that an error message quoting a caller's value stays short.
+/// `text` itself when it has at most 100 characters; otherwise its first 50
+/// and last 50 characters with `...` between, so that an error message
+/// quoting a caller's value stays short and keeps both ends, such as the
+/// value and the reason of a conversion error that quotes the value first.
 fn shortened(text: &str) -> Cow<'_, str> {
-    const MAX_CHARS: usize = 100;
-    match text.char_indices().nth(MAX_CHARS) {
-        Some((end, _)) => Cow::Owned(format!("{}...", &text[..end])),
-        None => Cow::Borrowed(text),
+    const KEEP: usize = 50;
+    let count = text.chars().count();
+    if count <= 2 * KEEP {
+        return Cow::Borrowed(text);
     }
+    let head: String = text.chars().take(KEEP).collect();
+    let tail: String = text.chars().skip(count - KEEP).collect();
+    Cow::Owned(format!("{head}...{tail}"))
 }
 
 /// `ENV_PARAMS`: `base` with an Environment's own `Env.Param.*` /
@@ -5327,18 +5333,29 @@ mod typed_param_seeding_tests {
 mod shortened_tests {
     use super::shortened;
 
-    /// `shortened` keeps a text of at most 100 characters and cuts a longer
-    /// one after its 100th character, which may be multi-byte.
+    /// `shortened` keeps a text of at most 100 characters and replaces the
+    /// middle of a longer one with `...`, keeping its first and last 50
+    /// characters, which may be multi-byte.
     #[test]
-    fn cuts_after_the_100th_character() {
+    fn keeps_the_first_and_last_50_characters() {
         let rows = [
             ("a".repeat(100), "a".repeat(100)),
-            ("a".repeat(101), format!("{}...", "a".repeat(100))),
-            ("é".repeat(100), "é".repeat(100)),
-            ("é".repeat(101), format!("{}...", "é".repeat(100))),
             (
-                format!("{}€x", "a".repeat(99)),
-                format!("{}€...", "a".repeat(99)),
+                format!("{}b{}", "a".repeat(50), "c".repeat(50)),
+                format!("{}...{}", "a".repeat(50), "c".repeat(50)),
+            ),
+            ("é".repeat(100), "é".repeat(100)),
+            (
+                "é".repeat(101),
+                format!("{}...{}", "é".repeat(50), "é".repeat(50)),
+            ),
+            (
+                format!("{}€x{}", "a".repeat(49), "z".repeat(100)),
+                format!("{}€...{}", "a".repeat(49), "z".repeat(50)),
+            ),
+            (
+                format!("{}€{}", "a".repeat(100), "z".repeat(49)),
+                format!("{}...€{}", "a".repeat(50), "z".repeat(49)),
             ),
             (String::new(), String::new()),
         ];

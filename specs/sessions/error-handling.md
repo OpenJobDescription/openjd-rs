@@ -167,9 +167,11 @@ no string `type`, one that is not an expression type, or one that is not the typ
 Environment parameter (a Job Parameter type available with `EXPR`), no `value`, or a value that does not decode
 with its type (a `path` that is not a string, a `list[path]` that is not a list of
 strings). `environment` is the name of the Environment being entered, and `reason` names
-the entry or parameter at fault. `reason` quotes at most the first 100 characters of each
-name, type, value or error text it repeats from the values, followed by `...` when cut, so a
-long input does not make a long message. The check runs before any state for the Environment is
+the entry or parameter at fault. `reason` quotes each name, type, value or error text it
+repeats from the values whole when it has at most 100 characters, and otherwise as its first
+and last 50 characters with `...` between, so a long input does not make a long message;
+the `Runtime` error for a path value over `MAX_PATH_LEN` quotes the parameter name the
+same way. The check runs before any state for the Environment is
 recorded, so it is a rejection and the session stays `Ready`. It is a distinct variant,
 not `Runtime`, because it reports a caller error in the values rather than a failure of the
 session.

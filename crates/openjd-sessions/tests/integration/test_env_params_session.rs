@@ -1416,13 +1416,19 @@ async fn names_with_underscores_and_digits_are_accepted() {
 }
 
 /// Every name, type, value or error text from the values that a rejection
-/// quotes is cut to its first 100 characters and `...`, at each place a
-/// message quotes one, on a character boundary.
+/// quotes keeps at most its first and last 50 characters, with `...`
+/// between, at each place a message quotes one, on character boundaries.
 #[tokio::test]
-async fn every_quoted_input_is_cut_to_100_characters() {
+async fn every_quoted_input_keeps_its_first_and_last_50_characters() {
     use serde_json::json;
     fn cut(s: &str) -> String {
-        format!("{}...", s.chars().take(100).collect::<String>())
+        let n = s.chars().count();
+        if n <= 100 {
+            return s.to_string();
+        }
+        let head: String = s.chars().take(50).collect();
+        let tail: String = s.chars().skip(n - 50).collect();
+        format!("{head}...{tail}")
     }
     let long = "n".repeat(101);
     let long_type = "x".repeat(101);
@@ -1485,14 +1491,29 @@ async fn every_quoted_input_is_cut_to_100_characters() {
             format!("parameter '{}' appears more than once.", cut(&long)),
         ),
         (
-            "a value that does not convert",
+            "a value that does not convert, by a long name",
             values(
                 "E",
-                json!([{"name": "N", "type": "int", "value": "9".repeat(200)}]),
+                json!([{"name": long, "type": "int", "value": "9".repeat(200)}]),
             ),
             format!(
-                "parameter 'N': {}",
-                cut(&format!("Cannot convert '{}", "9".repeat(200)))
+                "parameter '{}': {}",
+                cut(&long),
+                cut(&format!(
+                    "Cannot convert '{}' to int: number too large to fit in target type.",
+                    "9".repeat(200)
+                ))
+            ),
+        ),
+        (
+            "a type that is no Environment parameter type, by a long name",
+            values(
+                "E",
+                json!([{"name": long, "type": "nulltype", "value": null}]),
+            ),
+            format!(
+                "parameter '{}': type 'nulltype' is not the type of an Environment parameter.",
+                cut(&long)
             ),
         ),
         (
@@ -1504,12 +1525,17 @@ async fn every_quoted_input_is_cut_to_100_characters() {
             ),
         ),
         (
-            "a cut after a multi-byte character",
-            string_values("E", &format!("{}€x", "b".repeat(99)), "t"),
+            "cuts next to multi-byte characters",
+            string_values(
+                "E",
+                &format!("{}€x{}", "b".repeat(49), "z".repeat(100)),
+                "t",
+            ),
             format!(
-                "'{}€...' is not a parameter name; a name is a letter or '_' followed by \
+                "'{}€...{}' is not a parameter name; a name is a letter or '_' followed by \
                  letters, digits, or '_'.",
-                "b".repeat(99)
+                "b".repeat(49),
+                "z".repeat(50)
             ),
         ),
     ];
@@ -1623,20 +1649,27 @@ async fn an_invalid_values_table_is_rejected_with_its_reason() {
                 .into(),
         ),
         (
-            values("E", json!([{"name": "D", "type": "list[nulltype]", "value": []}])),
+            values(
+                "E",
+                json!([{"name": "D", "type": "list[nulltype]", "value": []}]),
+            ),
             "parameter 'D': type 'list[nulltype]' is not the type of an Environment parameter."
                 .into(),
         ),
         (
-            values("E", json!([{"name": "D", "type": "nulltype", "value": null}])),
+            values(
+                "E",
+                json!([{"name": "D", "type": "nulltype", "value": null}]),
+            ),
             "parameter 'D': type 'nulltype' is not the type of an Environment parameter.".into(),
         ),
-        // A long name or type is quoted only up to 100 characters.
+        // A long name or type is quoted by its first and last 50 characters.
         (
             string_values("E", &format!("A.{}", "b".repeat(200)), "t"),
             format!(
-                "'A.{}...' is not a parameter name; each entry must be keyed by the bare name.",
-                "b".repeat(98)
+                "'A.{}...{}' is not a parameter name; each entry must be keyed by the bare name.",
+                "b".repeat(48),
+                "b".repeat(50)
             ),
         ),
         (
@@ -1645,8 +1678,10 @@ async fn an_invalid_values_table_is_rejected_with_its_reason() {
                 json!([{"name": "T", "type": format!("{}int{}", "list[".repeat(100), "]".repeat(100)), "value": []}]),
             ),
             format!(
-                "parameter 'T': type '{}...' is not an expression type (Type nesting depth exceeded).",
-                "list[".repeat(20)
+                "parameter 'T': type '{}...{}' is not an expression type (Type nesting depth \
+                 exceeded).",
+                "list[".repeat(10),
+                "]".repeat(50)
             ),
         ),
         (
@@ -1722,6 +1757,35 @@ async fn a_path_value_over_the_path_mapping_limit_is_rejected() {
         assert!(session.action_status().is_none(), "{name}");
         assert_identifier_is_free(&mut session, &e, name).await;
     }
+}
+
+/// The path-length error quotes a long parameter name by its first and
+/// last 50 characters, as the other rejections do.
+#[tokio::test]
+async fn the_path_length_error_shortens_a_long_name() {
+    let max = openjd_expr::path_mapping::MAX_PATH_LEN;
+    let name = format!("{}{}", "a".repeat(60), "z".repeat(60));
+    let (_tmp, mut session) = bare_session();
+    let e = env("E", on_enter(echo("x")));
+    let v = values(
+        "E",
+        serde_json::json!([{"name": name, "type": "path", "value": format!("/{}", "p".repeat(max))}]),
+    );
+    let err = session
+        .enter_environment_with_parameters(&e, None, Some(&v), Some("e"), None)
+        .await
+        .expect_err("expected the value to be rejected");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Failed to apply path mapping to Env.Param.{}...{}: the path is {} bytes long, \
+             more than the limit of {max} bytes",
+            "a".repeat(50),
+            "z".repeat(50),
+            max + 1
+        )
+    );
+    assert_identifier_is_free(&mut session, &e, "a long name").await;
 }
 
 /// A rejected call is rejected even if its other input would also fail

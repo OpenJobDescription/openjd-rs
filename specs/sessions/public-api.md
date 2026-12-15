@@ -1224,8 +1224,8 @@ pub enum SessionError {
     /// for another Environment, or a table that is not one entry per
     /// bare parameter name in transport form, each of an Environment
     /// parameter type. Raised before any state is recorded; the session
-    /// stays Ready. `reason` quotes at most 100 characters of each name,
-    /// type, value or error text it repeats.
+    /// stays Ready. `reason` quotes each name, type, value or
+    /// error text it repeats by at most its first and last 50 characters.
     InvalidEnvironmentParameters { environment: String, reason: String },
 }
 ```
