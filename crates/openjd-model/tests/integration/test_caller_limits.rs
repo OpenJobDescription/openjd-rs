@@ -911,7 +911,7 @@ fn with_optional_entries(n: usize) -> serde_json::Value {
 fn step_env_entries_limits(max: Option<usize>) -> CallerLimits {
     CallerLimits {
         max_step_environment_entries: max,
-        ..env_params_common::limits()
+        ..CallerLimits::default()
     }
 }
 
@@ -1144,7 +1144,7 @@ fn max_step_environment_entries_is_not_checked_after_decoding() {
     let jt = decode_job_template(
         with_optional_entries(2),
         Some(ENV_PARAMS),
-        &env_params_common::limits(),
+        &CallerLimits::default(),
     )
     .unwrap();
     let ctx = jt

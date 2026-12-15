@@ -2038,7 +2038,6 @@ fn every_error_has_the_documented_form() {
                     )?;
                     let ctx = ctx.with_caller_limits(CallerLimits {
                         max_task_count: Some(2),
-                        accept_unreleased_env_params: true,
                         ..Default::default()
                     });
                     Some((s, ctx))
@@ -2107,10 +2106,7 @@ fn of_two_aborts_the_earlier_in_the_documented_order_wins() {
             openjd_model::SpecificationRevision::V2023_09,
             exts,
         )
-        .with_caller_limits(CallerLimits {
-            accept_unreleased_env_params: true,
-            ..Default::default()
-        })
+        .with_caller_limits(CallerLimits::default())
     };
     let missing_env_params = "Compatibility error: create_job \
                               requires a context enabling every extension the template \

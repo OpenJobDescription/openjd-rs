@@ -1985,6 +1985,7 @@ impl core::marker::StructuralPartialEq for openjd_model::types::JobParameterType
 impl serde_core::ser::Serialize for openjd_model::types::JobParameterType
 pub fn openjd_model::types::JobParameterType::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 #[non_exhaustive] pub enum openjd_model::types::ModelExtension
+pub openjd_model::types::ModelExtension::EnvParams
 pub openjd_model::types::ModelExtension::Expr
 pub openjd_model::types::ModelExtension::FeatureBundle1
 pub openjd_model::types::ModelExtension::RedactedEnvVars
@@ -2292,6 +2293,7 @@ pub fn openjd_model::error::ModelError::fmt(&self, &mut core::fmt::Formatter<'_>
 impl core::fmt::Display for openjd_model::error::ModelError
 pub fn openjd_model::error::ModelError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub enum openjd_model::ModelExtension
+pub openjd_model::ModelExtension::EnvParams
 pub openjd_model::ModelExtension::Expr
 pub openjd_model::ModelExtension::FeatureBundle1
 pub openjd_model::ModelExtension::RedactedEnvVars

@@ -45,27 +45,17 @@ use crate::test_env_params_portable::{block_on, table};
 /// not change when `ModelExtension::ALL` grows.
 const ALLOW: &[&str] = &["ENV_PARAMS", "EXPR", "WRAP_ACTIONS"];
 
-/// The caller limits the tests decode with: the defaults, and
-/// `accept_unreleased_env_params`, without which decoding rejects
-/// `ENV_PARAMS`.
-fn limits() -> CallerLimits {
-    CallerLimits {
-        accept_unreleased_env_params: true,
-        ..CallerLimits::default()
-    }
-}
-
 fn yaml(s: &str) -> serde_json::Value {
     document_string_to_object(s, DocumentType::Yaml, &CallerLimits::default()).unwrap()
 }
 
 fn job_template(s: &str) -> JobTemplate {
-    decode_job_template(yaml(s), Some(ALLOW), &limits())
+    decode_job_template(yaml(s), Some(ALLOW), &CallerLimits::default())
         .unwrap_or_else(|e| panic!("expected a valid Job Template, got:\n{e}"))
 }
 
 fn environment_template(s: &str) -> EnvironmentTemplate {
-    decode_environment_template(yaml(s), Some(ALLOW), &limits())
+    decode_environment_template(yaml(s), Some(ALLOW), &CallerLimits::default())
         .unwrap_or_else(|e| panic!("expected a valid Environment Template, got:\n{e}"))
 }
 
@@ -127,8 +117,6 @@ fn session(tmp: &TempDir, params: &JobParameterValues, rules: Vec<PathMappingRul
     std::fs::create_dir_all(tmp.path().join("embedded_files")).unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf()).with_profile(
         ModelProfile::new(openjd_model::types::SpecificationRevision::V2023_09).with_extensions(
-            // `FromStr` does not parse `ENV_PARAMS` while the extension
-            // is unreleased, so name the variants.
             [
                 ModelExtension::EnvParams,
                 ModelExtension::Expr,

@@ -274,17 +274,45 @@ pub fn pipeline(
         Err(e) => oracle!(false, "create_job succeeded once then failed: {e}"),
     }
 
-    // `create_job` over a Job Template the targets decode: no document of
-    // the Job lists ENV_PARAMS, so it has no `environment:` entries and no
-    // Environment parameters, every Step enters every Environment of the
-    // Job, and job creation records no statuses and discards no host
-    // requirements.
+    // Nothing is attached here, so job creation names no Environment's
+    // document, and records statuses exactly for a Job Template that lists
+    // ENV_PARAMS. Without ENV_PARAMS the Job has no `environment:` entries
+    // and no Environment parameters, every Step enters every Environment
+    // of the Job, and job creation discards no host requirements.
+    oracle!(
+        job.job_environment_documents.is_none(),
+        "a Job with nothing attached names its Environments' documents"
+    );
+    let lists_env_params = template.profile().has_extension(ModelExtension::EnvParams);
     for step in &job.steps {
         oracle!(
-            step.environment_statuses.is_none(),
-            "step {:?} without ENV_PARAMS has environment statuses",
+            step.environment_statuses.is_some() == lists_env_params,
+            "step {:?}: environment statuses present is not the template listing ENV_PARAMS",
             step.name
         );
+        // The statuses are the one record of what a Step enters, and the
+        // list and the per-Environment answer read them alike.
+        let entered = job.entered_job_environments(step);
+        for r in &entered {
+            oracle!(
+                step.enters_job_environment(&r.document, &r.environment),
+                "step {:?} lists {:?} but does not enter it",
+                step.name,
+                r.environment
+            );
+        }
+        for v in step.environment_parameters.iter().flatten() {
+            oracle!(
+                step.environment_parameters_for(&v.document, &v.environment)
+                    .is_some_and(|found| found.values_equal(v)),
+                "step {:?}: environment_parameters_for does not find its values for {:?}",
+                step.name,
+                v.environment
+            );
+        }
+        if lists_env_params {
+            continue;
+        }
         oracle!(
             step.discarded_host_requirements.is_empty(),
             "step {:?} without ENV_PARAMS discards host requirements",
@@ -300,8 +328,7 @@ pub fn pipeline(
             "steps without ENV_PARAMS have different Environment parameter values"
         );
         oracle!(
-            job.entered_job_environments(step).len()
-                == job.job_environments.as_ref().map_or(0, Vec::len),
+            entered.len() == job.job_environments.as_ref().map_or(0, Vec::len),
             "step {:?} without ENV_PARAMS leaves out an Environment of the Job",
             step.name
         );
@@ -1248,7 +1275,6 @@ pub fn env_gen(data: &[u8]) {
         ctx.revision() == own.revision()
             && ModelExtension::ALL
                 .iter()
-                .chain([&ModelExtension::EnvParams])
                 .all(|e| ctx.has_extension(*e) == own.has_extension(*e)),
         "EnvironmentTemplate::default_validation_context differs from its profile"
     );

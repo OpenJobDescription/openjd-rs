@@ -10,7 +10,8 @@ object) to produce accurate task counts that reflect parameter space expansion.
 ## Interface
 
 ```
-openjd summary <PATH> [--step <STEP>] [-p <KEY=VALUE>]... [--extensions <EXT>] [--output <FMT>]
+openjd summary <PATH> [--step <STEP>] [-p <KEY=VALUE>]... [--extensions <EXT>]
+    [--environment <PATH>]... [--output <FMT>]
 ```
 
 ### Arguments
@@ -21,6 +22,7 @@ openjd summary <PATH> [--step <STEP>] [-p <KEY=VALUE>]... [--extensions <EXT>] [
 | `--step` | `Option<String>` | No | Print summary for this step only |
 | `-p`, `--parameter` | `Vec<String>` | No | Job parameters (`Key=Value`, `file://path`, or inline JSON) |
 | `--extensions` | `Option<String>` | No | Comma-separated extension names |
+| `--environment` (alias `--env`) | `Vec<PathBuf>` | No | Environment Template files, attached in the order given, as for `openjd run` |
 | `--output` | `String` | No | Output format: `human-readable` (default), `json`, `yaml` |
 
 ### SummaryArgs Struct
@@ -35,6 +37,8 @@ pub struct SummaryArgs {
     pub parameters: Vec<String>,
     #[arg(long = "extensions")]
     pub extensions: Option<String>,
+    #[arg(long = "environment", alias = "env")]
+    pub environments: Vec<PathBuf>,
     #[arg(long = "output", value_parser = ["human-readable", "json", "yaml"], default_value = "human-readable")]
     pub output: String,
 }
@@ -48,17 +52,23 @@ execute(args)
   ├── Read and parse template (same pattern as check: common::read_input_file)
   ├── Resolve extensions list
   ├── decode_job_template()
+  ├── Read and decode the --environment templates
   │
   ├── Preserve parameter definition order from template
   │   └── param_order: Vec<String> from job_template.parameter_definitions_list()
   │
   ├── Parse CLI parameters via run::parse_cli_parameters()
   ├── Resolve job_template_dir and current_working_dir
-  ├── preprocess_job_parameters() → param_values
-  ├── create_job() → Job
+  ├── preprocess_job_parameters() → param_values (merging the Environment
+  │     Templates' Job Parameters)
+  ├── create_job() with the --environment
+  │     templates, as `openjd run` does → Job (job creation reports no
+  │     warnings; `openjd check` with the templates shows them).
   │     context: job_template.default_validation_context() with
-  │     common::caller_limits() layered on — the same limits the decode
-  │     ran under (see run.md § Session Configuration / check.md § Caller-Limits Policy)
+  │     common::caller_limits() layered on, as for `openjd run` (see
+  │     run.md § Session Configuration / check.md § Caller-Limits Policy).
+  │     The Job's job_environments are filtered back to the Job Template's
+  │     own (by Job::job_environment_documents)
   │
   └── Dispatch on --step
       ├── Some(step_name) → output_step_summary(&job, step_name, output_format)
@@ -116,9 +126,44 @@ a count.
 2. **Totals** — Total steps, total tasks (sum across all steps), total environments
    (root + step environments).
 3. **Per-step details** — Name, description, task count, task parameter definitions
-   (name and type), environment count, dependency count.
+   (name and type), environment count, dependency count, and, with `ENV_PARAMS`, the
+   sections described in [Environment sections](#environment-sections-env_params).
 4. **Environments** — Root (job-level) and step-level environments with names and parent
    context.
+
+The environment totals, each Step's environment count, and the Environments listing come from
+the created Job, filtered to the Job Template's own Environments, so `--environment` does not
+change them. A Step Environment whose `enableIf` is `false` for its Step is not counted or
+listed there, since job creation drops it from `job::Step::step_environments`. A Job
+Environment disabled for some or every Step is counted and listed, since the Job keeps it.
+
+### Environment sections (ENV_PARAMS)
+
+When the Job Template or an `--environment` template lists `ENV_PARAMS`, each Step shows
+these sections, in this order, from the combined Job's `job::Step::environment_statuses`,
+`job::Step::host_requirements`, and `job::Step::discarded_host_requirements`. When no
+document lists it, none is shown and the summary is the same as without the extension.
+Environments are written `Name (source)`, where the source is the declaring document
+(`JobTemplate`, or the `--environment` path) or `stepEnvironments`, and are listed in the
+order a Session enters them: attached ones, then the Job Template's, then the Step's.
+
+| Heading | JSON key | Content | Shown |
+|---------|----------|---------|-------|
+| `Session environments:` | `session_environments` | The Environments the Step's Sessions enter | Always (`(none)` in text when empty) |
+| `Disabled environments:` | `disabled_environments` | Those that their own `enableIf` disables (§4 item 6), each ending `: disabled`, and those that an earlier one of their `exclusiveGroup` supersedes (§4 item 7), each ending `: superseded by Name (source)` | When any |
+| `Declined environments:` | `declined_environments` | `BY_DEFAULT` ones the Step declines with a disabled entry (§3.2 item 3.2) | When any |
+| `Optional entries not found:` | `optional_entries_not_found` | The Step's enabled `required: false` entries that named no Environment (§3.2.1 item 2), as `dependencies[i]: Name` | When any |
+| `Host requirements:` | `host_requirements` | The Step's combined host requirements (§3.3.3), one line each: `name: min 1, max 2`, `name: anyOf a, b`, `name: allOf a, b` | When the Step has any |
+| `Discarded host requirements:` | `discarded_host_requirements` | Requirements that resolved to nothing and were discarded (§3.3), the Step's own first: `amount amount.worker.gpu (Step)`, or `amount amount.worker.gpu (Environment Docker, docker-env-params.yaml)` | When any |
+
+An Environment with `activation: ALWAYS` is never disabled: an `enableIf` that is `false`
+for a Step makes job creation, and so `summary`, fail (§4 item 4).
+
+Each Step then shows its effective Environment parameter values under `Environment
+parameters:`, for every Environment its Sessions enter that declares parameters, whatever
+the document lists. Each Environment is written `Name (document):`, and each value
+`- name (TYPE): value`, before path mapping, in parameter-name order, in the same display
+form as `openjd run` (see [run.md](run.md#environment-parameter-values)).
 
 ### Human-Readable Format
 
@@ -144,12 +189,47 @@ Total environments: 1
   1 dependencies
 ```
 
+With `ENV_PARAMS` (`openjd summary video-sfm-composite.yaml --environment
+conda-env-params.yaml`):
+
+```
+2. 'SolveSfM' (1 total Tasks)
+  1 dependencies
+  Session environments:
+    - Conda (conda-env-params.yaml)
+  Optional entries not found:
+    - dependencies[2]: Docker
+  Host requirements:
+    - amount.worker.gpu: min 1
+  Environment parameters:
+    Conda (conda-env-params.yaml):
+      - Channels (STRING): conda-forge
+      - Packages (STRING): colmap=3.11
+```
+
 ### JSON Format
 
 The JSON output includes a `status` and `message` field for consistency with the Python
 CLI's `OpenJDCliResult` pattern, plus structured data for all summary fields. Step
 parameter definitions are arrays of `{"name", "type"}` objects. Optional fields
-(`description`, `environments`, `dependencies`) are omitted when empty.
+(`description`, `environments`, `dependencies`, `environment_parameters`) are omitted when
+empty.
+
+The `ENV_PARAMS` fields carry the same strings as the human-readable form:
+
+- `environment_parameters`: `{"environment", "document", "values"}` objects, with `values`
+  as `{"name", "type", "value"}` objects.
+- `session_environments` and `declined_environments`: `{"name", "source"}` objects.
+- `disabled_environments`: `{"name", "source", "status"}` objects, with `status`
+  `disabled` or `superseded`, `"exclusive_group"` when the Environment has one, and
+  `"superseded_by": {"name", "source"}` on a superseded one.
+- `optional_entries_not_found`: `{"step_template_dependency_index", "environment"}` objects, where
+  `step_template_dependency_index` indexes the Step template's `dependencies`.
+- `host_requirements`: `{"amounts": [{"name", "min"?, "max"?}], "attributes": [{"name",
+  "anyOf"?, "allOf"?}]}`, each list present when non-empty, with amounts as numbers.
+- `discarded_host_requirements`: `{"kind", "name", "environment"?}` objects, where `kind`
+  is `amount` or `attribute` and `environment`, a `{"name", "source"}` object, is absent for
+  the Step's own.
 
 ### YAML Format
 
@@ -165,6 +245,8 @@ code, so they are always in sync.
 - Dependencies (step names)
 - Parameter definitions (name and type)
 - Environments (name, parent step, description)
+- With `ENV_PARAMS`, the [Environment sections](#environment-sections-env_params) and the
+  Environment parameters, as in the job summary, under the same headings and JSON keys
 
 The step is looked up by name in `job.steps`. If the step name doesn't match any step,
 an error is returned with the job name for context.
@@ -174,17 +256,20 @@ an error is returned with the job name for context.
 Three private structs organize the collected summary data:
 
 ```rust
-struct StepInfo {
+struct StepInfo<'a> {
     name: String,
     description: Option<String>,
     total_tasks: u64,
     task_params: Vec<(String, String)>,  // (name, type_name)
     envs: Vec<String>,
     deps: Vec<String>,
+    // and, borrowed from the created Job, the Step's Environment
+    // parameter values and (with ENV_PARAMS) its environment sections
 }
 
 struct ParamInfo {
     name: String,
+    description: Option<String>,
     param_type: String,
     value: String,
 }
@@ -197,8 +282,9 @@ struct EnvInfo {
 ```
 
 These are display-oriented — they hold string representations ready for output, not the
-original model types. Task parameters are sorted alphabetically by name for deterministic
-output.
+original model types, except for the borrowed `ENV_PARAMS` data. The environment sections are
+built once as a list of headings, lines, and JSON values, and the JSON and text outputs both
+walk that list. Task parameters are sorted alphabetically by name for deterministic output.
 
 ## Task Parameter Type Names
 

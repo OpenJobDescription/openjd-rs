@@ -13,9 +13,8 @@ use openjd_model::{create_job, decode_job_template, CallerLimits};
 
 use crate::env_params_common::{
     always_disabled, assert_errors, create_err, create_ok, entered_own, job_env_ref, job_ok,
-    job_params, limits, missing_entry, missing_parameters_message, rendered_values, table,
-    template_ctx, two_wrap_layers, yaml, Created, ValidationThenCreation, ALLOW, HEAD, RUN, STEP,
-    WRAP,
+    job_params, missing_entry, missing_parameters_message, rendered_values, table, template_ctx,
+    two_wrap_layers, yaml, Created, ValidationThenCreation, ALLOW, HEAD, RUN, STEP, WRAP,
 };
 
 fn scopes() -> String {
@@ -479,7 +478,7 @@ fn enable_if_is_evaluated_within_the_caller_budgets() {
                     r#""sum([1] * 1000) > 0""#,
                     CallerLimits {
                         max_eval_operations: Some(50),
-                        ..limits()
+                        ..CallerLimits::default()
                     },
                     "Expression operation count (1003) exceeded limit (50)\n  sum([1] * 1000) > \
                      0\n      ~~~~^~~~~~",
@@ -491,7 +490,7 @@ fn enable_if_is_evaluated_within_the_caller_budgets() {
                     r#""len('x' * 100000) > 0""#,
                     CallerLimits {
                         max_eval_memory_bytes: Some(1000),
-                        ..limits()
+                        ..CallerLimits::default()
                     },
                     "Expression memory usage (100136 bytes) exceeded limit (1000 bytes)\n  \
                      len('x' * 100000) > 0\n      ~~~~^~~~~~~~",

@@ -421,10 +421,7 @@ steps:
 /// an INT parameter, and refuse a value outside the range the same way.
 #[test]
 fn env_params_int_values_outside_the_range_are_refused() {
-    let limits = CallerLimits {
-        accept_unreleased_env_params: true,
-        ..CallerLimits::default()
-    };
+    let limits = CallerLimits::default();
     let decode_env = |default: &str, given: &str| {
         let template = format!(
             "specificationVersion: jobtemplate-2023-09

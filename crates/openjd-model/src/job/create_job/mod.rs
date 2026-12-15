@@ -862,10 +862,7 @@ mod tests {
                 "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "x"}}}}],
             }),
             Some(&["ENV_PARAMS", "EXPR"]),
-            &crate::CallerLimits {
-                accept_unreleased_env_params: true,
-                ..Default::default()
-            },
+            &crate::CallerLimits::default(),
         )
         .unwrap();
         let et = crate::decode_environment_template(

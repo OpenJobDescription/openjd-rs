@@ -28,7 +28,7 @@ openjd run <PATH> [--step <STEP>] [-p <KEY=VALUE>]... [-t <KEY=VALUE>]...
 | `-t`, `--task-param` | `Vec<String>` | No | — | Explicit task parameter values for a single task |
 | `--tasks` | `Option<String>` | No | — | JSON array or file of task parameter sets |
 | `--maximum-tasks` | `i64` | No | `-1` | Max tasks to run (-1 = all) |
-| `--environment` | `Vec<PathBuf>` | No | — | Additional environment template files |
+| `--environment` (alias `--env`) | `Vec<PathBuf>` | No | — | Environment Template files, attached in the order given (see [Environment Templates](#environment-templates-and-environment-parameters-env_params)) |
 | `--path-mapping-rules` | `Option<String>` | No | — | Path mapping rules (JSON or file://) |
 | `--run-dependencies` | `bool` | No | `false` | Run transitive dependency steps first |
 | `--no-run-dependencies` | `bool` | No | — | Explicit opt-out (default behavior) |
@@ -89,8 +89,9 @@ pub struct RunArgs {
 ## Execution Pipeline
 
 The async `execute()` entry point delegates to cohesive execution phases. A
-`RunContext` owns the `Session`, entered-environment ledger, failure state,
-interruption flag, task count, and session start time.
+`RunContext` owns the run's one `Session`, entered-environment ledger, failure state,
+interruption flag, task count, run start time, and the Session's working directory once
+it has ended with `--preserve`.
 
 ```
 execute(args).await
@@ -102,34 +103,35 @@ execute(args).await
   │   ├── Read and parse environment templates (--environment)
   │   ├── Parse CLI parameters → input_values
   │   ├── Load path mapping rules
-  │   ├── preprocess_job_parameters() → param_values
-  │   └── create_job() → Job
+  │   ├── preprocess_job_parameters() with the --environment templates
+  │   │   → param_values
+  │   └── create_job() with the --environment
+  │       templates → Job, whose job_environments start with the attached
+  │       Environments
   │
   ├── 2. SELECTION AND PREFLIGHT
   │   ├── Resolve step selection (explicit / auto-select / all)
   │   ├── Parse explicit task params and require a parameter space
-  │   ├── Determine step execution order
-  │   └── Validate RFC 0008's single-wrap-layer rule for every selected stack
+  │   └── Determine step execution order
   │
   ├── 3. SESSION CREATION
   │   ├── Create SessionConfig from parameters, path rules, and model profile
   │   └── Session::with_config()
   │
-  ├── 4. ENVIRONMENT ENTRY
-  │   ├── Enter environment template environments (--environment files)
-  │   └── Enter job environments (from template's jobEnvironments)
-  │
-  ├── 5. STEP EXECUTION
-  │   └── For each step:
+  ├── 4. STEP EXECUTION
+  │   └── For each step, in order (stopping after a failure or an interruption):
+  │       ├── Move to the step's job environments: exit entered ones (LIFO)
+  │       │   down to the longest prefix the step also enters with equal
+  │       │   Environment parameter values, then enter the rest with its values
   │       ├── Enter step environments
   │       ├── Execute tasks (explicit, lazy iteration, or no-param single task)
   │       └── Exit step environments (reverse order)
   │
-  ├── 6. ENVIRONMENT EXIT
+  ├── 5. ENVIRONMENT EXIT
   │   └── Exit every entered environment (LIFO), including any whose
   │       enter action failed (cleanup guarantee)
   │
-  └── 7. RESULTS
+  └── 6. RESULTS
       ├── Treat any observed interruption as a failed run
       ├── Capture run duration (before filesystem cleanup)
       ├── Cleanup session (unless --preserve) — on Windows this can block and
@@ -143,8 +145,9 @@ Each step unwinds to its pre-step baseline before propagating an error, and
 the outer execution phase always unwinds the remaining environments. Thus a
 `Session::run_task()` error cannot bypass environment cleanup.
 
-Selection and RFC 0008 preflight happen before session creation. Invalid runs
-therefore do not create a working directory or print session-start banners.
+Job creation (with the RFC 0008 single-layer check) and selection happen before session
+creation. Invalid runs therefore do not create a working directory or print session-start
+banners.
 
 ## Step Selection Logic
 
@@ -154,12 +157,17 @@ The step selection has three modes:
 2. **Auto-select** — If the job has exactly one step and no `--step` is provided, that
    step is selected automatically.
 3. **All steps** — If the job has multiple steps and no `--step` is provided, all steps
-   run in index order. Explicit task params (`--task-param`, `--tasks`) are not allowed
+   run in topological order (`StepDependencyGraph`). Explicit task params (`--task-param`, `--tasks`) are not allowed
    in this mode because they're ambiguous across steps.
 
 When `--run-dependencies` is set with an explicit step, `resolve_step_dependencies()`
 computes the transitive closure of dependencies and returns them in topological order
 (dependencies before dependents) via recursive DFS.
+
+Selection does not change which Environments a Step's Tasks run with: before each Step the
+Session moves to that Step's Environments ([Moving between Steps](#moving-between-steps)), so
+`--step C` for a Step that does not request an `ON_REQUEST` Environment does not enter it,
+even if another Step of the Job does.
 
 ## Task Execution Modes
 
@@ -240,59 +248,154 @@ CLI and the entire adaptive adjustment block is skipped. The iterator uses its
 
 ## Environment Lifecycle
 
-Environments are entered and exited in a strict order:
+`openjd run` runs every selected Step in one Session, with session ID `cli-<pid>` and one
+working directory. The combined Job's `job_environments` (`job_envs` below) list the
+attached Environments first, then the Job Template's own. Before each Step the Session moves
+to the Job Environments that Step enters (see [Moving between
+Steps](#moving-between-steps)):
 
 ```
-Enter:  env_templates[0], env_templates[1], ..., job_envs[0], job_envs[1], ...
-  For each step:
-    Enter:  step_envs[0], step_envs[1], ...
-    (run tasks)
-    Exit:   step_envs[N], ..., step_envs[1], step_envs[0]
-Exit:   job_envs[N], ..., job_envs[0], env_templates[N], ..., env_templates[0]
+For each step:
+  Exit:   the entered job_envs the step does not keep, most recent first
+  Enter:  the step's job_envs not yet entered, in Job order
+  Enter:  step_envs[0], step_envs[1], ...
+  (run tasks)
+  Exit:   step_envs[N], ..., step_envs[1], step_envs[0]
+Exit:   every entered job_env, most recent first
 ```
 
-Environment template environments (from `--environment` files) are converted from
-`template::Environment` to `job::Environment` via
-`openjd_model::convert_environment_with_symtab()`, passing a symbol table built from
-the preprocessed parameter values (`openjd_model::build_symbol_table(&param_values)`).
-This freezes the environment template's own `Param.*`/`RawParam.*` values into its
-`resolved_symtab`. The session resolves the environment's own `variables` and actions
-against it, and its RFC 0008 wrap-hook dispatch merges it into hook scope — a wrap hook
-resolved against a step's symbol table could not otherwise see the environment
-template's own parameters.
+When every Step enters the same Job Environments with equal values, as in every Job whose
+documents do not list `ENV_PARAMS`, the Session enters them once before the first step and
+exits them once after the last.
+
+Job creation gives each Job Environment, attached or the Job Template's own, a
+`resolved_symtab` holding the TEMPLATE-scope values it was resolved with (see
+[job-creation.md](../model/job-creation.md#the-result)). The CLI passes that table when it
+enters or exits the Environment, so its `onEnter`, `onExit`, and `variables` see `Job.Name`
+and `Job.EnvNames` (with `EXPR`), and the session's RFC 0008 wrap-hook dispatch merges it into hook scope,
+so a wrap hook sees an Environment Template's own `Param.*`/`RawParam.*` values.
 
 Step environments receive the step's `resolved_symtab` for format string and `let`
-resolution. Job and template environments receive `None` for the step symbol table, so
-the session resolves each against its own `resolved_symtab`: the table `create_job`
-gives an Environment of the Job, which holds the job-level symbols it references, such as
-`Job.Name`, or the frozen table above for an environment template (see [session.md § Enter](../sessions/session.md#enter) step 2).
+resolution.
 
-**Single-wrap-layer preflight (RFC 0008).** Before entering any environment,
-the CLI validates every session stack this run will build — external
-environment templates + `jobEnvironments` entries + each selected step's step
-environments — and rejects the run if more than one environment in any stack
-defines a wrap hook. The RFC requires rejection "before entering any
-Environment", so this happens before the first wrapper's own `onEnter` can
-run. The session's enter-time check (`SessionError::MultipleWrapEnvironments`)
-remains as defense in depth for library callers.
+**Single-wrap-layer check (RFC 0008).** Job creation applies the single-layer rule to every
+Step's Environment set and rejects the Job if more than one environment in a set defines a
+wrap hook (see [job-creation.md](../model/job-creation.md#step-7-value-checks-and-the-single-layer-rule)).
+It checks every Step of the Job, so `--step` does not exempt the Steps a run does not select.
+The RFC requires rejection "before entering any Environment", so this happens before the
+first wrapper's own `onEnter` can run. The session's enter-time check
+(`SessionError::MultipleWrapEnvironments`) remains as defense in depth for library callers.
 
 Every entered environment — template, job, and step scoped — is tracked in an
 `entered_envs` list of `EnteredEnvironment` values containing its identifier,
-name, and optional step symbol table. A failed enter action marks the session
+name, symbol table, and, for a Job Environment, its index in the combined Job's
+`job_environments` and the Environment parameter values it was entered with. A failed
+enter action marks the session
 failed but still records the environment (the session keeps a failed-enter environment on its stack),
 prints the failing action's `Process exited with code: N` line when it has an
 exit code (a failure before the action starts, such as a symbol table that can't
 be built, has none), and skips
 entering further environments and running tasks. Step environments are
 unwound to the pre-step baseline at the end of each step (or after a step-env
-enter failure); final cleanup then exits every remaining recorded environment
-in LIFO order. This is the OpenJD cleanup guarantee (extended to wrapped
+enter failure); before the next step, Job Environments are unwound to the prefix that step
+keeps; final cleanup then exits every remaining recorded environment in LIFO order. This is
+the OpenJD cleanup guarantee (extended to wrapped
 exits by RFC 0008 "Lifecycle and cleanup guarantees"): every environment
 entered or attempted has its `onExit` (or substituted `onWrapEnvExit`) run
 before the session ends, unless the exit call itself fails before its action
 starts (for example when the exit's symbol table can't be built), which the
 session counts as the exit. An environment rejected before entry is not recorded
 and not exited.
+
+## Environment Templates and Environment Parameters (ENV_PARAMS)
+
+Each `--environment` file is an Environment Template that the scheduler attaches, in the
+order given (§3.2.1), labeled with its path as given so that messages name it. A file that
+does not parse or validate fails the run with `Environment Template '<path>': <error>`. The
+CLI merges the Job Parameter definitions of all the documents (`preprocess_job_parameters`,
+§1.2.1, with the attached templates, so its messages name each document by its label too),
+then calls `openjd_model::create_job` with the attached templates, the merged values, and the
+Job Template's default validation context with the CLI's caller limits. It does so for every Job Template, whether or not a document lists
+`ENV_PARAMS`. Job creation resolves the `environment:` entries against the attached
+Environments, fixes each Step's Environment set, and computes each Step's effective values
+(Template Schemas §7.4.1; see
+[job-creation.md](../model/job-creation.md#environments-and-their-values-env_params)).
+
+What the CLI adds:
+
+- Job creation reports no warnings, so `openjd run` prints none; `openjd check` with the same
+  `--environment` templates prints the submission's warnings.
+- A job-creation error fails the run with exit code 1 before any Session starts. With
+  `--environment` it is one `Submission` validation error whose paths start with the
+  document, and without it a `JobTemplate` validation error with the Job Template's own
+  paths. Like every job-creation error it is followed by the Job Template's help text:
+
+  ```
+  ERROR: Model validation error: 1 validation error for Submission
+  JobTemplate -> steps[0] -> dependencies[0] -> parameters -> Seats:
+  	is not a valid INT value: Cannot parse 'abc' as integer
+  ```
+
+  Errors are listed in job creation's order (see
+  [job-creation.md](../model/job-creation.md#error-order)).
+- `openjd run` does not match host requirements against the local host. Job creation still
+  combines each Step's (§3.3.3) and rejects a conflict, and `openjd summary` shows the
+  combined set.
+
+### Moving between Steps
+
+A Session may run a Step's Tasks only when the Environments it has entered are exactly the
+Step's, entered with equal values (§3.2.2, How Jobs Are Run). Before each selected Step, in
+the order they run, `openjd run` moves its Session:
+
+1. It lists the combined Job's Environments that the Step enters
+   (`job::Step::enters_job_environment`), in Job order, each with the Step's values for it
+   (`job::Step::environment_parameters_for`). Both look an Environment up by document and
+   name, since an attached Environment may share its name with a Job Environment (§3.2.1
+   item 4).
+2. It keeps the longest prefix of the entered Job Environments in which every entry is the
+   same Environment (the same index in `job_environments`) entered with values equal to the
+   Step's (`EnvironmentParameterValues::values_equal`, §3.2.2), or with no values on both
+   sides.
+3. It exits the rest, most recently entered first, and then enters the Step's remaining
+   Environments in order.
+
+An environment above the first difference is exited and entered again even when its own
+values are unchanged, because exits follow the reverse of entry order. For example, if Step
+A enters `First`, the `ON_REQUEST` `Middle`, and `Last`, and Step B enters only `First` and
+`Last`, the Session exits `Last` and `Middle` and enters `Last` again before B. Steps are
+never reordered to reduce re-entries.
+
+The run prints no message of its own for a move. The `Exiting Environment: <name>` and
+`Entering Environment: <name>` banners, which precede the Step's `Running step '<name>'`
+line, show it. A move exits environments the way the end of the run does, so an Environment
+entered under an RFC 0008 wrapper is exited through the wrapper's `onWrapEnvExit` while the
+wrapper is still entered, and entered again through its `onWrapEnvEnter`. A failed action or
+an interruption stops the run before the next Step's move. A failed `onExit` or `onEnter`
+during a move stops it too: the Session enters no further environment and does not run the
+Step, then exits every entered environment (including one whose enter failed), and the run
+fails.
+
+### Environment parameter values
+
+Each Job Environment is entered through `Session::enter_environment` with the Step's
+values for it as its `parameters`. An Environment that declares no parameters, and every Step
+Environment, is entered with none. After the `Entering Environment` banner the values are
+printed before path mapping, in parameter-name order (not declaration order), in the display
+form `Param.*` values use (`ExprValue::to_display_string`):
+
+```
+Environment parameter values:
+Channels(STRING) = conda-forge
+Packages(STRING) = ffmpeg=7
+```
+
+A RANGE_EXPR value prints in canonical form (`1,2,3` as `1-3`), a FLOAT with the text it was
+written with (`3.10`), a list as `[1, 2]` or `["/a", "/b"]`, and a PATH value or LIST[PATH]
+element as stored, on every host (`/in.mp4` stays `/in.mp4` on Windows). The Session binds
+the values as `Env.Param.*` and `Env.RawParam.*` for that Environment only, and reuses them for
+its `onExit` and wrap hooks (see
+[session.md](../sessions/session.md#enter-with-environment-parameter-values-env_params)).
 
 ## Script Runtime Delegation
 
@@ -330,9 +433,8 @@ template decode uses `common::caller_limits()` (early failure on the
 lower bound), `create_job` carries the same limits on its
 `ValidationContext` (early failure once parameter values are bound),
 and the session mirrors them via `SessionConfig::limits` (the
-authoritative check on final values). As its `create_job` context the
-CLI passes `job_template.default_validation_context()`, with those
-caller limits layered on.
+authoritative check on final values). As its job-creation context the CLI passes
+`job_template.default_validation_context()` with those caller limits.
 
 ## Result Output
 
@@ -349,8 +451,11 @@ Working directory preserved at: /tmp/OpenJD/k3x9_q2m
 Job: MyJob
 Step: Render
 Duration: 42.123 seconds
-Tasks run: 100
+Chunks run: 100
 ```
+
+A run that ends with an error before the summary still prints the `Working directory
+preserved at:` line when `--preserve` is given.
 
 ### JSON
 
@@ -361,7 +466,7 @@ Tasks run: 100
   "job_name": "MyJob",
   "step_name": "Render",
   "duration": 42.123,
-  "tasks_run": 100
+  "chunks_run": 100
 }
 ```
 
@@ -373,7 +478,7 @@ message: Session ended successfully
 job_name: MyJob
 step_name: Render
 duration: 42.123
-tasks_run: 100
+chunks_run: 100
 ```
 
 ## Error Handling and Exit Codes
@@ -406,5 +511,5 @@ via `Result::Err`, which `main()` prints to stderr before exiting with code 1.
 | Signal handling | SIGINT/SIGTERM handlers with `cancel()` | Tokio signal task cancels the session token |
 | Adaptive chunking | In `LocalSession._run_tasks_adaptive_chunking()` | Inline in task iteration loop |
 | Step ordering | `StepDependencyGraph` topological sort for all-steps mode | `StepDependencyGraph` topological sort |
-| Environment conversion | Implicit (Python sessions accept template types) | Explicit `convert_environment_with_symtab()` call |
+| Environment conversion | Implicit (Python sessions accept template types) | Done by job creation (`create_job`) |
 | Callback | `LocalSession._action_callback()` handles states | No callback; result checked after each await |

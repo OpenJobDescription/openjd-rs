@@ -258,6 +258,12 @@ pub struct JsCallerLimits {
     pub max_step_count: Option<usize>,
     #[serde(default)]
     pub max_env_count: Option<usize>,
+    /// Maximum number of `environment:` entries (`ENV_PARAMS`) in one
+    /// Step's `dependencies`, counted as written. JS key
+    /// `maxStepEnvironmentEntries`. Mirrors
+    /// [`openjd_model::CallerLimits::max_step_environment_entries`].
+    #[serde(default)]
+    pub max_step_environment_entries: Option<usize>,
     #[serde(default)]
     pub max_task_count: Option<u64>,
     #[serde(default)]
@@ -284,16 +290,12 @@ impl JsCallerLimits {
     }
 
     /// Convert to the Rust-side struct for a call into
-    /// `openjd_model`. Cheap — copies ten `Option` scalars.
+    /// `openjd_model`. Cheap — copies eleven `Option` scalars.
     pub fn as_rust(&self) -> openjd_model::CallerLimits {
         openjd_model::CallerLimits {
             max_step_count: self.max_step_count,
             max_env_count: self.max_env_count,
-            // Counts `environment:` entries (ENV_PARAMS). This crate never
-            // sets `accept_unreleased_env_params`, so no template it decodes
-            // can list ENV_PARAMS, and the JS surface has no field for the
-            // limit.
-            max_step_environment_entries: None,
+            max_step_environment_entries: self.max_step_environment_entries,
             max_task_count: self.max_task_count,
             max_step_script_size: self.max_step_script_size,
             max_environment_size: self.max_environment_size,
@@ -302,7 +304,6 @@ impl JsCallerLimits {
             max_resolved_data_len: self.max_resolved_data_len,
             max_eval_memory_bytes: self.max_eval_memory_bytes,
             max_eval_operations: self.max_eval_operations,
-            accept_unreleased_env_params: false,
         }
     }
 
@@ -364,6 +365,24 @@ impl JsJob {
     #[wasm_bindgen(getter, js_name = "stepNames")]
     pub fn step_names(&self) -> Vec<String> {
         self.inner.steps.iter().map(|s| s.name.clone()).collect()
+    }
+
+    /// The Job Environments the Step at 0-based `step_index` enters
+    /// (`ENV_PARAMS`), in the Job's Environment order, as
+    /// `{document, environment}` objects: every Job Environment for a Step
+    /// without `environmentStatuses`, else its `ENTERED` rows of a scope
+    /// other than `STEP` (`job::Job::entered_job_environments`). Throws for
+    /// an index that names no Step.
+    #[wasm_bindgen(js_name = "enteredJobEnvironments")]
+    pub fn entered_job_environments(&self, step_index: usize) -> Result<JsValue, JsError> {
+        let step = self.inner.steps.get(step_index).ok_or_else(|| {
+            JsError::new(&format!(
+                "step index {step_index} is out of range for a Job with {} Steps",
+                self.inner.steps.len()
+            ))
+        })?;
+        serde_wasm_bindgen::to_value(&self.inner.entered_job_environments(step))
+            .map_err(serde_wasm_to_js_error)
     }
 }
 
@@ -728,6 +747,14 @@ pub fn decode_environment_template_from_object(
 /// `params` is a JS object mapping parameter names to string values.
 /// `pathOptions` controls how `PATH` parameters are resolved. Construct
 /// with `new PathParameterOptions(jobTemplateDir, currentWorkingDir)`.
+/// It applies to Job Parameters only: `ENV_PARAMS` Environment parameter
+/// values evaluate with POSIX semantics (Expression Language §1.2.1), and
+/// a PATH value of any form is used as given (Template Schemas §4.5
+/// item 3).
+///
+/// `createJob` takes no Environment Templates, so with `ENV_PARAMS` an
+/// `environment:` dependency that names no Job Environment makes it throw
+/// unless the entry has `required: false`, in which case it is dropped.
 ///
 /// `limits` lets the host cap task count and other resource limits.
 /// `maxTaskCount` is checked after parameter space expansion.

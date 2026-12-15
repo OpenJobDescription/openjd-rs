@@ -74,18 +74,10 @@ Currently implements `2023-09` with extensions:
   Re-materialization of the wrap environment's embedded files on each task
   run (needed to resolve `Env.File.*` inside `onWrapTaskRun` scripts) is a
   follow-up.
-- `ENV_PARAMS` (RFC 0010), in part: decode of its template fields, their structural checks, and
-  template validation of their format strings and expression fields in their scopes, of §3.2
-  constraints 2 to 9 and literal values, and of the §3.3 host-requirement rules ENV_PARAMS relaxes
-  ([validation.md](validation.md#pass-11-env_params-gating)). Decoding accepts a template that
-  lists it only when the caller sets `CallerLimits::accept_unreleased_env_params`, a
-  `#[doc(hidden)]` opt-in that only the workspace's own tests set; for every other caller the name is
-  unsupported, as on a build without the extension. It is not in `ModelExtension::ALL`, and
-  `ModelExtension`'s `FromStr` does not parse it. Job creation decides each Step's Environments of the Job by
-  their `activation` and the Step's entries, computes and checks each Step's effective values for
-  them, and binds `Env.Param.*` and `Env.RawParam.*` as unresolved for an Environment's
-  carried-forward checks
-  ([job-creation.md](job-creation.md#environments-and-their-values-env_params)); it does not
-  read the other ENV_PARAMS fields, except that it resolves an attribute's
-  `anyOf` or `allOf` written as one expression and accepts an empty `hostRequirements`. The Python reference does not implement the extension, so there is no Python behavior
-  to match.
+- `ENV_PARAMS` (RFC 0010) — decode and template validation ([validation.md](validation.md)),
+  job creation with or without attached Environment Templates and `check_environment_templates`
+  ([job-creation.md](job-creation.md#environments-and-their-values-env_params)), the
+  openjd-sessions runtime
+  ([session.md](../sessions/session.md#enter-with-environment-parameter-values-env_params)), and
+  the CLI ([../cli/run.md](../cli/run.md)). The Python reference does not implement it, so there
+  is no Python behavior to match.

@@ -16,6 +16,11 @@ pub struct CheckArgs {
     /// Extensions to support (comma-separated or repeated). Empty string disables all.
     #[arg(long = "extensions")]
     pub extensions: Option<String>,
+
+    /// Environment Template files to check a Job Template against, in the
+    /// order a queue would attach them (repeatable)
+    #[arg(long = "environment", alias = "env")]
+    pub environments: Vec<PathBuf>,
 }
 
 pub fn execute(args: CheckArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -41,13 +46,32 @@ pub fn execute(args: CheckArgs) -> Result<(), Box<dyn std::error::Error>> {
     let version = version_str.parse::<openjd_model::TemplateSpecificationVersion>();
     match version {
         Ok(v) if v.is_job_template() => {
-            parse::decode_job_template(
+            let job_template = parse::decode_job_template(
                 template_value,
                 Some(&supported),
                 &crate::common::caller_limits(),
             )?;
+            let env_templates =
+                crate::common::read_environment_templates(&args.environments, &supported)?;
+            let labels = crate::common::environment_labels(&args.environments);
+            let attached = crate::common::attach_environment_templates(&env_templates, &labels);
+            let ctx = crate::common::submission_context(&job_template);
+            if !attached.is_empty() {
+                check_with_environments(&job_template, &attached, &ctx)?;
+            }
+            let statuses = openjd_model::known_environment_statuses(&job_template, &attached, &ctx);
+            for line in left_out_lines(&job_template, &statuses) {
+                println!("{line}");
+            }
         }
         Ok(v) if v.is_environment_template() => {
+            if !args.environments.is_empty() {
+                return Err(
+                    "--environment applies only when checking a Job Template; this is an \
+                     Environment Template."
+                        .into(),
+                );
+            }
             parse::decode_environment_template(
                 template_value,
                 Some(&supported),
@@ -61,4 +85,78 @@ pub fn execute(args: CheckArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     println!("Template at '{}' passes validation checks.", path.display());
     Ok(())
+}
+
+/// The checks of `job_template` with `attached` that need no Job Parameter
+/// values: the Job Parameter merge and the satisfiability of each merged
+/// definition's constraints (Template Schemas §1.2.1), then
+/// `check_environment_templates` (§3.2). Warnings go to stderr.
+fn check_with_environments(
+    job_template: &openjd_model::template::JobTemplate,
+    attached: &[openjd_model::AttachedEnvironmentTemplate<'_>],
+    ctx: &openjd_model::ValidationContext,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for merged in openjd_model::merge_job_parameter_definitions(job_template, attached)? {
+        merged.validate_satisfiable()?;
+    }
+    let warnings = openjd_model::check_environment_templates(job_template, attached, ctx)?;
+    crate::common::print_submission_warnings(&warnings);
+    Ok(())
+}
+
+/// The lines for each Step's Environments that its Sessions would enter
+/// but that are certainly left out before the Job is created
+/// (`ENV_PARAMS`, Template Schemas §4 items 6 and 7): one naming those its
+/// own `enableIf` disables, in the order a Session enters them, then one
+/// for each that an earlier Environment of its `exclusiveGroup`
+/// supersedes, naming the winner when that is known.
+fn left_out_lines(
+    jt: &openjd_model::template::JobTemplate,
+    statuses: &[openjd_model::job::StepEnvironmentStatuses],
+) -> Vec<String> {
+    use openjd_model::job::{EnvironmentScope, EnvironmentStatus};
+    let label =
+        |name: &str, scope: EnvironmentScope, document: &openjd_model::job::Document| match scope {
+            EnvironmentScope::Job => format!("'{name}' (jobEnvironments)"),
+            EnvironmentScope::Step => format!("'{name}' (stepEnvironments)"),
+            // `Attached`, and any later scope, by its document.
+            _ => format!("'{name}' ({document})"),
+        };
+    let mut lines = Vec::new();
+    for (step, statuses) in jt.steps.iter().zip(statuses) {
+        let envs = &statuses.environments;
+        let disabled: Vec<String> = envs
+            .iter()
+            .filter(|s| s.status == EnvironmentStatus::Disabled)
+            .map(|s| label(&s.environment, s.scope, &s.document))
+            .collect();
+        if !disabled.is_empty() {
+            let noun = if disabled.len() == 1 {
+                "Environment"
+            } else {
+                "Environments"
+            };
+            lines.push(format!(
+                "Step '{}': enableIf: false disables {noun} {} for its Sessions.",
+                step.name,
+                disabled.join(", ")
+            ));
+        }
+        for s in envs
+            .iter()
+            .filter(|s| s.status == EnvironmentStatus::Superseded)
+        {
+            let winner = s.superseded_by.as_ref().map_or(String::new(), |w| {
+                format!(" with {}", label(&w.environment, w.scope, &w.document))
+            });
+            lines.push(format!(
+                "Step '{}': exclusiveGroup '{}' supersedes Environment {}{winner} for its \
+                 Sessions.",
+                step.name,
+                s.exclusive_group.as_deref().unwrap_or_default(),
+                label(&s.environment, s.scope, &s.document),
+            ));
+        }
+    }
+    lines
 }

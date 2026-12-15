@@ -37,7 +37,7 @@ Each command module exports an `Args` struct (clap derive) and an `execute()` fu
 
 | Dependency | Purpose |
 |------------|---------|
-| `openjd-model` | `parse::*` (template, job parameter file and task file parsing and template decoding), `create_job`, `preprocess_job_parameters`, `StepParameterSpaceIterator`, job/template types |
+| `openjd-model` | `parse::*` (template, job parameter file and task file parsing and template decoding), `create_job`, `preprocess_job_parameters`, `check_environment_templates` and `known_environment_statuses` (`ENV_PARAMS`), `StepParameterSpaceIterator`, job/template types |
 | `openjd-sessions` | `Session`, `SessionConfig`, `ActionState`, `PathMappingRule` |
 | `openjd-expr` | `ExprValue`, `SymbolTable`, serialized symbol tables, host path format |
 | `clap` | Argument parsing via derive macros (`Parser`, `Subcommand`, `Args`) |
@@ -57,6 +57,13 @@ normalization from the run module.
 - `parse_cli_parameters(&[String], &HashSet<String>) -> Result<HashMap<String, ExprValue>>` — Parses `-p`/`--parameter` arguments; the set names the FLOAT parameters (see [parameter-parsing.md](parameter-parsing.md#value-coercion))
 - `float_parameter_names(&JobTemplate, &[EnvironmentTemplate]) -> HashSet<String>` — The FLOAT parameter names for `parse_cli_parameters`
 - `strip_extended_prefix(&Path) -> PathBuf` — Removes Windows extended-length path prefixes
+
+**Shared by the commands, in `common.rs` (crate-internal):** besides file reading,
+`caller_limits`, and extension parsing, the helpers that keep `run`, `check`, and `summary`
+consistent for `--environment`: the job-creation validation context, reading the
+Environment Templates and attaching them as `AttachedEnvironmentTemplate`s labeled with
+their paths, printing submission warnings, and formatting one Environment's parameter values
+for display.
 
 ## Entry Point Flow
 
@@ -152,11 +159,11 @@ This is deferred until there's demand for it.
 
 ### Extension Default List
 
-All commands that accept `--extensions` default to enabling all supported extensions:
-`["TASK_CHUNKING", "REDACTED_ENV_VARS", "FEATURE_BUNDLE_1", "EXPR"]`. This matches the
-Python CLI's `SUPPORTED_EXTENSIONS` list. The default is hardcoded in each command's
-`execute()` function rather than centralized — a minor duplication that could be extracted
-to a shared constant if more commands are added.
+All commands that accept `--extensions` default to enabling all supported extensions,
+`openjd_model::ModelExtension::ALL`: `TASK_CHUNKING`, `REDACTED_ENV_VARS`,
+`FEATURE_BUNDLE_1`, `EXPR`, `WRAP_ACTIONS`, and `ENV_PARAMS`. The first four match
+the Python CLI's `SUPPORTED_EXTENSIONS` list. The shared extension parser in `common.rs`
+and the context help in `help.rs` both read `ALL`, so the list is not duplicated.
 
 An empty string (`--extensions ""`) disables all extensions, which is useful for testing
 strict base-spec compliance.

@@ -202,7 +202,8 @@ pub fn print_cli_result(result: &dyn CliResult, format: &str) {
 }
 
 /// Parse and validate the `--extensions` argument.
-/// Returns an error if any extension name is not recognized.
+/// Returns an error if any extension name is not in
+/// [`openjd_model::ModelExtension::ALL`].
 pub fn parse_extensions(arg: &Option<String>) -> Result<Vec<String>, String> {
     let supported = supported_extensions();
     match arg {
@@ -230,6 +231,104 @@ pub fn parse_extensions(arg: &Option<String>) -> Result<Vec<String>, String> {
     }
 }
 
+/// The validation context for creating a Job from `job_template` and
+/// applying Environment Templates to it: the template's own profile and
+/// the CLI's caller limits.
+pub fn submission_context(
+    job_template: &openjd_model::template::JobTemplate,
+) -> openjd_model::ValidationContext {
+    job_template
+        .default_validation_context()
+        .with_caller_limits(caller_limits())
+}
+
+/// Read and decode each `--environment` Environment Template, in order.
+pub fn read_environment_templates(
+    paths: &[std::path::PathBuf],
+    supported_exts: &[&str],
+) -> Result<Vec<openjd_model::template::EnvironmentTemplate>, Box<dyn std::error::Error>> {
+    let mut templates = Vec::with_capacity(paths.len());
+    for env_path in paths {
+        let env_content = read_input_file(env_path)?;
+        // A parse or validation error names the file, since several
+        // `--environment` files may be given.
+        let named = |e: openjd_model::ModelError| {
+            format!("Environment Template '{}': {e}", env_path.display())
+        };
+        let env_value = openjd_model::template::parse::document_string_to_object(
+            &env_content,
+            document_type(env_path),
+            &caller_limits(),
+        )
+        .map_err(named)?;
+        templates.push(
+            openjd_model::template::parse::decode_environment_template(
+                env_value,
+                Some(supported_exts),
+                &caller_limits(),
+            )
+            .map_err(named)?,
+        );
+    }
+    Ok(templates)
+}
+
+/// How messages name each `--environment` document: its path as given.
+pub fn environment_labels(paths: &[std::path::PathBuf]) -> Vec<String> {
+    paths.iter().map(|p| p.display().to_string()).collect()
+}
+
+/// The Environment Templates as attached to a submission, in order, each
+/// labeled with its path.
+pub fn attach_environment_templates<'a>(
+    templates: &'a [openjd_model::template::EnvironmentTemplate],
+    labels: &'a [String],
+) -> Vec<openjd_model::AttachedEnvironmentTemplate<'a>> {
+    templates
+        .iter()
+        .zip(labels)
+        .map(|(t, label)| openjd_model::AttachedEnvironmentTemplate::new(t).with_label(label))
+        .collect()
+}
+
+/// Print each submission warning to stderr, as `WARNING: <path>: <message>`.
+pub fn print_submission_warnings(warnings: &[openjd_model::SubmissionWarning]) {
+    for warning in warnings {
+        eprintln!("WARNING: {warning}");
+    }
+}
+
+/// One Environment's parameter values for display, in parameter-name
+/// order (the order of the stored table, not the declaration order): the
+/// name, the parameter type as the spec writes it (`STRING`,
+/// `LIST[PATH]`, ...), and the value before path mapping, in the display
+/// form `Param.*` values use (`ExprValue::to_display_string`: a list is
+/// `[1, 2]` or `["a", "b"]`; a RANGE_EXPR value in canonical form). A PATH
+/// value, or `LIST[PATH]` element, is shown as stored, on every host. An
+/// entry that does not decode, in a table the model did not produce, is
+/// left out.
+pub fn environment_parameter_entries(
+    values: &openjd_model::job::EnvironmentParameterValues,
+) -> Vec<(String, String, String)> {
+    let Ok(entries) = values.values.entries() else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            // The POSIX format leaves a path's text as it is; the host's
+            // would turn `/` into `\` on Windows.
+            let value = entry
+                .decode(openjd_expr::path_mapping::PathFormat::Posix)
+                .ok()?;
+            let ty = entry.ty.to_string();
+            let ty = openjd_model::JobParameterType::from_spec_str(&ty)
+                .map_or(ty, |t| t.as_spec_str().to_string());
+            Some((entry.name.to_string(), ty, value.to_display_string()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod limits_tests {
     use super::*;
@@ -250,5 +349,40 @@ mod limits_tests {
         assert_eq!(limits.max_resolved_data_len, None);
         assert_eq!(limits.max_eval_memory_bytes, None);
         assert_eq!(limits.max_eval_operations, None);
+    }
+}
+
+#[cfg(test)]
+mod environment_parameter_entries_tests {
+    use super::*;
+
+    /// PATH values, and LIST[PATH] elements, are shown as stored, with the
+    /// separators they were written with, on every host: on Windows a
+    /// stored `/in.mp4` is not shown as `\in.mp4`.
+    #[test]
+    fn path_values_are_shown_as_stored() {
+        let values = openjd_model::job::EnvironmentParameterValues {
+            document: openjd_model::job::Document::JobTemplate,
+            environment: "E".to_string(),
+            values: openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([
+                {"name": "In", "type": "path", "value": "/in.mp4"},
+                {"name": "Dirs", "type": "list[path]", "value": ["/a/b", "C:\\c", "d/e"]},
+                {"name": "S", "type": "string", "value": "/s"},
+            ])),
+        };
+        let entries = environment_parameter_entries(&values);
+        let shown = |name: &str| {
+            entries
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .map(|(_, ty, value)| format!("{ty} {value}"))
+        };
+        assert_eq!(shown("In").as_deref(), Some("PATH /in.mp4"));
+        assert_eq!(
+            shown("Dirs").as_deref(),
+            Some(r#"LIST[PATH] ["/a/b", "C:\\c", "d/e"]"#)
+        );
+        assert_eq!(shown("S").as_deref(), Some("STRING /s"));
+        assert_eq!(entries.len(), 3);
     }
 }

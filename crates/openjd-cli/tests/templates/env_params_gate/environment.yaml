@@ -1,3 +1,0 @@
-specificationVersion: environment-2023-09
-extensions: [ENV_PARAMS, EXPR]
-environment: {name: E, variables: {V: v}}

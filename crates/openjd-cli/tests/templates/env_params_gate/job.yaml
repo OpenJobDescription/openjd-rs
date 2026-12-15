@@ -1,6 +1,0 @@
-specificationVersion: jobtemplate-2023-09
-extensions: [ENV_PARAMS, EXPR]
-name: J
-steps:
-- name: S
-  script: {actions: {onRun: {command: x}}}

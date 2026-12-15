@@ -11,9 +11,8 @@ mod result;
 pub use params::{float_parameter_names, parse_cli_parameters};
 
 use clap::Args;
-use openjd_model::job::{Environment, Job, Step};
+use openjd_model::job::{Document, Environment, EnvironmentParameterValues, Job, Step};
 use openjd_model::template::parse;
-use openjd_model::template::EnvironmentTemplate;
 use openjd_model::types::{JobParameterValues, ModelProfile, TaskParameterSet};
 use openjd_model::StepDependencyGraph;
 use openjd_sessions::action::ActionState;
@@ -33,8 +32,13 @@ type RunError = Box<dyn std::error::Error>;
 type EnvSymtab = Option<openjd_expr::SerializedSymbolTable>;
 
 struct PreparedRun {
+    /// The Job combined with the attached Environment Templates: their
+    /// Environments lead `job_environments`, and each Step's
+    /// `environment_parameters` covers them.
     job: Job,
-    env_templates: Vec<EnvironmentTemplate>,
+    /// The document of each entry of `job.job_environments`, index for
+    /// index.
+    environment_documents: Vec<Document>,
     param_values: JobParameterValues,
     path_rules: Vec<PathMappingRule>,
     revision_profile: ModelProfile,
@@ -50,6 +54,41 @@ struct EnteredEnvironment {
     identifier: String,
     name: String,
     symtab: EnvSymtab,
+    /// Which Job Environment this is, and the values it was entered with;
+    /// `None` for a Step Environment.
+    job_environment: Option<EnteredJobEnvironment>,
+}
+
+/// The identity of an entered Job Environment and the Environment
+/// parameter values the Session entered it with (Template Schemas §3.2.2).
+struct EnteredJobEnvironment {
+    /// Index into the combined Job's `job_environments`, which names the
+    /// Environment by `(document, name)`.
+    job_environment_index: usize,
+    values: Option<EnvironmentParameterValues>,
+}
+
+impl EnteredJobEnvironment {
+    /// Whether a Step that enters `target` can keep this entry: the same
+    /// Job Environment, entered with values equal to the Step's
+    /// ([`EnvironmentParameterValues::values_equal`]), or without values on
+    /// both sides.
+    fn matches(&self, target: &JobEnvironmentTarget<'_>) -> bool {
+        self.job_environment_index == target.job_environment_index
+            && match (&self.values, target.values) {
+                (None, None) => true,
+                (Some(entered), Some(wanted)) => entered.values_equal(wanted),
+                _ => false,
+            }
+    }
+}
+
+/// A Job Environment a Step enters, with the Step's values for it.
+struct JobEnvironmentTarget<'a> {
+    /// Index into the combined Job's `job_environments`.
+    job_environment_index: usize,
+    env: &'a Environment,
+    values: Option<&'a EnvironmentParameterValues>,
 }
 
 struct RunContext {
@@ -59,6 +98,9 @@ struct RunContext {
     started_at: Instant,
     tasks_run: usize,
     session_failed: bool,
+    /// The Session's working directory, once the Session has ended with
+    /// `--preserve`.
+    preserved_dir: Option<PathBuf>,
 }
 
 impl RunContext {
@@ -87,17 +129,100 @@ impl RunContext {
         self.session_failed || self.interrupted.load(Ordering::SeqCst)
     }
 
-    async fn enter_environment(&mut self, env: &Environment, name: &str, symtab: EnvSymtab) {
+    /// End the Session: keep its working directory when `preserve`
+    /// (recording it for the result), else remove it.
+    fn end_session(&mut self, preserve: bool) {
+        if preserve {
+            self.preserved_dir = Some(self.session.working_directory().to_path_buf());
+        } else {
+            self.session.cleanup();
+        }
+    }
+
+    /// Print the preserved working directory, for a run that ends with an
+    /// error before its result is reported.
+    fn print_preserved_dir(&self) {
+        if let Some(dir) = &self.preserved_dir {
+            println!("Working directory preserved at: {}", dir.display());
+        }
+    }
+
+    /// Move the Session's entered Job Environments to `targets`, in order
+    /// (How Jobs Are Run, Environment Parameters): exit entered Environments, from the most
+    /// recently entered, until what remains is a prefix of `targets` whose
+    /// every entry [`matches`](EnteredJobEnvironment::matches), then enter
+    /// the rest of `targets` in order. Entering stops at the first failure
+    /// or an interruption ([`is_stopping`](Self::is_stopping)), so the
+    /// entered set then falls short of `targets` and the caller must not
+    /// run the Step. Called between Steps, when no Step Environment is
+    /// entered. Exits go through
+    /// [`exit_environments_down_to`](Self::exit_environments_down_to), so
+    /// an Environment entered under a wrapper is exited through its
+    /// `onWrapEnvExit` while the wrapper is still entered.
+    async fn move_to_job_environments(&mut self, targets: &[JobEnvironmentTarget<'_>]) {
+        let kept = self
+            .entered_envs
+            .iter()
+            .zip(targets)
+            .take_while(|(entered, target)| {
+                entered
+                    .job_environment
+                    .as_ref()
+                    .is_some_and(|job_env| job_env.matches(target))
+            })
+            .count();
+        self.exit_environments_down_to(kept).await;
+        for target in &targets[kept..] {
+            if self.is_stopping() {
+                break;
+            }
+            // The Environment's own frozen table carries the symbols job
+            // creation resolved for it (`Job.Name`, `Job.EnvNames`, and an
+            // attached Environment's own `Param.*`); a Session builds an
+            // Environment's scope from the table it is given.
+            self.enter_environment(
+                target.env,
+                &target.env.name,
+                target.env.resolved_symtab.clone(),
+                Some(EnteredJobEnvironment {
+                    job_environment_index: target.job_environment_index,
+                    values: target.values.cloned(),
+                }),
+            )
+            .await;
+        }
+    }
+
+    /// Enter `env`. `job_environment` names the Job Environment it is and
+    /// carries its Environment parameter values (`ENV_PARAMS`), if it
+    /// declares parameters; it is `None` for a Step Environment, which
+    /// declares none. The values are printed after the banner, as given
+    /// (before path mapping).
+    async fn enter_environment(
+        &mut self,
+        env: &Environment,
+        name: &str,
+        symtab: EnvSymtab,
+        job_environment: Option<EnteredJobEnvironment>,
+    ) {
+        let values = job_environment.as_ref().and_then(|j| j.values.as_ref());
         self.print_action_banner(&format!("Entering Environment: {name}"));
+        if let Some(values) = values {
+            println!("{}\tEnvironment parameter values:", self.timestamp());
+            for (name, ty, value) in crate::common::environment_parameter_entries(values) {
+                println!("{}\t{name}({ty}) = {value}", self.timestamp());
+            }
+        }
         match self
             .session
-            .enter_environment(env, symtab.as_ref(), None, None, None)
+            .enter_environment(env, symtab.as_ref(), values, None, None)
             .await
         {
             Ok(identifier) => self.entered_envs.push(EnteredEnvironment {
                 identifier,
                 name: name.to_string(),
                 symtab,
+                job_environment,
             }),
             Err(e) => {
                 eprintln!("ERROR: Environment setup failed: {e}");
@@ -117,6 +242,7 @@ impl RunContext {
                             identifier: identifier.clone(),
                             name: name.to_string(),
                             symtab,
+                            job_environment,
                         });
                     }
                 }
@@ -220,7 +346,8 @@ pub struct RunArgs {
     #[arg(long = "tasks", conflicts_with_all = ["task_params", "maximum_tasks"])]
     pub tasks: Option<String>,
 
-    /// Environment template files
+    /// Environment Template files, attached in the order given; their
+    /// Environments are entered before the Job's own (repeatable)
     #[arg(long = "environment", alias = "env")]
     pub environments: Vec<PathBuf>,
 
@@ -335,6 +462,7 @@ mod tests {
             started_at: Instant::now(),
             tasks_run: 0,
             session_failed: false,
+            preserved_dir: None,
         };
 
         ctx.record_interruption();
