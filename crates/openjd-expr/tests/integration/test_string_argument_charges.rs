@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 //! String functions charge for every string argument they read in full,
-//! and their work stays within a small factor of what they charge.
+//! and their work to read those arguments stays within a small factor of
+//! what they charge.
 //!
 //! `strip`, `lstrip` and `rstrip` with a `chars` argument test each
 //! character of the string against `chars`; the substring functions
@@ -228,6 +229,10 @@ fn strip_family_results_match_python() {
         ("abéba", "aébb", "", "", ""),
         ("\u{7f}x\u{80}", "\u{7f}\u{80}", "x", "x\u{80}", "\u{7f}x"),
         ("  hi  ", "  ", "hi", "hi  ", "  hi"),
+        // Non-ASCII chars out of code-point order.
+        ("本x本", "本日", "x", "x本", "本x"),
+        ("🎉x🎉", "🎉é", "x", "x🎉", "🎉x"),
+        ("éxé", "é\u{100}a", "x", "xé", "éx"),
     ];
     for &(s, ch, both, left, right) in cases {
         for (f, want) in [("strip", both), ("lstrip", left), ("rstrip", right)] {
