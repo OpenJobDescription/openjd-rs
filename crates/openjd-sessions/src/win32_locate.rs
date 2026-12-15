@@ -39,7 +39,9 @@ mod win32_which;
 ///   the spawn merge turns into a removed variable) counts as present:
 ///   PATH resolves as empty (working directory only) and PATHEXT as the
 ///   default extension list. Only when `os_env_vars` defines no such key
-///   at all is the process environment's value used, matching the
+///   at all is the process environment's value used (read with
+///   `win32_which::process_env_var`, lossily if it isn't valid Unicode),
+///   matching the
 ///   environment merge applied at spawn (an action-supplied value
 ///   overwrites the inherited one; an unset removes it). Note: Python's
 ///   `_get_path_var_for_shutil_which` conflates unset with absent and
@@ -82,14 +84,14 @@ pub(crate) fn locate_windows_executable(
     };
     let path_var = match env_var("PATH") {
         Some(set_or_unset) => set_or_unset.unwrap_or_default(),
-        None => std::env::var("PATH").unwrap_or_default(),
+        None => win32_which::process_env_var("PATH"),
     };
     // An explicitly unset PATHEXT maps to "" which selects the default
     // extension list — matching how cmd.exe and shutil.which behave in a
     // child that has no PATHEXT variable.
     let pathext = match env_var("PATHEXT") {
         Some(set_or_unset) => set_or_unset.unwrap_or_default(),
-        None => std::env::var("PATHEXT").unwrap_or_default(),
+        None => win32_which::process_env_var("PATHEXT"),
     };
     let search_path = format!("{};{}", working_dir.display(), path_var);
 

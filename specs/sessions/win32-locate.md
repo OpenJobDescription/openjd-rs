@@ -92,7 +92,11 @@ Python implementation raises. The error surfaces as
      `String → String` with unsets already filtered out before
      dispatch.)
    - Only when `os_env_vars` has no such key at all is the process
-     environment's value used instead.
+     environment's value used instead. `win32_which::process_env_var`
+     reads it, lossily when it isn't valid Unicode: an unpaired
+     surrogate becomes U+FFFD, so only the PATH directory whose name
+     holds it can't be searched. The child still inherits the value
+     unchanged.
 
    This mirrors the environment merge applied at spawn: an
    action-supplied value *overwrites* the base value for the child, an
@@ -125,8 +129,8 @@ Both Windows spawn paths resolve the command before launch, with
 identical search semantics (both compile the shared `win32_which.rs`):
 
 - **Same-user** — `win32_locate::locate_windows_executable`, called from
-  `run_subprocess()` in `subprocess.rs` before building the merged
-  environment. Mirrors the Python `_runner_base.py` call site. PATH
+  `run_subprocess()` in `subprocess.rs` before the spawn applies the
+  action's environment changes. Mirrors the Python `_runner_base.py` call site. PATH
   fallback: the session process's environment.
 - **Cross-user** — `locate_executable` in the embedded helper
   (`helper/src/runner_win.rs`), called before `Command::new` for each
@@ -161,8 +165,9 @@ which makes it correct by construction on two axes:
   precedence, action-PATHEXT restriction (PATHEXT=.EXE excludes `.bat`),
   explicit-extension-outside-PATHEXT not-found, case-insensitive
   extension matching, empty-PATHEXT default, and pathy-command
-  cwd-only resolution. They run in both the session crate's test suite
-  and the helper's standalone suite.
+  cwd-only resolution, and `process_env_var`'s lossy read of a value
+  that isn't valid Unicode. They run in both the session crate's test
+  suite and the helper's standalone suite.
 - Unit tests in `win32_locate.rs` cover the wrapper: working-dir
   precedence, case-insensitive PATH key lookup, process-PATH fallback,
   absolute-path passthrough, and the not-found error.

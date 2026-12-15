@@ -978,7 +978,9 @@ async fn test_exit_environment_removes_variables() {
 // - unset: the test starts this test binary again as the `session` process,
 //   with the variables below in that process's environment;
 // - `session`: runs a task through a `Session`, and the task's command is this
-//   test binary again, as the `task` process;
+//   test binary again, as the `task` process. Then it runs a task by a bare
+//   command name, which a search of a PATH that holds a directory whose name
+//   isn't valid Unicode still finds;
 // - `task`: checks what it inherited, and prints `HOST_ENV_TASK_OK`.
 
 const HOST_ENV_TEST: &str = "test_session::test_run_task_passes_non_unicode_host_env_through";
@@ -987,6 +989,30 @@ const HOST_ENV_ROLE: &str = "OPENJD_TEST_HOST_ENV_ROLE";
 const HOST_ENV_BAD_VALUE: &str = "OPENJD_TEST_HOST_ENV_BAD_VALUE";
 /// Inherited, then unset by the session's environment.
 const HOST_ENV_UNSET: &str = "OPENJD_TEST_HOST_ENV_UNSET";
+/// The PATH the `session` process gets, to compare the task's with.
+const HOST_ENV_EXPECTED_PATH: &str = "OPENJD_TEST_HOST_ENV_EXPECTED_PATH";
+/// The host spells these two in mixed case, and the session sets the first
+/// and unsets the second in upper case. Names compare case-insensitively on
+/// Windows only.
+const HOST_ENV_CASE_HOST: &str = "Openjd_Test_Host_Env_Case";
+const HOST_ENV_CASE_SESSION: &str = "OPENJD_TEST_HOST_ENV_CASE";
+const HOST_ENV_UNSET_CASE_HOST: &str = "Openjd_Test_Host_Env_Unset_Case";
+const HOST_ENV_UNSET_CASE_SESSION: &str = "OPENJD_TEST_HOST_ENV_UNSET_CASE";
+
+/// The task's variables whose names equal `name` ignoring ASCII case, sorted.
+fn vars_named_ignoring_case(name: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = std::env::vars_os()
+        .filter(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name))
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
 
 /// A value that isn't valid Unicode: invalid UTF-8 on Unix, an unpaired
 /// surrogate on Windows. `prefix` and `suffix` are kept around it.
@@ -1026,10 +1052,21 @@ fn host_env_child(role: &str) -> std::process::Command {
 async fn test_run_task_passes_non_unicode_host_env_through() {
     match std::env::var_os(HOST_ENV_ROLE) {
         None => {
+            let tmp = TempDir::new().unwrap();
+            let bad_dir = tmp.path().join(non_unicode("bin", ""));
+            let mut path_dirs = vec![bad_dir];
+            path_dirs.extend(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ));
+            let path = std::env::join_paths(path_dirs).unwrap();
             let out = host_env_child("session")
                 .env(HOST_ENV_BAD_VALUE, non_unicode("a", "b"))
                 .env(host_env_bad_name(), "name_value")
                 .env(HOST_ENV_UNSET, "inherited")
+                .env("PATH", &path)
+                .env(HOST_ENV_EXPECTED_PATH, &path)
+                .env(HOST_ENV_CASE_HOST, "host")
+                .env(HOST_ENV_UNSET_CASE_HOST, "host")
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1045,6 +1082,7 @@ async fn test_run_task_passes_non_unicode_host_env_through() {
             let mut s = Session::new_for_test(tmp.path().to_path_buf());
             let mut vars = HashMap::new();
             vars.insert(HOST_ENV_ROLE.to_string(), fs("task"));
+            vars.insert(HOST_ENV_CASE_SESSION.to_string(), fs("session"));
             let env = env_with_vars("env1", vars);
             s.enter_environment(&env, None, None, None).await.unwrap();
             let unset = Environment {
@@ -1055,7 +1093,13 @@ async fn test_run_task_passes_non_unicode_host_env_through() {
                     actions: EnvironmentActions {
                         on_enter: Some(action(
                             "sh",
-                            vec!["-c", &format!("echo openjd_unset_env: {HOST_ENV_UNSET}")],
+                            vec![
+                                "-c",
+                                &format!(
+                                    "echo openjd_unset_env: {HOST_ENV_UNSET}; \
+                                     echo openjd_unset_env: {HOST_ENV_UNSET_CASE_SESSION}"
+                                ),
+                            ],
                         )),
                         on_wrap_env_enter: None,
                         on_wrap_task_run: None,
@@ -1085,6 +1129,18 @@ async fn test_run_task_passes_non_unicode_host_env_through() {
                 .unwrap();
             assert_eq!(r.state, ActionState::Success, "task output:\n{}", r.stdout);
             assert!(r.stdout.contains("HOST_ENV_TASK_OK"), "{}", r.stdout);
+            let r = s
+                .run_task(
+                    "test_step",
+                    &step("sh", vec!["-c", "echo HOST_ENV_PATH_OK"]),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.state, ActionState::Success, "task output:\n{}", r.stdout);
+            assert!(r.stdout.contains("HOST_ENV_PATH_OK"), "{}", r.stdout);
             println!("HOST_ENV_SESSION_OK");
         }
         Some(role) if role == "task" => {
@@ -1097,6 +1153,30 @@ async fn test_run_task_passes_non_unicode_host_env_through() {
                 Some("name_value".into())
             );
             assert_eq!(std::env::var_os(HOST_ENV_UNSET), None);
+            assert_eq!(
+                std::env::var_os("PATH"),
+                std::env::var_os(HOST_ENV_EXPECTED_PATH)
+            );
+            let set = vars_named_ignoring_case(HOST_ENV_CASE_SESSION);
+            let unset = vars_named_ignoring_case(HOST_ENV_UNSET_CASE_SESSION);
+            if cfg!(windows) {
+                // One variable, whatever the spelling: the session's value
+                // replaces the host's, and its unset removes the host's.
+                assert_eq!(set.len(), 1, "{set:?}");
+                assert_eq!(set[0].1, "session", "{set:?}");
+                assert_eq!(unset, vec![], "{unset:?}");
+            } else {
+                // Different names: the host's are left alone.
+                let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+                assert_eq!(
+                    set,
+                    vec![
+                        pair(HOST_ENV_CASE_SESSION, "session"),
+                        pair(HOST_ENV_CASE_HOST, "host"),
+                    ]
+                );
+                assert_eq!(unset, vec![pair(HOST_ENV_UNSET_CASE_HOST, "host")]);
+            }
             println!("HOST_ENV_TASK_OK");
         }
         Some(role) => panic!("unknown {HOST_ENV_ROLE}: {role:?}"),
