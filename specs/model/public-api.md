@@ -217,13 +217,13 @@ impl<'a> From<&'a EnvironmentTemplate> for AttachedEnvironmentTemplate<'a>; // `
 pub fn preprocess_job_parameters(
     job_template: &JobTemplate,
     input_values: &JobParameterInputValues,
-    environment_templates: &[EnvironmentTemplate],
+    attached: &[AttachedEnvironmentTemplate<'_>],
     path_options: &PathParameterOptions<'_>,
 ) -> Result<JobParameterValues, ModelError>;
 
 pub fn merge_job_parameter_definitions(
     job_template: &JobTemplate,
-    environment_templates: &[EnvironmentTemplate],
+    attached: &[AttachedEnvironmentTemplate<'_>],
 ) -> Result<Vec<MergedParameterDefinition>, ModelError>;
 
 pub fn build_symbol_table(
@@ -332,10 +332,16 @@ It reports no warnings. See
 default-value pipeline from spec §2: type coercion, constraint checks,
 PATH resolution relative to the template directory and the current
 working directory, merging of env-template parameters per §1.2.1.
+It takes the attachments [`create_job`] takes for the same submission,
+checks their labels first with the same rule and error, and names each
+document in a conflict as job creation does (`JobTemplate`, the label,
+or `EnvironmentTemplate[i]`).
 
 [`merge_job_parameter_definitions`] exposes just the merge step —
 useful for UIs that need to display the merged constraints before
-collecting user input.
+collecting user input. It takes the same attachments, checks their
+labels the same way, and each `MergedParameterDefinition::source` names
+the document that last defined the parameter.
 
 [`build_symbol_table`] and [`evaluate_let_bindings`] let callers
 assemble symbol tables outside the `create_job` flow — for example,

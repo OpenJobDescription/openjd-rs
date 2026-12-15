@@ -545,7 +545,7 @@ fn test_merge_env_and_job_same_param() {
     let et_val =
         minimal_env_template(r#"{"name": "Foo", "type": "STRING", "default": "env_default"}"#);
     let et = decode_environment_template(et_val, None, &CallerLimits::default()).unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged.len(), 1);
     // Job template is processed last, so its default wins
     assert_eq!(merged[0].default.as_deref(), Some("job_default"));
@@ -557,7 +557,7 @@ fn test_merge_type_conflict() {
     let jt = decode_job_template(jt_val, None, &CallerLimits::default()).unwrap();
     let et_val = minimal_env_template(r#"{"name": "Foo", "type": "INT"}"#);
     let et = decode_environment_template(et_val, None, &CallerLimits::default()).unwrap();
-    assert!(merge_job_parameter_definitions(&jt, &[et]).is_err());
+    assert!(merge_job_parameter_definitions(&jt, &[(&et).into()]).is_err());
 }
 
 #[test]
@@ -572,7 +572,7 @@ fn test_merge_env_only_param() {
     let jt = decode_job_template(jt_val, None, &CallerLimits::default()).unwrap();
     let et_val = minimal_env_template(r#"{"name": "EnvParam", "type": "INT", "default": "5"}"#);
     let et = decode_environment_template(et_val, None, &CallerLimits::default()).unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].name, "EnvParam");
 }
@@ -3302,7 +3302,7 @@ fn test_preprocess_reports_extra_with_environments() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.cwd(),
             current_working_dir: td.cwd(),
@@ -3335,7 +3335,7 @@ fn test_preprocess_reports_missing_with_environments() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.cwd(),
             current_working_dir: td.cwd(),
@@ -3374,7 +3374,7 @@ fn test_preprocess_collects_defaults_with_environments() {
     let result = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.cwd(),
             current_working_dir: td.cwd(),
@@ -3411,7 +3411,7 @@ fn test_preprocess_checks_constraints_with_environments() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.cwd(),
             current_working_dir: td.cwd(),
@@ -3606,7 +3606,7 @@ fn test_preprocess_float_to_int_coercion_whole() {
     let result = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.cwd(),
             current_working_dir: td.cwd(),
@@ -3644,7 +3644,7 @@ fn test_preprocess_float_to_int_coercion_fractional_falls_through() {
     let result = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.cwd(),
             current_working_dir: td.cwd(),
@@ -3937,7 +3937,7 @@ fn range_expr_path_options(td: &TestDirs) -> openjd_model::PathParameterOptions<
 fn preprocess_range_expr_with(
     exts: &[&str],
     def: &str,
-    envs: &[openjd_model::template::EnvironmentTemplate],
+    envs: &[openjd_model::AttachedEnvironmentTemplate<'_>],
     submitted: Option<openjd_expr::ExprValue>,
 ) -> Result<openjd_expr::ExprValue, String> {
     let td = TestDirs::new();
@@ -4290,7 +4290,11 @@ fn range_expr_job_parameter_length() {
                 v.parse::<openjd_expr::RangeExpr>().unwrap(),
             )),
         };
-        let result = preprocess_range_expr_with(job_exts, job_def, &envs, submitted);
+        let attached: Vec<_> = envs
+            .iter()
+            .map(openjd_model::AttachedEnvironmentTemplate::new)
+            .collect();
+        let result = preprocess_range_expr_with(job_exts, job_def, &attached, submitted);
         match outcome {
             Accepted => assert!(result.is_ok(), "got: {result:?}"),
             Stored(text) => {
@@ -4397,7 +4401,7 @@ fn test_preprocess_list_int_json_coercion() {
     let result = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.cwd(),
             current_working_dir: td.cwd(),
@@ -4432,7 +4436,7 @@ fn test_preprocess_list_string_json_coercion() {
     let result = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.cwd(),
             current_working_dir: td.cwd(),
@@ -4467,7 +4471,7 @@ fn test_preprocess_list_bool_json_coercion() {
     let result = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.cwd(),
             current_working_dir: td.cwd(),
@@ -4503,7 +4507,7 @@ fn test_preprocess_list_invalid_json_stays_string() {
     let result = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.cwd(),
             current_working_dir: td.cwd(),
@@ -5915,7 +5919,7 @@ fn test_preprocess_float_to_int_overflow_rejected() {
     let result = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.cwd(),
             current_working_dir: td.cwd(),
@@ -9053,7 +9057,7 @@ fn env_template_path_defaults_checked_after_join() {
     let err = preprocess_job_parameters(
         &jt,
         &Default::default(),
-        &[et],
+        &[(&et).into()],
         &posix_path_options(false, false),
     )
     .unwrap_err();
@@ -9948,7 +9952,7 @@ fn create_job_orders_parameters_by_template_definition_then_name() {
         let processed = preprocess_job_parameters(
             &jt,
             &JobParameterInputValues::new(),
-            std::slice::from_ref(&env),
+            &[(&env).into()],
             &openjd_model::PathParameterOptions {
                 job_template_dir: td.template(),
                 current_working_dir: td.cwd(),

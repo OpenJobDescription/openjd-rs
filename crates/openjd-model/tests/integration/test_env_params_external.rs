@@ -2336,36 +2336,111 @@ fn a_value_is_checked_against_every_documents_definitions() {
     );
 }
 
-/// A type conflict between documents names each attachment by its document,
-/// so two attachments whose Environments share a name read apart;
-/// `merge_job_parameter_definitions`, which has no documents, names an
-/// Environment Template by its Environment.
+/// A conflict between documents names each attachment by its document, its
+/// label or `EnvironmentTemplate[i]`, so two attachments whose Environments
+/// share a name read apart, and job creation, `preprocess_job_parameters`
+/// and `merge_job_parameter_definitions` name it alike: for a conflicting
+/// type, `objectType` and `dataFlow`, without labels and with them.
 #[test]
-fn a_type_conflict_names_each_attachment_by_its_document() {
-    let n = |ty: &str| {
+fn a_conflict_names_each_attachment_by_its_document() {
+    let def = |d: &str| {
         et_head(&format!(
-            "parameterDefinitions: [{{name: N, type: {ty}}}]\nenvironment: {{name: A, \
-             variables: {{V: v}}}}\n"
+            "parameterDefinitions: [{{name: N, {d}}}]\nenvironment: {{name: A, variables: {{V: \
+             v}}}}\n"
         ))
     };
     let plain = [HEAD, STEP].concat();
-    let conflict = "Compatibility error: Parameter 'N' has conflicting types: 'STRING' in";
-    let s = with_values(&plain, &[&n("STRING"), &n("INT")], int_values(&[("N", 1)]));
+    let rows: Vec<(&str, (&str, &str, &str))> = vec![
+        (
+            "type",
+            (
+                "type: STRING",
+                "type: INT",
+                "Parameter 'N' has conflicting types: 'STRING' in {0} and 'INT' in {1}",
+            ),
+        ),
+        (
+            "objectType",
+            (
+                "type: PATH, objectType: FILE",
+                "type: PATH, objectType: DIRECTORY",
+                "Parameter 'N' has conflicting objectType: 'FILE' in {0} and 'DIRECTORY' in {1}",
+            ),
+        ),
+        (
+            "dataFlow",
+            (
+                "type: PATH, dataFlow: IN",
+                "type: PATH, dataFlow: OUT",
+                "Parameter 'N' has conflicting dataFlow: 'IN' in {0} and 'OUT' in {1}",
+            ),
+        ),
+    ];
+    table(&rows, |(first, second, message)| {
+        for (labels, names) in [
+            (
+                [None, None],
+                ["EnvironmentTemplate[0]", "EnvironmentTemplate[1]"],
+            ),
+            ([Some("a.yaml"), Some("b.yaml")], ["a.yaml", "b.yaml"]),
+        ] {
+            let s = with_values(&plain, &[&def(first), &def(second)], int_values(&[]))
+                .labelled(&labels);
+            let expected = format!(
+                "Compatibility error: {}",
+                message.replace("{0}", names[0]).replace("{1}", names[1])
+            );
+            assert_eq!(abort(&s), expected, "job creation");
+            assert_eq!(
+                s.preprocess(&[("N", "x")]).unwrap_err().to_string(),
+                expected,
+                "preprocess_job_parameters"
+            );
+            assert_eq!(
+                s.merge().unwrap_err().to_string(),
+                expected,
+                "merge_job_parameter_definitions"
+            );
+        }
+    });
+}
+
+/// A merged definition's `source` names the document that last defined it
+/// as a conflict does: `JobTemplate`, or the attachment's label or
+/// `EnvironmentTemplate[i]`.
+#[test]
+fn a_merged_definitions_source_is_its_document() {
+    let def = |name: &str| {
+        et_head(&format!(
+            "parameterDefinitions: [{{name: {name}, type: INT, default: 1}}]\nenvironment: \
+             {{name: E{name}, variables: {{V: v}}}}\n"
+        ))
+    };
+    let jt_src = jt_step("parameterDefinitions: [{name: Q, type: INT, default: 3}]\n");
+    let sources = |labels: &[Option<&str>]| {
+        let merged = with_values(&jt_src, &[&def("P"), &def("R")], int_values(&[]))
+            .labelled(labels)
+            .merge()
+            .unwrap();
+        merged
+            .iter()
+            .map(|m| (m.name.clone(), m.source.clone()))
+            .collect::<Vec<_>>()
+    };
+    let pairs = |p: &str, r: &str| {
+        vec![
+            ("P".to_string(), p.to_string()),
+            ("R".to_string(), r.to_string()),
+            ("Q".to_string(), "JobTemplate".to_string()),
+        ]
+    };
     assert_eq!(
-        abort(&s),
-        format!("{conflict} EnvironmentTemplate[0] and 'INT' in EnvironmentTemplate[1]")
+        sources(&[None, None]),
+        pairs("EnvironmentTemplate[0]", "EnvironmentTemplate[1]")
     );
     assert_eq!(
-        abort(&s.labelled(&[Some("a.yaml"), Some("b.yaml")])),
-        format!("{conflict} a.yaml and 'INT' in b.yaml")
-    );
-    let jt = job_ok(&plain);
-    let envs = [env_ok(&n("STRING")), env_ok(&n("INT"))];
-    assert_eq!(
-        openjd_model::merge_job_parameter_definitions(&jt, &envs)
-            .unwrap_err()
-            .to_string(),
-        format!("{conflict} EnvironmentTemplate 'A' and 'INT' in EnvironmentTemplate 'A'")
+        sources(&[Some("p.yaml"), None]),
+        pairs("p.yaml", "EnvironmentTemplate[1]")
     );
 }
 
@@ -2602,13 +2677,30 @@ fn an_attachments_label_is_checked_first() {
     let a = env("name: A");
     let b = env("name: B");
     let docs = [a.as_str(), b.as_str()];
+    // `preprocess_job_parameters` and `merge_job_parameter_definitions` check
+    // the labels with the same rule, so each label fails the same way in all
+    // three.
     table(&rows, |(labels, expected)| {
         let s = attached(&[HEAD, STEP].concat(), &docs[..labels.len()], &[]).labelled(labels);
         match expected {
             None => {
                 s.create_ok();
+                s.preprocess(&[]).unwrap();
+                s.merge().unwrap();
             }
-            Some(expected) => assert_eq!(abort(&s), *expected),
+            Some(expected) => {
+                assert_eq!(abort(&s), *expected, "job creation");
+                assert_eq!(
+                    s.preprocess(&[]).unwrap_err().to_string(),
+                    *expected,
+                    "preprocess_job_parameters"
+                );
+                assert_eq!(
+                    s.merge().unwrap_err().to_string(),
+                    *expected,
+                    "merge_job_parameter_definitions"
+                );
+            }
         }
     });
     // Before the context is checked.
@@ -2619,6 +2711,34 @@ fn an_attachments_label_is_checked_first() {
     );
     assert_eq!(
         s.create_with(&ctx).unwrap_err().to_string(),
+        label(0, "is empty")
+    );
+    // Before `preprocess_job_parameters` checks the template directory, and
+    // before `merge_job_parameter_definitions` and it check a conflict.
+    let n = |ty: &str| {
+        et_head(&format!("parameterDefinitions: [{{name: N, type: {ty}}}]\nenvironment: {{name: A, variables: {{V: v}}}}\n"))
+    };
+    let conflicting = with_values(
+        &[HEAD, STEP].concat(),
+        &[&n("STRING"), &n("INT")],
+        int_values(&[]),
+    )
+    .labelled(&[Some(""), None]);
+    let attachments = conflicting.attachments();
+    let opts = openjd_model::PathParameterOptions::new("relative", "/work");
+    assert_eq!(
+        openjd_model::preprocess_job_parameters(
+            &conflicting.jt,
+            &openjd_model::JobParameterInputValues::new(),
+            &attachments,
+            &opts,
+        )
+        .unwrap_err()
+        .to_string(),
+        label(0, "is empty")
+    );
+    assert_eq!(
+        conflicting.merge().unwrap_err().to_string(),
         label(0, "is empty")
     );
 }

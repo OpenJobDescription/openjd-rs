@@ -381,11 +381,11 @@ pub fn job_params(jt: &JobTemplate, params: &[(&str, &str)]) -> openjd_model::Jo
     job_params_with(jt, params, &[])
 }
 
-/// [`job_params`] with the Environment Templates `envs` merged in.
+/// [`job_params`] with the attached Environment Templates `envs` merged in.
 pub fn job_params_with(
     jt: &JobTemplate,
     params: &[(&str, &str)],
-    envs: &[EnvironmentTemplate],
+    envs: &[AttachedEnvironmentTemplate<'_>],
 ) -> openjd_model::JobParameterValues {
     let input: openjd_model::JobParameterInputValues = params
         .iter()
@@ -612,7 +612,8 @@ pub fn attached(jt_src: &str, env_srcs: &[&str], params: &[(&str, &str)]) -> Att
 impl Attached {
     /// A submission of already decoded (and maybe edited) templates.
     pub fn of(jt: JobTemplate, envs: Vec<EnvironmentTemplate>, params: &[(&str, &str)]) -> Self {
-        let params = job_params_with(&jt, params, &envs);
+        let unlabelled: Vec<_> = envs.iter().map(AttachedEnvironmentTemplate::new).collect();
+        let params = job_params_with(&jt, params, &unlabelled);
         let labels = vec![None; envs.len()];
         Attached {
             jt,
@@ -641,6 +642,28 @@ impl Attached {
                 None => AttachedEnvironmentTemplate::new(t),
             })
             .collect()
+    }
+
+    /// `preprocess_job_parameters` over the submission's attachments, with
+    /// their labels, and the submitted values `params`, under the options
+    /// [`job_params_with`] uses.
+    pub fn preprocess(
+        &self,
+        params: &[(&str, &str)],
+    ) -> Result<openjd_model::JobParameterValues, ModelError> {
+        let input: openjd_model::JobParameterInputValues = params
+            .iter()
+            .map(|(k, v)| (k.to_string(), openjd_expr::ExprValue::String(v.to_string())))
+            .collect();
+        let mut opts = openjd_model::PathParameterOptions::new("/templates", "/work");
+        opts.path_format = openjd_expr::path_mapping::PathFormat::Posix;
+        openjd_model::preprocess_job_parameters(&self.jt, &input, &self.attachments(), &opts)
+    }
+
+    /// `merge_job_parameter_definitions` over the submission's attachments,
+    /// with their labels.
+    pub fn merge(&self) -> Result<Vec<openjd_model::MergedParameterDefinition>, ModelError> {
+        openjd_model::merge_job_parameter_definitions(&self.jt, &self.attachments())
     }
 
     /// Create the Job under `ctx`, and check [`assert_statuses_agree_with`]

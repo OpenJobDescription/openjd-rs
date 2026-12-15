@@ -310,15 +310,7 @@ impl<'a> Submission<'a> {
         // Validate parameter values against the constraints of every
         // document, merged (§1.2.1), as `preprocess_job_parameters` checks
         // them, so a value for an attachment's parameter is checked too.
-        let merged = parameters::merge_definitions(
-            job_template,
-            attached.iter().enumerate().map(|(d, a)| {
-                (
-                    a.template,
-                    environment_templates::attached_document(d, a).to_string(),
-                )
-            }),
-        )?;
+        let merged = parameters::merge_definitions(job_template, attached)?;
         for param in &merged {
             if let Some(jpv) = job_parameter_values.get(&param.name) {
                 param.check_constraints(&jpv.value)?;

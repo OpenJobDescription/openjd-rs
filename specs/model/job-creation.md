@@ -10,12 +10,16 @@ workflow: templates + user-provided parameter values → a `job::Job` ready for 
 ```rust
 pub fn merge_job_parameter_definitions(
     job_template: &JobTemplate,
-    environment_templates: &[EnvironmentTemplate],
+    attached: &[AttachedEnvironmentTemplate<'_>],
 ) -> Result<Vec<MergedParameterDefinition>, ModelError>
 ```
 
-Merges parameter definitions from environment templates (processed in order) then the job
-template (last), per §1.2.1.
+Merges parameter definitions from the attached Environment Templates (processed in order) then
+the job template (last), per §1.2.1. `attached` is what `create_job` takes, so each document is
+named as job creation names it: `JobTemplate`, or the attachment's label or
+`EnvironmentTemplate[i]`. Before anything else it checks the labels with job creation's rule
+(**Labels** under [Attached Environment Templates](#attached-environment-templates)), so a label
+that cannot name its document is the same `DecodeValidation` error here.
 
 Environment templates and job templates share the same parameter namespace. This allows an
 environment template to accept a parameter that defines, for example, which software
@@ -24,7 +28,7 @@ the software the job needs. The merge rules accommodate this and similar use cas
 multiple templates collaborate on the same parameters.
 
 Returns a list of `MergedParameterDefinition` entries, each containing the merged definition
-and its source template.
+and, in `source`, the name of the document that last defined it.
 
 **Merge rules:**
 - All definitions of the same parameter must have the same type
@@ -42,7 +46,10 @@ and its source template.
   and an `ENV_PARAMS` Environment Template supplying the `default` `1-3:2`, the default is accepted;
   with the extensions swapped, it is rejected for its canonical form `1,3`.
 
-Conflicts produce `ModelError::Compatibility` with details about which templates conflict.
+Conflicts produce `ModelError::Compatibility` naming the two documents, as job creation does:
+"Parameter 'N' has conflicting types: 'STRING' in EnvironmentTemplate[0] and 'INT' in
+JobTemplate", with a label in place of `EnvironmentTemplate[0]` when the attachment has one; the
+`objectType` and `dataFlow` conflicts take the same form.
 
 ### preprocess_job_parameters
 
@@ -50,12 +57,15 @@ Conflicts produce `ModelError::Compatibility` with details about which templates
 pub fn preprocess_job_parameters(
     job_template: &JobTemplate,
     input_values: &JobParameterInputValues,
-    environment_templates: &[EnvironmentTemplate],
+    attached: &[AttachedEnvironmentTemplate<'_>],
     path_options: &PathParameterOptions<'_>,
 ) -> Result<JobParameterValues, ModelError>
 ```
 
-Validates and coerces user-provided parameter values against merged definitions.
+Validates and coerces user-provided parameter values against merged definitions. `attached` is
+what `create_job` takes for the same submission. Its labels are checked first, before the
+template directory, with job creation's rule and error, and a conflict between definitions names
+each document as [merge_job_parameter_definitions](#merge_job_parameter_definitions) does.
 
 `PathParameterOptions` consolidates path-related options:
 
@@ -1138,8 +1148,8 @@ with two adjacent ones at once, by `of_two_aborts_the_earlier_in_the_documented_
 3. A Job Parameter that the Job Template and the attachments define with conflicting types,
    `objectType` or `dataFlow`: a `Compatibility` error naming each document, "Parameter 'N' has
    conflicting types: 'STRING' in EnvironmentTemplate[0] and 'INT' in JobTemplate" (with a label,
-   the label in place of `EnvironmentTemplate[0]`). `merge_job_parameter_definitions`, which has no
-   documents, names an Environment Template by its Environment, `EnvironmentTemplate 'A'`.
+   the label in place of `EnvironmentTemplate[0]`), as `preprocess_job_parameters` and
+   `merge_job_parameter_definitions` name them.
 4. A Job Parameter value that breaks the merged definitions' constraints: a `DecodeValidation`
    error, "Parameter 'N': value 1 is less than minimum 5".
 5. Job Parameter values whose names cannot all be bound, such as `X` and `X.Y`: an `Expression`
@@ -1275,6 +1285,8 @@ confusables and `Default_Ignorable_Code_Point` fillers such as U+3164 HANGUL FIL
 The printability rule is openjd-expr's, the one `repr_py` escapes by, on the Unicode version its
 tables are pinned to (16.0.0). `DecodeValidation` is the form of the pipeline's other
 caller-argument errors, such as `preprocess_job_parameters`' template directory.
+`preprocess_job_parameters` and `merge_job_parameter_definitions` take the same attachments and
+check their labels first with this rule, so a label fails the same way at every stage.
 
 **The Environments of the Job.** Each attachment's `environment` is an Environment of the Job,
 before the `jobEnvironments` entries (§1.1 item 7), so the Job's `job_environments` list the attached ones

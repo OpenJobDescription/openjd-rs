@@ -178,7 +178,12 @@ pub fn pipeline(
         opts.job_template_dir == tdir && opts.current_working_dir == cwd,
         "PathParameterOptions::new({tdir:?}, {cwd:?}) does not keep them"
     );
-    if let Ok(merged) = merge_job_parameter_definitions(template, env_templates) {
+    // Attached without labels, so each is named `EnvironmentTemplate[i]`.
+    let plain: Vec<AttachedEnvironmentTemplate<'_>> = env_templates
+        .iter()
+        .map(AttachedEnvironmentTemplate::from)
+        .collect();
+    if let Ok(merged) = merge_job_parameter_definitions(template, &plain) {
         for m in &merged {
             let _ = m.validate_satisfiable();
         }
@@ -196,8 +201,7 @@ pub fn pipeline(
         allow_template_dir_walk_up: one_in(u, 2),
         allow_uri_path_values: one_in(u, 2),
     };
-    let Ok(values) = preprocess_job_parameters(template, input, env_templates, &path_options)
-    else {
+    let Ok(values) = preprocess_job_parameters(template, input, &plain, &path_options) else {
         return;
     };
 
@@ -206,7 +210,7 @@ pub fn pipeline(
         .iter()
         .map(|(k, v)| (k.clone(), v.value.clone()))
         .collect();
-    match preprocess_job_parameters(template, &again_input, env_templates, &path_options) {
+    match preprocess_job_parameters(template, &again_input, &plain, &path_options) {
         Ok(again) => {
             for (k, v) in &values {
                 let a = again.get(k);

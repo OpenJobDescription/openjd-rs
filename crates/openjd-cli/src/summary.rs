@@ -92,10 +92,15 @@ pub fn execute(args: SummaryArgs) -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|| std::path::Path::new(".")),
     );
     let current_working_dir = crate::run::strip_extended_prefix(&std::env::current_dir()?);
+    // Each --environment template, named by its position in messages.
+    let attached: Vec<_> = env_templates
+        .iter()
+        .map(openjd_model::AttachedEnvironmentTemplate::new)
+        .collect();
     let param_values = openjd_model::preprocess_job_parameters(
         &job_template,
         &input_values,
-        &env_templates,
+        &attached,
         &openjd_model::PathParameterOptions {
             job_template_dir: job_template_dir.to_str().unwrap_or("."),
             current_working_dir: current_working_dir.to_str().unwrap_or("."),
