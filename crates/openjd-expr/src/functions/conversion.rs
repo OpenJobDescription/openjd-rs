@@ -49,10 +49,10 @@ pub fn int_from_float(_: Ctx, a: &[ExprValue]) -> R {
                     "Cannot convert {f} to int: not a whole number"
                 )));
             }
-            if f.value() >= i64::MAX as f64 || f.value() < i64::MIN as f64 {
-                return Err(ExpressionError::integer_overflow());
-            }
-            Ok(ExprValue::Int(f.value() as i64))
+            // A whole number outside the range is an overflow, never saturated.
+            crate::value::float_as_exact_i64(f.value())
+                .map(ExprValue::Int)
+                .ok_or_else(ExpressionError::integer_overflow)
         }
         _ => Err(ExpressionError::type_error("type error")),
     }
