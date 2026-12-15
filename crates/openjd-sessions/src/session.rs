@@ -3168,6 +3168,9 @@ impl Session {
                 name,
                 &value,
                 Some(&mut map),
+                // It fails only on a key conflict, which the fresh layer,
+                // the identifier names and the repeat check rule out; its
+                // message, which quotes the name, is shortened whole.
                 |e| invalid(shortened(&e).into_owned()),
             )?;
         }

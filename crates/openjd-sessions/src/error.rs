@@ -152,7 +152,10 @@ pub enum SessionError {
     /// Environment, or their symbol table is not one parameter per bare
     /// name in transport form, each of an Environment parameter type
     /// (Template Schemas §4.5). Raised before any state for the Environment
-    /// is recorded, so the Session stays `Ready`.
+    /// is recorded, so the Session stays `Ready`. `reason` quotes each name,
+    /// type, value or error text it repeats from the values whole when it
+    /// has at most 100 characters, and otherwise as its first and last 50
+    /// characters with `...` between.
     #[error("Environment '{environment}': invalid Environment parameter values: {reason}")]
     InvalidEnvironmentParameters { environment: String, reason: String },
 }

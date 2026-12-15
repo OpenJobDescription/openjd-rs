@@ -234,7 +234,9 @@ impl Session {
     /// or the table is not one entry per bare parameter name of an
     /// Environment parameter type, and with `SessionError::Runtime`,
     /// also before any state is recorded, when a PATH value or a
-    /// LIST[PATH] element is longer than path mapping's `MAX_PATH_LEN`.
+    /// LIST[PATH] element is longer than path mapping's `MAX_PATH_LEN`
+    /// (quoting a long parameter name as `InvalidEnvironmentParameters`
+    /// quotes it).
     pub async fn enter_environment_with_parameters(
         &mut self,
         env: &Environment,
@@ -1225,7 +1227,9 @@ pub enum SessionError {
     /// bare parameter name in transport form, each of an Environment
     /// parameter type. Raised before any state is recorded; the session
     /// stays Ready. `reason` quotes each name, type, value or
-    /// error text it repeats by at most its first and last 50 characters.
+    /// error text it repeats from the values whole when it has at most 100
+    /// characters, and otherwise as its first and last 50 characters with
+    /// `...` between (error-handling.md).
     InvalidEnvironmentParameters { environment: String, reason: String },
 }
 ```
