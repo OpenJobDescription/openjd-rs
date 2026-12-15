@@ -242,7 +242,7 @@ Read-only. Returned by `decodeJobTemplate`.
 | `name` | `string` |
 | `description` | `string \| undefined` |
 | `dependencies` | `StepDependency[]` |
-| `parameterSpace` | the Job's `job::StepParameterSpace` (resolved task parameter definitions), `undefined` for a Step without one |
+| `parameterSpace` | `StepParameterSpace \| undefined` |
 | `script` | `StepScript` |
 | `hostRequirements` | `object \| undefined` |
 | `stepEnvironments` | `EnvironmentTemplate[]` |
@@ -314,24 +314,37 @@ Environments an `enableIf` disables or a group supersedes are left out of
 
 #### `Step`
 
+`Job.toJSON()` gives each Step these keys, and no others. A type ending in `| undefined` is that
+of a key whose value can be `undefined`; the others always have a value. A test
+(`js-tests/spec_tables.test.js`) reads this table and the `Environment` table and checks them
+against `toJSON()`.
+
 | Property | Type |
 |----------|------|
 | `name` | `string` |
 | `description` | `string \| undefined` |
 | `script` | `StepScript` |
-| `stepEnvironments` | `Environment[]` |
-| `parameterSpace` | the Job's `job::StepParameterSpace` (resolved task parameter definitions), `undefined` for a Step without one |
-| `dependencies` | `StepDependency[] \| undefined` |
-| `resolvedSymTab` | the transport symbol table, as for `environmentParameters` above |
+| `stepEnvironments` | `Environment[] \| undefined` |
+| `parameterSpace` | `{taskParameterDefinitions: Map, combination} \| undefined` |
 | `hostRequirements` | `{amounts, attributes} \| undefined` (see above) |
+| `dependencies` | `StepDependency[] \| undefined` |
+| `resolvedSymTab` | `SymbolTableEntry[]`: the transport symbol table, each entry a `Map` with keys `name`, `type` and `value` |
+| `environmentParameters` | `{document, environment, values}[] \| undefined` (see above) |
+| `environmentStatuses` | `{environments, optionalEntriesNotFound} \| undefined` (see above) |
+| `discardedHostRequirements` | `{environment, kind, name}[] \| undefined` (see above) |
 
 #### `Environment`
+
+The keys of each Environment in a Step's `stepEnvironments` and a Job's `jobEnvironments`, as for
+`Step` above.
 
 | Property | Type |
 |----------|------|
 | `name` | `string` |
+| `description` | `string \| undefined` |
 | `script` | `EnvironmentScript \| undefined` |
-| `variables` | `Map<string, string>` |
+| `variables` | `Map<string, string> \| undefined` |
+| `resolvedSymTab` | `SymbolTableEntry[] \| undefined`: as for `Step`, set for an Environment of the Job |
 
 #### `Action`
 

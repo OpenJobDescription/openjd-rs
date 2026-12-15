@@ -132,7 +132,8 @@ validate is named in the error (`Environment Template '<path>': ...`). `check` t
    warnings to stderr as `WARNING: <path>: <message>`.
 
 An error is one `Submission` validation error whose paths start with the document
-(`JobTemplate`, or the Environment Template's path or positional name), with the messages `openjd run` reports
+(`JobTemplate`, or the Environment Template's path or positional name), with the messages
+`openjd run` reports
 for the same submission. As in `openjd run`, a Step with an error from §7.4.1 steps 2–4 is
 stopped: its value, constraint 7, single-layer and host-requirement errors, and the errors of
 attachments that only it applies, are reported once that error is fixed. A
