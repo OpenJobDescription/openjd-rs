@@ -496,6 +496,11 @@ calls it, so decoding a template checks every `<Description>` field. The
 field `.0` is public, so a `Description` built as `Description(s)` is not
 checked.
 
+`template::is_identifier(s: &str) -> bool` tests the `<Identifier>` pattern
+of Template Schemas §7.1, `[A-Za-z_][A-Za-z0-9_]*` (ASCII only), with no
+length limit. openjd-sessions uses it to check the Environment parameter
+names given to `Session::enter_environment_with_parameters`.
+
 ### Job Parameter Definitions
 
 ```rust

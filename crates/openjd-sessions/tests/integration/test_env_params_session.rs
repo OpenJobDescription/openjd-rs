@@ -1,0 +1,1599 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! `ENV_PARAMS` in the Session runtime: entering an Environment with its
+//! effective parameter values (`Session::enter_environment_with_parameters`)
+//! binds `Env.Param.*` (path-mapped) and `Env.RawParam.*` (unmapped) for that
+//! Environment's own `variables`, `let` bindings, actions, embedded files,
+//! and wrap hooks, and for nothing else (Template Schemas §3.2.2, §4.5,
+//! §7.3.1; How Jobs Are Run, Environment Parameters).
+//!
+//! Most tests go end to end: decode a Job Template (and any attached
+//! Environment Templates), run `create_job` to get the combined Job, then
+//! enter its Environments with each Step's values and run the Step,
+//! collecting every action's stdout.
+
+#![cfg(unix)] // actions run `sh -c "echo ..."`
+
+use openjd_expr::format_string::FormatString;
+use openjd_expr::SerializedSymbolTable;
+use openjd_model::job::{
+    Action, Document, Environment, EnvironmentActions, EnvironmentParameterValues,
+    EnvironmentScript, Job, Step, StepActions, StepScript,
+};
+use openjd_model::template::parse::{document_string_to_object, DocumentType};
+use openjd_model::template::{EnvironmentTemplate, JobTemplate};
+use openjd_model::{
+    create_job, decode_environment_template, decode_job_template, AttachedEnvironmentTemplate,
+    CallerLimits, JobParameterValues, ModelExtension, ModelProfile, ValidationContext,
+};
+use openjd_sessions::action::ActionState;
+use openjd_sessions::error::SessionError;
+use openjd_sessions::path_mapping::{PathFormat, PathMappingRule};
+use openjd_sessions::session::{Session, SessionState};
+use tempfile::TempDir;
+
+use crate::test_env_params_portable::{block_on, table};
+
+// ────────────────────────────────────────────────────────────────────
+// Helpers
+// ────────────────────────────────────────────────────────────────────
+
+/// The extensions every decode allows, named explicitly so the tests do
+/// not change when `ModelExtension::ALL` grows.
+const ALLOW: &[&str] = &["ENV_PARAMS", "EXPR", "WRAP_ACTIONS"];
+
+/// The caller limits the tests decode with: the defaults, and
+/// `accept_unreleased_env_params`, without which decoding rejects
+/// `ENV_PARAMS`.
+fn limits() -> CallerLimits {
+    CallerLimits {
+        accept_unreleased_env_params: true,
+        ..CallerLimits::default()
+    }
+}
+
+fn yaml(s: &str) -> serde_json::Value {
+    document_string_to_object(s, DocumentType::Yaml, &CallerLimits::default()).unwrap()
+}
+
+fn job_template(s: &str) -> JobTemplate {
+    decode_job_template(yaml(s), Some(ALLOW), &limits())
+        .unwrap_or_else(|e| panic!("expected a valid Job Template, got:\n{e}"))
+}
+
+fn environment_template(s: &str) -> EnvironmentTemplate {
+    decode_environment_template(yaml(s), Some(ALLOW), &limits())
+        .unwrap_or_else(|e| panic!("expected a valid Environment Template, got:\n{e}"))
+}
+
+fn ctx(jt: &JobTemplate) -> ValidationContext {
+    jt.default_validation_context()
+}
+
+fn job_parameters(
+    jt: &JobTemplate,
+    envs: &[AttachedEnvironmentTemplate<'_>],
+) -> JobParameterValues {
+    let mut opts = openjd_model::PathParameterOptions::new("/templates", "/work");
+    opts.path_format = openjd_expr::path_mapping::PathFormat::Posix;
+    openjd_model::preprocess_job_parameters(jt, &Default::default(), envs, &opts)
+        .unwrap_or_else(|e| panic!("preprocess_job_parameters failed:\n{e}"))
+}
+
+/// A submitted Job: the combined Job, the document of each of its
+/// `job_environments`, and the merged Job Parameter values.
+struct Submitted {
+    job: Job,
+    documents: Vec<Document>,
+    params: JobParameterValues,
+}
+
+/// Run job creation and submission for `jt_src` with `env_srcs` attached,
+/// as a scheduler would before starting any Session.
+fn submit(jt_src: &str, env_srcs: &[&str]) -> Result<Submitted, String> {
+    let jt = job_template(jt_src);
+    let envs: Vec<EnvironmentTemplate> = env_srcs.iter().map(|s| environment_template(s)).collect();
+    let attached: Vec<AttachedEnvironmentTemplate<'_>> =
+        envs.iter().map(AttachedEnvironmentTemplate::new).collect();
+    let params = job_parameters(&jt, &attached);
+    let ctx = ctx(&jt);
+    let created = create_job(&jt, &attached, &params, &ctx).map_err(|e| e.to_string())?;
+    let documents = created
+        .job_environment_documents
+        .clone()
+        .unwrap_or_else(|| {
+            vec![Document::JobTemplate; created.job_environments.iter().flatten().count()]
+        });
+    Ok(Submitted {
+        job: created,
+        documents,
+        params,
+    })
+}
+
+fn submit_ok(jt_src: &str, env_srcs: &[&str]) -> Submitted {
+    submit(jt_src, env_srcs).unwrap_or_else(|e| panic!("submission failed:\n{e}"))
+}
+
+fn step<'a>(job: &'a Job, name: &str) -> &'a Step {
+    job.steps.iter().find(|s| s.name == name).unwrap()
+}
+
+fn session(tmp: &TempDir, params: &JobParameterValues, rules: Vec<PathMappingRule>) -> Session {
+    // `new_for_test` does not create its embedded-files directory.
+    std::fs::create_dir_all(tmp.path().join("embedded_files")).unwrap();
+    let mut s = Session::new_for_test(tmp.path().to_path_buf()).with_profile(
+        ModelProfile::new(openjd_model::types::SpecificationRevision::V2023_09).with_extensions(
+            // `FromStr` does not parse `ENV_PARAMS` while the extension
+            // is unreleased, so name the variants.
+            [
+                ModelExtension::EnvParams,
+                ModelExtension::Expr,
+                ModelExtension::WrapActions,
+            ]
+            .into_iter()
+            .collect(),
+        ),
+    );
+    s.set_job_parameter_values_for_test(params.clone());
+    s.with_path_mapping(rules).unwrap()
+}
+
+/// A Session with no profile, Job Parameter values or path mapping rules,
+/// and the directory it runs in, which must outlive it.
+fn bare_session() -> (TempDir, Session) {
+    let tmp = TempDir::new().unwrap();
+    let session = Session::new_for_test(tmp.path().to_path_buf());
+    (tmp, session)
+}
+
+fn rule(src: &str, dst: &str) -> PathMappingRule {
+    PathMappingRule {
+        source_path_format: PathFormat::Posix,
+        source_path: src.to_string(),
+        destination_path: dst.to_string(),
+    }
+}
+
+/// Enter every Job Environment of `sub` with `step_name`'s values, run the
+/// Step once, and exit the Environments in reverse. Returns every action's
+/// stdout, in order, one trimmed line per action that printed.
+async fn run_step(sub: &Submitted, step_name: &str, rules: Vec<PathMappingRule>) -> Vec<String> {
+    let tmp = TempDir::new().unwrap();
+    let mut session = session(&tmp, &sub.params, rules);
+    let step = step(&sub.job, step_name);
+    let mut out = Vec::new();
+    let mut ids = Vec::new();
+    for (env, doc) in sub
+        .job
+        .job_environments
+        .iter()
+        .flatten()
+        .zip(&sub.documents)
+    {
+        let values = step.environment_parameters_for(doc, &env.name);
+        let (id, stdout) = session
+            .enter_environment_with_parameters(env, None, values, None, None)
+            .await
+            .unwrap_or_else(|e| panic!("entering '{}' failed: {e}", env.name));
+        assert_eq!(session.environment_parameters(&id), values);
+        out.push(stdout);
+        ids.push(id);
+    }
+    let result = session
+        .run_task(
+            &step.name,
+            &step.script,
+            None,
+            step.resolved_symtab.as_ref(),
+            None,
+        )
+        .await
+        .unwrap();
+    out.push(result.stdout);
+    for id in ids.iter().rev() {
+        out.push(
+            session
+                .exit_environment(id, None, false, None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(session.environment_parameters(id), None);
+    }
+    out.iter()
+        .flat_map(|s| s.lines())
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// One Job Environment that uses its parameters in every place a
+/// declaring Environment may: `variables`, script `let`, `onEnter`,
+/// `onExit`, and an embedded file.
+const LICENSE: &str = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- {name: Seats, type: INT, default: 4}
+jobEnvironments:
+- name: License
+  envParameterDefinitions:
+  - {name: Count, type: INT, default: "{{Param.Seats}}"}
+  - {name: Server, type: STRING, default: lic.example.com}
+  variables:
+    LIC_COUNT: "{{Env.Param.Count}}"
+  script:
+    let: ["twice = Env.Param.Count * 2"]
+    embeddedFiles:
+    - name: Cfg
+      type: TEXT
+      data: "server={{Env.Param.Server}}"
+    actions:
+      onEnter:
+        command: sh
+        args: ["-c", "echo enter count={{Env.Param.Count}} raw={{Env.RawParam.Count}} twice={{twice}} var=$LIC_COUNT file=$(cat {{Env.File.Cfg}})"]
+      onExit:
+        command: sh
+        args: ["-c", "echo exit count={{Env.Param.Count}} server={{Env.Param.Server}}"]
+steps:
+- name: Default
+  script: {actions: {onRun: {command: sh, args: ["-c", "echo task var=$LIC_COUNT"]}}}
+- name: Override
+  dependencies:
+  - environment: License
+    parameters: {Count: 9, Server: other.example.com}
+  script: {actions: {onRun: {command: sh, args: ["-c", "echo task var=$LIC_COUNT"]}}}
+"#;
+
+/// `maxLength: 13` fits the unmapped `/mnt/src/data` but not the mapped
+/// `/mnt/destination/data`; path mapping on the Worker Host does not
+/// re-check constraints (§4.5 item 3). Every LIST[PATH] element is mapped
+/// on its own.
+const PATHS: &str = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: Mounts
+  envParameterDefinitions:
+  - {name: Dir, type: PATH, maxLength: 13, default: /mnt/src/data}
+  - {name: Dirs, type: "LIST[PATH]", default: [/mnt/src/a, /other/b, /mnt/src/c]}
+  script:
+    actions:
+      onEnter:
+        command: sh
+        args:
+        - "-c"
+        - "echo dir={{Env.Param.Dir}} raw={{Env.RawParam.Dir}} dirs={{ Env.Param.Dirs[0] }},{{ Env.Param.Dirs[1] }},{{ Env.Param.Dirs[2] }} rawdirs={{ Env.RawParam.Dirs[0] }},{{ Env.RawParam.Dirs[1] }},{{ Env.RawParam.Dirs[2] }} n={{ len(Env.Param.Dirs) }}"
+steps:
+- name: S
+  script: {actions: {onRun: {command: "true"}}}
+"#;
+
+/// A Job Template whose Job Environment `Mounts` echoes `Env.Param` and
+/// `Env.RawParam` of its PATH `Dir` and LIST[PATH] `Dirs` through
+/// operations only one of `path` and `string` has.
+const PATH_TYPES: &str = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: Mounts
+  envParameterDefinitions:
+  - {name: Dir, type: PATH, default: /mnt/src/data}
+  - {name: Dirs, type: "LIST[PATH]", default: [/mnt/src/a]}
+  script:
+    actions:
+      onEnter:
+        command: sh
+        args: ["-c", "echo {{ Env.Param.Dir / 'x' }} {{ Env.RawParam.Dir.upper() }} {{ Env.RawParam.Dirs[0].upper() }} {{ Env.Param.Dirs[0] / 'z' }}"]
+steps:
+- name: S
+  script: {actions: {onRun: {command: "true"}}}
+"#;
+
+const CONDA_ENV: &str = r#"
+specificationVersion: environment-2023-09
+extensions: [ENV_PARAMS, EXPR]
+environment:
+  name: Conda
+  envParameterDefinitions:
+  - {name: Packages, type: STRING, default: "python=3.11"}
+  - {name: Channel, type: STRING, default: conda-forge}
+  script:
+    actions:
+      onEnter:
+        command: sh
+        args: ["-c", "echo conda packages={{Env.Param.Packages}} channel={{Env.Param.Channel}}"]
+"#;
+
+const USES_CONDA: &str = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [ENV_PARAMS, EXPR]
+name: J
+steps:
+- name: Solve
+  dependencies:
+  - environment: Conda
+    required: false
+    parameters: {Packages: "colmap=3.11"}
+  script: {actions: {onRun: {command: sh, args: ["-c", "echo solve"]}}}
+- name: Plain
+  script: {actions: {onRun: {command: sh, args: ["-c", "echo plain"]}}}
+"#;
+
+fn fs(s: &str) -> FormatString {
+    FormatString::new(s).unwrap()
+}
+
+fn echo(text: &str) -> Action {
+    Action {
+        command: fs("sh"),
+        args: Some(vec![fs("-c"), fs(&format!("echo {text}"))]),
+        timeout: None,
+        cancelation: None,
+    }
+}
+
+/// An action that exits with `code`.
+fn exits(code: u8) -> Action {
+    Action {
+        command: fs("sh"),
+        args: Some(vec![fs("-c"), fs(&format!("exit {code}"))]),
+        timeout: None,
+        cancelation: None,
+    }
+}
+
+fn env(name: &str, actions: EnvironmentActions) -> Environment {
+    Environment {
+        name: name.to_string(),
+        description: None,
+        script: Some(EnvironmentScript {
+            let_bindings: None,
+            actions,
+            embedded_files: None,
+        }),
+        variables: None,
+        resolved_symtab: None,
+    }
+}
+
+fn on_enter(action: Action) -> EnvironmentActions {
+    EnvironmentActions {
+        on_enter: Some(action),
+        on_wrap_env_enter: None,
+        on_wrap_task_run: None,
+        on_wrap_env_exit: None,
+        on_exit: None,
+    }
+}
+
+/// Hand-built values: one STRING parameter `name` with value `value`.
+fn string_values(environment: &str, name: &str, value: &str) -> EnvironmentParameterValues {
+    EnvironmentParameterValues {
+        document: Document::JobTemplate,
+        environment: environment.to_string(),
+        values: SerializedSymbolTable::from_value(serde_json::json!([
+            {"name": name, "type": "string", "value": value}
+        ])),
+    }
+}
+
+/// The error for a reference to `Env.Param.Tag` where it is not bound.
+const TAG_UNDEFINED: &str =
+    "argument: Undefined variable: 'Env.Param.Tag'.\n  Env.Param.Tag\n  ~~~~~~~~~~^~~";
+
+fn format_error(err: SessionError) -> String {
+    match err {
+        SessionError::FormatString { context, reason } => format!("{context}: {reason}"),
+        other => panic!("expected a FormatString error, got {other:?}"),
+    }
+}
+
+/// Template validation rejects these references, so the runtime checks
+/// below use hand-built Environments: a Task, and a later Environment,
+/// cannot read an entered Environment's `Env.Param.*` (§4 `Env.*` scope).
+async fn neither_a_task_nor_another_environment_sees_an_environments_values() {
+    let (_tmp, mut session) = bare_session();
+    let a = env("A", on_enter(echo("A={{Env.Param.Tag}}")));
+    let values = string_values("A", "Tag", "a");
+    let (_, out) = session
+        .enter_environment_with_parameters(&a, None, Some(&values), None, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "A=a");
+
+    let err = session
+        .run_task("S", &task("{{Env.Param.Tag}}"), None, None, None)
+        .await
+        .expect_err("a Task must not see Env.Param.*");
+    assert_eq!(format_error(err), TAG_UNDEFINED);
+    session.clear_ending_only().unwrap();
+
+    let b = env("B", on_enter(echo("{{Env.RawParam.Tag}}")));
+    let err = session
+        .enter_environment_with_parameters(&b, None, None, None, None)
+        .await
+        .expect_err("another Environment must not see A's Env.RawParam.*");
+    assert_eq!(
+        format_error(err),
+        "argument: Undefined variable: 'Env.RawParam.Tag'.\n  Env.RawParam.Tag\n  ~~~~~~~~~~~~~^~~"
+    );
+}
+
+/// A wrap hook does not see the wrapped Environment's values, even when it
+/// names them (template validation rejects that; this pins the runtime).
+async fn a_wrap_hook_does_not_see_the_wrapped_environments_values() {
+    let (_tmp, mut session) = bare_session();
+    let wrap = env(
+        "Wrap",
+        actions(None, Some(echo("hook {{Env.Param.Tag}}")), None, None, None),
+    );
+    session
+        .enter_environment_with_parameters(&wrap, None, None, None, None)
+        .await
+        .unwrap();
+    let inner = env("Inner", on_enter(echo("inner {{Env.Param.Tag}}")));
+    let values = string_values("Inner", "Tag", "t");
+    let err = session
+        .enter_environment_with_parameters(&inner, None, Some(&values), None, None)
+        .await
+        .expect_err("the hook must not see Inner's Env.Param.Tag");
+    assert_eq!(format_error(err), TAG_UNDEFINED);
+}
+
+async fn enter_err(values: EnvironmentParameterValues) -> String {
+    let (_tmp, mut session) = bare_session();
+    let e = env("E", on_enter(echo("x")));
+    let err = session
+        .enter_environment_with_parameters(&e, None, Some(&values), Some("e"), None)
+        .await
+        .expect_err("expected the values to be rejected");
+    // Rejected before any state is recorded.
+    assert_eq!(session.state(), SessionState::Ready);
+    assert!(session.environments_entered().is_empty());
+    assert_eq!(session.environment_parameters("e"), None);
+    assert!(
+        matches!(err, SessionError::InvalidEnvironmentParameters { .. }),
+        "unexpected error {err:?}"
+    );
+    err.to_string()
+}
+
+/// The onWrapTaskRun and onWrapEnvExit hooks, like onWrapEnvEnter, do not
+/// see the wrapped Environment's values.
+async fn the_task_and_exit_wrap_hooks_do_not_see_the_wrapped_environments_values() {
+    let (_tmp, mut session) = bare_session();
+    let wrap = env(
+        "Wrap",
+        actions(
+            None,
+            None,
+            Some(echo("task-hook {{Env.Param.Tag}}")),
+            Some(echo("exit-hook {{Env.Param.Tag}}")),
+            None,
+        ),
+    );
+    session
+        .enter_environment_with_parameters(&wrap, None, None, None, None)
+        .await
+        .unwrap();
+    let mut inner = env("Inner", on_enter(echo("inner {{Env.Param.Tag}}")));
+    inner.script.as_mut().unwrap().actions.on_exit = Some(echo("inner-exit {{Env.Param.Tag}}"));
+    let values = string_values("Inner", "Tag", "t");
+    let (inner_id, out) = session
+        .enter_environment_with_parameters(&inner, None, Some(&values), None, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "inner t");
+
+    let err = session
+        .run_task("S", &task("task"), None, None, None)
+        .await
+        .expect_err("onWrapTaskRun must not see Inner's Env.Param.Tag");
+    assert_eq!(format_error(err), TAG_UNDEFINED);
+    session.clear_ending_only().unwrap();
+
+    let err = session
+        .exit_environment(&inner_id, None, true, None)
+        .await
+        .expect_err("onWrapEnvExit must not see Inner's Env.Param.Tag");
+    assert_eq!(format_error(err), TAG_UNDEFINED);
+}
+
+fn values(environment: &str, table: serde_json::Value) -> EnvironmentParameterValues {
+    EnvironmentParameterValues {
+        document: Document::JobTemplate,
+        environment: environment.to_string(),
+        values: SerializedSymbolTable::from_value(table),
+    }
+}
+
+const INVALID: &str = "Environment 'E': invalid Environment parameter values: ";
+
+fn actions(
+    on_enter: Option<Action>,
+    on_wrap_env_enter: Option<Action>,
+    on_wrap_task_run: Option<Action>,
+    on_wrap_env_exit: Option<Action>,
+    on_exit: Option<Action>,
+) -> EnvironmentActions {
+    EnvironmentActions {
+        on_enter,
+        on_wrap_env_enter,
+        on_wrap_task_run,
+        on_wrap_env_exit,
+        on_exit,
+    }
+}
+
+/// Enter a wrapping Environment `W` with `Mode=w` and the given hooks.
+async fn enter_wrapper(session: &mut Session, hooks: EnvironmentActions) {
+    session
+        .enter_environment_with_parameters(
+            &env("W", hooks),
+            None,
+            Some(&string_values("W", "Mode", "w")),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+fn task(text: &str) -> StepScript {
+    StepScript {
+        let_bindings: None,
+        actions: StepActions { on_run: echo(text) },
+        embedded_files: None,
+    }
+}
+
+const MODE_UNDEFINED: &str =
+    "Undefined variable: 'Env.Param.Mode'.\n  Env.Param.Mode\n  ~~~~~~~~~~^~~~";
+const MODE_UNDEFINED_TAG: &str = "Undefined variable: 'Env.Param.Mode'. Did you mean: \
+                                  Env.Param.Tag\n  Env.Param.Mode\n  ~~~~~~~~~~^~~~";
+
+/// While a wrapping Environment with values is entered, a Task's onRun,
+/// whether wrapped or not, does not see the wrapper's values.
+async fn a_task_does_not_see_an_active_wrappers_values() {
+    for (hooks, prefix) in [
+        (
+            actions(
+                None,
+                None,
+                Some(echo("hook {{Env.Param.Mode}}")),
+                None,
+                None,
+            ),
+            "Failed to resolve wrapped task command: Failed to resolve argument: ",
+        ),
+        (
+            actions(None, Some(echo("hook")), None, None, None),
+            "Failed to resolve argument: ",
+        ),
+    ] {
+        let (_tmp, mut session) = bare_session();
+        enter_wrapper(&mut session, hooks).await;
+        let err = session
+            .run_task("S", &task("{{Env.Param.Mode}}"), None, None, None)
+            .await
+            .expect_err("a Task must not see W's Env.Param.Mode");
+        assert_eq!(err.to_string(), format!("{prefix}{MODE_UNDEFINED}"));
+    }
+}
+
+/// While a wrapping Environment with values is entered, an inner
+/// Environment's own onEnter, onExit, and `variables`, wrapped or not, do
+/// not see the wrapper's values.
+async fn an_inner_environment_does_not_see_an_active_wrappers_values() {
+    let inner_values = string_values("Inner", "Tag", "t");
+    let reads_mode = echo("{{Env.Param.Mode}}");
+
+    // onEnter, wrapped by onWrapEnvEnter and unwrapped.
+    for (hooks, prefix) in [
+        (
+            actions(
+                None,
+                Some(echo("hook {{Env.Param.Mode}}")),
+                None,
+                None,
+                None,
+            ),
+            "Failed to resolve wrapped onEnter command: Failed to resolve argument: ",
+        ),
+        (
+            actions(None, None, Some(echo("hook")), None, None),
+            "Failed to resolve argument: ",
+        ),
+    ] {
+        let (_tmp, mut session) = bare_session();
+        enter_wrapper(&mut session, hooks).await;
+        let inner = env("Inner", on_enter(reads_mode.clone()));
+        let err = session
+            .enter_environment_with_parameters(&inner, None, Some(&inner_values), None, None)
+            .await
+            .expect_err("an inner onEnter must not see W's values");
+        assert_eq!(err.to_string(), format!("{prefix}{MODE_UNDEFINED_TAG}"));
+    }
+
+    // onExit, wrapped by onWrapEnvExit and unwrapped.
+    for (hooks, prefix) in [
+        (
+            actions(
+                None,
+                None,
+                None,
+                Some(echo("hook {{Env.Param.Mode}}")),
+                None,
+            ),
+            "Failed to resolve wrapped onExit command: Failed to resolve argument: ",
+        ),
+        (
+            actions(None, None, Some(echo("hook")), None, None),
+            "Failed to resolve argument: ",
+        ),
+    ] {
+        let (_tmp, mut session) = bare_session();
+        enter_wrapper(&mut session, hooks).await;
+        let inner = env(
+            "Inner",
+            actions(Some(echo("in")), None, None, None, Some(reads_mode.clone())),
+        );
+        let (id, _) = session
+            .enter_environment_with_parameters(&inner, None, Some(&inner_values), None, None)
+            .await
+            .unwrap();
+        let err = session
+            .exit_environment(&id, None, false, None)
+            .await
+            .expect_err("an inner onExit must not see W's values");
+        assert_eq!(err.to_string(), format!("{prefix}{MODE_UNDEFINED_TAG}"));
+    }
+
+    // variables.
+    let (_tmp, mut session) = bare_session();
+    enter_wrapper(
+        &mut session,
+        actions(None, None, Some(echo("hook")), None, None),
+    )
+    .await;
+    let mut inner = env("Inner", on_enter(echo("in")));
+    inner.variables = Some(std::collections::HashMap::from([(
+        "X".to_string(),
+        fs("{{Env.Param.Mode}}"),
+    )]));
+    let err = session
+        .enter_environment_with_parameters(&inner, None, Some(&inner_values), None, None)
+        .await
+        .expect_err("inner variables must not see W's values");
+    assert_eq!(
+        err.to_string(),
+        format!("Failed to resolve env var 'X': {MODE_UNDEFINED_TAG}")
+    );
+}
+
+// ────────────────────────────────────────────────────────────────────
+// Defaults, per-Step values, and the values stored at entry
+// ────────────────────────────────────────────────────────────────────
+
+/// A Step that names no entry takes every default; a Step's entry overrides
+/// them for that Step only.
+#[tokio::test]
+async fn a_steps_entry_overrides_the_defaults_for_that_step_only() {
+    let sub = submit_ok(LICENSE, &[]);
+    assert_eq!(
+        run_step(&sub, "Default", vec![]).await,
+        [
+            "enter count=4 raw=4 twice=8 var=4 file=server=lic.example.com",
+            "task var=4",
+            "exit count=4 server=lic.example.com",
+        ]
+    );
+    assert_eq!(
+        run_step(&sub, "Override", vec![]).await,
+        [
+            "enter count=9 raw=9 twice=18 var=9 file=server=other.example.com",
+            "task var=9",
+            "exit count=9 server=other.example.com",
+        ]
+    );
+}
+
+/// One Session runs two Steps whose values for the same Environment differ:
+/// it exits the Environment entered with the first Step's values and enters
+/// it again with the second's, and each entry binds only its own values,
+/// through its `onEnter`, the Task and its `onExit` (Template Schemas
+/// §3.2.2: values that differ mean the Environment is entered again).
+#[tokio::test]
+async fn one_session_reenters_an_environment_with_each_steps_values() {
+    let sub = submit_ok(LICENSE, &[]);
+    let (first, second) = (step(&sub.job, "Default"), step(&sub.job, "Override"));
+    assert!(
+        !first.environment_parameters_equal(second),
+        "the Steps' values differ, so a scheduler enters License again"
+    );
+    let tmp = TempDir::new().unwrap();
+    let mut session = session(&tmp, &sub.params, vec![]);
+    let env = sub.job.job_environments.iter().flatten().next().unwrap();
+    let mut out = Vec::new();
+    for step in [first, second, first] {
+        let values = step.environment_parameters_for(&sub.documents[0], &env.name);
+        let (id, stdout) = session
+            .enter_environment_with_parameters(env, None, values, None, None)
+            .await
+            .unwrap();
+        assert_eq!(session.environment_parameters(&id), values);
+        out.push(stdout);
+        let result = session
+            .run_task(
+                &step.name,
+                &step.script,
+                None,
+                step.resolved_symtab.as_ref(),
+                None,
+            )
+            .await
+            .unwrap();
+        out.push(result.stdout);
+        // Keep the Session running, as a worker does between Steps.
+        out.push(
+            session
+                .exit_environment(&id, None, true, None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(session.environment_parameters(&id), None);
+    }
+    let lines: Vec<&str> = out.iter().flat_map(|s| s.lines()).map(str::trim).collect();
+    assert_eq!(
+        lines,
+        [
+            "enter count=4 raw=4 twice=8 var=4 file=server=lic.example.com",
+            "task var=4",
+            "exit count=4 server=lic.example.com",
+            "enter count=9 raw=9 twice=18 var=9 file=server=other.example.com",
+            "task var=9",
+            "exit count=9 server=other.example.com",
+            "enter count=4 raw=4 twice=8 var=4 file=server=lic.example.com",
+            "task var=4",
+            "exit count=4 server=lic.example.com",
+        ]
+    );
+}
+
+/// The onExit binds the values the Environment was entered with, even
+/// though `exit_environment` takes no values and the caller passes no
+/// table (How Jobs Are Run, Environment Parameters: the Session keeps the
+/// values until it exits).
+#[tokio::test]
+async fn on_exit_reuses_the_values_stored_at_entry() {
+    let sub = submit_ok(LICENSE, &[]);
+    let tmp = TempDir::new().unwrap();
+    let mut session = session(&tmp, &sub.params, vec![]);
+    let env = &sub.job.job_environments.as_ref().unwrap()[0];
+    let values =
+        step(&sub.job, "Override").environment_parameters_for(&Document::JobTemplate, "License");
+    let (id, _) = session
+        .enter_environment_with_parameters(env, None, values, Some("lic"), None)
+        .await
+        .unwrap();
+    assert_eq!(id, "lic");
+    assert_eq!(session.environment_parameters("lic"), values);
+    let out = session
+        .exit_environment(&id, None, false, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "exit count=9 server=other.example.com");
+    assert_eq!(session.environment_parameters("lic"), None);
+}
+
+/// A failed onEnter leaves the Environment entered (as before ENV_PARAMS),
+/// with its values stored, and its onExit binds them.
+#[tokio::test]
+async fn after_a_failed_on_enter_the_on_exit_still_binds_the_values() {
+    let (_tmp, mut session) = bare_session();
+    let e = env(
+        "E",
+        actions(
+            Some(exits(3)),
+            None,
+            None,
+            None,
+            Some(echo("exit {{Env.Param.Tag}}")),
+        ),
+    );
+    let values = string_values("E", "Tag", "t");
+    let err = session
+        .enter_environment_with_parameters(&e, None, Some(&values), Some("e"), None)
+        .await
+        .expect_err("onEnter fails");
+    assert!(
+        matches!(err, SessionError::EnvironmentScriptFailed { .. }),
+        "unexpected error {err:?}"
+    );
+    assert_eq!(session.environment_parameters("e"), Some(&values));
+    let out = session
+        .exit_environment(&"e".to_string(), None, false, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "exit t");
+    assert_eq!(session.environment_parameters("e"), None);
+}
+
+/// A resolved symbol table that does not deserialize fails the action
+/// after the Environment is recorded with its values, and its onExit binds
+/// them. The exit passes a table that deserializes: one with no table
+/// would resolve against the bad table stored at enter and fail too.
+#[tokio::test]
+async fn after_a_bad_symbol_table_the_on_exit_still_binds_the_values() {
+    let (_tmp, mut session) = bare_session();
+    let e = env(
+        "E",
+        actions(
+            Some(echo("enter")),
+            None,
+            None,
+            None,
+            Some(echo("exit {{Env.Param.Tag}}")),
+        ),
+    );
+    let values = string_values("E", "Tag", "t");
+    let bad_symtab = SerializedSymbolTable::from_json_str("{}").unwrap();
+    let err = session
+        .enter_environment_with_parameters(&e, Some(&bad_symtab), Some(&values), Some("e"), None)
+        .await
+        .expect_err("the symbol table does not deserialize");
+    assert_eq!(
+        err.to_string(),
+        "Failed to deserialize resolved_symtab: SerializedSymbolTable: expected JSON array"
+    );
+    assert_eq!(session.environments_entered(), ["e"]);
+    assert_eq!(session.environment_parameters("e"), Some(&values));
+    let empty_symtab = SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new());
+    let out = session
+        .exit_environment(&"e".to_string(), Some(&empty_symtab), false, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "exit t");
+}
+
+/// Stored values are dropped when the Environment is exited, even when its
+/// onExit fails; a failure resolving `variables` after the Environment is
+/// recorded fails the action and leaves it entered, with its values, for the
+/// caller to exit.
+#[tokio::test]
+async fn stored_values_follow_the_environment_through_failures() {
+    let (_tmp, mut session) = bare_session();
+    let e = env(
+        "E",
+        actions(Some(echo("in")), None, None, None, Some(exits(2))),
+    );
+    let values = string_values("E", "Tag", "t");
+    session
+        .enter_environment_with_parameters(&e, None, Some(&values), Some("e"), None)
+        .await
+        .unwrap();
+    session
+        .exit_environment(&"e".to_string(), None, true, None)
+        .await
+        .expect_err("onExit fails");
+    assert_eq!(session.environment_parameters("e"), None);
+    assert!(session.environments_entered().is_empty());
+
+    let (_tmp, mut session) = bare_session();
+    let mut v = env("V", on_enter(echo("in")));
+    v.variables = Some(std::collections::HashMap::from([(
+        "X".to_string(),
+        fs("{{Env.Param.Missing}}"),
+    )]));
+    let values = string_values("V", "Tag", "t");
+    let err = session
+        .enter_environment_with_parameters(&v, None, Some(&values), Some("v"), None)
+        .await
+        .expect_err("variables fail");
+    assert_eq!(
+        err.to_string(),
+        "Failed to resolve env var 'X': Undefined variable: 'Env.Param.Missing'.\n  \
+         Env.Param.Missing\n  ~~~~~~~~~~^~~~~~~"
+    );
+    assert_eq!(session.state(), SessionState::ReadyEnding);
+    assert_eq!(
+        session.action_status().map(|s| s.state),
+        Some(ActionState::Failed)
+    );
+    assert_eq!(session.environments_entered(), ["v".to_string()]);
+    assert_eq!(session.environment_parameters("v"), Some(&values));
+}
+
+/// `enter_environment` (no values) and `enter_environment_with_parameters`
+/// with `None` behave alike, and neither binds `Env.Param.*`.
+#[tokio::test]
+async fn entering_without_values_binds_no_env_param_symbols() {
+    let (_tmp, mut session) = bare_session();
+    let plain = env("Plain", on_enter(echo("plain")));
+    let id = session
+        .enter_environment(&plain, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(session.environment_parameters(&id), None);
+    let (id2, out) = session
+        .enter_environment_with_parameters(&plain, None, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "plain");
+    assert_eq!(session.environment_parameters(&id2), None);
+
+    let uses = env("Uses", on_enter(echo("{{Env.Param.X}}")));
+    let err = session
+        .enter_environment(&uses, None, None, None)
+        .await
+        .expect_err("Env.Param.X is unbound without values");
+    assert_eq!(
+        format_error(err),
+        "argument: Undefined variable: 'Env.Param.X'.\n  Env.Param.X\n  ~~~~~~~~~~^"
+    );
+}
+
+// ────────────────────────────────────────────────────────────────────
+// PATH and LIST[PATH] (§4.5 item 3): mapped in Env.Param, raw in Env.RawParam
+// ────────────────────────────────────────────────────────────────────
+
+/// `Env.Param` of a PATH or LIST[PATH] value is mapped with the Session's
+/// rules, and `Env.RawParam` is the value as given; `Env.Param` of a PATH is
+/// a `path` and `Env.RawParam` a `string`, and for a LIST[PATH] a
+/// `list[path]` and a `list[string]` (§7.3.1). Each row submits a Job
+/// Template, runs its Step `S` with one rule, and expects the actions'
+/// output.
+#[test]
+fn path_values_are_mapped_in_env_param_and_raw_in_env_raw_param() {
+    type Row<'a> = (&'a str, PathMappingRule, Vec<&'a str>);
+    let rows: Vec<(&str, Row)> = vec![
+        (
+            "mapped in Env.Param, raw in Env.RawParam",
+            (
+                PATHS,
+                rule("/mnt/src", "/mnt/destination"),
+                vec![
+                    "dir=/mnt/destination/data raw=/mnt/src/data \
+                      dirs=/mnt/destination/a,/other/b,/mnt/destination/c \
+                      rawdirs=/mnt/src/a,/other/b,/mnt/src/c n=3",
+                ],
+            ),
+        ),
+        // `upper()` exists only for a string, and `/` only for a path, so
+        // each type is pinned.
+        (
+            "Env.Param of a PATH is a path and Env.RawParam a string",
+            (
+                PATH_TYPES,
+                rule("/mnt/src", "/dst"),
+                vec!["/dst/data/x /MNT/SRC/DATA /MNT/SRC/A /dst/a/z"],
+            ),
+        ),
+    ];
+    table(&rows, |(jt, mapping, expected)| {
+        let sub = submit_ok(jt, &[]);
+        assert_eq!(
+            block_on(run_step(&sub, "S", vec![mapping.clone()])),
+            *expected
+        );
+    });
+}
+
+/// Path mapping is applied at each use with the Session's current rules,
+/// as for `Param.*`: rules added after entry map the onExit's value, and
+/// `Env.RawParam` is unchanged.
+#[tokio::test]
+async fn path_mapping_uses_the_rules_current_at_each_use() {
+    let (_tmp, mut session) = bare_session();
+    let mut e = env(
+        "E",
+        on_enter(echo("enter {{Env.Param.D}} {{Env.RawParam.D}}")),
+    );
+    e.script.as_mut().unwrap().actions.on_exit =
+        Some(echo("exit {{Env.Param.D}} {{Env.RawParam.D}}"));
+    let values = values(
+        "E",
+        serde_json::json!([{"name": "D", "type": "path", "value": "/src/x"}]),
+    );
+    let (id, out) = session
+        .enter_environment_with_parameters(&e, None, Some(&values), None, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "enter /src/x /src/x");
+    session
+        .extend_path_mapping_rules(vec![rule("/src", "/dst")])
+        .unwrap();
+    let out = session
+        .exit_environment(&id, None, false, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "exit /dst/x /src/x");
+}
+
+/// How `Env.Param` and `Env.RawParam` bind a PATH or LIST[PATH] value that
+/// a rule matches or does not (Template Schemas §4.5 item 3). Each row
+/// enters `E`, whose onEnter echoes the row's references, with the row's
+/// path mapping rules and values table, and expects the row's output.
+///
+/// - `a_windows_submitted_path_is_mapped_by_a_windows_rule`: a PATH value is
+///   stored as resolved, so a Windows path value reaches a POSIX worker
+///   unchanged: mapped by a WINDOWS-source rule in `Env.Param`, unchanged in
+///   `Env.RawParam`.
+/// - `an_unmatched_value_with_a_backslash_is_bound_as_given`: a value is used
+///   as given: a LIST[PATH] element and a PATH value that no rule matches, a
+///   relative one or one with a backslash, are bound unchanged in
+///   `Env.RawParam`, and the `string` text of each is kept (its
+///   `count('\\')` is pinned, so a separator rewrite would show).
+/// - `a_join_onto_an_empty_or_relative_value_follows_pathlib`: an empty or
+///   relative PATH value is bound as given, so a path join onto it follows
+///   pathlib (Expression Language §2.1.5): an empty operand gives the other
+///   operand, and two give `.` (checked for the PATH value). Empty and
+///   relative LIST[PATH] elements join the same way. A rule that matches
+///   neither leaves them unmapped, while the element it matches is mapped,
+///   and `Env.RawParam` keeps the empty value empty.
+#[tokio::test]
+async fn a_path_value_is_mapped_or_bound_as_given() {
+    let windows_rule = PathMappingRule {
+        source_path_format: PathFormat::Windows,
+        source_path: r"C:\src".to_string(),
+        destination_path: "/mnt/src".to_string(),
+    };
+    for (name, rules, text, table, expected) in [
+        (
+            "a_windows_submitted_path_is_mapped_by_a_windows_rule",
+            vec![windows_rule],
+            "'{{Env.Param.Dir}}' '{{Env.RawParam.Dir}}'",
+            serde_json::json!([
+                {"name": "Dir", "type": "path", "value": r"C:\src\data"},
+            ]),
+            r"/mnt/src/data C:\src\data",
+        ),
+        (
+            "an_unmatched_value_with_a_backslash_is_bound_as_given",
+            vec![rule("/mnt/src", "/dst")],
+            "{{ Env.RawParam.Dirs[1].count('\\\\') }} {{ Env.RawParam.Dirs[2].count('\\\\') }} \
+             {{ Env.RawParam.Dir.count('\\\\') }} {{ string(Env.Param.Dir).count('\\\\') }} \
+             {{ Env.Param.Dirs[0] }} {{ Env.RawParam.Dirs[2] }}",
+            serde_json::json!([
+                {"name": "Dir", "type": "path", "value": "C:\\a\\b"},
+                {"name": "Dirs", "type": "list[path]", "value": ["/mnt/src/a", "C:\\x\\y", "rel/z"]}
+            ]),
+            "2 0 2 2 /dst/a rel/z",
+        ),
+        (
+            "a_join_onto_an_empty_or_relative_value_follows_pathlib",
+            vec![rule("/mnt/src", "/dst")],
+            "[{{ Env.Param.Dir / 'k' }}] [{{ path('k') / Env.Param.Dir }}] \
+             [{{ Env.Param.Dir / '' }}] [{{ Env.Param.Rel / 'k' }}] \
+             [{{ path('k') / Env.Param.Rel }}] [{{ Env.Param.Dirs[0] / 'k' }}] \
+             [{{ path('k') / Env.Param.Dirs[0] }}] [{{ Env.Param.Dirs[1] / 'k' }}] \
+             [{{ Env.Param.Dirs[2] / 'k' }}] [{{ Env.RawParam.Dir }}]",
+            serde_json::json!([
+                {"name": "Dir", "type": "path", "value": ""},
+                {"name": "Rel", "type": "path", "value": "rel"},
+                {"name": "Dirs", "type": "list[path]", "value": ["", "rel", "/mnt/src/a"]}
+            ]),
+            "[k] [k] [.] [rel/k] [k/rel] [k] [k] [rel/k] [/dst/a/k] []",
+        ),
+    ] {
+        let (_tmp, session) = bare_session();
+        let mut session = session.with_path_mapping(rules).unwrap();
+        let (_, out) = session
+            .enter_environment_with_parameters(
+                &env("E", on_enter(echo(text))),
+                None,
+                Some(&values("E", table)),
+                None,
+                None,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(out.trim(), expected, "{name}");
+    }
+}
+
+// ────────────────────────────────────────────────────────────────────
+// Attached Environments (§3.2.1)
+// ────────────────────────────────────────────────────────────────────
+
+/// An attached Environment takes the value its named entry supplies, and its
+/// defaults for a Step that names no entry.
+#[tokio::test]
+async fn an_attached_environment_takes_the_value_its_named_entry_supplies() {
+    let sub = submit_ok(USES_CONDA, &[CONDA_ENV]);
+    assert_eq!(
+        sub.documents,
+        [Document::EnvironmentTemplate {
+            index: 0,
+            label: None
+        }],
+        "the combined Job holds the attachment"
+    );
+    assert_eq!(
+        run_step(&sub, "Solve", vec![]).await,
+        ["conda packages=colmap=3.11 channel=conda-forge", "solve"],
+    );
+    assert_eq!(
+        run_step(&sub, "Plain", vec![]).await,
+        ["conda packages=python=3.11 channel=conda-forge", "plain"],
+    );
+}
+
+// ────────────────────────────────────────────────────────────────────
+// Scope (§4, Env.*): each Environment sees only its own values
+// ────────────────────────────────────────────────────────────────────
+
+/// Two Environments that declare a parameter of the same name keep
+/// separate values, each bound only in its own scope.
+#[tokio::test]
+async fn same_named_parameters_of_two_environments_stay_separate() {
+    let jt = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: A
+  envParameterDefinitions: [{name: Tag, type: STRING, default: a-default}]
+  script: {actions: {onEnter: {command: sh, args: ["-c", "echo A={{Env.Param.Tag}}"]}}}
+- name: B
+  envParameterDefinitions: [{name: Tag, type: STRING, default: b-default}]
+  script: {actions: {onEnter: {command: sh, args: ["-c", "echo B={{Env.Param.Tag}}"]}}}
+steps:
+- name: S
+  dependencies:
+  - environment: B
+    parameters: {Tag: b-step}
+  script: {actions: {onRun: {command: "true"}}}
+"#;
+    let sub = submit_ok(jt, &[]);
+    assert_eq!(
+        run_step(&sub, "S", vec![]).await,
+        ["A=a-default", "B=b-step"]
+    );
+}
+
+/// No other scope sees an entered Environment's `Env.Param.*` and
+/// `Env.RawParam.*` (§4 `Env.*` scope): not a Task, another Environment, the
+/// wrap hooks of an outer Environment, or a Task and an inner Environment
+/// while a wrapping Environment with values is entered. Template validation
+/// rejects these references, so the cases use hand-built Environments.
+#[tokio::test]
+async fn no_other_scope_sees_an_environments_values() {
+    neither_a_task_nor_another_environment_sees_an_environments_values().await;
+    a_wrap_hook_does_not_see_the_wrapped_environments_values().await;
+    the_task_and_exit_wrap_hooks_do_not_see_the_wrapped_environments_values().await;
+    a_task_does_not_see_an_active_wrappers_values().await;
+    an_inner_environment_does_not_see_an_active_wrappers_values().await;
+}
+
+// ────────────────────────────────────────────────────────────────────
+// RFC 0008 wrap hooks see the wrapping Environment's values
+// ────────────────────────────────────────────────────────────────────
+
+/// A wrapping Environment's hooks bind its own stored values, while the
+/// wrapped action itself (`WrappedAction.*`) resolves in the wrapped
+/// Environment's scope with that Environment's values. A mapped PATH
+/// reaches the hooks and the wrapper's `variables` mapped, and a FLOAT
+/// renders as written.
+#[tokio::test]
+async fn wrap_hooks_see_the_wrapping_environments_own_values() {
+    let jt = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [ENV_PARAMS, EXPR, WRAP_ACTIONS]
+name: J
+jobEnvironments:
+- name: Wrap
+  envParameterDefinitions:
+  - {name: Mode, type: STRING, default: wrap-default}
+  - {name: Root, type: PATH, default: /mnt/src/root}
+  - {name: Scale, type: FLOAT, default: "1.50"}
+  variables:
+    WRAP_ROOT: "{{Env.Param.Root}}|{{Env.RawParam.Root}}"
+  script:
+    actions:
+      onEnter: {command: sh, args: ["-c", "echo wrap-enter {{Env.Param.Mode}} $WRAP_ROOT {{Env.Param.Scale}}"]}
+      onWrapEnvEnter:
+        command: sh
+        args: ["-c", "echo hook-enter {{Env.Param.Mode}}; {{ WrappedAction.Command }} \"$@\"", "sh", "{{ WrappedAction.Args }}"]
+      onWrapTaskRun:
+        command: sh
+        args: ["-c", "echo hook-task {{Env.RawParam.Mode}} {{Env.Param.Root}} {{Env.RawParam.Root}} {{Env.Param.Scale}}; {{ WrappedAction.Command }} \"$@\"", "sh", "{{ WrappedAction.Args }}"]
+      onWrapEnvExit:
+        command: sh
+        args: ["-c", "echo hook-exit {{Env.Param.Mode}}; {{ WrappedAction.Command }} \"$@\"", "sh", "{{ WrappedAction.Args }}"]
+- name: Inner
+  envParameterDefinitions: [{name: Tag, type: STRING, default: inner-default}]
+  script:
+    actions:
+      onEnter: {command: sh, args: ["-c", "echo inner-enter {{Env.Param.Tag}}"]}
+      onExit: {command: sh, args: ["-c", "echo inner-exit {{Env.Param.Tag}}"]}
+steps:
+- name: S
+  dependencies:
+  - environment: Wrap
+    parameters: {Mode: wrap-step}
+  - environment: Inner
+    parameters: {Tag: inner-step}
+  script: {actions: {onRun: {command: sh, args: ["-c", "echo task"]}}}
+"#;
+    let sub = submit_ok(jt, &[]);
+    assert_eq!(
+        run_step(&sub, "S", vec![rule("/mnt/src", "/dst")]).await,
+        [
+            "wrap-enter wrap-step /dst/root|/mnt/src/root 1.50",
+            "hook-enter wrap-step",
+            "inner-enter inner-step",
+            "hook-task wrap-step /dst/root /mnt/src/root 1.50",
+            "task",
+            "hook-exit wrap-step",
+            "inner-exit inner-step",
+        ]
+    );
+}
+
+/// The wrap hooks bind the wrapping Environment's values even when another
+/// Environment with values sits between it and the one being entered or
+/// exited.
+#[tokio::test]
+async fn wrap_hooks_bind_the_wrappers_values_past_an_intermediate_environment() {
+    let (_tmp, mut session) = bare_session();
+    let wrap = env(
+        "W",
+        actions(
+            None,
+            Some(echo("enter-hook {{Env.Param.Tag}}")),
+            None,
+            Some(echo("exit-hook {{Env.Param.Tag}}")),
+            None,
+        ),
+    );
+    session
+        .enter_environment_with_parameters(
+            &wrap,
+            None,
+            Some(&string_values("W", "Tag", "w")),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let a = env("A", on_enter(echo("a")));
+    let (_, out) = session
+        .enter_environment_with_parameters(
+            &a,
+            None,
+            Some(&string_values("A", "Tag", "a")),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "enter-hook w");
+    let b = env(
+        "B",
+        actions(Some(echo("b")), None, None, None, Some(echo("b-exit"))),
+    );
+    let (b_id, out) = session
+        .enter_environment_with_parameters(&b, None, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "enter-hook w");
+    let out = session
+        .exit_environment(&b_id, None, true, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "exit-hook w");
+}
+
+/// A wrapping Environment's script `let` bindings read its own values
+/// when they are evaluated for its hooks.
+#[tokio::test]
+async fn a_wrap_environments_let_bindings_read_its_values_in_its_hooks() {
+    let (_tmp, mut session) = bare_session();
+    let mut wrap = env(
+        "W",
+        actions(None, Some(echo("hook {{m}}")), None, None, None),
+    );
+    wrap.script.as_mut().unwrap().let_bindings = Some(vec!["m = Env.Param.Mode".to_string()]);
+    session
+        .enter_environment_with_parameters(
+            &wrap,
+            None,
+            Some(&string_values("W", "Mode", "w")),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let inner = env("Inner", on_enter(echo("inner")));
+    let (_, out) = session
+        .enter_environment_with_parameters(&inner, None, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "hook w");
+}
+
+/// When an outer wrap hook replaces an Environment's onEnter or onExit,
+/// that Environment's own `let` bindings and embedded files, which the
+/// wrapped action uses, still read its own values.
+#[tokio::test]
+async fn a_wrapped_environments_let_and_embedded_files_read_its_values() {
+    let (_tmp, mut session) = bare_session();
+    std::fs::create_dir_all(session.files_directory()).unwrap();
+    let pass_through = Action {
+        command: fs("{{ WrappedAction.Command }}"),
+        args: Some(vec![fs("{{ WrappedAction.Args }}")]),
+        timeout: None,
+        cancelation: None,
+    };
+    let wrap = env(
+        "W",
+        actions(
+            None,
+            Some(pass_through.clone()),
+            None,
+            Some(pass_through),
+            None,
+        ),
+    );
+    session
+        .enter_environment_with_parameters(&wrap, None, None, None, None)
+        .await
+        .unwrap();
+    let mut inner = env(
+        "Inner",
+        actions(
+            Some(echo("enter file=$(cat {{Env.File.F}}) let={{twice}}")),
+            None,
+            None,
+            None,
+            Some(echo("exit file=$(cat {{Env.File.F}}) let={{twice}}")),
+        ),
+    );
+    let script = inner.script.as_mut().unwrap();
+    script.let_bindings = Some(vec!["twice = Env.Param.N * 2".to_string()]);
+    script.embedded_files = Some(vec![openjd_model::job::EmbeddedFile {
+        name: "F".to_string(),
+        file_type: openjd_model::types::FileType::Text,
+        filename: None,
+        runnable: None,
+        data: Some(fs("{{Env.Param.N}}")),
+        end_of_line: None,
+    }]);
+    let n = values(
+        "Inner",
+        serde_json::json!([{"name": "N", "type": "int", "value": "21"}]),
+    );
+    let (id, out) = session
+        .enter_environment_with_parameters(&inner, None, Some(&n), None, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "enter file=21 let=42");
+    let out = session
+        .exit_environment(&id, None, true, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "exit file=21 let=42");
+}
+
+// ────────────────────────────────────────────────────────────────────
+// Invalid values
+// ────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn names_with_underscores_and_digits_are_accepted() {
+    for name in ["_x", "a_b", "A1"] {
+        let (_tmp, mut session) = bare_session();
+        let e = env("E", on_enter(echo(&format!("{{{{Env.Param.{name}}}}}"))));
+        let (_, out) = session
+            .enter_environment_with_parameters(
+                &e,
+                None,
+                Some(&string_values("E", name, "u")),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.trim(), "u", "name {name}");
+    }
+}
+
+/// Each malformed values table is rejected with its own reason, before any
+/// state is recorded (see [`enter_err`]).
+#[tokio::test]
+async fn an_invalid_values_table_is_rejected_with_its_reason() {
+    use serde_json::json;
+    let mut rows: Vec<(EnvironmentParameterValues, String)> = vec![
+        (
+            string_values("Other", "Tag", "t"),
+            "the values are for Environment 'Other'.".into(),
+        ),
+        (
+            string_values("E", "A.B", "t"),
+            "'A.B' is not a parameter name; each entry must be keyed by the bare name.".into(),
+        ),
+        (
+            values(
+                "E",
+                json!([
+                    {"name": "T", "type": "string", "value": "a"},
+                    {"name": "T", "type": "string", "value": "b"},
+                ]),
+            ),
+            "parameter 'T' appears more than once.".into(),
+        ),
+        (
+            values("E", json!([{"name": "N", "type": "int", "value": "x"}])),
+            "parameter 'N': Cannot convert 'x' to int: invalid digit found in string.".into(),
+        ),
+        (
+            values("E", json!([{"name": "D", "type": "path", "value": 7}])),
+            "parameter 'D': a path value must be a string.".into(),
+        ),
+        (
+            values(
+                "E",
+                json!([{"name": "D", "type": "list[path]", "value": ["/a", 7]}]),
+            ),
+            "parameter 'D': a list[path] value must be a list of strings.".into(),
+        ),
+        (
+            values("E", json!([{"name": "D", "type": "PATH", "value": "/a"}])),
+            "parameter 'D': type 'PATH' is not an expression type (Unknown type string: PATH)."
+                .into(),
+        ),
+        (
+            values("E", json!([{"type": "string", "value": "a"}])),
+            "entry 0 has no string 'name'.".into(),
+        ),
+        (
+            values(
+                "E",
+                json!([
+                    {"name": "A", "type": "string", "value": "a"},
+                    {"name": 5, "type": "string", "value": "a"},
+                ]),
+            ),
+            "entry 1 has no string 'name'.".into(),
+        ),
+        (
+            values("E", json!({"D": "a"})),
+            "the values table is not a JSON array of entries.".into(),
+        ),
+        (
+            values("E", json!([{"name": "T", "value": "a"}])),
+            "parameter 'T' has no string 'type'.".into(),
+        ),
+        (
+            values("E", json!([{"name": "T", "type": 7, "value": "a"}])),
+            "parameter 'T' has no string 'type'.".into(),
+        ),
+        (
+            values("E", json!([{"name": "T", "type": "string"}])),
+            "parameter 'T' has no 'value'.".into(),
+        ),
+        // An entry's `type` and `value` are read before its name is checked
+        // (`SerializedSymbolTable::entries`).
+        (
+            values("E", json!([{"name": "A.B", "type": 7, "value": "a"}])),
+            "parameter 'A.B' has no string 'type'.".into(),
+        ),
+        (
+            values(
+                "E",
+                json!([
+                    {"name": "T", "type": "string", "value": "a"},
+                    {"name": "T", "type": "string"},
+                ]),
+            ),
+            "parameter 'T' has no 'value'.".into(),
+        ),
+    ];
+    // ASCII only, as the model's `<Identifier>` rule (Template Schemas §7.1).
+    for name in ["1A", "a-b", "ab-c", "a_b-", "", "aé", "éa"] {
+        rows.push((
+            string_values("E", name, "t"),
+            format!(
+                "'{name}' is not a parameter name; a name is a letter or '_' followed by \
+                 letters, digits, or '_'."
+            ),
+        ));
+    }
+    for (table, reason) in rows {
+        assert_eq!(enter_err(table).await, format!("{INVALID}{reason}"));
+    }
+}
+
+/// A PATH value, or a LIST[PATH] element, longer than the path mapping
+/// limit is rejected with `Runtime` before any state is recorded: the
+/// session stays `Ready`, nothing is entered, and no action status is set.
+#[tokio::test]
+async fn a_path_value_over_the_path_mapping_limit_is_rejected() {
+    let max = openjd_expr::path_mapping::MAX_PATH_LEN;
+    let long = format!("/{}", "a".repeat(max));
+    for (name, table) in [
+        (
+            "path",
+            serde_json::json!([{"name": "P", "type": "path", "value": long}]),
+        ),
+        (
+            "list[path]",
+            serde_json::json!([{"name": "P", "type": "list[path]", "value": ["/ok", long]}]),
+        ),
+    ] {
+        let (_tmp, mut session) = bare_session();
+        let e = env("E", on_enter(echo("x")));
+        let v = values("E", table);
+        let err = session
+            .enter_environment_with_parameters(&e, None, Some(&v), Some("e"), None)
+            .await
+            .expect_err("expected the value to be rejected");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Failed to apply path mapping to Env.Param.P: the path is {} bytes long, \
+                 more than the limit of {max} bytes",
+                max + 1
+            ),
+            "{name}"
+        );
+        assert!(
+            matches!(err, SessionError::Runtime(_)),
+            "{name}: unexpected error {err:?}"
+        );
+        assert_eq!(session.state(), SessionState::Ready, "{name}");
+        assert!(session.environments_entered().is_empty(), "{name}");
+        assert_eq!(session.environment_parameters("e"), None, "{name}");
+        assert!(session.action_status().is_none(), "{name}");
+    }
+}
+
+/// A rejected call is rejected even if its other input would also fail
+/// (`specs/sessions/session.md`, "Failures before an action starts"): values
+/// for another Environment are rejected though the resolved symbol table
+/// does not deserialize, which would fail the action. Between two
+/// rejections, the implementation reports an identifier in use first.
+#[tokio::test]
+async fn a_rejection_comes_before_a_failed_action_and_a_duplicate_before_bad_values() {
+    let (_tmp, mut session) = bare_session();
+    let e = env("E", on_enter(echo("x")));
+    let bad_values = string_values("Other", "Tag", "t");
+    let bad_symtab = SerializedSymbolTable::from_json_str("{}").unwrap();
+    let err = session
+        .enter_environment_with_parameters(
+            &e,
+            Some(&bad_symtab),
+            Some(&bad_values),
+            Some("e"),
+            None,
+        )
+        .await
+        .expect_err("the values are rejected");
+    assert!(
+        matches!(err, SessionError::InvalidEnvironmentParameters { .. }),
+        "unexpected error {err:?}"
+    );
+    assert_eq!(session.state(), SessionState::Ready);
+    assert!(session.environments_entered().is_empty());
+
+    session
+        .enter_environment_with_parameters(&e, None, None, Some("e"), None)
+        .await
+        .unwrap();
+    let err = session
+        .enter_environment_with_parameters(&e, None, Some(&bad_values), Some("e"), None)
+        .await
+        .expect_err("the identifier is in use");
+    assert!(
+        matches!(err, SessionError::DuplicateEnvironment { .. }),
+        "unexpected error {err:?}"
+    );
+    assert_eq!(session.environments_entered(), ["e"]);
+}

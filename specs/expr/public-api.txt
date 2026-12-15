@@ -636,6 +636,27 @@ pub fn openjd_expr::range_expr::RangeExprError::fmt(&self, &mut core::fmt::Forma
 pub const openjd_expr::range_expr::MAX_RANGE_EXPR_CHUNKS: usize
 pub const openjd_expr::range_expr::MAX_RANGE_EXPR_LEN: u64
 pub mod openjd_expr::symbol_table
+#[non_exhaustive] pub enum openjd_expr::symbol_table::SerializedSymbolTableError
+pub openjd_expr::symbol_table::SerializedSymbolTableError::BadType
+pub openjd_expr::symbol_table::SerializedSymbolTableError::BadType::name: alloc::string::String
+pub openjd_expr::symbol_table::SerializedSymbolTableError::BadType::reason: alloc::string::String
+pub openjd_expr::symbol_table::SerializedSymbolTableError::BadType::type_str: alloc::string::String
+pub openjd_expr::symbol_table::SerializedSymbolTableError::NoName(usize)
+pub openjd_expr::symbol_table::SerializedSymbolTableError::NoType(alloc::string::String)
+pub openjd_expr::symbol_table::SerializedSymbolTableError::NoValue(alloc::string::String)
+pub openjd_expr::symbol_table::SerializedSymbolTableError::NotAnArray
+pub openjd_expr::symbol_table::SerializedSymbolTableError::TooManyEntries(usize)
+impl core::clone::Clone for openjd_expr::symbol_table::SerializedSymbolTableError
+pub fn openjd_expr::symbol_table::SerializedSymbolTableError::clone(&self) -> openjd_expr::symbol_table::SerializedSymbolTableError
+impl core::cmp::Eq for openjd_expr::symbol_table::SerializedSymbolTableError
+impl core::cmp::PartialEq for openjd_expr::symbol_table::SerializedSymbolTableError
+pub fn openjd_expr::symbol_table::SerializedSymbolTableError::eq(&self, &openjd_expr::symbol_table::SerializedSymbolTableError) -> bool
+impl core::error::Error for openjd_expr::symbol_table::SerializedSymbolTableError
+impl core::fmt::Debug for openjd_expr::symbol_table::SerializedSymbolTableError
+pub fn openjd_expr::symbol_table::SerializedSymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_expr::symbol_table::SerializedSymbolTableError
+pub fn openjd_expr::symbol_table::SerializedSymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_expr::symbol_table::SerializedSymbolTableError
 pub enum openjd_expr::symbol_table::SymbolTableEntry
 pub openjd_expr::symbol_table::SymbolTableEntry::Table(openjd_expr::symbol_table::SymbolTable)
 pub openjd_expr::symbol_table::SymbolTableEntry::Value(openjd_expr::value::ExprValue)
@@ -646,6 +667,7 @@ pub fn openjd_expr::symbol_table::SymbolTableEntry::fmt(&self, &mut core::fmt::F
 pub struct openjd_expr::symbol_table::SerializedSymbolTable(_)
 impl openjd_expr::symbol_table::SerializedSymbolTable
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::as_value(&self) -> &serde_json::value::Value
+pub fn openjd_expr::symbol_table::SerializedSymbolTable::entries(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<openjd_expr::symbol_table::SerializedSymbolTableEntry<'_>, openjd_expr::symbol_table::SerializedSymbolTableError>>, openjd_expr::symbol_table::SerializedSymbolTableError>
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_json_str(&str) -> core::result::Result<Self, serde_json::error::Error>
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_symtab(&openjd_expr::symbol_table::SymbolTable) -> Self
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_value(serde_json::value::Value) -> Self
@@ -664,6 +686,19 @@ impl serde_core::ser::Serialize for openjd_expr::symbol_table::SerializedSymbolT
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_expr::symbol_table::SerializedSymbolTable
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>
+pub openjd_expr::symbol_table::SerializedSymbolTableEntry::name: &'a str
+pub openjd_expr::symbol_table::SerializedSymbolTableEntry::ty: openjd_expr::types::ExprType
+pub openjd_expr::symbol_table::SerializedSymbolTableEntry::value: &'a serde_json::value::Value
+impl openjd_expr::symbol_table::SerializedSymbolTableEntry<'_>
+pub fn openjd_expr::symbol_table::SerializedSymbolTableEntry<'_>::decode(&self, openjd_expr::path_mapping::PathFormat) -> core::result::Result<openjd_expr::value::ExprValue, alloc::string::String>
+impl<'a> core::clone::Clone for openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>
+pub fn openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>::clone(&self) -> openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>
+impl<'a> core::cmp::PartialEq for openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>
+pub fn openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>::eq(&self, &openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>) -> bool
+impl<'a> core::fmt::Debug for openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>
+pub fn openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::StructuralPartialEq for openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>
 pub struct openjd_expr::symbol_table::SymbolTable
 impl openjd_expr::symbol_table::SymbolTable
 pub fn openjd_expr::symbol_table::SymbolTable::all_paths(&self, &str) -> alloc::vec::Vec<alloc::string::String>
@@ -1128,6 +1163,27 @@ impl serde_core::ser::Serialize for openjd_expr::path_mapping::PathFormat
 pub fn openjd_expr::path_mapping::PathFormat::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_expr::path_mapping::PathFormat
 pub fn openjd_expr::path_mapping::PathFormat::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+#[non_exhaustive] pub enum openjd_expr::SerializedSymbolTableError
+pub openjd_expr::SerializedSymbolTableError::BadType
+pub openjd_expr::SerializedSymbolTableError::BadType::name: alloc::string::String
+pub openjd_expr::SerializedSymbolTableError::BadType::reason: alloc::string::String
+pub openjd_expr::SerializedSymbolTableError::BadType::type_str: alloc::string::String
+pub openjd_expr::SerializedSymbolTableError::NoName(usize)
+pub openjd_expr::SerializedSymbolTableError::NoType(alloc::string::String)
+pub openjd_expr::SerializedSymbolTableError::NoValue(alloc::string::String)
+pub openjd_expr::SerializedSymbolTableError::NotAnArray
+pub openjd_expr::SerializedSymbolTableError::TooManyEntries(usize)
+impl core::clone::Clone for openjd_expr::symbol_table::SerializedSymbolTableError
+pub fn openjd_expr::symbol_table::SerializedSymbolTableError::clone(&self) -> openjd_expr::symbol_table::SerializedSymbolTableError
+impl core::cmp::Eq for openjd_expr::symbol_table::SerializedSymbolTableError
+impl core::cmp::PartialEq for openjd_expr::symbol_table::SerializedSymbolTableError
+pub fn openjd_expr::symbol_table::SerializedSymbolTableError::eq(&self, &openjd_expr::symbol_table::SerializedSymbolTableError) -> bool
+impl core::error::Error for openjd_expr::symbol_table::SerializedSymbolTableError
+impl core::fmt::Debug for openjd_expr::symbol_table::SerializedSymbolTableError
+pub fn openjd_expr::symbol_table::SerializedSymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for openjd_expr::symbol_table::SerializedSymbolTableError
+pub fn openjd_expr::symbol_table::SerializedSymbolTableError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for openjd_expr::symbol_table::SerializedSymbolTableError
 #[non_exhaustive] pub enum openjd_expr::TypeCode
 pub openjd_expr::TypeCode::Any
 pub openjd_expr::TypeCode::Bool
@@ -1506,6 +1562,7 @@ pub fn openjd_expr::range_expr::RangeExprError::fmt(&self, &mut core::fmt::Forma
 pub struct openjd_expr::SerializedSymbolTable(_)
 impl openjd_expr::symbol_table::SerializedSymbolTable
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::as_value(&self) -> &serde_json::value::Value
+pub fn openjd_expr::symbol_table::SerializedSymbolTable::entries(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<openjd_expr::symbol_table::SerializedSymbolTableEntry<'_>, openjd_expr::symbol_table::SerializedSymbolTableError>>, openjd_expr::symbol_table::SerializedSymbolTableError>
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_json_str(&str) -> core::result::Result<Self, serde_json::error::Error>
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_symtab(&openjd_expr::symbol_table::SymbolTable) -> Self
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::from_value(serde_json::value::Value) -> Self
@@ -1524,6 +1581,19 @@ impl serde_core::ser::Serialize for openjd_expr::symbol_table::SerializedSymbolT
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for openjd_expr::symbol_table::SerializedSymbolTable
 pub fn openjd_expr::symbol_table::SerializedSymbolTable::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct openjd_expr::SerializedSymbolTableEntry<'a>
+pub openjd_expr::SerializedSymbolTableEntry::name: &'a str
+pub openjd_expr::SerializedSymbolTableEntry::ty: openjd_expr::types::ExprType
+pub openjd_expr::SerializedSymbolTableEntry::value: &'a serde_json::value::Value
+impl openjd_expr::symbol_table::SerializedSymbolTableEntry<'_>
+pub fn openjd_expr::symbol_table::SerializedSymbolTableEntry<'_>::decode(&self, openjd_expr::path_mapping::PathFormat) -> core::result::Result<openjd_expr::value::ExprValue, alloc::string::String>
+impl<'a> core::clone::Clone for openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>
+pub fn openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>::clone(&self) -> openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>
+impl<'a> core::cmp::PartialEq for openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>
+pub fn openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>::eq(&self, &openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>) -> bool
+impl<'a> core::fmt::Debug for openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>
+pub fn openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::StructuralPartialEq for openjd_expr::symbol_table::SerializedSymbolTableEntry<'a>
 pub struct openjd_expr::StaticResolution
 pub openjd_expr::StaticResolution::min_resolved_string_len: usize
 pub openjd_expr::StaticResolution::resolved_type: openjd_expr::types::ExprType

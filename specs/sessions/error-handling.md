@@ -55,6 +55,9 @@ pub enum SessionError {
 
     #[error("The session was canceled through its session-wide cancel token and cannot be continued.")]
     SessionCanceled,
+
+    #[error("Environment '{environment}': invalid Environment parameter values: {reason}")]
+    InvalidEnvironmentParameters { environment: String, reason: String },
 }
 ```
 
@@ -154,6 +157,20 @@ can't undo, `clear_ending_only()` refuses and leaves the session `ReadyEnding`; 
 `exit_environment()` and `cleanup()` remain. Per-action cancels (`cancel_action()` and
 `SessionCancelHandle`) don't raise this — they install a fresh token per action.
 
+### InvalidEnvironmentParameters
+
+Returned by `enter_environment_with_parameters` (ENV_PARAMS) when its values name
+another Environment, or their table is not one transport entry per bare parameter name:
+the table is not a JSON array or has more than `MAX_SYMBOL_TABLE_ENTRIES` entries, or an
+entry has no string `name`, a name that is not an `<Identifier>` or repeats, no string
+`type` or one that is not an expression type, no `value`, or a value that does not decode
+with its type (a `path` that is not a string, a `list[path]` that is not a list of
+strings). `environment` is the name of the Environment being entered, and `reason` names
+the entry or parameter at fault. The check runs before any state for the Environment is
+recorded, so it is a rejection and the session stays `Ready`. It is a distinct variant,
+not `Runtime`, because it reports a caller error in the values rather than a failure of the
+session.
+
 ## Error Propagation Patterns
 
 ### Runner → Session
@@ -174,8 +191,10 @@ An error from `enter_environment`, `exit_environment`, `run_task` or `run_subpro
 one of two kinds:
 
 - **A rejection**, from the up-front checks: `InvalidState`, `DuplicateEnvironment`,
-  `MultipleWrapEnvironments`, `UnknownEnvironment`, `LifoViolation`, and `run_subprocess`'s
-  `Runtime` argument checks. It changes nothing: the state, the entered environments and
+  `MultipleWrapEnvironments`, `UnknownEnvironment`, `LifoViolation`, `run_subprocess`'s
+  `Runtime` argument checks, and, from `enter_environment_with_parameters` (ENV_PARAMS),
+  `InvalidEnvironmentParameters` and `Runtime` for a PATH value over the path mapping
+  limit. It changes nothing: the state, the entered environments and
   the last action's status are as they were, and no callback fires.
 - **A failed action**, for any error once the call is accepted. For a failure before the
   subprocess starts (building the symbol table, resolving an environment's `variables`,
