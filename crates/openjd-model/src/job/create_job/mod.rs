@@ -7,7 +7,7 @@
 //! Mirrors Python `_create_job.py` and `_merge_job_parameter.py`.
 
 mod env_params;
-mod external;
+mod environment_templates;
 mod host_requirements;
 mod instantiate;
 #[cfg(test)]
@@ -34,7 +34,7 @@ use crate::types::{JobParameterValues, ModelExtension, ValidationContext};
 use staged::{Stage, StagedErrors};
 
 // Re-exports — preserve the existing public API
-pub use external::AttachedEnvironmentTemplate;
+pub use environment_templates::AttachedEnvironmentTemplate;
 pub use instantiate::{
     convert_environment, convert_environment_with_symtab, evaluate_let_bindings,
 };
@@ -176,7 +176,7 @@ pub fn create_job_with_environment_templates(
     job_parameter_values: &JobParameterValues,
     ctx: &ValidationContext,
 ) -> Result<job::Job, ModelError> {
-    external::check_labels(attached)?;
+    environment_templates::check_labels(attached)?;
     let mut staged = StagedErrors::default();
     let sub = Submission::new(
         job_template,
@@ -339,10 +339,12 @@ impl<'a> Submission<'a> {
         // them, so a value for an attachment's parameter is checked too.
         let merged = parameters::merge_definitions(
             job_template,
-            attached
-                .iter()
-                .enumerate()
-                .map(|(d, a)| (a.template, external::attached_document(d, a).to_string())),
+            attached.iter().enumerate().map(|(d, a)| {
+                (
+                    a.template,
+                    environment_templates::attached_document(d, a).to_string(),
+                )
+            }),
         )?;
         for param in &merged {
             if let Some(jpv) = job_parameter_values.get(&param.name) {
@@ -568,8 +570,8 @@ fn candidates<'a>(
 ) -> Vec<Candidate<'a>> {
     let attached_envs = attached.iter().enumerate().map(|(d, att)| Candidate {
         environment: att.template.environment(),
-        document: external::attached_document(d, att),
-        path: path_field(&external::attached_path(d, att), "environment"),
+        document: environment_templates::attached_document(d, att),
+        path: path_field(&environment_templates::attached_path(d, att), "environment"),
         ctx: Cow::Owned(
             att.template
                 .default_validation_context()

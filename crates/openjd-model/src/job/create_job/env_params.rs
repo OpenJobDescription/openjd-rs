@@ -43,7 +43,7 @@ use crate::template::{
 };
 use crate::types::{JobParameterType, ValidationContext};
 
-use super::external::{self, EntryTarget, EVERY_ATTACHED_ENVIRONMENT};
+use super::environment_templates::{self, EntryTarget, EVERY_ATTACHED_ENVIRONMENT};
 use super::parameters::coerce_from_str;
 use super::staged::{Stage, StagedErrors, NO_SINGLE_INDEX};
 use super::{EvalBudgets, Submission};
@@ -1004,7 +1004,7 @@ pub(crate) struct Environments<'a> {
     /// One per Environment of the Job.
     pub(crate) all: Vec<DeclaringEnvironment<'a>>,
     /// The names entries resolve, and what the attachments alone decide.
-    pub(crate) attachments: external::Attachments,
+    pub(crate) attachments: environment_templates::Attachments,
 }
 
 impl<'a> Environments<'a> {
@@ -1071,7 +1071,7 @@ pub(crate) fn environments<'a>(
         .collect();
     let envs = Environments {
         all,
-        attachments: external::Attachments::new(
+        attachments: environment_templates::Attachments::new(
             &sub.candidates,
             sub.attached.len(),
             sub.lists_env_params,
@@ -1464,7 +1464,9 @@ pub(crate) fn step5_effective_values<'a>(
             if attached && step_env_names.contains(de.name) {
                 staged.at(Stage::Step5, state.index, c).add(
                     &state.path,
-                    external::named_like_step_environment_message(de.env, &de.label, names),
+                    environment_templates::named_like_step_environment_message(
+                        de.env, &de.label, names,
+                    ),
                 );
             } else {
                 let (list, first) = &mut missing[usize::from(!attached)];
@@ -1635,7 +1637,7 @@ pub(crate) fn report_enable_if_errors(
 
 /// §3.2 constraint 7 for the attachments no enabled entry can reach
 /// (§3.2.1 items 3 and 4): one error at each with parameters without a
-/// `default` ([`external::Attachments::report_unreachable`]), where it
+/// `default` ([`environment_templates::Attachments::report_unreachable`]), where it
 /// applies to some Step of `states` that is not stopped (its status after
 /// step 4 is not `Declined`, and so is `Entered`, `Disabled` or
 /// `Superseded` after step 6), filed after every Step's errors of step 5.

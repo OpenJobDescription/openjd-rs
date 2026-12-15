@@ -1288,7 +1288,7 @@ to reuse for this (template names reject only `Cc`), and openjd-expr's printabil
 `char::is_whitespace` other than U+0020 (which is `Zs`, `Zl` and `Zp` once `Cc` is excluded), and
 a table of the `Cf` code points of Unicode 16.0.0 (the same set as 15.0.0), the version
 openjd-expr's tables are pinned to, which Rust's standard library does not classify. A unit test
-in `external.rs` walks every `char` and checks the rule against a list of the `Cc`, `Cf`, `Zs`,
+in `environment_templates.rs` walks every `char` and checks the rule against a list of the `Cc`, `Cf`, `Zs`,
 `Zl` and `Zp` code points generated with CPython's `unicodedata` 16.0.0, and that list against
 `NONPRINTABLE` through `ExprValue::repr_python`. `DecodeValidation`
 is the form of the pipeline's other caller-argument errors, such as `preprocess_job_parameters`'
