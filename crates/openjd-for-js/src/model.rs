@@ -376,15 +376,15 @@ impl JsJob {
     /// number that is not a whole number naming a Step (a negative,
     /// fractional, `NaN` or too-large one), and `step index must be a
     /// number` for any other value.
-    ///
-    /// Taken as a `JsValue` and range-checked here, not as a `usize`: the
-    /// wasm-bindgen `usize` conversion wraps modulo 2^32, so `2 ** 32` or
-    /// `NaN` would read Step 0 and `-1` would name index 2^32 - 1.
     #[wasm_bindgen(js_name = "enteredJobEnvironments")]
     pub fn entered_job_environments(
         &self,
         #[wasm_bindgen(unchecked_param_type = "number")] step_index: JsValue,
     ) -> Result<JsValue, JsError> {
+        // Taken as a `JsValue` and range-checked here, not as a `usize`:
+        // the wasm-bindgen `usize` conversion wraps modulo 2^32, so
+        // `2 ** 32` or `NaN` would read Step 0 and `-1` would name index
+        // 2^32 - 1.
         let steps = &self.inner.steps;
         let Some(index) = step_index.as_f64() else {
             return Err(JsError::new("step index must be a number"));
@@ -394,6 +394,8 @@ impl JsJob {
         let in_range = index >= 0.0 && index.fract() == 0.0 && index < steps.len() as f64;
         let step = in_range.then(|| &steps[index as usize]).ok_or_else(|| {
             // The number as JavaScript writes it (`Infinity`, `-1`).
+            // `toString` fails only for a radix outside 2-36, so the
+            // default is never used.
             let shown = js_sys::Number::from(index)
                 .to_string_with_radix(10)
                 .map(String::from)

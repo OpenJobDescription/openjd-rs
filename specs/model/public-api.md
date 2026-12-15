@@ -323,7 +323,9 @@ submission, in the scheduler's order (Template Schemas §7.4, §3.2.1);
 is an [`AttachedEnvironmentTemplate`]: the decoded template and an optional
 label that names its document in messages, typically the path it was read
 from (without one it is `EnvironmentTemplate[i]`, its 0-based position;
-`new` and `From` give none, `with_label` sets one). `job_parameter_values`
+`new` and `From` give none, `with_label` sets one; `is_valid_label` says whether
+job creation accepts a label on its own, leaving the caller to check it does not
+repeat another attachment's label or name an unlabeled one by position). `job_parameter_values`
 should come from [`preprocess_job_parameters`] with the same templates.
 
 Each attachment's `environment` is an Environment of the Job, before the

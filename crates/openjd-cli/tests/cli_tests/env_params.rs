@@ -1594,18 +1594,31 @@ fn check_with_environments_rejects_merged_constraints_no_value_meets() {
             ),
             "Parameter 'Q': default 'ultra' not in merged allowedValues",
         ),
+        (
+            job(
+                "both.yaml",
+                "{name: Count, type: INT, default: 5, minValue: 0, maxValue: 10}, \
+                 {name: Q, type: STRING, default: ultra, allowedValues: [low, ultra]}",
+            ),
+            env(
+                "both-env.yaml",
+                "{name: Count, type: INT, minValue: 20, maxValue: 30}, \
+                 {name: Q, type: STRING, allowedValues: [low, high]}",
+            ),
+            "Parameter 'Count': merged INT constraints have no valid range (min 20 > max 10)\n\
+             Parameter 'Q': default 'ultra' not in merged allowedValues",
+        ),
     ];
     for (job, env, message) in &rows {
         run_ok(&["check", job]);
-        // `check` prints the merge's error alone; `run` prints it first,
-        // then what it finds checking the default as a value.
-        let (_, stderr) = run_fails(&["check", job, "--environment", env]);
-        assert_eq!(stderr, format!("ERROR: Validation error: {message}\n"));
-        let (_, stderr) = run_fails(&["run", job, "--environment", env]);
-        assert!(
-            stderr.starts_with(&format!("ERROR: Validation error: {message}\n")),
-            "{stderr}"
-        );
+        // `check` prints the merge's errors alone, one line each; `run`
+        // prints the same lines first, then what it finds checking each
+        // default as a value.
+        let (_, check) = run_fails(&["check", job, "--environment", env]);
+        assert_eq!(check, format!("ERROR: Validation error: {message}\n"));
+        let (_, run) = run_fails(&["run", job, "--environment", env]);
+        assert!(run.starts_with(&check), "{run}");
+        assert!(run.len() > check.len(), "{run}");
     }
 }
 
@@ -1665,6 +1678,38 @@ fn an_environment_path_that_is_not_a_valid_label_is_named_by_position() {
                 "TASK S"
             ],
             "{stdout}"
+        );
+    }
+    // A valid path given twice, and a path spelled as a positional name,
+    // are named by position too, so `summary` and `check` accept them.
+    // The positional spelling is given relative to the directory the CLI
+    // runs in, so the path is exactly `EnvironmentTemplate[1]`.
+    let valid = env("valid.yaml", "3");
+    env("EnvironmentTemplate[1]", "4");
+    for command in ["summary", "check"] {
+        run_ok(&[
+            command,
+            &jobs[1],
+            "--environment",
+            &valid,
+            "--environment",
+            &valid,
+        ]);
+        let output = cli_command(&[
+            command,
+            &jobs[1],
+            "--environment",
+            "EnvironmentTemplate[1]",
+            "--environment",
+            " lead.yaml",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
     // An error from job creation names an unlabelled document by position.

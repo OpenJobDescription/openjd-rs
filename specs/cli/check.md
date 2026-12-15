@@ -4,11 +4,11 @@
 
 `openjd check <path>` validates a job template or environment template file against the
 OpenJD 2023-09 specification. It reports whether the template passes all validation checks
-or prints the first error encountered.
+or prints the error it found.
 
 This is the simplest command — it parses, detects the template type, validates, and prints
 a success or error message. No job instantiation occurs, and Job Parameter definitions are
-read only with `--environment`, to merge them. With
+merged only with `--environment`. With
 `ENV_PARAMS`, the success message follows lines naming the Environments that each Step
 certainly leaves out ([Disabled Environments](#disabled-environments)), and `--environment`
 checks a Job Template against the Environment Templates a queue would attach ([Checking

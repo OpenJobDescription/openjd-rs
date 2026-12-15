@@ -1280,15 +1280,17 @@ that starts or ends with a space or with `->`, or contains ` -> `, which separat
 error path; `JobTemplate`; another attachment's label; and `EnvironmentTemplate[j]`, the positional
 name of another attachment `j` that has no label. A positional name spelled otherwise, such as
 `EnvironmentTemplate[01]`, and one whose attachment has a label, name no other document and are
-accepted. Labels are caller-trusted queue configuration, not user input: the rule keeps a label from
-faking a path or reordering the text around it, and look-alike characters are out of its scope, so
-confusables and `Default_Ignorable_Code_Point` fillers such as U+3164 HANGUL FILLER are accepted.
-The printability rule is openjd-expr's, the one `repr_py` escapes by, on the Unicode version its
-tables are pinned to (16.0.0). `DecodeValidation` is the form of the pipeline's other
-caller-argument errors, such as `preprocess_job_parameters`' template directory.
-`check_environment_templates`, `preprocess_job_parameters` and `merge_job_parameter_definitions`
-take the same attachments and check their labels first with this rule, so a label fails the same
-way at every stage.
+accepted. `AttachedEnvironmentTemplate::is_valid_label` applies the rules that need no other
+attachment, so a caller that labels documents with text it does not control, as openjd-cli labels
+each `--environment` file with its path, can check a label first. Labels are caller-trusted queue
+configuration, not user input: the rule keeps a label from faking a path or reordering the text
+around it, and look-alike characters are out of its scope, so confusables and
+`Default_Ignorable_Code_Point` fillers such as U+3164 HANGUL FILLER are accepted. The printability
+rule is openjd-expr's, the one `repr_py` escapes by, on the Unicode version its tables are pinned to
+(16.0.0). `DecodeValidation` is the form of the pipeline's other caller-argument errors, such as
+`preprocess_job_parameters`' template directory. `check_environment_templates`,
+`preprocess_job_parameters` and `merge_job_parameter_definitions` take the same attachments and
+check their labels first with this rule, so a label fails the same way at every stage.
 
 **The Environments of the Job.** Each attachment's `environment` is an Environment of the Job,
 before the `jobEnvironments` entries (§1.1 item 7), so the Job's `job_environments` list the attached ones

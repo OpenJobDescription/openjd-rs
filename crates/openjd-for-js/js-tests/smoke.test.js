@@ -740,6 +740,20 @@ describe("createJob", () => {
     for (const index of ["0", 0n, null, undefined]) {
       expect(() => job.enteredJobEnvironments(index)).toThrow("step index must be a number");
     }
+    // A fractional index below the Step count throws too: it is not read
+    // as the Step it truncates to.
+    const three = JSON.parse(TEMPLATE_WITH_PARAMS);
+    three.steps = ["A", "B", "C"].map((name) => ({ ...three.steps[0], name }));
+    const threeTemplate = mod.decodeJobTemplate(JSON.stringify(three));
+    const threeJob = mod.createJob(threeTemplate, {}, opts);
+    expect(threeJob.enteredJobEnvironments(2)).toEqual([]);
+    for (const index of [0.5, 1.5, 2.9]) {
+      expect(() => threeJob.enteredJobEnvironments(index)).toThrow(
+        `step index ${index} is out of range for a Job with 3 Steps`,
+      );
+    }
+    threeJob.free();
+    threeTemplate.free();
     job.free();
     opts.free();
     template.free();
