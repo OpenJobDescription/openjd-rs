@@ -44,8 +44,9 @@ use super::staged::{Stage, StagedErrors};
 /// `conda.yaml -> environment` instead of
 /// `EnvironmentTemplate[0] -> environment`.
 ///
-/// Job creation, [`preprocess_job_parameters`](crate::preprocess_job_parameters)
-/// and [`merge_job_parameter_definitions`](crate::merge_job_parameter_definitions)
+/// Job creation, [`check_environment_templates`],
+/// [`preprocess_job_parameters`](crate::preprocess_job_parameters) and
+/// [`merge_job_parameter_definitions`](crate::merge_job_parameter_definitions)
 /// reject a label that could not name its document unambiguously, before any
 /// other check: one longer than
 /// [`MAX_LABEL_LEN`](Self::MAX_LABEL_LEN) bytes; an empty one; one with a
@@ -135,9 +136,9 @@ impl std::fmt::Display for SubmissionWarning {
 /// `ModelError::DecodeValidation`, the form of the job-creation pipeline's
 /// other caller-argument errors (`preprocess_job_parameters`' template
 /// directory), naming the attachment by its index. `create_job`,
-/// `preprocess_job_parameters` and `merge_job_parameter_definitions` each
-/// call it before any other check, so a label fails the same way in all
-/// three.
+/// `check_environment_templates`, `preprocess_job_parameters` and
+/// `merge_job_parameter_definitions` each call it before any other check,
+/// so a label fails the same way in all four.
 pub(super) fn check_labels(attached: &[AttachedEnvironmentTemplate<'_>]) -> Result<(), ModelError> {
     let mut seen: HashMap<&str, usize> = HashMap::new();
     for (i, att) in attached.iter().enumerate() {

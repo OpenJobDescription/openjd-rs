@@ -1286,8 +1286,9 @@ confusables and `Default_Ignorable_Code_Point` fillers such as U+3164 HANGUL FIL
 The printability rule is openjd-expr's, the one `repr_py` escapes by, on the Unicode version its
 tables are pinned to (16.0.0). `DecodeValidation` is the form of the pipeline's other
 caller-argument errors, such as `preprocess_job_parameters`' template directory.
-`preprocess_job_parameters` and `merge_job_parameter_definitions` take the same attachments and
-check their labels first with this rule, so a label fails the same way at every stage.
+`check_environment_templates`, `preprocess_job_parameters` and `merge_job_parameter_definitions`
+take the same attachments and check their labels first with this rule, so a label fails the same
+way at every stage.
 
 **The Environments of the Job.** Each attachment's `environment` is an Environment of the Job,
 before the `jobEnvironments` entries (§1.1 item 7), so the Job's `job_environments` list the attached ones
