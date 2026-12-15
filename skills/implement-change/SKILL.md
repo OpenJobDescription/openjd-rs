@@ -206,8 +206,8 @@ code changed since the run, and later rounds mutate their fix commits
 run that stops early and when `-j 2` is allowed.
 Add a test for each `MISSED` mutant, or say in the implement commit's body why
 the mutant is equivalent. Say there too whether the commit changes anything
-but new tests since the run, since round 1 then mutates the whole change
-again. If `cargo mutants --version` fails, say so there and
+but new tests since the run, because when it does, round 1 mutates the whole
+change again. If `cargo mutants --version` fails, say so there and
 in the audit inputs, as for any check that cannot run locally.
 
 If a check cannot run locally (no Docker, no test user, no S3 bucket), say so
@@ -330,8 +330,10 @@ Instruct the auditor to:
 - keep its mutation checks, and from round 2 on its stress checks, within
   the time budget §6 "Mutation testing" sets, starting with the reruns and
   untested items of input 5, and report the ones it leaves;
-- run the branch's standing differential tests (step 7) and extend them,
-  rather than write a new probe for a comparison one of them already makes;
+- run the branch's standing differential tests (step 7, named in the record
+  of earlier findings) rather than write a new probe for a comparison one of
+  them already makes. To add cases, copy the test to an `audit_probe_*` file
+  and quote the added cases in the finding;
 - in round 1 of a rebase audit, the audit of a restack, rebase or merge
   that moves an audited branch onto a newer base, scope its mutation checks
   to the conflict-resolution diff and cap them at 20 minutes
@@ -432,12 +434,16 @@ through two implementations or two paths and compares the results (such as
 template validation against job creation, partial against full evaluation,
 or openjd-rs against CPython or the Python reference), the fix commits that
 probe as a standing test, starting from the source the finding quotes
-(quality-criteria §6 "Verifier capability"). Put it in the crate's `tests/`,
-sized so that `cargo test --workspace` runs it, and check that it fails
-without the fix (step 3). When `cargo test` cannot run the other side, such
-as CPython, record that side's outputs in the test as expected values, and
-say in a comment how they were produced. Later rounds run and extend the
-test instead of building the comparison again (step 5).
+(quality-criteria §6 "Verifier capability"). Put it in the crate's `tests/`
+under a name that says what it compares, not `audit_probe_*`, sized so
+that `cargo test --workspace` runs it, and check that it fails without the
+fix (step 3). When `cargo test` cannot run the other side, such as CPython,
+record that side's outputs in the test as expected values, and say in a
+comment how they were produced, with that implementation's version
+(quality-criteria §3). The fix commit names the test, so the record of
+earlier findings (step 5, input 6) carries it. Later rounds run it instead of
+building the comparison again, and the implementer adds the cases an auditor
+quotes (step 5).
 
 An `ENVIRONMENT FAILURE` verdict is never clean, and it does not count toward
 the round limits below. Stop the loop and report the auditor's diagnosis to the
