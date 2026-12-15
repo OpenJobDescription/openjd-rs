@@ -129,10 +129,10 @@ pub(super) fn check_labels(attached: &[AttachedEnvironmentTemplate<'_>]) -> Resu
 /// separate the elements of an error path. The message names the first such
 /// character by its code point, as a `control` character (`Cc`), a
 /// `separator` (`Zs`, `Zl`, `Zp`), or otherwise a `non-printable` character
-/// (`Cf`, `Co`, `Cn`). Labels are
-/// caller-trusted queue configuration: look-alike characters, such as
-/// confusables and `Default_Ignorable_Code_Point` fillers (U+3164 HANGUL
-/// FILLER), are accepted.
+/// (`Cf`, `Co`, `Cn`). Labels are caller-trusted queue configuration:
+/// look-alike characters, such as confusables and
+/// `Default_Ignorable_Code_Point` fillers (U+3164 HANGUL FILLER), are
+/// accepted.
 fn label_problem(
     label: &str,
     index: usize,
@@ -155,8 +155,11 @@ fn label_problem(
         ))
     };
     if let Some(c) = label.chars().find(|c| !openjd_expr::is_printable(*c)) {
-        // `is_control` is exactly `Cc`; `is_whitespace` (`White_Space`)
-        // outside `Cc` is exactly `Zs`, `Zl` and `Zp`.
+        // `is_control` is exactly `Cc`, and `is_whitespace` (`White_Space`)
+        // outside `Cc` exactly `Zs`, `Zl` and `Zp`, of Rust's Unicode
+        // version, which is not the crate tables' 16.0.0: openjd-expr's
+        // `nonprintable_is_exactly_the_c_and_z_categories` checks that they
+        // agree for every `char`.
         let kind = if c.is_control() {
             "control"
         } else if c.is_whitespace() {

@@ -468,6 +468,100 @@ mod tests {
         }
     }
 
+    /// The code points of Unicode 16.0.0's general categories `Cc`, `Cf` and
+    /// `Z*` (`Zs` less U+0020, `Zl`, `Zp`), each with `Cc`, `Cf` or `Z`.
+    /// Generated with CPython 3.14's `unicodedata` (`unidata_version` 16.0.0,
+    /// the version of the crate's tables):
+    ///
+    /// ```text
+    /// import unicodedata as u
+    /// kind = {'Cc': 'Cc', 'Cf': 'Cf', 'Zs': 'Z', 'Zl': 'Z', 'Zp': 'Z'}
+    /// rows, s = [], None
+    /// for cp in range(0x110001):
+    ///     k = kind.get(u.category(chr(cp))) if cp < 0x110000 and cp != 0x20 else None
+    ///     if s and (k != s[2] or cp != s[1] + 1): rows.append(s); s = None
+    ///     if k: s = (s[0], cp, k) if s else (cp, cp, k)
+    /// for a, b, k in rows: print(f'(0x{a:04X}, 0x{b:04X}, "{k}"),')
+    /// ```
+    const CONTROL_FORMAT_AND_SEPARATOR: &[(u32, u32, &str)] = &[
+        (0x0000, 0x001F, "Cc"),
+        (0x007F, 0x009F, "Cc"),
+        (0x00A0, 0x00A0, "Z"),
+        (0x00AD, 0x00AD, "Cf"),
+        (0x0600, 0x0605, "Cf"),
+        (0x061C, 0x061C, "Cf"),
+        (0x06DD, 0x06DD, "Cf"),
+        (0x070F, 0x070F, "Cf"),
+        (0x0890, 0x0891, "Cf"),
+        (0x08E2, 0x08E2, "Cf"),
+        (0x1680, 0x1680, "Z"),
+        (0x180E, 0x180E, "Cf"),
+        (0x2000, 0x200A, "Z"),
+        (0x200B, 0x200F, "Cf"),
+        (0x2028, 0x2029, "Z"),
+        (0x202A, 0x202E, "Cf"),
+        (0x202F, 0x202F, "Z"),
+        (0x205F, 0x205F, "Z"),
+        (0x2060, 0x2064, "Cf"),
+        (0x2066, 0x206F, "Cf"),
+        (0x3000, 0x3000, "Z"),
+        (0xFEFF, 0xFEFF, "Cf"),
+        (0xFFF9, 0xFFFB, "Cf"),
+        (0x110BD, 0x110BD, "Cf"),
+        (0x110CD, 0x110CD, "Cf"),
+        (0x13430, 0x1343F, "Cf"),
+        (0x1BCA0, 0x1BCA3, "Cf"),
+        (0x1D173, 0x1D17A, "Cf"),
+        (0xE0001, 0xE0001, "Cf"),
+        (0xE0020, 0xE007F, "Cf"),
+    ];
+
+    /// The number of code points of Unicode 16.0.0's categories `Co` (private
+    /// use) and `Cn` (unassigned), from the same `unicodedata`:
+    /// `sum(u.category(chr(cp)) in ('Co', 'Cn') for cp in range(0x110000))`.
+    const PRIVATE_USE_AND_UNASSIGNED: usize = 957_001;
+
+    /// `NONPRINTABLE` is exactly Unicode 16.0.0's `C*` and `Z*` less U+0020,
+    /// checked for every `char` against data generated independently with
+    /// CPython: every code point of [`CONTROL_FORMAT_AND_SEPARATOR`] is not
+    /// printable, and the other non-printable ones number exactly the `Co` and
+    /// `Cn` code points (`Cs` is not a `char`). `is_printable` is openjd-model's
+    /// attachment-label rule, so this pins which labels it accepts. The label
+    /// message names a character `control` by `char::is_control` and
+    /// `separator` by `char::is_whitespace`, which answer from Rust's own
+    /// Unicode version rather than the crate's: the test also checks that the
+    /// two agree with `Cc` and `Z*` here, so a toolchain on which they do not
+    /// fails it.
+    #[test]
+    fn nonprintable_is_exactly_the_c_and_z_categories() {
+        let mut other_non_printable = 0usize;
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            let cp = u32::from(c);
+            let kind = CONTROL_FORMAT_AND_SEPARATOR
+                .iter()
+                .find(|(lo, hi, _)| (*lo..=*hi).contains(&cp))
+                .map(|(_, _, kind)| *kind);
+            assert_eq!(c.is_control(), kind == Some("Cc"), "U+{cp:04X} is_control");
+            assert_eq!(
+                !c.is_control() && c.is_whitespace() && c != ' ',
+                kind == Some("Z"),
+                "U+{cp:04X} is_whitespace"
+            );
+            if kind.is_some() {
+                assert!(
+                    !crate::is_printable(c),
+                    "U+{cp:04X} ({kind:?}) is printable"
+                );
+            } else if !crate::is_printable(c) {
+                other_non_printable += 1;
+            }
+        }
+        assert_eq!(
+            other_non_printable, PRIVATE_USE_AND_UNASSIGNED,
+            "NONPRINTABLE outside Cc, Cf and Z* is not Unicode 16.0.0's Co and Cn"
+        );
+    }
+
     #[test]
     fn ascii_fast_path_agrees_with_the_table() {
         // The fast path is an optimisation, so it must return exactly what the
