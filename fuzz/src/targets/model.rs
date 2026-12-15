@@ -265,11 +265,17 @@ pub fn pipeline(
 
     // A Job Template the targets decode does not list ENV_PARAMS, so it has
     // no `environment:` entries and no Environment parameters, every Step
-    // enters every Job Environment, and job creation records no statuses.
+    // enters every Job Environment, and job creation records no statuses
+    // and discards no host requirements.
     for step in &job.steps {
         oracle!(
             step.environment_statuses.is_none(),
             "step {:?} without ENV_PARAMS has environment statuses",
+            step.name
+        );
+        oracle!(
+            step.discarded_host_requirements.is_empty(),
+            "step {:?} without ENV_PARAMS discards host requirements",
             step.name
         );
         oracle!(

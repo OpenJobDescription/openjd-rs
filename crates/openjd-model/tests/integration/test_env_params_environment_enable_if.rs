@@ -99,12 +99,12 @@ const SEATS_NOT_INT: &str = "steps[0] -> dependencies[0] -> parameters -> Seats:
 const SEATS_MANY: &str = "steps[0] -> dependencies[0] -> parameters -> Seats:\n\tis not a valid \
                           INT value: Cannot parse 'many' as integer";
 
-/// Pass 8's error for `"{{ 'x' }}"` supplied to Step 0's INT parameter `name`.
+/// Pass 8's error for `"{{ 'x' }}"` supplied to Step 0's INT parameter
+/// `name`, in job creation's wording.
 fn x_not_int(name: &str) -> String {
     format!(
-        "steps[0] -> dependencies[0] -> parameters -> {name}:\n\tFailed to parse interpolation \
-         expression at [0, 9]. Cannot convert 'x' to int: invalid digit found in string\n  'x'\n  \
-         ^~~"
+        "steps[0] -> dependencies[0] -> parameters -> {name}:\n\tcould not be resolved as a value \
+         of type INT: Cannot convert 'x' to int: invalid digit found in string\n  'x'\n  ^~~"
     )
 }
 

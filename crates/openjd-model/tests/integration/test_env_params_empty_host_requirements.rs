@@ -2,18 +2,23 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! `ENV_PARAMS` empty host requirements at template validation (Template
-//! Schemas §3.3, RFC 0010): an empty `hostRequirements` is valid, the
-//! duplicate-name rule leaves out a requirement that may be discarded, and
-//! an attribute's `anyOf` or `allOf` may be one expression of type
-//! `list[string]?` (§3.3.2). Literal empties stay errors, and without
-//! `ENV_PARAMS` the base rules hold.
+//! `ENV_PARAMS` empty and discarded host requirements (Template Schemas
+//! §3.3, RFC 0010): an empty `hostRequirements` is valid, a requirement
+//! that resolves to nothing at job creation is discarded, the duplicate-name
+//! rule applies to the requirements left, and an attribute's `anyOf` or
+//! `allOf` may be one expression of type `list[string]?` (§3.3.2). Literal
+//! empties stay errors, and without `ENV_PARAMS` the base rules hold.
 
+use openjd_model::job::{
+    AmountRequirement, AttributeRequirement, DiscardedHostRequirement, HostRequirementKind,
+    HostRequirements,
+};
 use openjd_model::template::AttributeValues;
 
 use crate::env_params_common::{
-    at, decode_table, decoding, decoding_with, env_ok, job_ok, jt, jt_with, yaml, ALLOW, ENV_HEAD,
-    RUN, VARS,
+    all_of, amount, any_of, assert_message, at, create, create_err, create_ok, decode_table,
+    decoding, decoding_with, discarded, env_ok, job_ok, jt, jt_with, reqs, table, yaml, ALLOW,
+    ENV_HEAD, RUN, VARS,
 };
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -379,6 +384,434 @@ fn duplicates_at_template_validation() {
     ]);
 }
 
+// ── Job creation: discarding (§3.3) ─────────────────────────────────
+
+/// What a Step's combined host requirements are, whole or one list of them.
+enum Hr {
+    /// `host_requirements`.
+    Whole(Option<HostRequirements>),
+    /// `host_requirements`' `amounts`.
+    Amounts(Option<Vec<AmountRequirement>>),
+    /// `host_requirements`' `attributes`.
+    Attributes(Option<Vec<AttributeRequirement>>),
+}
+
+/// A [`discard_table`] row: a Job Template, its Job Parameter values, what
+/// each Step's requirements are from the first, and the requirements
+/// discarded for each Step, when checked.
+type Discards = (
+    String,
+    &'static [(&'static str, &'static str)],
+    Vec<Hr>,
+    Option<Vec<Vec<DiscardedHostRequirement>>>,
+);
+
+/// [`table`] of [`Discards`] rows, each Job created by [`create_ok`].
+fn discard_table(rows: &[(&str, Discards)]) {
+    table(rows, |(src, params, steps, discarded)| {
+        let c = create_ok(src, params);
+        for (i, expected) in steps.iter().enumerate() {
+            let hr = &c.steps[i].host_requirements;
+            match expected {
+                Hr::Whole(e) => assert_eq!(*hr, *e, "step {i}"),
+                Hr::Amounts(e) => assert_eq!(hr.as_ref().unwrap().amounts, *e, "step {i}"),
+                Hr::Attributes(e) => assert_eq!(hr.as_ref().unwrap().attributes, *e, "step {i}"),
+            }
+        }
+        if let Some(discarded) = discarded {
+            let per_step: Vec<_> = c
+                .steps
+                .iter()
+                .map(|s| s.discarded_host_requirements.clone())
+                .collect();
+            assert_eq!(per_step, *discarded);
+        }
+    });
+}
+
+/// §3.3: an empty `hostRequirements` means no requirements, and an
+/// Environment's adds nothing to the Step's own. A requirement whose
+/// expressions all resolve to `null` is discarded (JB-132, JB-135), and
+/// kept with a value; an attribute with one field left keeps only that
+/// field. A discarded requirement is not a duplicate (JB-138), and takes no
+/// part in combining: the Step keeps its own max alone, and a Step whose
+/// own requirements are all discarded takes the Environment's. Discarded
+/// requirements are listed per Step, the Step's own first, then the
+/// Environment's.
+#[test]
+fn requirements_that_resolve_to_nothing_are_discarded() {
+    let none = || Hr::Whole(None);
+    let amount_src = step_hr(
+        "{amounts: [{name: amount.custom, min: \"{{ 1 if Param.G != '' else None }}\"}, {name: \
+         amount.kept, max: 2}]}",
+    );
+    let attribute_hr = "{attributes: [{name: custom:attr.a, anyOf: \"{{ [Param.G] if Param.G != \
+                        '' else None }}\"}, {name: custom:attr.b, anyOf: \"{{ None }}\", allOf: \
+                        \"{{ ['v'] if Param.G != '' else None }}\"}]}";
+    let duplicate_src = step_hr(
+        "{amounts: [{name: amount.custom, min: 1}, {name: amount.custom, min: \"{{ 2 if \
+         Param.G != '' else None }}\"}], attributes: [{name: custom:attr.a, anyOf: [x]}, {name: \
+         custom:attr.a, anyOf: \"{{ [Param.G] if Param.G != '' else None }}\"}]}",
+    );
+    let combining_src = jt_with(
+        "ENV_PARAMS, EXPR, FEATURE_BUNDLE_1",
+        &format!(
+            "parameterDefinitions:\n- {{name: G, type: STRING, default: \"\"}}\n\
+             jobEnvironments:\n- name: E\n  activation: ALWAYS\n  {VARS}\n  hostRequirements:\n    \
+             amounts: [{{name: amount.worker.gpu, min: \"{{{{ 9 if Param.G != '' else None }}}}\"}}]\n    \
+             attributes: [{{name: attr.worker.os.family, anyOf: [linux]}}]\n\
+             steps:\n- name: S\n  hostRequirements:\n    amounts: [{{name: amount.worker.gpu, max: 4}}, \
+             {{name: amount.custom, max: \"{{{{ 1 if Param.G != '' else None }}}}\"}}]\n  {RUN}\n\
+             - name: T\n  hostRequirements:\n    amounts: [{{name: amount.custom, max: \"{{{{ 1 if \
+             Param.G != '' else None }}}}\"}}]\n  {RUN}\n"
+        ),
+    );
+    let own_then_e = vec![
+        discarded(None, HostRequirementKind::Amount, "amount.custom"),
+        discarded(Some("E"), HostRequirementKind::Amount, "amount.worker.gpu"),
+    ];
+    discard_table(&[
+        (
+            "an empty object on a Step",
+            (step_hr("{}"), &[], vec![none()], Some(vec![Vec::new()])),
+        ),
+        (
+            "an empty object on an Environment",
+            (env_hr("{}"), &[], vec![none()], None),
+        ),
+        (
+            "empty lists on a Step",
+            (
+                step_hr("{amounts: [], attributes: []}"),
+                &[],
+                vec![none()],
+                Some(vec![Vec::new()]),
+            ),
+        ),
+        (
+            "empty lists on an Environment",
+            (
+                env_hr("{amounts: [], attributes: []}"),
+                &[],
+                vec![none()],
+                None,
+            ),
+        ),
+        (
+            "an amount whose bounds resolve to null",
+            (
+                amount_src.clone(),
+                &[],
+                vec![Hr::Whole(reqs(
+                    vec![amount("amount.kept", None, Some(2.0))],
+                    vec![],
+                ))],
+                Some(vec![vec![discarded(
+                    None,
+                    HostRequirementKind::Amount,
+                    "amount.custom",
+                )]]),
+            ),
+        ),
+        (
+            "an amount with a value is kept",
+            (
+                amount_src,
+                &[("G", "x")],
+                vec![Hr::Amounts(Some(vec![
+                    amount("amount.custom", Some(1.0), None),
+                    amount("amount.kept", None, Some(2.0)),
+                ]))],
+                Some(vec![Vec::new()]),
+            ),
+        ),
+        (
+            "attributes whose expressions resolve to null, on a Step",
+            (
+                step_hr(attribute_hr),
+                &[],
+                vec![none()],
+                Some(vec![vec![
+                    discarded(None, HostRequirementKind::Attribute, "custom:attr.a"),
+                    discarded(None, HostRequirementKind::Attribute, "custom:attr.b"),
+                ]]),
+            ),
+        ),
+        (
+            "an attribute with one field left keeps only that field",
+            (
+                step_hr(attribute_hr),
+                &[("G", "g")],
+                vec![Hr::Attributes(Some(vec![
+                    any_of("custom:attr.a", &["g"]),
+                    all_of("custom:attr.b", &["v"]),
+                ]))],
+                None,
+            ),
+        ),
+        (
+            "attributes whose expressions resolve to null, on a Job Environment",
+            (
+                env_hr(&attribute_hr.replace("Param.G", "Env.Param.P")),
+                &[],
+                vec![none()],
+                Some(vec![vec![
+                    discarded(Some("E"), HostRequirementKind::Attribute, "custom:attr.a"),
+                    discarded(Some("E"), HostRequirementKind::Attribute, "custom:attr.b"),
+                ]]),
+            ),
+        ),
+        (
+            "a discarded requirement is not a duplicate",
+            (
+                duplicate_src,
+                &[],
+                vec![Hr::Whole(reqs(
+                    vec![amount("amount.custom", Some(1.0), None)],
+                    vec![any_of("custom:attr.a", &["x"])],
+                ))],
+                None,
+            ),
+        ),
+        (
+            "discarded requirements take no part in combining",
+            (
+                combining_src,
+                &[],
+                vec![
+                    Hr::Whole(reqs(
+                        vec![amount("amount.worker.gpu", None, Some(4.0))],
+                        vec![any_of("attr.worker.os.family", &["linux"])],
+                    )),
+                    Hr::Whole(reqs(
+                        vec![],
+                        vec![any_of("attr.worker.os.family", &["linux"])],
+                    )),
+                ],
+                Some(vec![own_then_e.clone(), own_then_e]),
+            ),
+        ),
+    ]);
+}
+
+/// How job creation fails: with this whole message, or with exactly these
+/// errors for `JobTemplate`.
+enum Fails {
+    Message(String),
+    Errors(Vec<String>),
+}
+
+/// A row of [`a_resolved_requirement_the_list_form_rejects_is_an_error`]: a
+/// Job Template, its Job Parameter values, and how job creation fails.
+type Failing = (String, &'static [(&'static str, &'static str)], Fails);
+
+/// §3.3 and §3.3.2 at job creation: a requirement that resolves to a value
+/// the list form does not allow is an error, naming its field. A string
+/// result does not fit `list[string]?`; a list whose items all resolve to
+/// `null` is not discarded (JB-133); an expression that resolves to an empty
+/// list is an error (JB-136); and the duplicate a discarded requirement
+/// would have left is still an error once it is kept (JB-138).
+#[test]
+fn a_resolved_requirement_the_list_form_rejects_is_an_error() {
+    // The static type `string | list[string]` passes template validation.
+    let src = |field: &str| {
+        step_hr(&format!(
+            "{{attributes: [{{name: custom:attr.a, {field}: \"{{{{ Param.G if Param.G == 'z' else \
+             [Param.G] }}}}\"}}]}}"
+        ))
+    };
+    let coerce = |field: &str| {
+        Fails::Message(format!(
+            "Format string error: steps[0] -> hostRequirements -> attributes[0] -> {field}: \
+             Cannot coerce string to list[string]?\n  Param.G if Param.G == 'z' else \
+             [Param.G]\n  ~~~~~~^"
+        ))
+    };
+    let errors = |e: &[&str]| Fails::Errors(e.iter().map(|s| s.to_string()).collect());
+    let rows: Vec<(&str, Failing)> = vec![
+        (
+            "an anyOf that resolves to a string",
+            (src("anyOf"), &[("G", "z")], coerce("anyOf")),
+        ),
+        (
+            "an allOf that resolves to a string",
+            (src("allOf"), &[("G", "z")], coerce("allOf")),
+        ),
+        (
+            "a list-form item that fails to resolve",
+            (
+                step_hr(
+                    "{attributes: [{name: custom:attr.a, anyOf: [\"{{ Param.G if Param.G == 'z' else \
+                     [[Param.G]] }}\"]}]}",
+                ),
+                &[("G", "y")],
+                Fails::Message(
+                    "Format string error: Cannot coerce list[list[string]] to list[string] | string | \
+                     nulltype\n  Param.G if Param.G == \
+                     'z' else [[Param.G]]\n                                 ^~~~~~~~~~~"
+                        .to_string(),
+                ),
+            ),
+        ),
+        (
+            "an Environment's names the field through its path",
+            (
+                env_hr(
+                    "{attributes: [{name: custom:attr.a, anyOf: \"{{ Env.Param.P if Env.Param.P == '' \
+                     else [Env.Param.P] }}\"}]}",
+                ),
+                &[],
+                errors(&[
+                    "jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf:\n\t\
+                   Format string error: Cannot coerce string to list[string]?. Resolved for Step 'S'.",
+                ]),
+            ),
+        ),
+        (
+            "a list whose items all resolve to null",
+            (
+                step_hr(
+                    "{attributes: [{name: custom:attr.flavor, anyOf: [\"{{ Param.G if Param.G != '' \
+                     else None }}\"]}]}",
+                ),
+                &[],
+                Fails::Message(
+                    "Validation error: steps[0] -> hostRequirements -> attributes[0] -> anyOf: attribute \
+                     'custom:attr.flavor' of Step 'S' has no anyOf values after resolution. An empty list \
+                     is not allowed (Template Schemas §3.3.2); to have no requirement, write the field as \
+                     one expression that resolves to null"
+                        .to_string(),
+                ),
+            ),
+        ),
+        (
+            "an expression that resolves to an empty list, on a Step",
+            (
+                step_hr(
+                    "{attributes: [{name: custom:attr.flavor, anyOf: \"{{ [f for f in [Param.G] if f \
+                     != ''] }}\"}]}",
+                ),
+                &[],
+                Fails::Message(
+                    "Validation error: steps[0] -> hostRequirements -> attributes[0] -> anyOf: attribute \
+                     'custom:attr.flavor' of Step 'S' has no anyOf values after resolution. An empty list \
+                     is not allowed (Template Schemas §3.3.2); an expression that resolves to null omits \
+                     the field instead"
+                        .to_string(),
+                ),
+            ),
+        ),
+        (
+            "an expression that resolves to an empty list, on an Environment",
+            (
+                env_hr(
+                    "{attributes: [{name: custom:attr.flavor, allOf: \"{{ [f for f in [Env.Param.P] if f \
+                     != ''] }}\"}]}",
+                ),
+                &[],
+                errors(&[
+                    "jobEnvironments[0] -> hostRequirements -> attributes[0] -> allOf:\n\t\
+                   attribute 'custom:attr.flavor' of Environment 'E' has no allOf values after \
+                   resolution. An empty list is not allowed (Template Schemas §3.3.2); an expression \
+                   that resolves to null omits the field instead. Resolved for Step 'S'.",
+                ]),
+            ),
+        ),
+        (
+            "a kept duplicate is an error",
+            (
+                step_hr(
+                    "{amounts: [{name: amount.custom, min: 1}, {name: amount.custom, min: \"{{ 2 if \
+                     Param.G != '' else None }}\"}], attributes: [{name: custom:attr.a, anyOf: [x]}, {name: \
+                     custom:attr.a, anyOf: \"{{ [Param.G] if Param.G != '' else None }}\"}]}",
+                ),
+                &[("G", "g")],
+                errors(&[
+                    "steps[0] -> hostRequirements -> amounts[1]:\n\tduplicate amount name 'amount.custom'.",
+                ]),
+            ),
+        ),
+    ];
+    table(&rows, |(src, params, fails)| match fails {
+        Fails::Message(m) => assert_message(create(src, params), m),
+        Fails::Errors(e) => {
+            let e: Vec<&str> = e.iter().map(String::as_str).collect();
+            create_err(src, params, &e)
+        }
+    });
+}
+
+#[test]
+fn an_expressions_list_result_is_checked_as_the_list_form_is() {
+    let src = |field: &str, name: &str| {
+        step_hr(&format!(
+            "{{attributes: [{{name: {name}, {field}: \"{{{{ Param.G.split(',') if Param.G != '' \
+             else None }}}}\"}}]}}"
+        ))
+    };
+    let c = create_ok(&src("allOf", "custom:attr.a"), &[("G", "a,x")]);
+    assert_eq!(
+        c.steps[0].host_requirements.as_ref().unwrap().attributes,
+        Some(vec![all_of("custom:attr.a", &["a", "x"])])
+    );
+    // Exactly 50 values are allowed.
+    let fifty: Vec<String> = (0..50).map(|i| format!("v{i}")).collect();
+    let c = create_ok(&src("anyOf", "custom:attr.a"), &[("G", &fifty.join(","))]);
+    assert_eq!(
+        c.steps[0]
+            .host_requirements
+            .as_ref()
+            .unwrap()
+            .attributes
+            .as_ref()
+            .unwrap()[0]
+            .any_of
+            .as_ref()
+            .map(Vec::len),
+        Some(50)
+    );
+    let fifty_one: Vec<String> = (0..51).map(|i| format!("v{i}")).collect();
+    for (field, name, value, expected) in [
+        (
+            // The field has no elements in the template, so the error is
+            // at the field, naming the element, as template validation does.
+            "anyOf",
+            "custom:attr.a",
+            "ok,9x",
+            "Model validation error: 1 validation error for JobTemplate\n\
+             steps[0] -> hostRequirements -> attributes[0] -> anyOf:\n\tlist element 1: value \
+             '9x' contains invalid characters.",
+        ),
+        (
+            "anyOf",
+            "attr.worker.os.family",
+            "linux,beos",
+            "Model validation error: 1 validation error for JobTemplate\n\
+             steps[0] -> hostRequirements -> attributes[0] -> anyOf:\n\tlist element 1: value \
+             'beos' is not valid for attr.worker.os.family.",
+        ),
+        (
+            "allOf",
+            "attr.worker.os.family",
+            "linux,windows",
+            "Validation error: steps[0] -> hostRequirements -> attributes[0] -> allOf: \
+             single-valued attribute cannot have more than 1 element after resolution",
+        ),
+        (
+            "anyOf",
+            "custom:attr.a",
+            &fifty_one.join(","),
+            "Validation error: steps[0] -> hostRequirements -> attributes[0] -> anyOf: attribute \
+             'custom:attr.a' of Step 'S' has 51 anyOf values after resolution, exceeding the \
+             maximum of 50 (Template Schemas §3.3.2)",
+        ),
+    ] {
+        assert_message(create(&src(field, name), &[("G", value)]), expected);
+    }
+}
+
+// ── Decode errors ─────────────────────────────────────────────────────
+
 fn list_param_hr(extensions: &str, hr: &str) -> String {
     jt_with(
         extensions,
@@ -642,6 +1075,56 @@ fn a_list_of_lists_is_rejected_with_job_creations_coercion_error() {
     ]);
 }
 
+/// Job creation's check of an Environment's `hostRequirements` resolved
+/// once for the Job, with every `Env.Param.*` unresolved (§4
+/// `<Environment>` item 5), rejects the same list of lists as template
+/// validation does, so the two agree for an Environment that no Step
+/// enters. The Job Template is edited after template validation, which
+/// would reject it first.
+#[test]
+fn a_list_of_lists_resolved_once_for_the_job_is_rejected() {
+    let path = "jobEnvironments[0] -> hostRequirements -> attributes[0] -> anyOf";
+    let note = "Resolved once for the Job, since no Step resolved them, with every Env.Param.* \
+                and Env.RawParam.* unresolved.";
+    for (expr, own) in [
+        ("[Env.Param.P]", "list[list[string]]"),
+        (
+            "[Env.Param.P] if Env.Param.P == [] else []",
+            "list[list[string]] | list[nulltype]",
+        ),
+    ] {
+        let mut jt = job_ok(&env_hr("{attributes: [{name: attr.a, anyOf: [x]}]}"));
+        let env = &mut jt.job_environments.as_mut().unwrap()[0];
+        env.activation = Some(openjd_model::template::EnvironmentActivation::OnRequest);
+        env.env_parameter_definitions = Some(
+            serde_json::from_value(
+                yaml("d: [{name: P, type: 'LIST[STRING]', default: [a]}]")["d"].clone(),
+            )
+            .unwrap(),
+        );
+        env.host_requirements
+            .as_mut()
+            .unwrap()
+            .attributes
+            .as_mut()
+            .unwrap()[0]
+            .any_of = Some(AttributeValues::Expression(
+            openjd_model::FormatString::new(&format!("{{{{ {expr} }}}}")).unwrap(),
+        ));
+        let err = crate::env_params_common::Submission::of(jt, &[])
+            .create()
+            .expect_err("expected job creation to fail");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Model validation error: 1 validation error for JobTemplate\n{path}:\n\tFormat \
+                 string error: Cannot coerce {own} to list[string]?. {note}\n  {expr}\n  ^{}",
+                "~".repeat(expr.len() - 1)
+            )
+        );
+    }
+}
+
 // ── Decode errors ─────────────────────────────────────────────────────
 
 #[test]
@@ -717,7 +1200,8 @@ fn expression_job(attr: &str) -> String {
 type Creation<'a> = (String, Result<&'a str, String>);
 
 /// The expression form at job creation: the 50-value maximum, a `null`
-/// that omits its field, an element reported at the field, an evaluation
+/// that omits its field (and an attribute left with neither field is
+/// discarded, §3.3 item 2), an element reported at the field, an evaluation
 /// error at its path, and the single-valued rule on a name in any case.
 #[test]
 fn the_expression_form_at_job_creation() {
@@ -727,7 +1211,11 @@ fn the_expression_form_at_job_creation() {
             "more than 50 values",
             (
                 expression_job("{name: attr.custom, anyOf: \"{{ Param.L }}\"}"),
-                Err(format!("Validation error: {path} -> anyOf: exceeds 50 elements after resolution")),
+                Err(format!(
+                    "Validation error: {path} -> anyOf: attribute 'attr.custom' of Step 'S' has 51 \
+                     anyOf values after resolution, exceeding the maximum of 50 (Template Schemas \
+                     §3.3.2)"
+                )),
             ),
         ),
         (
@@ -741,7 +1229,11 @@ fn the_expression_form_at_job_creation() {
             "an empty list",
             (
                 expression_job("{name: attr.custom, anyOf: \"{{ [] if Param.N == 'x' else ['a'] }}\"}"),
-                Err(format!("Validation error: {path} -> anyOf: has no elements after resolution")),
+                Err(format!(
+                    "Validation error: {path} -> anyOf: attribute 'attr.custom' of Step 'S' has no \
+                     anyOf values after resolution. An empty list is not allowed (Template Schemas \
+                     §3.3.2); an expression that resolves to null omits the field instead"
+                )),
             ),
         ),
         (
@@ -754,12 +1246,10 @@ fn the_expression_form_at_job_creation() {
             ),
         ),
         (
-            "null leaves no field",
+            "null leaves no field, so the attribute is discarded",
             (
                 expression_job("{name: attr.custom, anyOf: \"{{ None if Param.N == 'x' else ['a'] }}\"}"),
-                Err(format!(
-                    "Validation error: {path}: must have at least one of anyOf or allOf after resolution."
-                )),
+                Ok("None"),
             ),
         ),
         (

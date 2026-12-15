@@ -26,9 +26,21 @@ use crate::env_params_common::{
 /// A row: its name, a template, and the errors its template validation gives.
 type Case = (String, String, Vec<String>);
 
-/// The error at `path` for an expression that fails at `[0, end]` with `message`.
+/// The error at `path`, an INT parameter's value, for an expression that
+/// fails at `[0, end]` with `message`: pass 8's wording for a name that
+/// resolves nowhere, which only template validation reports, and job
+/// creation's for any other failure, which both stages report.
 fn fs_err(path: &str, end: usize, message: &str) -> String {
-    format!("{path}:\n\tFailed to parse interpolation expression at [0, {end}]. {message}")
+    let nowhere = [
+        "Undefined variable",
+        "Unknown function",
+        "Cannot access attribute",
+    ];
+    if nowhere.iter().any(|n| message.starts_with(n)) {
+        format!("{path}:\n\tFailed to parse interpolation expression at [0, {end}]. {message}")
+    } else {
+        format!("{path}:\n\tcould not be resolved as a value of type INT: {message}")
+    }
 }
 
 /// The path of Step 0's first entry's value `N`.
@@ -185,10 +197,21 @@ fn entry_value_cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for (case, env_lines, entry_env, entry_lines, evaluated) in ENTRIES {
         for (value, error, always) in values {
+            // An entry for an Environment that is not a Job Environment
+            // has no known type, so its error keeps pass 8's wording.
+            let external = *entry_env != "Lic";
             let expected = error
                 .iter()
                 .filter(|_| *evaluated || *always)
-                .cloned()
+                .map(|e| {
+                    let (path, message) = e.split_once(":\n\tcould not be resolved as a value of type INT: ").unwrap_or((e, ""));
+                    if external && !message.is_empty() {
+                        let end = value.len();
+                        format!("{path}:\n\tFailed to parse interpolation expression at [0, {end}]. {message}")
+                    } else {
+                        e.clone()
+                    }
+                })
                 .collect();
             cases.push((
                 format!("entry value, {case}: {value}"),

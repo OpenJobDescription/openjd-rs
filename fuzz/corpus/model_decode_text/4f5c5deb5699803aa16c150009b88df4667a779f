@@ -1,0 +1,24 @@
+specificationVersion: jobtemplate-2023-09
+extensions: [ENV_PARAMS, EXPR]
+name: J
+parameterDefinitions:
+- {name: X, type: FLOAT, default: 2.5}
+jobEnvironments:
+- name: E
+  envParameterDefinitions:
+  - {name: F, type: FLOAT}
+  - {name: D, type: PATH, default: /data}
+  - {name: A, type: STRING, default: gpu}
+  - {name: L, type: "LIST[PATH]", default: [/a, /b]}
+  enableIf: "Env.Param.F > 1 and Env.RawParam.D != '' and len(Env.RawParam.L) > 0"
+  hostRequirements:
+    attributes:
+    - {name: attr.custom, anyOf: ["{{ Env.Param.A }}"]}
+  variables: {V: x}
+steps:
+- name: S0
+  dependencies: [{environment: E, parameters: {F: 2.5}}]
+  script: {actions: {onRun: {command: x}}}
+- name: S1
+  dependencies: [{environment: E, parameters: {F: "{{Param.X}}"}}]
+  script: {actions: {onRun: {command: x}}}

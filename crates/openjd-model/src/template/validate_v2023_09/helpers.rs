@@ -129,12 +129,45 @@ pub fn check_single_valued_all_of(
     let Some(vals) = all_of else {
         return;
     };
-    let certain = |v: &openjd_expr::FormatString| v.is_literal() || v.segment_count() > 1;
-    if vals.iter().filter(|v| certain(v)).count() > 1 {
+    if single_value_element_count(vals) > 1 {
         errors.add(
             &crate::error::path_field(attr_path, "allOf"),
             "single-valued attribute cannot have more than 1 element.",
         );
+    }
+}
+
+/// How many of an attribute's `anyOf` or `allOf` elements `vals` certainly
+/// contribute exactly one resolved element ([`is_single_value_element`]).
+/// [`check_single_valued_all_of`] counts with it.
+pub fn single_value_element_count(vals: &[openjd_expr::FormatString]) -> usize {
+    vals.iter().filter(|v| is_single_value_element(v)).count()
+}
+
+/// Whether an `anyOf`/`allOf` list element certainly contributes exactly
+/// one resolved element: a literal, or a multi-segment format string,
+/// which always concatenates to a single string (Expression Language
+/// §1.3.2).
+pub fn is_single_value_element(v: &openjd_expr::FormatString) -> bool {
+    v.is_literal() || v.segment_count() > 1
+}
+
+/// How many values one list item of an attribute's `anyOf` or `allOf` that
+/// is not a literal adds once resolved (§3.3.2), from its static resolution
+/// `sr` under the list-item target
+/// ([`string_list_item_target`](crate::types::string_list_item_target)): a
+/// `null` none, a list its length, and any other value one; a value not
+/// known one when its type after the target's coercion is `string`, which a
+/// multi-segment item's always is. `None` when the count is not known: a
+/// value not known that may be `null` or a list (one with a member not
+/// known included). Template validation's pass 8 and job creation's check
+/// with values unresolved both count with it.
+pub(crate) fn list_item_value_count(sr: &openjd_expr::StaticResolution) -> Option<usize> {
+    match &sr.resolved_value {
+        Some(openjd_expr::ExprValue::Null) => Some(0),
+        Some(v) => Some(v.list_len().unwrap_or(1)),
+        None if sr.resolved_type == openjd_expr::ExprType::STRING => Some(1),
+        None => None,
     }
 }
 
@@ -345,7 +378,12 @@ pub(crate) fn capped_name_list<'n>(names: impl Iterator<Item = &'n str>, total: 
 
 /// Values computed once per distinct key, with the members that share each,
 /// in the order they were added. The `WRAP_ACTIONS` single-layer rule
-/// groups Steps by their layer list with it.
+/// groups Steps by their layer list with it. Job creation groups with it
+/// too: Steps by their values for an Environment, to evaluate its own
+/// `enableIf` and resolve its `hostRequirements` once per distinct set of
+/// values and report once naming the Steps (`ENV_PARAMS`, §3.2.2), keyed
+/// by [`job::equality_key`](crate::job::equality_key)s, and a Step's
+/// requirements by capability in `create_job::host_requirements`.
 pub(crate) struct ByValues<T, M> {
     by_key: HashMap<String, usize>,
     groups: Vec<(T, Vec<M>)>,
@@ -393,7 +431,7 @@ pub(crate) fn steps_phrase<S: AsRef<str>>(names: &[S]) -> String {
 
 /// `labels` for a message: `a and b` for two, else a capped
 /// comma-separated list.
-fn name_list(labels: &[&str]) -> String {
+pub(crate) fn name_list(labels: &[&str]) -> String {
     match labels {
         [a, b] => format!("{a} and {b}"),
         _ => capped_name_list(labels.iter().copied(), labels.len()),

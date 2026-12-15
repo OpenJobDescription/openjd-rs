@@ -1903,3 +1903,57 @@ fn constraint_5_is_linear_in_the_keys_and_definitions() {
         assert!(err.to_string().contains("which declares no such parameter"));
     });
 }
+
+/// One failing format-string value reads the same at template validation,
+/// where its value is known there, and at job creation, where only the Job
+/// Parameter values make it fail: an `environment:` entry value and a
+/// `default`, each worded as job creation resolves it.
+#[test]
+fn a_failing_value_reads_alike_at_both_stages() {
+    let entry = |expr: &str| {
+        jt(&format!(
+            "parameterDefinitions: [{{name: I, type: INT, default: 0}}]\njobEnvironments:\n\
+             - {{name: E, envParameterDefinitions: [{{name: N, type: INT}}], variables: {{V: e}}}}\n\
+             steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{N: \"{{{{ {expr} }}}}\"}}}}]\n  \
+             script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        ))
+    };
+    let default = |expr: &str| {
+        jt(&format!(
+            "parameterDefinitions: [{{name: I, type: INT, default: 0}}]\njobEnvironments:\n\
+             - {{name: E, envParameterDefinitions: [{{name: N, type: INT, default: \"{{{{ {expr} }}}}\"}}], \
+             variables: {{V: e}}}}\n{STEP}"
+        ))
+    };
+    let error = |path: &str, prefix: &str, expr: &str, caret: &str| {
+        format!(
+            "{path}:\n\t{prefix}could not be resolved as a value of type INT: Index 5 out of bounds \
+             for list of length 1\n  {expr}\n  {caret}"
+        )
+    };
+    let entry_path = "steps[0] -> dependencies[0] -> parameters -> N";
+    let default_path = "jobEnvironments[0] -> envParameterDefinitions[0] -> default";
+    crate::env_params_common::job_err(
+        &entry("[1][5]"),
+        &[&error(entry_path, "", "[1][5]", "~~~^~~")],
+    );
+    create_err(
+        &entry("[1][Param.I]"),
+        &[("I", "5")],
+        &[&error(entry_path, "", "[1][Param.I]", "~~~^~~~~~~~~")],
+    );
+    crate::env_params_common::job_err(
+        &default("[1][5]"),
+        &[&error(default_path, "", "[1][5]", "~~~^~~")],
+    );
+    create_err(
+        &default("[1][Param.I]"),
+        &[("I", "5")],
+        &[&error(
+            default_path,
+            "for Step 'S', which does not supply this parameter: ",
+            "[1][Param.I]",
+            "~~~^~~~~~~~~",
+        )],
+    );
+}

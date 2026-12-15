@@ -256,7 +256,10 @@ It takes the Template Schemas §7.4.1 steps for every Job Template, whether
 or not it lists `ENV_PARAMS`, and records on each Step what they decided
 about its Environments: with `ENV_PARAMS`, `job::Step::environment_statuses`,
 which `job::Job::entered_job_environments` reads (see
-[job-types.md](job-types.md#environment-statuses-env_params)). Every check
+[job-types.md](job-types.md#environment-statuses-env_params)), and
+`job::Step::discarded_host_requirements`; and each Step's `host_requirements`
+are its combined host requirements when a Job Environment it enters has
+requirements (§3.3.3). Every check
 failure is reported in one `ModelError::ModelValidation` for `JobTemplate`,
 in §7.4.1 order; a caller limit, checked only when there is no other error,
 and a failure to resolve a Step's own host requirements or parameter space
@@ -665,6 +668,9 @@ pub struct job::Step {
     /// `false` for the Step is left out, and `None` when none remain.
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
+    /// Its own resolved requirements, or, when a Job Environment it enters
+    /// has requirements (`ENV_PARAMS`), its combined host requirements
+    /// (§3.3.3); `None` with ENV_PARAMS when every one was discarded.
     pub host_requirements: Option<HostRequirements>,
     pub dependencies: Option<Vec<StepDependency>>,
     /// The step-scope symbols (non-PATH `Param.*`, `RawParam.*`, `Job.Name`,
@@ -683,6 +689,10 @@ pub struct job::Step {
     /// The only record of the Job Environments the Step enters. Serde:
     /// `environmentStatuses`, default, skipped when `None`.
     pub environment_statuses: Option<StepEnvironmentStatuses>,
+    /// The host requirements that resolved to nothing and were discarded
+    /// (§3.3): the Step's own, then each entered Job Environment's. Serde:
+    /// `discardedHostRequirements`, default, skipped when empty.
+    pub discarded_host_requirements: Vec<DiscardedHostRequirement>,
 }
 
 impl job::Step {
@@ -812,6 +822,20 @@ pub struct job::OptionalEntryNotFound {
     pub environment: String,                   // the name the entry gives
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct job::DiscardedHostRequirement {
+    /// The Job Environment whose `hostRequirements` held it; `None` for the
+    /// Step's own. Serde: default, skipped when `None`.
+    pub environment: Option<EnvironmentRef>,
+    pub kind: HostRequirementKind,
+    pub name: String,                          // its resolved capability name
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum job::HostRequirementKind { Amount, Attribute } // "AMOUNT", "ATTRIBUTE"
+
 ```
 
 A Step *considers* every `ALWAYS` and `BY_DEFAULT` Job Environment, every
@@ -838,8 +862,9 @@ code has no effect (§4 item 4).
 
 The ENV_PARAMS fields of `job::Step`, `job::Document`, the value transport
 form, and §3.2.2 equality are described in
-[job-types.md](job-types.md#environment-parameter-values-env_params) and
-[job-types.md](job-types.md#environment-statuses-env_params), and how job
+[job-types.md](job-types.md#environment-parameter-values-env_params),
+[job-types.md](job-types.md#environment-statuses-env_params) and
+[job-types.md](job-types.md#discarded-host-requirements-env_params), and how job
 creation decides them in [job-creation.md](job-creation.md#the-result).
 
 ```rust

@@ -52,6 +52,9 @@ pub(crate) enum Stage {
     /// Step 7: the checks of the values (constraint 6), and the checks
     /// over the Step's set, such as the single-layer rule.
     Step7,
+    /// Step 8: the Job Environments' `hostRequirements` and each Step's
+    /// combination.
+    Step8,
 }
 
 /// The Step or position of an error that is about no single one.
@@ -193,12 +196,18 @@ mod tests {
         staged.at(Stage::Step7, 0, NO_SINGLE_INDEX).add(&[], "7/0");
         staged.at(Stage::Step5, 1, 0).add(&[], "5/1");
         staged.at(Stage::Step7, 1, 0).add(&[], "7/1");
+        staged.at(Stage::Step8, 0, 0).add(&[], "8/0");
+        staged.at(Stage::Step8, 1, NO_SINGLE_INDEX).add(&[], "8/1");
+        staged
+            .at(Stage::Step8, NO_SINGLE_INDEX, 0)
+            .add(&[], "8/any");
         staged
             .at(Stage::Step7, NO_SINGLE_INDEX, 0)
             .add(&[], "7/any");
         assert_eq!(
             messages(staged, "M"),
-            "Model validation error: 4 validation errors for M\nM: 2/0\nM: 5/1\nM: 7/1\nM: 7/any"
+            "Model validation error: 6 validation errors for M\nM: 2/0\nM: 5/1\nM: 7/1\nM: 7/any\n\
+             M: 8/1\nM: 8/any"
         );
     }
 }

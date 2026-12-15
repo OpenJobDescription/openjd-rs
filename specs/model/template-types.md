@@ -499,8 +499,8 @@ only when it is exactly one `{{ }}` expression with no other text (a `<ListExpre
 ENV_PARAMS) a string holding one {{ }} expression").
 
 In a document that lists ENV_PARAMS an empty `HostRequirements`, or empty lists, mean no
-requirements, and the specification discards at job creation a requirement that resolves to
-nothing (§3.3; this crate's `create_job` does not discard yet), so for the duplicate-name
+requirements, and job creation discards a requirement that resolves to nothing (§3.3; see
+[job-creation.md](job-creation.md#create_job)), so for the duplicate-name
 checks of template validation, an amount whose every bound is a format string
 with expressions, and an attribute whose every field is the expression form, may be discarded
 (see [validation.md](validation.md#pass-6-structural-validation)).

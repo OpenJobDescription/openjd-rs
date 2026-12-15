@@ -11,10 +11,8 @@ use serde::Deserialize;
 ///
 /// In a document that lists `ENV_PARAMS`, an empty object, or empty
 /// `amounts` and `attributes` lists, is valid and means no requirements
-/// (§3.3 constraint 1 does not apply). The specification discards a
-/// requirement that resolves to nothing at job creation (§3.3), so
-/// template validation does not compare one that may be; this crate's job
-/// creation does not discard yet.
+/// (§3.3 constraint 1 does not apply), and a requirement that resolves to
+/// nothing at job creation is discarded (§3.3).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostRequirements {

@@ -9,7 +9,10 @@
 //! expectation must equal one whole error, from the start of its path to
 //! the end of its message, and the errors are matched in order.
 
-use openjd_model::job::{Document, EnvironmentRef, Job};
+use openjd_model::job::{
+    AmountRequirement, AttributeRequirement, DiscardedHostRequirement, Document, EnvironmentRef,
+    HostRequirementKind, HostRequirements, Job,
+};
 use openjd_model::template::parse::{document_string_to_object, DocumentType};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
@@ -1083,4 +1086,77 @@ mod assert_errors_self_tests {
             ],
         );
     }
+}
+
+/// The amount requirement `name` with bounds `min` and `max`.
+pub fn amount(name: &str, min: Option<f64>, max: Option<f64>) -> AmountRequirement {
+    AmountRequirement {
+        name: name.to_string(),
+        min,
+        max,
+    }
+}
+
+/// The attribute requirement `name` with `anyOf: values` alone.
+pub fn any_of(name: &str, values: &[&str]) -> AttributeRequirement {
+    AttributeRequirement {
+        name: name.to_string(),
+        any_of: Some(values.iter().map(|v| v.to_string()).collect()),
+        all_of: None,
+    }
+}
+
+/// The attribute requirement `name` with `allOf: values` alone.
+pub fn all_of(name: &str, values: &[&str]) -> AttributeRequirement {
+    AttributeRequirement {
+        name: name.to_string(),
+        any_of: None,
+        all_of: Some(values.iter().map(|v| v.to_string()).collect()),
+    }
+}
+
+/// Host requirements of `amounts` and `attributes`, each list left out
+/// when empty.
+pub fn reqs(
+    amounts: Vec<AmountRequirement>,
+    attributes: Vec<AttributeRequirement>,
+) -> Option<HostRequirements> {
+    Some(HostRequirements {
+        amounts: (!amounts.is_empty()).then_some(amounts),
+        attributes: (!attributes.is_empty()).then_some(attributes),
+    })
+}
+
+/// The discarded requirement `name` of `kind`: the Step's own, or Job
+/// Environment `environment`'s.
+pub fn discarded(
+    environment: Option<&str>,
+    kind: HostRequirementKind,
+    name: &str,
+) -> DiscardedHostRequirement {
+    DiscardedHostRequirement {
+        environment: environment.map(job_env_ref),
+        kind,
+        name: name.to_string(),
+    }
+}
+
+/// The §3.3.3 error at `path` for Step `step`, whose combined
+/// requirements for the amount `name` conflict: `detail` names the two
+/// sources.
+pub fn amount_conflict(path: &str, step: &str, name: &str, detail: &str) -> String {
+    format!(
+        "{path}:\n\tStep '{step}': no host can satisfy the combined host requirements for amount \
+         '{name}': {detail}. Template Schemas §3.3.3."
+    )
+}
+
+/// The §3.3.3 error at `path` for Step `step`, whose `anyOf` and `allOf`
+/// values of `sources` for the single-valued attribute `name` share none.
+pub fn attribute_conflict(path: &str, step: &str, name: &str, sources: &str) -> String {
+    format!(
+        "{path}:\n\tStep '{step}': no host can satisfy the combined host requirements for \
+         attribute '{name}', of which a host has exactly one value: the anyOf and allOf values of \
+         {sources} have no value in common. Template Schemas §3.3.3."
+    )
 }

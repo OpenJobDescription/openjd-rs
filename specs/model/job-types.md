@@ -83,11 +83,12 @@ pub struct Step {
     pub script: StepScript,
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
-    pub host_requirements: Option<HostRequirements>,
+    pub host_requirements: Option<HostRequirements>,     // Combined with ENV_PARAMS (§3.3.3)
     pub dependencies: Option<Vec<StepDependency>>,
     pub resolved_symtab: Option<SerializedSymbolTable>,
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>, // ENV_PARAMS
     pub environment_statuses: Option<StepEnvironmentStatuses>,            // ENV_PARAMS
+    pub discarded_host_requirements: Vec<DiscardedHostRequirement>,       // ENV_PARAMS
 }
 ```
 
@@ -271,6 +272,33 @@ optional entry that had no effect (§3.2.1 item 2).
 The Session runtime reads none of this: a caller that runs a Step enters the Job Environments
 `Job::entered_job_environments` lists for it, in that order, then the Step's own Step
 Environments.
+
+### Discarded host requirements (ENV_PARAMS)
+
+```rust
+pub struct DiscardedHostRequirement {     // serde: {"environment": {"document": {...},
+    pub environment: Option<EnvironmentRef>, //   "environment": "E"}, "kind": "AMOUNT",
+    pub kind: HostRequirementKind,        //   "name": "amount.worker.gpu"}; "environment"
+    pub name: String,                     //   skipped when None
+}
+
+pub enum HostRequirementKind { Amount, Attribute }  // serde: "AMOUNT", "ATTRIBUTE"
+```
+
+`Step::discarded_host_requirements` lists the host requirements that resolved to nothing for the
+Step and were discarded (Template Schemas §3.3): an amount whose `min` and `max` both resolved to
+`null`, and an attribute whose `anyOf` and `allOf`, each written as one expression, resolved to
+`null`. Each names its kind, its resolved capability name, and the Job Environment whose
+`hostRequirements` held it (`environment`, by `(document, environment)`), or `None` for the
+Step's own. The Step's own come first, then each entered Job Environment's in the Job's
+Environment order, each in written order with amounts first. A superseded Environment's
+requirements are resolved for the Step only to report their errors, so their discards are not
+listed. Only a document that lists `ENV_PARAMS` discards, so the list is empty for a Job Template
+without it. The field is `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, so a Step
+with none serializes without the key, and a reader that does not know the key ignores it, as
+`Step` does not deny unknown fields. It takes part in the derived `PartialEq` and `Hash` of
+`Step`. A §3.3 requirement is an amount or an attribute, so `HostRequirementKind` has no other
+variant to read.
 
 ### StepScript, StepActions, Action
 
@@ -494,6 +522,18 @@ pub struct AttributeRequirement {
     pub all_of: Option<Vec<String>>,                     // Resolved from FormatString
 }
 ```
+
+A Step's `host_requirements` are its own, resolved, unless a Job Environment its Sessions enter
+has requirements (`ENV_PARAMS`): then they are its combined host requirements (Template Schemas
+§3.3.3), its own and each such Environment's, resolved with the Step's effective values and
+normalized per capability, names compared ignoring case (see
+[job-creation.md](job-creation.md#step-8-combined-host-requirements)). Within one source names
+are unique. In a combined set an amount names a capability once, and so does
+`attr.worker.os.family` or `attr.worker.cpu.arch`; any other attribute may appear more than once,
+when more than one source names it: an `allOf` entry when any source requires a value outright,
+then any number of `anyOf` entries of two or more values each. A host must satisfy every entry.
+The Environments' own requirements are not stored. With `ENV_PARAMS` a Step whose requirements
+were all discarded has `None`.
 
 ### StepDependency
 
