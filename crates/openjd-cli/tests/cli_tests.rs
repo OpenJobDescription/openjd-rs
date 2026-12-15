@@ -973,6 +973,42 @@ mod run_with_env {
             "stdout: {stdout}"
         );
     }
+
+    /// `run` and `summary` preprocess the Job Parameters with each
+    /// `--environment` template attached, so a conflict between two of them
+    /// names each by its document, as job creation does.
+    #[test]
+    fn test_a_parameter_conflict_between_environments_names_each_document() {
+        use std::io::Write;
+        use tempfile::NamedTempFile;
+        let env = |ty: &str| {
+            let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+            write!(
+                f,
+                "specificationVersion: environment-2023-09\n\
+                 parameterDefinitions: [{{name: N, type: {ty}}}]\n\
+                 environment: {{name: E, variables: {{V: v}}}}\n"
+            )
+            .unwrap();
+            f
+        };
+        let (a, b) = (env("INT"), env("STRING"));
+        let template = templates_dir().join("simple_with_j_param.yaml");
+        let (template, a, b) = (
+            template.to_str().unwrap(),
+            a.path().to_str().unwrap(),
+            b.path().to_str().unwrap(),
+        );
+        let expected = "Compatibility error: Parameter 'N' has conflicting types: 'INT' in \
+                        EnvironmentTemplate[0] and 'STRING' in EnvironmentTemplate[1]";
+        for command in ["run", "summary"] {
+            let (code, _, stderr) = run_cli(&[
+                command, template, "-p", "J=j", "-p", "N=1", "--env", a, "--env", b,
+            ]);
+            assert_ne!(code, 0, "{command}: stderr: {stderr}");
+            assert!(stderr.contains(expected), "{command}: stderr: {stderr}");
+        }
+    }
 }
 
 // ============================================================

@@ -2444,6 +2444,53 @@ fn a_merged_definitions_source_is_its_document() {
     );
 }
 
+/// A parameter several documents define has the last of them as its
+/// `source`, and a conflict names the last document that defined it before
+/// the one that conflicts.
+#[test]
+fn a_merged_definitions_source_is_the_last_document_to_define_it() {
+    let def = |ty: &str, env: &str| {
+        et_head(&format!(
+            "parameterDefinitions: [{{name: P, type: {ty}}}, {{name: Q, type: INT, default: \
+             1}}]\nenvironment: {{name: {env}, variables: {{V: v}}}}\n"
+        ))
+    };
+    let jt_src = jt_step("parameterDefinitions: [{name: Q, type: INT, default: 3}]\n");
+    let labels = [Some("a.yaml"), Some("a2.yaml"), Some("b.yaml")];
+    let merged = with_values(
+        &jt_src,
+        &[&def("INT", "A"), &def("INT", "A2")],
+        int_values(&[]),
+    )
+    .labelled(&labels[..2])
+    .merge()
+    .unwrap();
+    let sources: Vec<_> = merged
+        .iter()
+        .map(|m| (m.name.as_str(), m.source.as_str()))
+        .collect();
+    assert_eq!(sources, [("P", "a2.yaml"), ("Q", "JobTemplate")]);
+    let s = with_values(
+        &jt_src,
+        &[&def("INT", "A"), &def("INT", "A2"), &def("STRING", "B")],
+        int_values(&[]),
+    )
+    .labelled(&labels);
+    let expected = "Compatibility error: Parameter 'P' has conflicting types: 'INT' in a2.yaml \
+                    and 'STRING' in b.yaml";
+    assert_eq!(abort(&s), expected, "job creation");
+    assert_eq!(
+        s.preprocess(&[("P", "1")]).unwrap_err().to_string(),
+        expected,
+        "preprocess_job_parameters"
+    );
+    assert_eq!(
+        s.merge().unwrap_err().to_string(),
+        expected,
+        "merge_job_parameter_definitions"
+    );
+}
+
 /// `Job.parameters` lists the Job Template's parameters in definition
 /// order, then those only an attachment defines, in byte-wise name order,
 /// whatever order the attachment defines them in.

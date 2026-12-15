@@ -163,7 +163,10 @@ fn merge_type_conflict_int_float() {
     )
     .unwrap();
     let err = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap_err();
-    assert!(err.to_string().contains("conflicting types"), "got: {err}");
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting types: 'INT' in EnvironmentTemplate[0] and 'FLOAT' in JobTemplate"
+    );
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -382,7 +385,10 @@ fn constraint_non_compatible_path_object_type() {
     )
     .unwrap();
     let err = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap_err();
-    assert!(err.to_string().contains("objectType"), "got: {err}");
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting objectType: 'DIRECTORY' in EnvironmentTemplate[0] and 'FILE' in JobTemplate"
+    );
 }
 
 #[test]
@@ -403,7 +409,10 @@ fn constraint_non_compatible_path_data_flow() {
     )
     .unwrap();
     let err = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap_err();
-    assert!(err.to_string().contains("dataFlow"), "got: {err}");
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting dataFlow: 'IN' in EnvironmentTemplate[0] and 'OUT' in JobTemplate"
+    );
 }
 
 #[test]
@@ -453,7 +462,10 @@ fn merge_env_env_type_conflict() {
     )
     .unwrap();
     let err = merge_job_parameter_definitions(&jt, &[(&et1).into(), (&et2).into()]).unwrap_err();
-    assert!(err.to_string().contains("conflicting types"), "got: {err}");
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting types: 'INT' in EnvironmentTemplate[0] and 'STRING' in EnvironmentTemplate[1]"
+    );
 }
 
 #[test]
@@ -479,7 +491,10 @@ fn merge_env_env_object_type_conflict() {
     )
     .unwrap();
     let err = merge_job_parameter_definitions(&jt, &[(&et1).into(), (&et2).into()]).unwrap_err();
-    assert!(err.to_string().contains("objectType"), "got: {err}");
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting objectType: 'FILE' in EnvironmentTemplate[0] and 'DIRECTORY' in EnvironmentTemplate[1]"
+    );
 }
 
 #[test]
@@ -505,7 +520,10 @@ fn merge_env_env_data_flow_conflict() {
     )
     .unwrap();
     let err = merge_job_parameter_definitions(&jt, &[(&et1).into(), (&et2).into()]).unwrap_err();
-    assert!(err.to_string().contains("dataFlow"), "got: {err}");
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting dataFlow: 'IN' in EnvironmentTemplate[0] and 'OUT' in EnvironmentTemplate[1]"
+    );
 }
 
 #[test]
@@ -1335,7 +1353,10 @@ fn merge_type_conflict_bool_int() {
     )
     .unwrap();
     let err = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap_err();
-    assert!(err.to_string().contains("conflicting types"), "got: {err}");
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting types: 'INT' in EnvironmentTemplate[0] and 'BOOL' in JobTemplate"
+    );
 }
 
 #[test]
@@ -1353,5 +1374,8 @@ fn merge_type_conflict_list_string_string() {
     )
     .unwrap();
     let err = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap_err();
-    assert!(err.to_string().contains("conflicting types"), "got: {err}");
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting types: 'STRING' in EnvironmentTemplate[0] and 'LIST[STRING]' in JobTemplate"
+    );
 }

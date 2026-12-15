@@ -1563,7 +1563,8 @@ pub struct MergedParameterDefinition {
     pub default: Option<String>,
     pub object_type: Option<ObjectType>,
     pub data_flow: Option<DataFlow>,
-    /// Name of the template that last defined/contributed to this parameter.
+    /// The document that last defined this parameter: `JobTemplate`, or an
+    /// attachment's label or `EnvironmentTemplate[i]`.
     pub source: String,
     // Merged constraint fields are crate-private; access via
     // `check_constraints`.
