@@ -66,10 +66,11 @@ scripts/perf/profile.py diff /tmp/old.cg /tmp/new.cg
 
 `diff` prints the total change in instructions and the functions whose
 inclusive cost moved most. Instruction counts do not depend on load or layout,
-so this is the number a speed claim cites. They still vary by about 0.1%
-between runs of the same binary (randomly seeded hash maps, worker threads):
-profile each side twice and claim only differences well above that spread. To
-find work worth removing, start from one profile:
+so this is the number a speed claim cites. They still vary by up to about 0.2%
+between runs of the same binary (randomly seeded hash maps, worker threads),
+and a small function by several percent: profile each side twice and claim
+only differences well above that spread. To find work worth removing, start
+from one profile:
 
 ```bash
 scripts/perf/profile.py report /tmp/old.cg              # areas, top functions, allocation sites
