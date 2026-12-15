@@ -2478,6 +2478,27 @@ fn an_attachments_label_is_checked_first() {
             (vec![Some("a\u{378}b")], character("non-printable", "0378")),
         ),
         (
+            "a supplementary-plane private-use character",
+            (
+                vec![Some("a\u{f0000}b")],
+                character("non-printable", "F0000"),
+            ),
+        ),
+        (
+            "the first of several, a format character before a separator",
+            (
+                vec![Some("a\u{200b}b\u{a0}c")],
+                character("non-printable", "200B"),
+            ),
+        ),
+        (
+            "the first of several, a separator before a format character",
+            (
+                vec![Some("a\u{a0}b\u{200b}")],
+                character("separator", "00A0"),
+            ),
+        ),
+        (
             "a printable look-alike filler",
             (vec![Some("a\u{3164}b")], None),
         ),

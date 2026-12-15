@@ -126,9 +126,10 @@ pub(super) fn check_labels(attached: &[AttachedEnvironmentTemplate<'_>]) -> Resu
 /// RIGHT-TO-LEFT OVERRIDE), private use (`Co`), unassigned (`Cn`) or a
 /// separator (`Zs`, `Zl`, `Zp`) other than U+0020 SPACE, which may not start
 /// or end it. Nor may it start or end with `->`, or contain ` -> `, which
-/// separate the elements of an error path. The message names the character by
-/// its code point, and as a control or separator character when Rust's
-/// `char::is_control` or `char::is_whitespace` says it is one. Labels are
+/// separate the elements of an error path. The message names the first such
+/// character by its code point, as a `control` character (`Cc`), a
+/// `separator` (`Zs`, `Zl`, `Zp`), or otherwise a `non-printable` character
+/// (`Cf`, `Co`, `Cn`). Labels are
 /// caller-trusted queue configuration: look-alike characters, such as
 /// confusables and `Default_Ignorable_Code_Point` fillers (U+3164 HANGUL
 /// FILLER), are accepted.

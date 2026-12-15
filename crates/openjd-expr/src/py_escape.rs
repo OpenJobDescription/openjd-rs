@@ -15,7 +15,9 @@
 //! [`NONPRINTABLE`][crate::functions::unicode_tables::NONPRINTABLE], generated
 //! from the same pinned CPython as every other Python-parity table in the crate,
 //! so `repr_py` and `str.isalpha` can never answer from different Unicode
-//! versions.
+//! versions. The same rule is public as [`is_printable`], which openjd-model's
+//! attachment-label rule uses, so regenerating the table changes which labels
+//! it accepts too.
 
 use crate::functions::unicode_tables::{in_table, NONPRINTABLE};
 use std::fmt::Write;

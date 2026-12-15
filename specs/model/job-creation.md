@@ -1274,8 +1274,9 @@ attachments times label length); an empty one; one with a character that is not 
 (`openjd_expr::is_printable`, Python's `str.isprintable`: Unicode general categories `Cc`, which
 includes U+0085; `Cf`, such as U+200B ZERO WIDTH SPACE and U+202E RIGHT-TO-LEFT OVERRIDE; `Co`,
 private use; `Cn`, unassigned; and `Zs`, `Zl` and `Zp`, such as U+00A0 and U+2028, other than
-U+0020 SPACE), named by its code point, and as a control or separator character when
-`char::is_control` or `char::is_whitespace` says it is one; one that starts or
+U+0020 SPACE), the first such character named by its code point as a `control` character (`Cc`),
+a `separator` (`Zs`, `Zl`, `Zp`), or otherwise a `non-printable` character (`Cf`, `Co`, `Cn`); one
+that starts or
 ends with a space or with `->`, or contains ` -> `, which separate the elements of an error path;
 `JobTemplate`; another attachment's label; and `EnvironmentTemplate[j]`, the positional name of
 another attachment `j` that has no label. A positional name spelled otherwise, such as

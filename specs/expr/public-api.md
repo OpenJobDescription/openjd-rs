@@ -1847,12 +1847,11 @@ can layer host-context functions onto their own skeleton.
 pub fn is_printable(c: char) -> bool;
 ```
 
-The rule `repr_py` and `ExprValue::repr_python` escape by
-([function-library.md](function-library.md), `repr_py`), read from the same
-generated `NONPRINTABLE` table, so it changes only when the tables are
-regenerated on another Unicode version. It is public so that other crates
-check text against the same rule rather than a copy: openjd-model's
-attachment labels ([job-creation.md](../model/job-creation.md)) use it.
+`repr_py` and `ExprValue::repr_python` write a character other than a quote,
+a backslash, `\n`, `\r` and `\t` as a numeric escape exactly when it is not
+printable ([function-library.md](function-library.md), `repr_py`). The answer
+for a character changes only when the crate's Unicode tables are regenerated
+on another Unicode version, which a unit test guards.
 
 ## Re-exports at the Crate Root
 
@@ -1869,8 +1868,8 @@ pub use format_string::{
 };
 pub use function_library::{EvalContext, FunctionLibrary};
 pub use path_mapping::{InvalidPathMappingRule, PathFormat, PathMapper, PathMappingRule};
-pub use py_escape::is_printable;
 pub use profile::{ExprExtension, ExprProfile, ExprRevision, HostContext};
+pub use py_escape::is_printable;
 pub use range_expr::{RangeExpr, RangeExprError, MAX_RANGE_EXPR_CHUNKS, MAX_RANGE_EXPR_LEN};
 pub use symbol_table::{
     SerializedSymbolTable, SymbolTable, SymbolTableError, MAX_SYMBOL_TABLE_ENTRIES,
