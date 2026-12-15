@@ -199,11 +199,15 @@ auditor shares the tree yet, and cargo-mutants edits only its copies of the
 tree. The copies hold the working tree, so the script refuses to run while it
 has untracked or unstaged files: move scratch files out first. Keep the run
 directory, because later audit rounds cite it. Run it once, before the
-implement commit; the audit rounds' mutation runs cover the fix commits.
-Quality-criteria §6 "Mutation testing" says how to read a run that stops
-early and when `-j 2` is allowed.
+implement commit. Audit round 1 builds on it rather than repeating it: it
+reruns the run's `MISSED` and untested mutants by name and mutates only the
+code changed since the run, and later rounds mutate their fix commits
+(quality-criteria §6 "Mutation testing"). Section 6 also says how to read a
+run that stops early and when `-j 2` is allowed.
 Add a test for each `MISSED` mutant, or say in the implement commit's body why
-the mutant is equivalent. If `cargo mutants --version` fails, say so there and
+the mutant is equivalent. Say there too whether the commit changes anything
+but new tests since the run, since round 1 then mutates the whole change
+again. If `cargo mutants --version` fails, say so there and
 in the audit inputs, as for any check that cannot run locally.
 
 If a check cannot run locally (no Docker, no test user, no S3 bucket), say so
@@ -251,13 +255,15 @@ Give the auditor these inputs:
    target branch in place of `origin/main` if it differs);
 3. the gate results from step 4;
 4. `docs/dev/quality-criteria.md`, which the auditor MUST read;
-5. from round 2 on, the commit the previous round audited and the
-   cargo-mutants results of the implementer's run and of every earlier round
-   (each run's `summary.md`, `still-missed.txt`, `untested.txt` and
-   `not-generated.txt` from `scripts/mutants.py`), and the untested items
-   (mutants, hand mutations and stress probes) that a time budget left, which §6 "Mutation testing" carries forward; in round 1
-   of a rebase audit (§6 "Mutation testing"), the previous head, the old and
-   new base, and the same results from the previous head's loop instead;
+5. the cargo-mutants results of the implementer's run (its run directory's
+   `summary.md`, `still-missed.txt`, `untested.txt` and `not-generated.txt`
+   from `scripts/mutants.py`) and the commit round 1's diff starts from
+   (§6 "Mutation testing"); from round 2 on, also the commit the previous
+   round audited, the same results of every earlier round, and the untested
+   items (mutants, hand mutations and stress probes) that a time budget
+   left, which §6 carries forward; in round 1 of a rebase audit (§6), the
+   previous head, the old and new base, and the same results from the
+   previous head's loop instead;
 6. from round 2 on, in round 1 of a restarted loop (step 7), and in round 1
    of a rebase audit (from the previous head's loop), the record of
    every earlier finding, taken from the fix commits and, for a round that
@@ -315,9 +321,17 @@ Instruct the auditor to:
 - not report again a finding in the record of earlier findings (input 6)
   unless it has new evidence that contradicts what was done with it, and then
   say what the new evidence is;
-- from round 2 on, keep its mutation and stress checks within the time
-  budget §6 "Mutation testing" sets, starting with the untested items of
-  earlier rounds (input 5), and report the ones it leaves;
+- in round 1, when the implementer's run covers the change, not mutate the
+  whole change again: rerun that run's `MISSED` and untested mutants by name
+  and mutate the code changed since it
+  (`scripts/mutants.py run --since <commit> --missed <run>/still-missed.txt
+  --untested <run>/untested.txt`), unless a condition in §6 "Mutation
+  testing" requires the whole change's diff;
+- keep its mutation checks, and from round 2 on its stress checks, within
+  the time budget §6 "Mutation testing" sets, starting with the reruns and
+  untested items of input 5, and report the ones it leaves;
+- run the branch's standing differential tests (step 7) and extend them,
+  rather than write a new probe for a comparison one of them already makes;
 - in round 1 of a rebase audit, the audit of a restack, rebase or merge
   that moves an audited branch onto a newer base, scope its mutation checks
   to the conflict-resolution diff and cap them at 20 minutes
@@ -411,6 +425,19 @@ over every path that reaches that code and every kind of value it handles
 resolved, unresolved, empty, and a list with an unknown member. Check that
 the test fails without the fix (step 3). When the high also repeats a class,
 the table's paths are the design note's paths.
+
+**A high from a differential probe.** When a round confirms a high that the
+auditor found with a differential probe, one that runs the same inputs
+through two implementations or two paths and compares the results (such as
+template validation against job creation, partial against full evaluation,
+or openjd-rs against CPython or the Python reference), the fix commits that
+probe as a standing test, starting from the source the finding quotes
+(quality-criteria §6 "Verifier capability"). Put it in the crate's `tests/`,
+sized so that `cargo test --workspace` runs it, and check that it fails
+without the fix (step 3). When `cargo test` cannot run the other side, such
+as CPython, record that side's outputs in the test as expected values, and
+say in a comment how they were produced. Later rounds run and extend the
+test instead of building the comparison again (step 5).
 
 An `ENVIRONMENT FAILURE` verdict is never clean, and it does not count toward
 the round limits below. Stop the loop and report the auditor's diagnosis to the
