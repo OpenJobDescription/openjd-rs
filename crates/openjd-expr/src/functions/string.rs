@@ -59,23 +59,84 @@ pub fn lower_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     Ok(ExprValue::String(s.to_lowercase()))
 }
 
+/// The set of characters a `chars` argument names, for `strip`, `lstrip`
+/// and `rstrip`. Python treats `chars` as a set of code points, so a
+/// character repeated in it changes nothing.
+///
+/// Each membership test is constant time for ASCII and a binary search
+/// over the distinct non-ASCII characters otherwise, so trimming is linear
+/// in the length of the string whatever the length of `chars`. Building the
+/// set is linear in the length of `chars`, plus sorting its non-ASCII
+/// characters.
+struct CharSet {
+    ascii: [bool; 128],
+    /// The non-ASCII characters, sorted and without repeats.
+    other: Vec<char>,
+}
+
+impl CharSet {
+    /// Build the set for `chars`, checking the memory for its non-ASCII
+    /// characters before allocating it. The caller charges the operations
+    /// for reading `chars`.
+    fn new(ctx: Ctx, chars: &str) -> Result<Self, ExpressionError> {
+        let mut ascii = [false; 128];
+        let mut other_count = 0usize;
+        for c in chars.chars() {
+            if c.is_ascii() {
+                ascii[c as usize] = true;
+            } else {
+                other_count += 1;
+            }
+        }
+        ctx.check_memory(other_count.saturating_mul(std::mem::size_of::<char>()))?;
+        let mut other = Vec::with_capacity(other_count);
+        other.extend(chars.chars().filter(|c| !c.is_ascii()));
+        other.sort_unstable();
+        other.dedup();
+        Ok(Self { ascii, other })
+    }
+
+    fn contains(&self, c: char) -> bool {
+        if c.is_ascii() {
+            self.ascii[c as usize]
+        } else {
+            self.other.binary_search(&c).is_ok()
+        }
+    }
+}
+
+/// Charge `strip`, `lstrip` or `rstrip` for reading its arguments, and
+/// build the set of characters to trim when the call has a `chars`
+/// argument. `None` means trim Python whitespace.
+fn strip_args<'a>(
+    ctx: Ctx,
+    a: &'a [ExprValue],
+) -> Result<(&'a str, Option<CharSet>), ExpressionError> {
+    let s = get_str(&a[0])?;
+    match a.get(1) {
+        None => {
+            ctx.count_string_ops(s.len())?;
+            Ok((s, None))
+        }
+        Some(chars) => {
+            let chars = get_str(chars)?;
+            ctx.count_string_ops(s.len().saturating_add(chars.len()))?;
+            Ok((s, Some(CharSet::new(ctx, chars)?)))
+        }
+    }
+}
+
 #[allow(
     missing_docs,
     reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
 )]
 pub fn strip_fn(ctx: Ctx, a: &[ExprValue]) -> R {
-    let s = get_str(&a[0])?;
-    ctx.count_string_ops(s.len())?;
-    if a.len() > 1 {
-        let chars: Vec<char> = get_str(&a[1])?.chars().collect();
-        Ok(ExprValue::String(
-            s.trim_matches(|c| chars.contains(&c)).to_string(),
-        ))
-    } else {
-        Ok(ExprValue::String(
-            s.trim_matches(is_python_space).to_string(),
-        ))
-    }
+    let (s, chars) = strip_args(ctx, a)?;
+    let trimmed = match chars {
+        Some(set) => s.trim_matches(|c| set.contains(c)),
+        None => s.trim_matches(is_python_space),
+    };
+    Ok(ExprValue::String(trimmed.to_string()))
 }
 
 #[allow(
@@ -83,18 +144,12 @@ pub fn strip_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
 )]
 pub fn lstrip_fn(ctx: Ctx, a: &[ExprValue]) -> R {
-    let s = get_str(&a[0])?;
-    ctx.count_string_ops(s.len())?;
-    if a.len() > 1 {
-        let chars: Vec<char> = get_str(&a[1])?.chars().collect();
-        Ok(ExprValue::String(
-            s.trim_start_matches(|c| chars.contains(&c)).to_string(),
-        ))
-    } else {
-        Ok(ExprValue::String(
-            s.trim_start_matches(is_python_space).to_string(),
-        ))
-    }
+    let (s, chars) = strip_args(ctx, a)?;
+    let trimmed = match chars {
+        Some(set) => s.trim_start_matches(|c| set.contains(c)),
+        None => s.trim_start_matches(is_python_space),
+    };
+    Ok(ExprValue::String(trimmed.to_string()))
 }
 
 #[allow(
@@ -102,18 +157,12 @@ pub fn lstrip_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     reason = "missing-docs burn-down: predates the lint; document these items, then delete this attribute"
 )]
 pub fn rstrip_fn(ctx: Ctx, a: &[ExprValue]) -> R {
-    let s = get_str(&a[0])?;
-    ctx.count_string_ops(s.len())?;
-    if a.len() > 1 {
-        let chars: Vec<char> = get_str(&a[1])?.chars().collect();
-        Ok(ExprValue::String(
-            s.trim_end_matches(|c| chars.contains(&c)).to_string(),
-        ))
-    } else {
-        Ok(ExprValue::String(
-            s.trim_end_matches(is_python_space).to_string(),
-        ))
-    }
+    let (s, chars) = strip_args(ctx, a)?;
+    let trimmed = match chars {
+        Some(set) => s.trim_end_matches(|c| set.contains(c)),
+        None => s.trim_end_matches(is_python_space),
+    };
+    Ok(ExprValue::String(trimmed.to_string()))
 }
 
 #[allow(
@@ -158,7 +207,8 @@ pub fn replace_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     let output_bytes = s
         .len()
         .saturating_add(replacements.saturating_mul(growth_per_replacement));
-    let budget = StringOutputBudget::reserve(ctx, s.len().max(output_bytes), output_bytes)?;
+    let work_bytes = s.len().saturating_add(old.len()).max(output_bytes);
+    let budget = StringOutputBudget::reserve(ctx, work_bytes, output_bytes)?;
     Ok(budget.finish(s.replace(old, new)))
 }
 
@@ -192,7 +242,7 @@ pub fn find_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     if sub.is_empty() {
         return Err(ExpressionError::new("find failed: empty substring"));
     }
-    ctx.count_string_ops(s.len())?;
+    ctx.count_string_ops(s.len().saturating_add(sub.len()))?;
     Ok(ExprValue::Int(
         s.find(sub)
             .map(|p| byte_to_char_offset(s, p) as i64)
@@ -210,7 +260,7 @@ pub fn rfind_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     if sub.is_empty() {
         return Err(ExpressionError::new("rfind failed: empty substring"));
     }
-    ctx.count_string_ops(s.len())?;
+    ctx.count_string_ops(s.len().saturating_add(sub.len()))?;
     Ok(ExprValue::Int(
         s.rfind(sub)
             .map(|p| byte_to_char_offset(s, p) as i64)
@@ -228,7 +278,7 @@ pub fn index_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     if sub.is_empty() {
         return Err(ExpressionError::new("index failed: empty substring"));
     }
-    ctx.count_string_ops(s.len())?;
+    ctx.count_string_ops(s.len().saturating_add(sub.len()))?;
     match s.find(sub) {
         Some(p) => Ok(ExprValue::Int(byte_to_char_offset(s, p) as i64)),
         None => Err(ExpressionError::new(format!(
@@ -247,7 +297,7 @@ pub fn rindex_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     if sub.is_empty() {
         return Err(ExpressionError::new("rindex failed: empty substring"));
     }
-    ctx.count_string_ops(s.len())?;
+    ctx.count_string_ops(s.len().saturating_add(sub.len()))?;
     match s.rfind(sub) {
         Some(p) => Ok(ExprValue::Int(byte_to_char_offset(s, p) as i64)),
         None => Err(ExpressionError::new(format!(
@@ -266,7 +316,7 @@ pub fn count_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     if sub.is_empty() {
         return Err(ExpressionError::new("count failed: empty substring"));
     }
-    ctx.count_string_ops(s.len())?;
+    ctx.count_string_ops(s.len().saturating_add(sub.len()))?;
     Ok(ExprValue::Int(s.matches(sub).count() as i64))
 }
 
@@ -307,7 +357,7 @@ pub fn split_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     if sep.is_empty() {
         return Err(ExpressionError::new("split failed: empty separator"));
     }
-    ctx.count_string_ops(s.len())?;
+    ctx.count_string_ops(s.len().saturating_add(sep.len()))?;
     let maxsplit = maxsplit_arg(a);
     let parts: Vec<ExprValue> = match maxsplit {
         Some(n) => s
@@ -341,7 +391,7 @@ pub fn rsplit_fn(ctx: Ctx, a: &[ExprValue]) -> R {
     if sep.is_empty() {
         return Err(ExpressionError::new("split failed: empty separator"));
     }
-    ctx.count_string_ops(s.len())?;
+    ctx.count_string_ops(s.len().saturating_add(sep.len()))?;
     let maxsplit = maxsplit_arg(a);
     let parts: Vec<ExprValue> = match maxsplit {
         Some(n) => {

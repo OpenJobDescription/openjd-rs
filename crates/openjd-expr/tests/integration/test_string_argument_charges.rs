@@ -1,0 +1,258 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright by contributors to this project.
+// SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+//! String functions charge for every string argument they read, and their
+//! work stays linear in the lengths they charge.
+//!
+//! `strip`, `lstrip` and `rstrip` with a `chars` argument test each
+//! character of the string against `chars`; the substring functions
+//! (`find`, `rfind`, `index`, `rindex`, `count`, `split`, `rsplit`,
+//! `replace`) prepare their search over the whole substring, even one longer
+//! than the string. Each charges `ceil((len(s) + len(arg)) / 256)` string
+//! operations, plus the call's own operation.
+
+use openjd_expr::*;
+use std::time::Duration;
+
+/// Evaluate `expr` with `S` and `CH` bound to the given strings.
+fn eval_with(expr: &str, s: &str, ch: &str) -> Result<EvalResult, ExpressionError> {
+    let mut st = SymbolTable::new();
+    st.set("S", ExprValue::String(s.to_string())).unwrap();
+    st.set("CH", ExprValue::String(ch.to_string())).unwrap();
+    ParsedExpression::new(expr)?.evaluate_with_metrics(&[&st])
+}
+
+fn ops(expr: &str, s: &str, ch: &str) -> usize {
+    eval_with(expr, s, ch)
+        .unwrap_or_else(|e| panic!("{expr}: {e}"))
+        .operation_count
+}
+
+/// One call reading `s` and `arg`: the call plus their string operations.
+fn charge(s: &str, arg: &str) -> usize {
+    1 + (s.len() + arg.len()).div_ceil(256)
+}
+
+// ── Exact operation counts ──
+
+#[test]
+fn strip_family_charges_the_chars_argument() {
+    // 1,000 bytes of string and 1,001 bytes of chars: 8 string operations
+    // for both together, where the string alone is 4.
+    let s = "a".repeat(1000);
+    let ch = format!("{}a", "b".repeat(1000));
+    for f in ["strip", "lstrip", "rstrip"] {
+        let expr = format!("{f}(S, CH)");
+        assert_eq!(ops(&expr, &s, &ch), charge(&s, &ch), "{expr}");
+        assert_eq!(ops(&expr, &s, &ch), 9, "{expr}");
+        // The method form is the same call.
+        let method = format!("S.{f}(CH)");
+        assert_eq!(ops(&method, &s, &ch), 9, "{method}");
+    }
+}
+
+#[test]
+fn strip_family_without_chars_charges_the_string_only() {
+    let s = format!("  {}  ", "a".repeat(1000));
+    for f in ["strip", "lstrip", "rstrip"] {
+        let expr = format!("{f}(S)");
+        assert_eq!(ops(&expr, &s, ""), 1 + s.len().div_ceil(256), "{expr}");
+    }
+}
+
+#[test]
+fn strip_family_charges_each_argument_once_together() {
+    // 256 + 256 bytes is 2 string operations, not 1 + 1 rounded up apart
+    // and not the string's 1 alone.
+    let s = "a".repeat(256);
+    let ch = "b".repeat(256);
+    assert_eq!(ops("strip(S, CH)", &s, &ch), 3);
+    // 1 + 1 byte rounds up to one operation.
+    assert_eq!(ops("strip(S, CH)", "a", "a"), 2);
+    // An empty chars charges the string alone and trims nothing.
+    assert_eq!(ops("strip(S, CH)", &s, ""), 2);
+}
+
+#[test]
+fn substring_functions_charge_the_substring() {
+    // A substring far longer than the string: on its own, the string is one
+    // string operation.
+    let s = "a";
+    let long = "b".repeat(10_000);
+    let want = charge(s, &long);
+    assert_eq!(want, 41);
+    for expr in [
+        "find(S, CH)",
+        "rfind(S, CH)",
+        "count(S, CH)",
+        "split(S, CH)",
+        "rsplit(S, CH)",
+        "split(S, CH, 1)",
+        "rsplit(S, CH, 1)",
+        "S.find(CH)",
+        "S.count(CH)",
+        "S.split(CH)",
+    ] {
+        assert_eq!(ops(expr, s, &long), want, "{expr}");
+    }
+    // replace reads `old`; the output is the string, unchanged.
+    assert_eq!(ops("replace(S, CH, 'x')", s, &long), want);
+    // index and rindex charge before reporting the substring missing.
+    for f in ["index", "rindex"] {
+        let mut st = SymbolTable::new();
+        st.set("S", ExprValue::String(s.to_string())).unwrap();
+        st.set("CH", ExprValue::String(long.clone())).unwrap();
+        let limit = want - 1;
+        let e = ParsedExpression::new(&format!("{f}(S, CH)"))
+            .unwrap()
+            .with_operation_limit(limit)
+            .evaluate_with_metrics(&[&st])
+            .unwrap_err();
+        assert!(
+            e.to_string().starts_with(&format!(
+                "Expression operation count ({}) exceeded limit ({limit})",
+                want
+            )),
+            "{f}: {e}"
+        );
+    }
+}
+
+#[test]
+fn substring_functions_charge_a_short_substring_as_before() {
+    // A substring within the string's last 256-byte block adds nothing.
+    let s = "a".repeat(1000);
+    assert_eq!(ops("find(S, CH)", &s, "aa"), 1 + 1000usize.div_ceil(256));
+    assert_eq!(ops("count(S, CH)", &s, "aa"), 5);
+    assert_eq!(ops("split(S, CH)", &s, "aa"), 5);
+}
+
+// ── Results match Python's str methods ──
+
+#[test]
+fn strip_family_results_match_python() {
+    // (s, chars, strip, lstrip, rstrip), each checked with CPython 3.12.
+    let cases: &[(&str, &str, &str, &str, &str)] = &[
+        ("xxhelloxx", "x", "hello", "helloxx", "xxhello"),
+        ("abcHELLOcba", "cab", "HELLO", "HELLOcba", "abcHELLO"),
+        ("aaaa", "a", "", "", ""),
+        ("hello", "", "hello", "hello", "hello"),
+        ("", "abc", "", "", ""),
+        ("ééaéé", "é", "a", "aéé", "ééa"),
+        (
+            "日本語テキスト日本",
+            "日本",
+            "語テキスト",
+            "語テキスト日本",
+            "日本語テキスト",
+        ),
+        ("🎉a🎉", "🎉", "a", "a🎉", "🎉a"),
+        ("abéba", "aébb", "", "", ""),
+        ("\u{7f}x\u{80}", "\u{7f}\u{80}", "x", "x\u{80}", "\u{7f}x"),
+        ("  hi  ", "  ", "hi", "hi  ", "  hi"),
+    ];
+    for &(s, ch, both, left, right) in cases {
+        for (f, want) in [("strip", both), ("lstrip", left), ("rstrip", right)] {
+            let got = eval_with(&format!("{f}(S, CH)"), s, ch)
+                .unwrap()
+                .value
+                .to_display_string();
+            assert_eq!(got, want, "{f}({s:?}, {ch:?})");
+        }
+    }
+}
+
+// ── Linear work ──
+
+/// How much larger the second size is than the first in [`assert_linear`].
+const SCALE: usize = 8;
+
+/// Fail unless `run` on `SCALE * n` takes less than `2 * SCALE` times as
+/// long as on `n`, and less than `ceiling` outright. Linear work gives a
+/// ratio near `SCALE`; quadratic work gives one near `SCALE * SCALE`. Each
+/// size's time is its fastest of three runs, measured by [`thread_time`].
+/// The ceiling fails a quadratic implementation on its first large run
+/// rather than waiting for three.
+fn assert_linear(what: &str, n: usize, ceiling: Duration, run: impl Fn(usize)) {
+    let time = |size: usize| {
+        let started = thread_time();
+        run(size);
+        thread_time().saturating_sub(started)
+    };
+    let (mut t_small, mut t_large) = (Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        t_small = t_small.min(time(n));
+        let large = time(SCALE * n);
+        assert!(
+            large < ceiling,
+            "{what}: {} took {large:?}, over {ceiling:?}: is the work quadratic in it?",
+            SCALE * n
+        );
+        t_large = t_large.min(large);
+    }
+    let ratio = t_large.as_secs_f64() / t_small.as_secs_f64().max(1e-9);
+    assert!(
+        ratio < (2 * SCALE) as f64,
+        "{what}: {SCALE}x the size took {ratio:.1}x the time ({t_small:?} for {n}, {t_large:?} \
+         for {}): is the work quadratic in it?",
+        SCALE * n
+    );
+}
+
+/// The CPU time the calling thread has used (`CLOCK_THREAD_CPUTIME_ID`) on
+/// Unix, and the wall clock elsewhere. A thread waiting for a CPU on a
+/// loaded host uses no CPU time, so the two sizes keep their ratio there.
+#[cfg(unix)]
+fn thread_time() -> Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable timespec for the call to fill in.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    assert_eq!(rc, 0, "clock_gettime: {}", std::io::Error::last_os_error());
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
+/// See the Unix [`thread_time`].
+#[cfg(not(unix))]
+fn thread_time() -> Duration {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
+}
+
+#[test]
+fn strip_family_with_chars_is_linear() {
+    // Every character of S is tested against CH, and the one character of
+    // CH that S holds comes last: 160,000 characters take 2 s on a
+    // quadratic implementation in an optimized build.
+    for f in ["strip", "lstrip", "rstrip"] {
+        let expr = ParsedExpression::new(&format!("{f}(S, CH)")).unwrap();
+        assert_linear(f, 20_000, Duration::from_secs(2), |n| {
+            let mut st = SymbolTable::new();
+            st.set("S", ExprValue::String("a".repeat(n))).unwrap();
+            st.set("CH", ExprValue::String(format!("{}a", "b".repeat(n))))
+                .unwrap();
+            let r = expr.evaluate_with_metrics(&[&st]).unwrap();
+            assert_eq!(r.value.to_display_string(), "");
+        });
+    }
+}
+
+#[test]
+fn strip_family_with_non_ascii_chars_is_linear() {
+    // The same with non-ASCII characters, which take the sorted-set path.
+    let pool: Vec<char> = (0x4e00u32..0x4e00 + 40_000)
+        .filter_map(char::from_u32)
+        .collect();
+    let expr = ParsedExpression::new("strip(S, CH)").unwrap();
+    assert_linear("strip non-ASCII", 4_000, Duration::from_secs(2), |n| {
+        let ch: String = pool[..n].iter().chain(std::iter::once(&'é')).collect();
+        let mut st = SymbolTable::new();
+        st.set("S", ExprValue::String("é".repeat(n))).unwrap();
+        st.set("CH", ExprValue::String(ch)).unwrap();
+        let r = expr.evaluate_with_metrics(&[&st]).unwrap();
+        assert_eq!(r.value.to_display_string(), "");
+    });
+}
