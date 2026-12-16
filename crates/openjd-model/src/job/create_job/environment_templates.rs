@@ -1062,6 +1062,42 @@ fn attachment_warnings(
     warnings
 }
 
+/// Whether a pass-8 error at `path`, relative to its document, is in a
+/// field that [`check_fields_with_env_names`] leaves to job creation, which
+/// resolves it per Step with messages of its own: an `enableIf`, a
+/// `hostRequirements`, a `parameterSpace`, an `environment:` entry's
+/// `parameters`, or an Environment's `envParameterDefinitions` (a
+/// parameter's `default` is resolved per Step that takes it, §4.5 item 1,
+/// or checked as a literal with the definitions; pass 8 reports a budget
+/// error for one no Step may take).
+///
+/// The name is matched only where it is a field of the object that owns
+/// it, never deeper: a key of `variables`, whose names are the author's, is
+/// a `Field` element too, and an error in a variable named `parameters` is
+/// checked like one in a variable named `V`. Pass 8 reports these fields at
+/// these paths, so the owner's field is the element after the prefix:
+///
+/// - `environment -> <field>`, an Environment Template's Environment;
+/// - `jobEnvironments[i] -> <field>`, a Job Environment;
+/// - `steps[i] -> <field>`, a Step;
+/// - `steps[i] -> stepEnvironments[j] -> <field>`, a Step Environment;
+/// - `steps[i] -> dependencies[j] -> <field>`, an `environment:` entry.
+fn left_to_job_creation(path: &[PathElement]) -> bool {
+    use PathElement::{Field, Index};
+    let owner_field = match path {
+        [Field(d), field, ..] if d == "environment" => field,
+        [Field(d), Index(_), Field(e), Index(_), field, ..]
+            if d == "steps" && (e == "stepEnvironments" || e == "dependencies") =>
+        {
+            field
+        }
+        [Field(d), Index(_), field, ..] if d == "jobEnvironments" || d == "steps" => field,
+        _ => return false,
+    };
+    matches!(owner_field, Field(f) if matches!(f.as_str(), "enableIf" | "hostRequirements"
+        | "parameters" | "parameterSpace" | "envParameterDefinitions"))
+}
+
 /// The resolved-value checks of the fields of `sub`'s documents that job
 /// creation resolves, with `Job.EnvNames` the combined Job's (§7.4.1,
 /// step 1) and the caller's budgets, as job creation checks them: template
@@ -1073,11 +1109,11 @@ fn attachment_warnings(
 /// Returned in job creation's order: the Environments' errors (the
 /// attachments', then the `jobEnvironments` entries'), then the Steps'.
 ///
-/// Three kinds of field are left out, since job creation resolves them per
-/// Step with messages of its own: an `enableIf`, a `hostRequirements`, and
-/// an entry's `parameters` value, which step 5 resolves here where it reads
-/// only what is known ([`super::env_params::StepState`]'s `symtab`). Job
-/// creation reports those.
+/// The fields [`left_to_job_creation`] names are left out, since job
+/// creation resolves them per Step with messages of its own; an entry's
+/// `parameters` value is resolved by step 5 here where it reads only what
+/// is known ([`super::env_params::StepState`]'s `symtab`). Job creation
+/// reports those.
 fn check_fields_with_env_names(
     sub: &super::Submission<'_>,
 ) -> (ValidationErrors, ValidationErrors) {
@@ -1087,17 +1123,7 @@ fn check_fields_with_env_names(
     let Some(known) = &sub.known else {
         return (environments, steps);
     };
-    let kept = |e: &crate::error::ValidationError| {
-        !e.path.iter().any(|p| {
-            matches!(p, PathElement::Field(f) if f == "enableIf" || f == "hostRequirements"
-                || f == "parameters" || f == "parameterSpace"
-                // An Environment parameter's `default` is resolved per
-                // Step that takes it (§4.5 item 1), or checked as a literal
-                // with the definitions; pass 8 reports a budget error for one
-                // no Step may take.
-                || f == "envParameterDefinitions")
-        })
-    };
+    let kept = |e: &crate::error::ValidationError| !left_to_job_creation(&e.path);
     let prefix = |prefix: &[PathElement], mut e: crate::error::ValidationError| {
         e.path.splice(0..0, prefix.iter().cloned());
         e
@@ -1187,4 +1213,78 @@ fn check_fields_with_env_names(
         }
     }
     (environments, steps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::left_to_job_creation;
+    use crate::error::PathElement;
+
+    /// A path from `a -> b[0] -> c` notation: `[k]` is an index of the
+    /// field before it.
+    fn path(s: &str) -> Vec<PathElement> {
+        let mut out = Vec::new();
+        for part in s.split(" -> ") {
+            match part.split_once('[') {
+                Some((field, index)) => {
+                    out.push(PathElement::Field(field.to_string()));
+                    let index = index.trim_end_matches(']').parse().expect("an index");
+                    out.push(PathElement::Index(index));
+                }
+                None => out.push(PathElement::Field(part.to_string())),
+            }
+        }
+        out
+    }
+
+    /// The five names are left to job creation only as the field of the
+    /// object that owns them, after the prefixes pass 8 reports them under;
+    /// a variable of the same name, and a prefix of another shape, are not.
+    #[test]
+    fn left_to_job_creation_matches_the_owners_field_only() {
+        let cases = [
+            ("environment -> enableIf", true),
+            ("environment -> hostRequirements -> amounts[0] -> min", true),
+            ("environment -> envParameterDefinitions[0] -> default", true),
+            ("environment -> variables -> enableIf", false),
+            ("jobEnvironments[0] -> enableIf", true),
+            ("jobEnvironments[1] -> hostRequirements -> anyOf[0]", true),
+            (
+                "jobEnvironments[0] -> envParameterDefinitions[2] -> default",
+                true,
+            ),
+            ("jobEnvironments[0] -> variables -> parameters", false),
+            (
+                "jobEnvironments[0] -> script -> actions -> onEnter -> timeout",
+                false,
+            ),
+            ("steps[0] -> hostRequirements -> amounts[0] -> min", true),
+            (
+                "steps[0] -> parameterSpace -> taskParameterDefinitions[0] -> range",
+                true,
+            ),
+            ("steps[0] -> dependencies[1] -> parameters -> N", true),
+            ("steps[0] -> dependencies[1] -> enableIf", true),
+            (
+                "steps[0] -> dependencies[1] -> parameters -> enableIf",
+                true,
+            ),
+            ("steps[2] -> stepEnvironments[1] -> enableIf", true),
+            (
+                "steps[0] -> stepEnvironments[0] -> variables -> parameters",
+                false,
+            ),
+            ("steps[0] -> stepEnvironments[0] -> variables -> V", false),
+            ("steps[0] -> script -> actions -> onRun -> args[0]", false),
+            ("steps[0] -> let[0]", false),
+            // `dependencies` and `stepEnvironments` are a Step's only.
+            ("jobEnvironments[0] -> dependencies[0] -> enableIf", false),
+            // A list other than `jobEnvironments` and `steps`.
+            ("parameterDefinitions[0] -> enableIf", false),
+            ("name", false),
+        ];
+        for (p, want) in cases {
+            assert_eq!(left_to_job_creation(&path(p)), want, "{p}");
+        }
+    }
 }

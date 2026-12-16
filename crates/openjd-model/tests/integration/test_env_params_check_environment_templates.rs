@@ -182,6 +182,65 @@ fn a_parameter_value_that_reads_job_env_names() {
     assert!(format!("{:?}", job.steps[0].environment_parameters).contains("Own"));
 }
 
+/// A variable named like a field that job creation resolves per Step
+/// (`enableIf`, `hostRequirements`, `parameters`, `parameterSpace`,
+/// `envParameterDefinitions`) is checked like one named `V`: a value that
+/// `Job.EnvNames` alone makes invalid is rejected with job creation's text,
+/// at its path, in a Job Environment, a Step Environment and an attached
+/// Environment.
+#[test]
+fn a_variable_named_like_a_field_left_to_job_creation() {
+    let value = "\"{{ Job.EnvNames[5] }}\"";
+    let mut failures = Vec::new();
+    for name in [
+        "V",
+        "enableIf",
+        "hostRequirements",
+        "parameters",
+        "parameterSpace",
+        "envParameterDefinitions",
+    ] {
+        let vars = format!("variables: {{{name}: {value}}}");
+        let cases = [
+            (
+                "a Job Environment's",
+                format!("{HEAD}jobEnvironments:\n- {{name: Own, {vars}}}\n{STEP}"),
+                plain_attached("A"),
+                format!("JobTemplate -> jobEnvironments[0] -> variables -> {name}:"),
+            ),
+            (
+                "a Step Environment's",
+                format!(
+                    "{HEAD}steps:\n- name: S\n  stepEnvironments: [{{name: L, {vars}}}]\n  {RUN}\n"
+                ),
+                plain_attached("A"),
+                format!("JobTemplate -> steps[0] -> stepEnvironments[0] -> variables -> {name}:"),
+            ),
+            (
+                "an attached Environment's",
+                format!("{HEAD}{STEP}"),
+                format!("{ENV_HEAD}environment: {{name: A, {vars}}}\n"),
+                format!("EnvironmentTemplate[0] -> environment -> variables -> {name}:"),
+            ),
+        ];
+        for (site, jt, a, path) in cases {
+            let checked = check(&attached(&jt, &[&a], &[])).map_err(|e| e.to_string());
+            let created = attached(&jt, &[&a], &[])
+                .create()
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            let agrees =
+                matches!((&checked, &created), (Err(c), Err(j)) if c == j && j.contains(&path));
+            if !agrees {
+                failures.push(format!(
+                    "{site} variable {name}:\n  check: {checked:?}\n  create: {created:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 // ---------------------------------------------------------------------
 // Warnings
 // ---------------------------------------------------------------------
