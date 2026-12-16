@@ -8,7 +8,7 @@ use openjd_model::{
     create_job, decode_job_template, preprocess_job_parameters, CallerLimits, PathParameterOptions,
 };
 
-use crate::env_params_common::{self, table};
+use crate::env_params_common::{self, table, template_ctx};
 
 fn yaml_val(s: &str) -> serde_json::Value {
     serde_saphyr::from_str(s).unwrap()
@@ -279,6 +279,7 @@ fn max_task_count_within_limit() {
     .unwrap();
     let result = create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context()
             .with_caller_limits(limits.clone()),
@@ -307,6 +308,7 @@ fn max_task_count_exceeded_single_step() {
     .unwrap();
     let err = create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context()
             .with_caller_limits(limits.clone()),
@@ -337,6 +339,7 @@ fn max_task_count_exceeded_across_steps() {
     .unwrap();
     let err = create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context()
             .with_caller_limits(limits.clone()),
@@ -363,6 +366,7 @@ fn max_task_count_none_means_no_limit() {
     .unwrap();
     let result = create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context()
             .with_caller_limits(limits.clone()),
@@ -388,6 +392,7 @@ fn max_task_count_step_without_param_space_counts_as_one() {
     .unwrap();
     let result = create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context()
             .with_caller_limits(limits.clone()),
@@ -442,6 +447,7 @@ fn max_task_count_counts_tasks_not_chunks() {
     .unwrap();
     let err = create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context()
             .with_caller_limits(limits.clone()),
@@ -497,6 +503,7 @@ fn create_chunked_job_with_limit(range: &str, max_task_count: u64) -> Result<(),
     };
     create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context().with_caller_limits(limits),
     )
@@ -573,6 +580,7 @@ fn max_task_count_total_is_exact_beyond_u64() {
     };
     let err = create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context().with_caller_limits(limits),
     )
@@ -637,6 +645,7 @@ fn max_step_script_size_within_limit() {
     .unwrap();
     let result = create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context()
             .with_caller_limits(limits.clone()),
@@ -661,6 +670,7 @@ fn max_step_script_size_exceeded() {
     .unwrap();
     let err = create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context()
             .with_caller_limits(limits.clone()),
@@ -694,6 +704,7 @@ fn max_environment_size_within_limit() {
     .unwrap();
     let result = create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context()
             .with_caller_limits(limits.clone()),
@@ -718,6 +729,7 @@ fn max_environment_size_exceeded() {
     .unwrap();
     let err = create_job(
         &jt,
+        &[],
         &params,
         &jt.default_validation_context()
             .with_caller_limits(limits.clone()),
@@ -728,6 +740,83 @@ fn max_environment_size_exceeded() {
         msg.contains("Environment") && msg.contains("exceeds caller limit of 1 bytes"),
         "Expected environment size error, got: {msg}"
     );
+}
+
+/// An attached Environment is an Environment of the Job, so its size is
+/// held to the limit too, and a Job Environment that fits does not hide it.
+/// The message names it with its document, since an attached Environment
+/// and a Job Environment can share a name.
+#[test]
+fn max_environment_size_counts_attached_environments() {
+    let jt = "specificationVersion: jobtemplate-2023-09\nname: J\njobEnvironments:\n- {name: \
+              Own, variables: {V: v}}\nsteps:\n- name: S\n  script: {actions: {onRun: \
+              {command: x}}}\n";
+    let big = format!(
+        "specificationVersion: environment-2023-09\nenvironment: {{name: Big, variables: {{V: \
+         {}}}}}\n",
+        "x".repeat(500)
+    );
+    let s = env_params_common::attached(jt, &[&big], &[]);
+    let with = |max: usize| {
+        s.create_with(&template_ctx(&s.jt).with_caller_limits(CallerLimits {
+            max_environment_size: Some(max),
+            ..Default::default()
+        }))
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    };
+    let message = with(400).unwrap_err();
+    assert!(
+        message.starts_with(
+            "Model validation error: 1 validation error for Template\nTemplate: Environment \
+             'Big' (EnvironmentTemplate[0]) size ("
+        ) && message.ends_with("bytes) exceeds caller limit of 400 bytes."),
+        "{message}"
+    );
+    assert_eq!(with(100_000), Ok(()));
+}
+
+/// The Environment size message names an attached Environment with its own
+/// document, and a Job Environment, behind the attachments, with none.
+#[test]
+fn max_environment_size_names_each_environments_document() {
+    let small = "specificationVersion: environment-2023-09\nenvironment: {name: Small, \
+                 variables: {V: v}}\n";
+    let big_env = format!("{{name: Big, variables: {{V: {}}}}}", "x".repeat(500));
+    let big = format!("specificationVersion: environment-2023-09\nenvironment: {big_env}\n");
+    let plain = "specificationVersion: jobtemplate-2023-09\nname: J\nsteps:\n- name: S\n  \
+                 script: {actions: {onRun: {command: x}}}\n";
+    let own = format!(
+        "specificationVersion: jobtemplate-2023-09\nname: J\njobEnvironments:\n- \
+         {big_env}\nsteps:\n- name: S\n  script: {{actions: {{onRun: {{command: x}}}}}}\n"
+    );
+    // The Job Template, the attachments, the index of `Big` among the
+    // Job's Environments, and how the message names it.
+    let rows: [(&str, &[&str], usize, &str); 2] = [
+        (&own, &[small], 1, "'Big'"),
+        (plain, &[small, &big], 1, "'Big' (EnvironmentTemplate[1])"),
+    ];
+    for (jt, envs, index, name) in rows {
+        let s = env_params_common::attached(jt, envs, &[]);
+        let job = s.create_with(&template_ctx(&s.jt)).unwrap();
+        let size = serde_json::to_string(&job.job_environments.unwrap()[index])
+            .unwrap()
+            .len();
+        let message = s
+            .create_with(&template_ctx(&s.jt).with_caller_limits(CallerLimits {
+                max_environment_size: Some(400),
+                ..Default::default()
+            }))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            message,
+            format!(
+                "Model validation error: 1 validation error for Template\nTemplate: Environment \
+                 {name} size ({size} bytes) exceeds caller limit of 400 bytes."
+            )
+        );
+    }
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -1068,6 +1157,6 @@ fn max_step_environment_entries_is_not_checked_after_decoding() {
         &PathParameterOptions::new(test_tmp_dir(), test_tmp_dir()),
     )
     .unwrap();
-    let job = create_job(&jt, &params, &ctx);
+    let job = create_job(&jt, &[], &params, &ctx);
     assert!(job.is_ok(), "{:?}", job.err());
 }

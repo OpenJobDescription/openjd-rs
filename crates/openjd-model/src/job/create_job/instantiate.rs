@@ -45,7 +45,7 @@ pub(super) fn instantiate_step<'a>(
     let mut step_symtab = sub.symtab.clone();
 
     let step_name = st.name.clone();
-    let step_path = path_index(&path_field(&[], "steps"), step_index);
+    let step_path = path_index(&path_field(&sub.job_path, "steps"), step_index);
 
     if has_expr {
         step_symtab.set(
@@ -152,7 +152,8 @@ pub(super) fn instantiate_step<'a>(
         return Ok(None);
     }
 
-    // With ENV_PARAMS, requirements that resolve to nothing are discarded,
+    // With ENV_PARAMS in the Job Template, the Step's own requirements that
+    // resolve to nothing are discarded,
     // and a Step left with none has none (§3.3).
     let (host_requirements, discarded_host_requirements) = match &st.host_requirements {
         None => (None, Vec::new()),
@@ -161,7 +162,12 @@ pub(super) fn instantiate_step<'a>(
                 hr,
                 &step_symtab,
                 ctx,
-                &super::host_requirements::Site::step(step_index, &st.name),
+                &super::host_requirements::Site::step(
+                    step_index,
+                    &st.name,
+                    sub.model_name(),
+                    &sub.job_path,
+                ),
                 budgets,
                 sub.job_template
                     .profile()
@@ -509,13 +515,13 @@ fn convert_embedded_file(f: &template::EmbeddedFile) -> job::EmbeddedFile {
     }
 }
 
-/// Convert a template Environment to a job Environment (SESSION scope — keep FormatString).
+/// Convert a template Environment to a [`job::Environment`] (SESSION scope — keep FormatString).
 #[must_use]
 pub fn convert_environment(env: &template::Environment) -> job::Environment {
     convert_environment_with_symtab(env, None)
 }
 
-/// Convert a template Environment to a job Environment, optionally filtering
+/// Convert a template Environment to a [`job::Environment`], optionally filtering
 /// the symbol table to only symbols referenced by this environment's format strings.
 #[must_use]
 pub fn convert_environment_with_symtab(
@@ -858,7 +864,7 @@ fn collect_env_action_refs(
 
 /// Copy into `filtered` the symbols of `full` that an environment's
 /// worker-resolved format strings and script `let` bindings reference.
-/// Shared by job environments ([`filter_symtab_for_environment`]) and step
+/// Shared by Environments of the Job ([`filter_symtab_for_environment`]) and step
 /// environments ([`filter_symtab_for_step`]); its `RawParam.*` counterpart
 /// is [`collect_env_accessed_symbols`].
 fn copy_env_refs(env: &job::Environment, full: &SymbolTable, filtered: &mut SymbolTable) {

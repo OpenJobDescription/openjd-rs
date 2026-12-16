@@ -31,7 +31,7 @@ pub struct Environment {
     /// `ENV_PARAMS` and on a `stepEnvironments` entry, and checks the
     /// number of definitions, their names and each definition's own
     /// constraints (§4.5). Job creation computes from it each Step's
-    /// effective values for a Job Environment the Step's Sessions enter
+    /// effective values for an Environment of the Job the Step's Sessions enter
     /// (§3.2.2), and binds each parameter's `Env.Param.*` and
     /// `Env.RawParam.*` as unresolved for the Environment's carried-forward
     /// checks.
@@ -62,14 +62,14 @@ pub struct Environment {
     /// `environment`. Template validation rejects the field without
     /// `ENV_PARAMS`, and pass 8 checks it in its §7.3.2 scope with the
     /// expression-field checker. Job creation resolves it once for each
-    /// Step that the Environment applies to (§3.2 constraint 7): a Job
-    /// Environment's with that Step's concrete effective values in its
+    /// Step that the Environment applies to (§3.2 constraint 7): an
+    /// Environment of the Job's with that Step's concrete effective values in its
     /// `hostRequirements` scope (§3.2.2 item 2; it is not evaluated, and
     /// does not disable the Environment, when it reads a value that is
     /// missing, fails to resolve, or does not convert), a Step
     /// Environment's in the Step's template scope. A Step for which it is
     /// `false` does not enter the Environment, and it never decides
-    /// constraint 7 (§4 item 6, §7.4.1 step 6). In a Job Template that does
+    /// constraint 7 (§4 item 6, §7.4.1 step 6). In a document that does
     /// not list `ENV_PARAMS` it is not read.
     #[serde(default, deserialize_with = "super::expr_field::deserialize_enable_if")]
     pub enable_if: Option<ExprField>,
@@ -94,17 +94,17 @@ impl Environment {
     /// behaves as one with `activation: ALWAYS` and no `enableIf`, except
     /// that a Step's disabled `environment:` entry for it has no effect and
     /// is not an error (§4 item 4, §3.2 item 3.2). This method does not know the document, so it returns the value as
-    /// written, or `BY_DEFAULT`. In a Job Template that does not list
-    /// `ENV_PARAMS` the two readings agree: no Step has an `environment:`
-    /// entry and no Environment has an `enableIf`, so every Session enters
-    /// every Job Environment either way.
+    /// written, or `BY_DEFAULT`. For an Environment of a Job Template that does not
+    /// list `ENV_PARAMS` the two readings agree: no Step has an `environment:`
+    /// entry and the Environment has no `enableIf`, so every Session enters
+    /// it either way.
     #[must_use]
     pub fn activation(&self) -> EnvironmentActivation {
         self.activation.unwrap_or_default()
     }
 
-    /// What §7.4.1 steps 4 and 6 decide about the Environment, a Job
-    /// Environment of a document that lists `ENV_PARAMS` exactly when
+    /// What §7.4.1 steps 4 and 6 decide about the Environment, an
+    /// Environment of the Job from a document that lists `ENV_PARAMS` exactly when
     /// `lists_env_params`, for one Step (§4, after item 10), before the
     /// `exclusiveGroup` rule (§4 item 7): `entry` is what the Step's
     /// `environment:` entry for it is (§3.2 item 3.2) and `enabled` what its
@@ -203,7 +203,7 @@ impl Environment {
     }
 }
 
-/// What §7.4.1 steps 4 and 6 decide about one Job Environment for one Step
+/// What §7.4.1 steps 4 and 6 decide about one Environment of the Job for one Step
 /// ([`decide_job_environments`]): its status, and for a superseded one,
 /// the index of the member of its `exclusiveGroup` that the Step's Sessions
 /// enter, when that is known.
@@ -217,8 +217,9 @@ pub(crate) struct StepDecision {
 }
 
 /// §7.4.1 steps 4 and 6 for one Step: what is decided about each of `envs`,
-/// the Job's Environments in its Environment order, each with what the
-/// Step's `environment:` entry for it is ([`Environment::step_status`]),
+/// the Job's Environments in its Environment order, each with whether its
+/// document lists `ENV_PARAMS` and what the Step's `environment:` entry for
+/// it is ([`Environment::step_status`]),
 /// and then the `exclusiveGroup` rule over them (§4 item 7, and the
 /// paragraph after item 10). Template validation decides with what it
 /// knows, job creation with what it evaluated, so the two read the rule
@@ -244,10 +245,9 @@ pub(crate) struct StepDecision {
 /// first, so a grouped Environment is never certainly entered or disabled,
 /// though one is still certainly superseded by an earlier one that would be
 /// entered by itself. Template validation's value checks apply the same
-/// reading, that a grouped Job Environment is never certainly entered, on
-/// their own (`IndexedJobEnvironment::checks_values`). In a document that
-/// does not list `ENV_PARAMS` (`lists_env_params`), no Environment has a
-/// group.
+/// reading, that a grouped `jobEnvironments` entry is never certainly entered, on
+/// their own (`IndexedJobEnvironment::checks_values`). An Environment of a
+/// document that does not list `ENV_PARAMS` has no group.
 ///
 /// An Environment whose `decides` flag is `false` (a `jobEnvironments`
 /// entry whose name an earlier one has, a template-validation error that
@@ -255,8 +255,7 @@ pub(crate) struct StepDecision {
 /// 4 alone and takes no part in a group; `enabled` and `superseded` are not
 /// called for it.
 pub(crate) fn decide_job_environments<'e>(
-    envs: impl IntoIterator<Item = (&'e Environment, KnownEntry, bool)>,
-    lists_env_params: bool,
+    envs: impl IntoIterator<Item = (&'e Environment, bool, KnownEntry, bool)>,
     earlier_documents_known: bool,
     mut enabled: impl FnMut(usize) -> Option<bool>,
     mut superseded: impl FnMut(usize),
@@ -265,7 +264,7 @@ pub(crate) fn decide_job_environments<'e>(
     // certainly does, and whether one would be entered by itself.
     let mut groups: HashMap<&str, (usize, bool, bool)> = HashMap::new();
     let mut decisions = Vec::new();
-    for (i, (env, entry, decides)) in envs.into_iter().enumerate() {
+    for (i, (env, lists_env_params, entry, decides)) in envs.into_iter().enumerate() {
         let applies = env.applies(lists_env_params, entry);
         if !decides || applies == KnownApplicability::DoesNotApply {
             decisions.push(StepDecision {
@@ -419,8 +418,8 @@ pub enum EnvironmentActivation {
     /// (§4 item 4, §3.2.2 item 6), and so is a Step's disabled
     /// `environment:` entry for it (§3.2 item 3.2). Template validation
     /// reports each one known then to be `false` (§7.6 rule 5), such as the
-    /// scalar or `"false"`, on the Environment or on an entry naming a Job
-    /// Environment. An
+    /// scalar or `"false"`, on the Environment or on an entry naming a
+    /// `jobEnvironments` entry. An
     /// Environment from a document that does not list `ENV_PARAMS` behaves
     /// as `ALWAYS`, but a disabled entry for it has no effect and is not an
     /// error (see [`Environment::activation`]).
@@ -811,8 +810,7 @@ mod tests {
                 let mut asked = Vec::new();
                 let mut superseded = Vec::new();
                 let got = decide_job_environments(
-                    envs.iter().map(|(e, entry, _)| (e, *entry, true)),
-                    true,
+                    envs.iter().map(|(e, entry, _)| (e, true, *entry, true)),
                     earlier_known,
                     |i| {
                         asked.push(i);
@@ -844,8 +842,7 @@ mod tests {
         // Without ENV_PARAMS there is no group, and every one is entered.
         let envs = [g(ByDefault), g(ByDefault)];
         let got = decide_job_environments(
-            envs.iter().map(|e| (e, Absent, true)),
-            false,
+            envs.iter().map(|e| (e, false, Absent, true)),
             true,
             |_| Some(true),
             |_| panic!("nothing is superseded"),
@@ -853,8 +850,7 @@ mod tests {
         assert!(got.iter().all(|d| d.status == Known(Entered)));
         // One that does not decide gets step 4's status alone.
         let got = decide_job_environments(
-            envs.iter().map(|e| (e, Absent, false)),
-            true,
+            envs.iter().map(|e| (e, true, Absent, false)),
             true,
             |_| panic!("not asked"),
             |_| panic!("nothing is superseded"),

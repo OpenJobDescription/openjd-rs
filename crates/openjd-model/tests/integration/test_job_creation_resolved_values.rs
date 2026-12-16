@@ -63,7 +63,7 @@ fn create_with_limits(
     .map_err(|e| e.to_string())?;
     let mut ctx = jt.default_validation_context();
     ctx.caller_limits = limits;
-    create_job(&jt, &processed, &ctx).map_err(|e| e.to_string())
+    create_job(&jt, &[], &processed, &ctx).map_err(|e| e.to_string())
 }
 
 fn create_default(template_json: &str, params: &[(&str, &str)]) -> Result<job::Job, String> {
@@ -1345,7 +1345,7 @@ fn create_with_zero_n(template: &str) -> openjd_model::ModelError {
         &openjd_model::PathParameterOptions::new(dir, dir),
     )
     .unwrap();
-    create_job(&jt, &processed, &jt.default_validation_context()).unwrap_err()
+    create_job(&jt, &[], &processed, &jt.default_validation_context()).unwrap_err()
 }
 
 /// Assert `err` is a `FormatStringError` whose `source` field, and

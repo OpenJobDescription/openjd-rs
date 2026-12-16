@@ -890,7 +890,7 @@ fn create_job_from_with_extensions(
         },
     )
     .map_err(|e| e.to_string())?;
-    create_job(&jt, &processed, &jt.default_validation_context()).map_err(|e| e.to_string())
+    create_job(&jt, &[], &processed, &jt.default_validation_context()).map_err(|e| e.to_string())
 }
 
 /// As [`create_job_from_with_extensions`], with no extensions enabled.

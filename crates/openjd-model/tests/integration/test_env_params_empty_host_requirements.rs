@@ -1175,7 +1175,7 @@ fn created_attributes(src: &str) -> Result<String, String> {
     let ctx = jt
         .default_validation_context()
         .with_caller_limits(crate::env_params_common::limits());
-    openjd_model::create_job(&jt, &params, &ctx)
+    openjd_model::create_job(&jt, &[], &params, &ctx)
         .map(|job| format!("{:?}", job.steps[0].host_requirements))
         .map_err(|e| e.to_string())
 }
@@ -1309,7 +1309,7 @@ fn the_expression_forms_evaluation_error_carries_the_expression() {
     let ctx = jt
         .default_validation_context()
         .with_caller_limits(crate::env_params_common::limits());
-    match openjd_model::create_job(&jt, &params, &ctx) {
+    match openjd_model::create_job(&jt, &[], &params, &ctx) {
         Err(openjd_model::ModelError::FormatStringError {
             input, start, end, ..
         }) => assert_eq!((input.as_deref(), start, end), (Some(raw), None, None)),

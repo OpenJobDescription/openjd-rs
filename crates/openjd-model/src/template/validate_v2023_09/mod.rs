@@ -212,7 +212,7 @@ pub(crate) fn validate_job_template(
     // What each `enableIf` is known to be here (§7.6 rule 5), which every
     // check below that depends on one reads.
     let known = format_strings::known_enable_ifs(jt, ctx);
-    // The Job Environments that entries name, for passes 8 and 11.
+    // The `jobEnvironments` entries that entries name, for passes 8 and 11.
     let job_envs = env_params::index_job_environments(jt, ctx, &known);
 
     // Pass 8: Format strings (base or EXPR profile)

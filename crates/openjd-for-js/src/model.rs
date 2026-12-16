@@ -776,7 +776,7 @@ pub fn create_job_with_map(
         .default_validation_context()
         .with_caller_limits(rust_limits);
 
-    let job = openjd_model::create_job(&template.inner, &param_values, &ctx)
+    let job = openjd_model::create_job(&template.inner, &[], &param_values, &ctx)
         .map_err(|e| e.to_string())?;
     Ok(JsJob { inner: job })
 }

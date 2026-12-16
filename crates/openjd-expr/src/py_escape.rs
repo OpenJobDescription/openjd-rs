@@ -15,7 +15,9 @@
 //! [`NONPRINTABLE`][crate::functions::unicode_tables::NONPRINTABLE], generated
 //! from the same pinned CPython as every other Python-parity table in the crate,
 //! so `repr_py` and `str.isalpha` can never answer from different Unicode
-//! versions.
+//! versions. The same rule is public as [`is_printable`], which openjd-model's
+//! attachment-label rule uses, so regenerating the table changes which labels
+//! it accepts too.
 
 use crate::functions::unicode_tables::{in_table, NONPRINTABLE};
 use std::fmt::Write;
@@ -83,12 +85,41 @@ fn select_quote(value: &str) -> char {
 /// `C*` or `Z*`, except `U+0020`.
 ///
 /// Below `U+0080` the answer is fixed for all time, so that range is decided
-/// arithmetically and skips the table lookup.
+/// arithmetically and skips the table lookup. [`is_printable`] is its public
+/// negation.
 pub(crate) fn is_non_printable(c: char) -> bool {
     if c.is_ascii() {
         return (c as u32) < 0x20 || c == '\x7f';
     }
     in_table(NONPRINTABLE, c)
+}
+
+/// Whether `c` is printable, as Python's `str.isprintable` answers for a
+/// one-character string: every character except those of the Unicode general
+/// categories `C*` (control `Cc`, format `Cf`, private use `Co` and unassigned
+/// `Cn`; no `char` is a surrogate, `Cs`) and `Z*` (separators `Zs`, `Zl` and
+/// `Zp`), with U+0020 SPACE printable.
+///
+/// The categories are those of Unicode 16.0.0, the version the crate's
+/// generated Unicode tables are pinned to (`UNICODE_VERSION`, which a unit test
+/// asserts), so the answer can change only when the tables are regenerated.
+/// `repr_py` and [`ExprValue::repr_python`] write a character other than a
+/// quote, a backslash, `\n`, `\r` and `\t` as a numeric escape exactly when
+/// it is not printable.
+///
+/// ```
+/// use openjd_expr::is_printable;
+///
+/// assert!(is_printable('a'));
+/// assert!(is_printable(' '));
+/// assert!(!is_printable('\u{a0}')); // NO-BREAK SPACE, Zs
+/// assert!(!is_printable('\u{200b}')); // ZERO WIDTH SPACE, Cf
+/// ```
+///
+/// [`ExprValue::repr_python`]: crate::ExprValue::repr_python
+#[must_use]
+pub fn is_printable(c: char) -> bool {
+    !is_non_printable(c)
 }
 
 /// Write `c` as CPython's numeric escape, narrowest form that fits. The widest,
@@ -415,6 +446,123 @@ mod tests {
     }
 
     #[test]
+    fn is_printable_is_python_isprintable_for_one_character() {
+        // `crate::is_printable`, so the test also pins the re-export. The
+        // expected values are CPython 3.14's `chr(cp).isprintable()`.
+        for (c, printable, what) in [
+            ('a', true, "Ll"),
+            (' ', true, "U+0020 SPACE, the Zs exception"),
+            ('\u{200b}', false, "ZERO WIDTH SPACE, Cf"),
+            ('\u{202e}', false, "RIGHT-TO-LEFT OVERRIDE, Cf"),
+            ('\u{a0}', false, "NO-BREAK SPACE, Zs"),
+            ('\u{e000}', false, "private use, Co"),
+            ('\u{378}', false, "unassigned, Cn"),
+            ('\u{85}', false, "NEXT LINE, Cc"),
+        ] {
+            assert_eq!(
+                crate::is_printable(c),
+                printable,
+                "U+{:04X} ({what})",
+                c as u32
+            );
+        }
+    }
+
+    /// The code points of Unicode 16.0.0's general categories `Cc`, `Cf` and
+    /// `Z*` (`Zs` less U+0020, `Zl`, `Zp`), each with `Cc`, `Cf` or `Z`.
+    /// Generated with CPython 3.14's `unicodedata` (`unidata_version` 16.0.0,
+    /// the version of the crate's tables):
+    ///
+    /// ```text
+    /// import unicodedata as u
+    /// kind = {'Cc': 'Cc', 'Cf': 'Cf', 'Zs': 'Z', 'Zl': 'Z', 'Zp': 'Z'}
+    /// rows, s = [], None
+    /// for cp in range(0x110001):
+    ///     k = kind.get(u.category(chr(cp))) if cp < 0x110000 and cp != 0x20 else None
+    ///     if s and (k != s[2] or cp != s[1] + 1): rows.append(s); s = None
+    ///     if k: s = (s[0], cp, k) if s else (cp, cp, k)
+    /// for a, b, k in rows: print(f'(0x{a:04X}, 0x{b:04X}, "{k}"),')
+    /// ```
+    const CONTROL_FORMAT_AND_SEPARATOR: &[(u32, u32, &str)] = &[
+        (0x0000, 0x001F, "Cc"),
+        (0x007F, 0x009F, "Cc"),
+        (0x00A0, 0x00A0, "Z"),
+        (0x00AD, 0x00AD, "Cf"),
+        (0x0600, 0x0605, "Cf"),
+        (0x061C, 0x061C, "Cf"),
+        (0x06DD, 0x06DD, "Cf"),
+        (0x070F, 0x070F, "Cf"),
+        (0x0890, 0x0891, "Cf"),
+        (0x08E2, 0x08E2, "Cf"),
+        (0x1680, 0x1680, "Z"),
+        (0x180E, 0x180E, "Cf"),
+        (0x2000, 0x200A, "Z"),
+        (0x200B, 0x200F, "Cf"),
+        (0x2028, 0x2029, "Z"),
+        (0x202A, 0x202E, "Cf"),
+        (0x202F, 0x202F, "Z"),
+        (0x205F, 0x205F, "Z"),
+        (0x2060, 0x2064, "Cf"),
+        (0x2066, 0x206F, "Cf"),
+        (0x3000, 0x3000, "Z"),
+        (0xFEFF, 0xFEFF, "Cf"),
+        (0xFFF9, 0xFFFB, "Cf"),
+        (0x110BD, 0x110BD, "Cf"),
+        (0x110CD, 0x110CD, "Cf"),
+        (0x13430, 0x1343F, "Cf"),
+        (0x1BCA0, 0x1BCA3, "Cf"),
+        (0x1D173, 0x1D17A, "Cf"),
+        (0xE0001, 0xE0001, "Cf"),
+        (0xE0020, 0xE007F, "Cf"),
+    ];
+
+    /// The number of code points of Unicode 16.0.0's categories `Co` (private
+    /// use) and `Cn` (unassigned), from the same `unicodedata`:
+    /// `sum(u.category(chr(cp)) in ('Co', 'Cn') for cp in range(0x110000))`.
+    const PRIVATE_USE_AND_UNASSIGNED: usize = 957_001;
+
+    /// `NONPRINTABLE` is exactly Unicode 16.0.0's `C*` and `Z*` less U+0020,
+    /// checked for every `char` against data generated independently with
+    /// CPython: every code point of [`CONTROL_FORMAT_AND_SEPARATOR`] is not
+    /// printable, and the other non-printable ones number exactly the `Co` and
+    /// `Cn` code points (`Cs` is not a `char`). `is_printable` is openjd-model's
+    /// attachment-label rule, so this pins which labels it accepts. The label
+    /// message names a character `control` by `char::is_control` and
+    /// `separator` by `char::is_whitespace`, which answer from Rust's own
+    /// Unicode version rather than the crate's: the test also checks that the
+    /// two agree with `Cc` and `Z*` here, so a toolchain on which they do not
+    /// fails it.
+    #[test]
+    fn nonprintable_is_exactly_the_c_and_z_categories() {
+        let mut other_non_printable = 0usize;
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            let cp = u32::from(c);
+            let kind = CONTROL_FORMAT_AND_SEPARATOR
+                .iter()
+                .find(|(lo, hi, _)| (*lo..=*hi).contains(&cp))
+                .map(|(_, _, kind)| *kind);
+            assert_eq!(c.is_control(), kind == Some("Cc"), "U+{cp:04X} is_control");
+            assert_eq!(
+                !c.is_control() && c.is_whitespace() && c != ' ',
+                kind == Some("Z"),
+                "U+{cp:04X} is_whitespace"
+            );
+            if kind.is_some() {
+                assert!(
+                    !crate::is_printable(c),
+                    "U+{cp:04X} ({kind:?}) is printable"
+                );
+            } else if !crate::is_printable(c) {
+                other_non_printable += 1;
+            }
+        }
+        assert_eq!(
+            other_non_printable, PRIVATE_USE_AND_UNASSIGNED,
+            "NONPRINTABLE outside Cc, Cf and Z* is not Unicode 16.0.0's Co and Cn"
+        );
+    }
+
+    #[test]
     fn ascii_fast_path_agrees_with_the_table() {
         // The fast path is an optimisation, so it must return exactly what the
         // generated table would. Skipping this range is only safe while so.
@@ -438,8 +586,8 @@ mod tests {
             crate::functions::unicode_tables::UNICODE_VERSION,
             "16.0.0",
             "NONPRINTABLE was regenerated on a different Unicode version; \
-             confirm the repr_py expectations still match CPython and update \
-             this assertion"
+             confirm the repr_py expectations still match CPython, and update \
+             this assertion and the version is_printable's doc comment names"
         );
     }
 

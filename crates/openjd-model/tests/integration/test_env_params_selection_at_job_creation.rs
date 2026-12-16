@@ -437,7 +437,7 @@ fn an_enable_if_that_resolves_to_another_type_is_an_error() {
     let mut jt = job_ok(&enable_if_src().replace("SCOPE", "ALWAYS"));
     jt.steps[0].dependencies.as_mut().unwrap()[0].enable_if =
         Some(openjd_model::template::ExprField::Expression("1".into()));
-    let err = create_job(&jt, &job_params(&jt, &[]), &template_ctx(&jt))
+    let err = create_job(&jt, &[], &job_params(&jt, &[]), &template_ctx(&jt))
         .unwrap_err()
         .to_string();
     assert_errors(
@@ -454,10 +454,10 @@ fn enable_if_is_evaluated_with_posix_paths() {
     // `\` (§7.6), as for an entry's parameter values (Expression Language
     // §1.2.1).
     let jt = job_ok(&enable_if_context().replace("ENABLE", r#""path(Param.P).name == 'b.txt'""#));
-    let job = create_job(&jt, &job_params(&jt, &[]), &template_ctx(&jt)).unwrap();
+    let job = create_job(&jt, &[], &job_params(&jt, &[]), &template_ctx(&jt)).unwrap();
     assert_eq!(job.entered_job_environments(&job.steps[0]), []);
     let jt = job_ok(&enable_if_context().replace("ENABLE", r#""path(Param.P).name == Param.P""#));
-    let job = create_job(&jt, &job_params(&jt, &[]), &template_ctx(&jt)).unwrap();
+    let job = create_job(&jt, &[], &job_params(&jt, &[]), &template_ctx(&jt)).unwrap();
     // Enabled, the entry requests E, the Job's one Job Environment.
     assert_eq!(
         job.entered_job_environments(&job.steps[0]),
@@ -512,7 +512,7 @@ fn enable_if_is_evaluated_within_the_caller_budgets() {
             );
             let jt = job_ok(&src);
             let ctx = template_ctx(&jt).with_caller_limits(limits.clone());
-            let err = create_job(&jt, &job_params(&jt, &[]), &ctx)
+            let err = create_job(&jt, &[], &job_params(&jt, &[]), &ctx)
                 .unwrap_err()
                 .to_string();
             assert_errors(
@@ -723,8 +723,8 @@ fn wrap_layers_are_checked_over_the_resolved_set() {
     );
     let jt = job_ok(&src);
     let ctx = template_ctx(&jt);
-    create_job(&jt, &job_params(&jt, &[]), &ctx).unwrap();
-    let err = create_job(&jt, &job_params(&jt, &[("Both", "yes")]), &ctx)
+    create_job(&jt, &[], &job_params(&jt, &[]), &ctx).unwrap();
+    let err = create_job(&jt, &[], &job_params(&jt, &[("Both", "yes")]), &ctx)
         .unwrap_err()
         .to_string();
     assert_errors(

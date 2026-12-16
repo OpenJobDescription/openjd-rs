@@ -39,7 +39,8 @@ pub(crate) enum Stage {
     Validation,
     /// Step 2: each entry's `enableIf`.
     Step2,
-    /// Step 3: the enabled entries that name no Job Environment.
+    /// Step 3: the enabled entries that name no Environment of the Job, or
+    /// one that two or more attachments define.
     Step3,
     /// Step 4: the Step's set of Environments from `activation` and its
     /// entries (a disabled entry for an `ALWAYS` Environment).
@@ -52,8 +53,8 @@ pub(crate) enum Stage {
     /// Step 7: the checks of the values (constraint 6), and the checks
     /// over the Step's set, such as the single-layer rule.
     Step7,
-    /// Step 8: the Job Environments' `hostRequirements` and each Step's
-    /// combination.
+    /// Step 8: the `hostRequirements` of the Environments of the Job and
+    /// each Step's combination.
     Step8,
 }
 

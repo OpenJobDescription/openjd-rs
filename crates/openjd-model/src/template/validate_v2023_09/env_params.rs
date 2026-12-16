@@ -121,12 +121,12 @@ pub(crate) struct IndexedJobEnvironments<'a> {
 }
 
 impl<'a> IndexedJobEnvironments<'a> {
-    /// The Job Environment an entry naming `name` refers to.
+    /// The `jobEnvironments` entry an entry naming `name` refers to.
     pub(crate) fn get(&self, name: &str) -> Option<&IndexedJobEnvironment<'a>> {
         self.index_of(name).map(|k| &self.envs[k])
     }
 
-    /// The index of the Job Environment an entry naming `name` refers to.
+    /// The index of the `jobEnvironments` entry an entry naming `name` refers to.
     fn index_of(&self, name: &str) -> Option<usize> {
         self.names.get(name).copied()
     }
@@ -796,7 +796,7 @@ struct StepCtx<'a> {
 
 /// §3.2 for one well-formed `environment:` entry of a Step, naming
 /// `env_name`, whose `enableIf` is known to be `known` (§7.6 rule 5);
-/// `job_env` is that Environment when it is a Job Environment. Checks the
+/// `job_env` is that Environment when it is a `jobEnvironments` entry. Checks the
 /// rules for entries as written ([`check_entry_as_written`], and the form
 /// of each key and literal value), then constraints 5 and 6 for an entry
 /// known to be enabled. A disabled entry's parameters are not checked (§3.2 item 3.2),
@@ -868,7 +868,7 @@ fn check_environment_entry<'a>(
 
 /// The §3.2 rules that apply to an `environment:` entry as written:
 /// constraints 2, 3, 4 and 8, and item 3.2 for an entry known to be
-/// disabled that names a Job Environment with `activation: ALWAYS`.
+/// disabled that names a `jobEnvironments` entry with `activation: ALWAYS`.
 fn check_entry_as_written<'a>(
     dep: &StepDependency,
     env_name: &'a str,
@@ -897,8 +897,8 @@ fn check_entry_as_written<'a>(
         );
     }
     // §3.2 item 3.2: a disabled entry for an `ALWAYS` Environment is an
-    // error, known here for an entry known to be disabled that names a Job
-    // Environment (§7.6 rule 5); job creation reports the others.
+    // error, known here for an entry known to be disabled that names a `jobEnvironments`
+    // entry (§7.6 rule 5); job creation reports the others.
     if known == Some(false)
         && job_env.is_some_and(|e| e.env.disabled_entry_effect(true) == DisabledEntryEffect::Error)
     {
@@ -955,7 +955,7 @@ fn check_key_as_written(
     }
 }
 
-/// §3.2 constraint 7, for Job Environments: every Step supplies every
+/// §3.2 constraint 7, for `jobEnvironments` entries: every Step supplies every
 /// parameter without a `default` of every `jobEnvironments` entry that
 /// [applies](crate::template::EnvironmentActivation::applies) to it by its `activation` and
 /// the Step's entry for it, as far as that entry is known (§7.6 rule 5;
@@ -979,7 +979,7 @@ fn check_required_parameters_supplied(
     known: &KnownEnableIfs,
     errors: &mut ValidationErrors,
 ) {
-    // Distinct Job Environments in written order, with their label and
+    // Distinct `jobEnvironments` entries in written order, with their label and
     // the names of their parameters without a `default`.
     let mut required: Vec<(&IndexedJobEnvironment<'_>, String, Vec<&str>)> = Vec::new();
     let mut seen = HashSet::new();

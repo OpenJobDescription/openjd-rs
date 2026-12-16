@@ -65,7 +65,8 @@ pub(crate) fn check_carried_forward_step_script(
 /// `let` bindings, with `Unresolved` placeholders for `Session.*`,
 /// `Env.File.*`, and PATH `Param.*`. `template_symtab` is the
 /// template-scope table `timeout` / `cancelation` resolve against (the
-/// job's table for a job environment, the step's for a step environment),
+/// job's table for an Environment of the Job, the step's for a step
+/// environment),
 /// as at pass 8.
 pub(crate) fn check_carried_forward_environment(
     env: &Environment,

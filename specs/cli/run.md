@@ -264,12 +264,12 @@ template's own parameters.
 Step environments receive the step's `resolved_symtab` for format string and `let`
 resolution. Job and template environments receive `None` for the step symbol table, so
 the session resolves each against its own `resolved_symtab`: the table `create_job`
-gives a job environment, which holds the job-level symbols it references, such as
+gives an Environment of the Job, which holds the job-level symbols it references, such as
 `Job.Name`, or the frozen table above for an environment template (see [session.md § Enter](../sessions/session.md#enter) step 2).
 
 **Single-wrap-layer preflight (RFC 0008).** Before entering any environment,
 the CLI validates every session stack this run will build — external
-environment templates + job environments + each selected step's step
+environment templates + `jobEnvironments` entries + each selected step's step
 environments — and rejects the run if more than one environment in any stack
 defines a wrap hook. The RFC requires rejection "before entering any
 Environment", so this happens before the first wrapper's own `onEnter` can

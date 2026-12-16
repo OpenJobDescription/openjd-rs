@@ -55,13 +55,14 @@ src/
 │       │   └── carried_forward.rs # Job creation's re-checks of resolved values
 │       ├── task_chunking.rs  # Pass 9: TASK_CHUNKING gating
 │       ├── wrap_actions.rs   # Pass 10: WRAP_ACTIONS gating
-│       ├── env_params.rs     # Pass 11: ENV_PARAMS gating and structural checks; pass 8's Job Environment index
+│       ├── env_params.rs     # Pass 11: ENV_PARAMS gating and structural checks; pass 8's `jobEnvironments` entry index
 │       └── helpers.rs        # Shared regex patterns, constants, utilities
 └── job/                      # Instantiated job types (phase 2)
     ├── mod.rs                # Job, Step, StepScript, Environment, etc.
     ├── environment_status.rs # Step::environment_statuses and its types (ENV_PARAMS)
     ├── create_job/           # Job creation pipeline
     │   ├── mod.rs            # create_job() entry point
+    │   ├── environment_templates.rs # Attached Environment Templates (§7.4), entry name resolution (ENV_PARAMS)
     │   ├── parameters.rs     # Parameter merging, preprocessing, symbol table
     │   ├── instantiate.rs    # Template → job type conversion
     │   ├── env_params.rs     # ENV_PARAMS: the §7.4.1 step functions, effective values
@@ -79,7 +80,7 @@ The crate re-exports a curated public API from `lib.rs`:
 
 **Functions:**
 - `decode_job_template`, `decode_environment_template`, `decode_template` — Template parsing
-- `create_job` — Full job instantiation pipeline
+- `create_job` — Full job instantiation pipeline, with any attached Environment Templates
 - `preprocess_job_parameters` — Parameter validation and coercion
 - `merge_job_parameter_definitions` — Cross-template parameter merging
 - `build_symbol_table` — Symbol table construction from parameter values
@@ -93,6 +94,7 @@ The crate re-exports a curated public API from `lib.rs`:
 - `TaskParameterDefinition` — Task parameter definition (from template module)
 - `MergedParameterDefinition` — Merged parameter from multiple templates
 - `PathParameterOptions` — Options for PATH parameter resolution
+- `AttachedEnvironmentTemplate` — An Environment Template attached to a submission, with its label
 - `FormatString`, `SymbolTable` — Re-exported from `openjd-expr`
 - `format_string`, `symbol_table` — Modules re-exported wholesale from `openjd-expr`
 - From `types` module: `DataFlow`, `EndOfLine`, `Extensions`, `FileType`,

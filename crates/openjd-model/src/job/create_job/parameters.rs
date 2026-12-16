@@ -10,19 +10,27 @@
 use indexmap::IndexMap;
 use openjd_expr::symbol_table::SymbolTable;
 
+use super::environment_templates::{self, AttachedEnvironmentTemplate};
 use crate::error::ModelError;
-use crate::template::{
-    EnvironmentTemplate, JobParameterDefinition, JobTemplate, RangeExprLengthCheck,
-};
+use crate::template::{JobParameterDefinition, JobTemplate, RangeExprLengthCheck};
 use crate::types::{
     DataFlow, JobParameterInputValues, JobParameterType, JobParameterValue, JobParameterValues,
     ObjectType,
 };
 
-/// Merge parameter definitions from environment templates and the job template.
+/// Merge parameter definitions from the attached Environment Templates and
+/// the Job Template.
 ///
-/// Per §1.2.1: environment templates are processed in order, job template last.
-/// Type conflicts are errors. Defaults come from the last template that defines one.
+/// Per §1.2.1: the attached Environment Templates are processed in order, the
+/// Job Template last. Type conflicts are errors, naming each document as job
+/// creation does: `JobTemplate`, or the attachment's label or
+/// `EnvironmentTemplate[i]`. Defaults come from the last template that
+/// defines one.
+///
+/// Each attachment's label must name its document unambiguously, the rule
+/// [`create_job`](super::create_job()) applies
+/// ([`AttachedEnvironmentTemplate`]); the first label that does not is a
+/// `ModelError::DecodeValidation`, checked before anything else.
 ///
 /// Each template's own extensions apply to the definitions it declares
 /// (Template Schemas §1.2 item 3), and each of a merged RANGE_EXPR's
@@ -32,7 +40,18 @@ use crate::types::{
 /// those from any other template constrain neither.
 pub fn merge_job_parameter_definitions(
     job_template: &JobTemplate,
-    environment_templates: &[EnvironmentTemplate],
+    attached: &[AttachedEnvironmentTemplate<'_>],
+) -> Result<Vec<MergedParameterDefinition>, ModelError> {
+    environment_templates::check_labels(attached)?;
+    merge_definitions(job_template, attached)
+}
+
+/// [`merge_job_parameter_definitions`] over attachments whose labels are
+/// already checked, as [`preprocess_job_parameters`] and job creation have
+/// them.
+pub(super) fn merge_definitions(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
 ) -> Result<Vec<MergedParameterDefinition>, ModelError> {
     let mut merged: IndexMap<String, MergedParameterDefinition> = IndexMap::new();
 
@@ -131,9 +150,10 @@ pub fn merge_job_parameter_definitions(
         Ok(())
     };
 
-    // Process env templates first (in order), job template last
-    for et in environment_templates {
-        let source = format!("EnvironmentTemplate '{}'", et.environment.name);
+    // Process the attachments first (in order), the Job Template last
+    for (index, att) in attached.iter().enumerate() {
+        let et = att.template;
+        let source = environment_templates::attached_document(index, att).to_string();
         let length_check = RangeExprLengthCheck::for_job_parameter(&et.profile());
         if let Some(params) = &et.parameter_definitions {
             for p in params {
@@ -165,7 +185,9 @@ pub struct MergedParameterDefinition {
     pub default: Option<String>,
     pub object_type: Option<ObjectType>,
     pub data_flow: Option<DataFlow>,
-    /// Which template last defined/contributed to this parameter.
+    /// The document that last defined this parameter, named as job creation
+    /// names it: `JobTemplate`, or an attachment's label or
+    /// `EnvironmentTemplate[i]`.
     pub source: String,
     // Merged constraints (tightened across all templates)
     pub(crate) min_value_i64: Option<i64>,
@@ -928,15 +950,21 @@ impl<'a> PathParameterOptions<'a> {
 ///    parameter (Pythonish behavior: one line listing them all).
 /// 4. A single "missing required" line for parameters with no value or default.
 ///
-/// Preconditions that prevent any per-parameter work — a non-absolute
-/// `job_template_dir` and structural failures from
-/// [`merge_job_parameter_definitions`] — still fail fast.
+/// Preconditions that prevent any per-parameter work — an attachment's
+/// label that cannot name its document, a non-absolute `job_template_dir`,
+/// and structural failures from [`merge_job_parameter_definitions`] — still
+/// fail fast, in that order. `attached` are the Environment Templates the
+/// scheduler attaches, as [`create_job`](super::create_job()) takes them,
+/// and every message names a document as job creation does; the labels are
+/// checked first, with the rule job creation applies
+/// ([`AttachedEnvironmentTemplate`]).
 pub fn preprocess_job_parameters(
     job_template: &JobTemplate,
     input_values: &JobParameterInputValues,
-    environment_templates: &[EnvironmentTemplate],
+    attached: &[AttachedEnvironmentTemplate<'_>],
     path_options: &PathParameterOptions<'_>,
 ) -> Result<JobParameterValues, ModelError> {
+    environment_templates::check_labels(attached)?;
     let job_template_dir = path_options.job_template_dir;
     let current_working_dir = path_options.current_working_dir;
     let path_format = path_options.path_format;
@@ -950,7 +978,7 @@ pub fn preprocess_job_parameters(
         )));
     }
 
-    let merged = merge_job_parameter_definitions(job_template, environment_templates)?;
+    let merged = merge_definitions(job_template, attached)?;
 
     let mut errors: Vec<String> = Vec::new();
 

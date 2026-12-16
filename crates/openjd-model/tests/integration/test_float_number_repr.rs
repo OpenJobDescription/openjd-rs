@@ -216,9 +216,13 @@ environment:
     let dir = dirs.path().to_str().unwrap();
     let mut options = PathParameterOptions::new(dir, dir);
     options.path_format = PathFormat::host();
-    let values =
-        preprocess_job_parameters(&template, &JobParameterInputValues::new(), &[env], &options)
-            .unwrap();
+    let values = preprocess_job_parameters(
+        &template,
+        &JobParameterInputValues::new(),
+        &[(&env).into()],
+        &options,
+    )
+    .unwrap();
     assert_eq!(values["E"].value.to_display_string(), "1e+20");
     assert_eq!(values["F"].value.to_display_string(), "2.0");
 }

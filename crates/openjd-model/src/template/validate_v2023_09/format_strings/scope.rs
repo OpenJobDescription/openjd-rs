@@ -323,7 +323,7 @@ impl<'a> FsCtx<'a> {
     }
 
     /// The template scope and, with `EXPR`, `Job.Name` (and `Job.EnvNames`
-    /// with `ENV_PARAMS`): the scope of a Job Environment's fields that are
+    /// with `ENV_PARAMS`): the scope of a `jobEnvironments` entry's fields that are
     /// resolved when the Job is created, such as `timeout`.
     pub(super) fn job_scope(&self) -> SymbolTable {
         let mut symtab = self.template_scope();
@@ -382,8 +382,8 @@ impl<'a> FsCtx<'a> {
         symtab
     }
 
-    /// The scope of an Environment's `hostRequirements` and of a Job
-    /// Environment's or an Environment Template's `enableIf` (`ENV_PARAMS`,
+    /// The scope of an Environment's `hostRequirements` and of a `jobEnvironments`
+    /// entry's or an Environment Template's `enableIf` (`ENV_PARAMS`,
     /// §7.3.2): the template scope, `Job.Name`, `Job.EnvNames`, and the
     /// Environment's own `Env.RawParam.*` and non-PATH `Env.Param.*`. No
     /// `Step.Name`, `let` binding, `Session.*`, or `Env.File.*`.

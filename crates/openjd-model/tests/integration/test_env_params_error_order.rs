@@ -32,8 +32,8 @@ use openjd_model::template::{EnvironmentParameterValue, JobTemplate};
 use openjd_model::{CallerLimits, ModelError};
 
 use crate::env_params_common::{
-    assert_message, at, env, env_ok, job_ok, job_params, missing_entry, missing_parameters_message,
-    submission, table, template_ctx, Submission, HEAD, WRAP,
+    assert_message, at, attached, env, env_ok, job_ok, job_params, missing_entry,
+    missing_parameters_message, submission, table, template_ctx, Submission, HEAD, WRAP,
 };
 
 /// Create the Job from `jt_src` with Job Parameter values `params`.
@@ -433,6 +433,72 @@ fn step_8_errors_come_last_by_step_then_by_environment() {
     create_errs(&rows);
 }
 
+/// §7.4.1 step 8 within one Step, by the Environment's place in the Job's
+/// order, whichever check files the error. In exclusiveGroup `g` the Step
+/// requests W, X and Z, so W, the earliest, supersedes the other two (step
+/// 6). X's requirements are checked with the values the Step gives it, which
+/// leave N unresolved (a superseded Environment's partial check), and Z's
+/// resolve with no parameters; both fail on `1 // 0` for `Q = 1`. X's error
+/// comes before Z's, as X comes before Z in the Job's order: with W and X
+/// `jobEnvironments` entries, and with W and X attached in that order.
+#[test]
+fn step_8_errors_follow_the_environment_order_for_a_superseded_environment() {
+    const FAILING: &str = "hostRequirements: {amounts: [{name: amount.worker.gpu, min: \"{{ 1 // \
+                           (Param.Q - 1) }}\"}]}";
+    const W: &str = "name: W, activation: ON_REQUEST, exclusiveGroup: g";
+    let x = format!(
+        "name: X, activation: ON_REQUEST, exclusiveGroup: g, envParameterDefinitions: [{{name: N, \
+         type: INT}}], {FAILING}"
+    );
+    let z = format!("name: Z, activation: ON_REQUEST, exclusiveGroup: g, {FAILING}");
+    let head = "specificationVersion: jobtemplate-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+                FEATURE_BUNDLE_1]\nname: J\nparameterDefinitions: [{name: Q, type: INT, default: \
+                1}]\n";
+    let entry = |body: &str| format!("- {{{body}, variables: {{V: v}}}}\n");
+    let step =
+        "steps:\n- name: S\n  dependencies: [{environment: W}, {environment: X, parameters: \
+                {N: abc}}, {environment: Z}]\n  script: {actions: {onRun: {command: x}}}\n";
+    let error = |path: &str| {
+        format!(
+            "{path} -> hostRequirements -> amounts[0] -> min:\n\tFormat string error: \
+             hostRequirements amount min: Division by zero. Resolved for Step 'S'.\n  \
+             1 // (Param.Q - 1)\n  ~~^~~~~~~~~~~~~~~~"
+        )
+    };
+    // W, X and Z jobEnvironments entries: X at index 1, Z at 2.
+    let jt = format!(
+        "{head}jobEnvironments:\n{}{}{}{step}",
+        entry(W),
+        entry(&x),
+        entry(&z)
+    );
+    assert_message(
+        submission(&jt, &[]).create(),
+        &format!(
+            "Model validation error: 2 validation errors for JobTemplate\n{}\n{}",
+            error("jobEnvironments[1]"),
+            error("jobEnvironments[2]")
+        ),
+    );
+    // W and X attached: X at index 1, Z at 2 (jobEnvironments[0]).
+    let et = |body: &str| {
+        format!(
+            "specificationVersion: environment-2023-09\nextensions: [ENV_PARAMS, EXPR, \
+             FEATURE_BUNDLE_1]\nparameterDefinitions: [{{name: Q, type: INT}}]\nenvironment: \
+             {{{body}, variables: {{V: v}}}}\n"
+        )
+    };
+    let jt = format!("{head}jobEnvironments:\n{}{step}", entry(&z));
+    assert_message(
+        attached(&jt, &[&et(W), &et(&x)], &[]).create(),
+        &format!(
+            "Model validation error: 2 validation errors for Submission\n{}\n{}",
+            error("EnvironmentTemplate[1] -> environment"),
+            error("JobTemplate -> jobEnvironments[0]")
+        ),
+    );
+}
+
 // ── Within a step: the Job's Environment order, then the entry index ───
 
 /// Within a §7.4.1 step, a Step's errors follow the Job's Environment
@@ -500,7 +566,7 @@ fn order_step_2_by_entry_index_in_an_edited_template() {
     let e = deps[0].clone();
     deps.insert(2, e);
     let values = job_params(&jt, &[]);
-    assert_message(openjd_model::create_job(&jt, &values, &template_ctx(&jt)), "Model validation error: 3 validation errors for JobTemplate\nsteps[0] -> dependencies[1] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~\nsteps[0] -> dependencies[2] -> environment:\n\tduplicate environment dependency 'E'.\nsteps[0] -> dependencies[3] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~");
+    assert_message(openjd_model::create_job(&jt, &[], &values, &template_ctx(&jt)), "Model validation error: 3 validation errors for JobTemplate\nsteps[0] -> dependencies[1] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~\nsteps[0] -> dependencies[2] -> environment:\n\tduplicate environment dependency 'E'.\nsteps[0] -> dependencies[3] -> enableIf:\n\tcould not be evaluated: Index 4 out of bounds for list of length 1\n  Param.L[4] == 1\n  ~~~~~~~^~~");
 }
 
 // ── An error of steps 2 to 4 stops its Step, and only its Step ───────
@@ -605,7 +671,7 @@ fn a_later_steps_step_2_to_4_error_stops_that_step_not_the_first() {
     let f = deps[1].clone();
     deps.push(f);
     let values = job_params(&jt, &[]);
-    assert_message(openjd_model::create_job(&jt, &values, &template_ctx(&jt)), "Model validation error: 2 validation errors for JobTemplate\nsteps[1] -> dependencies[2] -> environment:\n\tduplicate environment dependency 'F'.\nsteps[0] -> dependencies[0] -> parameters -> P:\n\tParameter 'P': value 1 is less than minimum 5");
+    assert_message(openjd_model::create_job(&jt, &[], &values, &template_ctx(&jt)), "Model validation error: 2 validation errors for JobTemplate\nsteps[1] -> dependencies[2] -> environment:\n\tduplicate environment dependency 'F'.\nsteps[0] -> dependencies[0] -> parameters -> P:\n\tParameter 'P': value 1 is less than minimum 5");
 }
 
 // ── A Step that cannot be instantiated ───────────────────────────────
@@ -767,7 +833,7 @@ fn the_caller_limits_are_checked_only_when_there_is_no_other_error() {
                 assert_message(Submission::of(jt, &[]).create_with(&ctx), &row.expected);
             } else {
                 let values = job_params(&jt, &[]);
-                assert_message(openjd_model::create_job(&jt, &values, &ctx), &row.expected);
+                assert_message(openjd_model::create_job(&jt, &[], &values, &ctx), &row.expected);
             }
         },
     );

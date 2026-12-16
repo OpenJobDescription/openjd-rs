@@ -928,7 +928,7 @@ steps:
     table(&rows, |(src, deps, in_edges)| {
         let jt = job_ok(src);
         let ctx: ValidationContext = jt.default_validation_context();
-        let job = create_job(&jt, &JobParameterValues::new(), &ctx).unwrap();
+        let job = create_job(&jt, &[], &JobParameterValues::new(), &ctx).unwrap();
         for (step, expected) in deps {
             match expected {
                 None => assert!(job.steps[*step].dependencies.is_none()),
@@ -964,7 +964,7 @@ fn a_step_entry_names_a_step_as_depends_on_does() {
     // The Job has one dependency graph, and the entry is a `dependsOn`
     // there: the job type has no `step` key.
     let ctx: ValidationContext = jt.default_validation_context();
-    let job = create_job(&jt, &JobParameterValues::new(), &ctx).unwrap();
+    let job = create_job(&jt, &[], &JobParameterValues::new(), &ctx).unwrap();
     let deps = job.steps[1].dependencies.as_ref().unwrap();
     assert_eq!(deps.len(), 1);
     assert_eq!(deps[0].depends_on, "A");

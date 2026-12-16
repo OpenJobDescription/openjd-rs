@@ -86,7 +86,7 @@ fn create_with_limits(
     .map_err(|e| e.to_string())?;
     let mut ctx = jt.default_validation_context();
     ctx.caller_limits = limits;
-    create_job(&jt, &processed, &ctx).map_err(|e| e.to_string())
+    create_job(&jt, &[], &processed, &ctx).map_err(|e| e.to_string())
 }
 
 fn data_cap(n: usize) -> CallerLimits {

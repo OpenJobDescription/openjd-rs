@@ -65,7 +65,7 @@ fn space_of(template: &Value) -> Result<Option<StepParameterSpace>, String> {
         },
     )
     .map_err(|e| format!("parameters: {e}"))?;
-    let job = create_job(&jt, &processed, &jt.default_validation_context())
+    let job = create_job(&jt, &[], &processed, &jt.default_validation_context())
         .map_err(|e| format!("create_job: {e}"))?;
     Ok(job.steps[0].parameter_space.clone())
 }

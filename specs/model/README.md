@@ -38,7 +38,8 @@ stages of the job lifecycle:
    constraint violations, and invalid variable references before any parameter values are involved.
 
 2. **`job::*` types** — A validated template is combined with specific job parameter values
-   via `create_job()` to produce a runnable job. Template-scope format strings are resolved
+   and the Environment Templates a scheduler attaches, if any, via `create_job()`, to produce a
+   runnable job. Template-scope format strings are resolved
    to concrete values; session/task-scope strings remain as `FormatString` for evaluation
    at runtime when the execution environment is known.
 
@@ -79,7 +80,7 @@ Currently implements `2023-09` with extensions:
   lists it only when the caller sets `CallerLimits::accept_unreleased_env_params`, a
   `#[doc(hidden)]` opt-in that only this crate's tests set; for every other caller the name is
   unsupported, as on a build without the extension. It is not in `ModelExtension::ALL`, and
-  `ModelExtension`'s `FromStr` does not parse it. Job creation decides each Step's Job Environments by
+  `ModelExtension`'s `FromStr` does not parse it. Job creation decides each Step's Environments of the Job by
   their `activation` and the Step's entries, computes and checks each Step's effective values for
   them, and binds `Env.Param.*` and `Env.RawParam.*` as unresolved for an Environment's
   carried-forward checks
