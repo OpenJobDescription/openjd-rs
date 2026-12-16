@@ -33,6 +33,8 @@ mod test_embedded;
 mod test_env_params_always_evaluated;
 #[path = "integration/test_env_params_as_written.rs"]
 mod test_env_params_as_written;
+#[path = "integration/test_env_params_check_environment_templates.rs"]
+mod test_env_params_check_environment_templates;
 #[path = "integration/test_env_params_decline.rs"]
 mod test_env_params_decline;
 #[path = "integration/test_env_params_empty_host_requirements.rs"]

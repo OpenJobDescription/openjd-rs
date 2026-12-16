@@ -34,7 +34,10 @@ use crate::types::{JobParameterValues, ModelExtension, ValidationContext};
 use staged::{Stage, StagedErrors};
 
 // Re-exports — preserve the existing public API
-pub use environment_templates::AttachedEnvironmentTemplate;
+pub use environment_templates::{
+    check_environment_templates, known_environment_statuses, AttachedEnvironmentTemplate,
+    SubmissionWarning,
+};
 pub use instantiate::{
     convert_environment, convert_environment_with_symtab, evaluate_let_bindings,
 };
@@ -140,8 +143,9 @@ impl EvalBudgets {
 /// other abort is its check's own error, which is not `ModelValidation`.
 /// With no attachment the model is `JobTemplate`; with attachments it is
 /// `Submission`, and a path starts with `JobTemplate`, or the attachment's
-/// label or `EnvironmentTemplate[i]`. Job creation reports no warnings.
-/// The steps, and the aborts in order with the form of each, are in
+/// label or `EnvironmentTemplate[i]`. Job creation reports no warnings;
+/// [`check_environment_templates`] does, before any Job Parameter value is
+/// known. The steps, and the aborts in order with the form of each, are in
 /// `specs/model/job-creation.md`, "create_job" and "Error order"; what
 /// the attachments change is in "Attached Environment Templates".
 pub fn create_job(
@@ -186,7 +190,7 @@ pub fn create_job(
             "internal error: a step was skipped without a recorded error".to_string(),
         ));
     }
-    env_params::report_enable_if_errors(&sub, &envs, &mut staged);
+    env_params::report_enable_if_errors(&sub, &envs, |_| true, &mut staged);
     env_params::report_unreachable_attachments(&envs, &states, &mut staged);
     let job = sub.job(steps);
     statuses::created_job(&sub, &envs, job, states, staged)
@@ -291,6 +295,11 @@ pub(super) struct Submission<'a> {
     pub(super) lists_env_params: bool,
     pub(super) limits: EffectiveLimits,
     pub(super) budgets: EvalBudgets,
+    /// `None` at job creation. For `check_environment_templates`, which
+    /// takes §7.4.1's steps before any Job Parameter value is known, what
+    /// is known then (§7.6 rule 5), which the steps read in place of the
+    /// values ([`before_job_creation`](Self::before_job_creation)).
+    pub(super) known: Option<env_params::KnownInputs>,
 }
 
 impl<'a> Submission<'a> {
@@ -383,9 +392,86 @@ impl<'a> Submission<'a> {
             lists_env_params,
             limits,
             budgets,
+            known: None,
         };
         sub.check_job_environments_carried_forward(staged.at(Stage::Validation, 0, 0))?;
         Ok(sub)
+    }
+
+    /// The Submission `check_environment_templates` takes §7.4.1's steps
+    /// over, before any Job Parameter value is known: `ctx` is the Job
+    /// Template's own context with the caller limits; each symbol table
+    /// holds only what is known then, `Job.EnvNames`, the combined Job's
+    /// (§7.4.1 step 1), where the table has it, so a field that reads only
+    /// it resolves as at job creation; and each `enableIf` that reads
+    /// anything else is what template validation knows of it, with the
+    /// list known ([`known`](Self::known)).
+    pub(super) fn before_job_creation(
+        job_template: &'a JobTemplate,
+        attached: &'a [AttachedEnvironmentTemplate<'a>],
+        no_values: &'a JobParameterValues,
+        ctx: &'a ValidationContext,
+    ) -> Self {
+        let lists = |e| job_template.profile().has_extension(e);
+        let lists_env_params = lists(ModelExtension::EnvParams);
+        let job_path = if attached.is_empty() {
+            Vec::new()
+        } else {
+            vec![PathElement::Field("JobTemplate".to_string())]
+        };
+        let candidates = candidates(job_template, attached, &job_path, ctx, lists_env_params);
+        let env_names = env_names_value(
+            &candidates
+                .iter()
+                .map(|c| c.environment.name.clone())
+                .collect::<Vec<_>>(),
+        );
+        let mut symtab = SymbolTable::new();
+        let mut attached_symtab = SymbolTable::new();
+        // `Job.EnvNames` is a valid symbol name.
+        let _ = attached_symtab.set("Job.EnvNames", env_names.clone());
+        if lists_env_params {
+            let _ = symtab.set("Job.EnvNames", env_names.clone());
+        }
+        let known = env_params::KnownInputs {
+            enable_ifs: crate::template::validate_v2023_09::format_strings::known_enable_ifs(
+                job_template,
+                ctx,
+                Some(&env_names),
+            ),
+            attached: attached
+                .iter()
+                .zip(&candidates)
+                .map(|(a, c)| {
+                    crate::template::validate_v2023_09::format_strings::known_environment_template_enable_if(
+                        a.template,
+                        &c.ctx,
+                        Some(&env_names),
+                    )
+                })
+                .collect(),
+            env_names,
+        };
+        Self {
+            job_template,
+            attached,
+            job_parameter_values: no_values,
+            parameter_order: Vec::new(),
+            ctx,
+            job_path,
+            job_name: String::new(),
+            symtab,
+            env_check_symtab: SymbolTable::new(),
+            default_symtab: SymbolTable::new(),
+            attached_symtab,
+            candidates,
+            has_expr: lists(ModelExtension::Expr),
+            template_expr: lists(ModelExtension::Expr),
+            lists_env_params,
+            limits: EffectiveLimits::from_context(ctx),
+            budgets: EvalBudgets::from_ctx(ctx),
+            known: Some(known),
+        }
     }
 
     /// Re-run the carried-forward resolved-value checks of the

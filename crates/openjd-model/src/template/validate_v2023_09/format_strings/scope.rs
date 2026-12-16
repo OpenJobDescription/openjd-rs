@@ -90,21 +90,24 @@ fn add_session_symbols(symtab: &mut SymbolTable) {
 /// Add the `Job.*` symbols of the template and session scopes, for a
 /// caller that has checked the `EXPR` extension: `Job.Name`, and with
 /// `env_names_active` (`ENV_PARAMS`, which requires `EXPR`) `Job.EnvNames`,
-/// whose value is known only when the Job is created (Template Schemas
-/// §7.3.1, §7.4). Neither is in the scope of the Job Template's `name`, and
-/// an Environment parameter `default` has `Job.Name` only
-/// ([`FsCtx::env_default_scope`]).
-fn add_job_symbols(symtab: &mut SymbolTable, env_names_active: bool) {
+/// whose value is known only once the Environments of the Job are
+/// (Template Schemas §7.3.1, §7.4): `env_names` when it is given
+/// ([`FsCtx::env_names`]), else `unresolved`. Neither is in the scope of
+/// the Job Template's `name`, and an Environment parameter `default` has
+/// `Job.Name` only ([`FsCtx::env_default_scope`]).
+fn add_job_symbols(
+    symtab: &mut SymbolTable,
+    env_names_active: bool,
+    env_names: Option<&ExprValue>,
+) {
     symtab
         .set("Job.Name", ExprValue::unresolved(ExprType::STRING))
         .expect("symtab");
     if env_names_active {
-        symtab
-            .set(
-                "Job.EnvNames",
-                ExprValue::unresolved(fixed_type(ExprType::list(ExprType::STRING))),
-            )
-            .expect("symtab");
+        let value = env_names
+            .cloned()
+            .unwrap_or_else(|| ExprValue::unresolved(fixed_type(ExprType::list(ExprType::STRING))));
+        symtab.set("Job.EnvNames", value).expect("symtab");
     }
 }
 
@@ -271,6 +274,16 @@ pub(super) struct FsCtx<'a> {
     pub(super) field: ExprFieldEval,
     pub(super) limits: super::EffectiveLimits,
     pub(super) standards: HostRequirementsStandards,
+    /// `Job.EnvNames` when it is known: the combined Job's, for
+    /// `check_environment_templates`, which knows the Environments of the
+    /// Job (§7.4.1 step 1). `None` at template validation, where it is
+    /// `unresolved[list[string]]`.
+    pub(super) env_names: Option<ExprValue>,
+    /// `Step.Name` when it is known: the one Step's own name, for
+    /// `check_environment_templates`, which checks a Job Template of that
+    /// one Step. `None` at template validation, where it is
+    /// `unresolved[string]`.
+    pub(super) step_name: Option<String>,
 }
 
 impl<'a> FsCtx<'a> {
@@ -306,6 +319,8 @@ impl<'a> FsCtx<'a> {
                 attribute_names: attributes.iter().map(|(name, _)| *name).collect(),
                 attributes,
             },
+            env_names: None,
+            step_name: None,
         }
     }
 
@@ -328,7 +343,7 @@ impl<'a> FsCtx<'a> {
     pub(super) fn job_scope(&self) -> SymbolTable {
         let mut symtab = self.template_scope();
         if self.expr {
-            add_job_symbols(&mut symtab, self.env_params);
+            add_job_symbols(&mut symtab, self.env_params, self.env_names.as_ref());
         }
         symtab
     }
@@ -339,10 +354,19 @@ impl<'a> FsCtx<'a> {
         let mut symtab = self.job_scope();
         if self.expr {
             symtab
-                .set("Step.Name", ExprValue::unresolved(ExprType::STRING))
+                .set("Step.Name", self.step_name_value())
                 .expect("symtab");
         }
         symtab
+    }
+
+    /// `Step.Name`'s value: [`step_name`](Self::step_name) when it is known,
+    /// else `unresolved[string]`.
+    fn step_name_value(&self) -> ExprValue {
+        self.step_name.as_ref().map_or_else(
+            || ExprValue::unresolved(ExprType::STRING),
+            |name| ExprValue::String(name.clone()),
+        )
     }
 
     /// A Step's template scope: [`step_base_scope`](Self::step_base_scope)
@@ -378,7 +402,7 @@ impl<'a> FsCtx<'a> {
     /// Parameters, and `Job.Name`. `Job.EnvNames` is not in it.
     pub(super) fn env_default_scope(&self) -> SymbolTable {
         let mut symtab = self.template_scope();
-        add_job_symbols(&mut symtab, false);
+        add_job_symbols(&mut symtab, false, None);
         symtab
     }
 
@@ -389,7 +413,7 @@ impl<'a> FsCtx<'a> {
     /// `Step.Name`, `let` binding, `Session.*`, or `Env.File.*`.
     pub(super) fn env_host_requirements_scope(&self, env: &Environment) -> SymbolTable {
         let mut symtab = self.template_scope();
-        add_job_symbols(&mut symtab, true);
+        add_job_symbols(&mut symtab, true, self.env_names.as_ref());
         add_params(&mut symtab, "Env.", env_param_names_and_types(env), false);
         symtab
     }
@@ -407,10 +431,10 @@ impl<'a> FsCtx<'a> {
         );
         add_session_symbols(&mut symtab);
         if self.expr {
-            add_job_symbols(&mut symtab, self.env_params);
+            add_job_symbols(&mut symtab, self.env_params, self.env_names.as_ref());
             if step {
                 symtab
-                    .set("Step.Name", ExprValue::unresolved(ExprType::STRING))
+                    .set("Step.Name", self.step_name_value())
                     .expect("symtab");
             }
         }

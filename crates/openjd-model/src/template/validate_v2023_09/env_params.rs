@@ -633,7 +633,7 @@ pub fn validate_env_params_environment_template(
         &path_field(&[], "environment"),
         EnvPlacement::Declaring,
         active,
-        super::format_strings::known_environment_template_enable_if(et, ctx),
+        super::format_strings::known_environment_template_enable_if(et, ctx, None),
         &limits,
         errors,
     );

@@ -2724,9 +2724,9 @@ fn an_attachments_label_is_checked_first() {
     let a = env("name: A");
     let b = env("name: B");
     let docs = [a.as_str(), b.as_str()];
-    // `preprocess_job_parameters` and `merge_job_parameter_definitions` check
-    // the labels with the same rule, so each label fails the same way in all
-    // three.
+    // `check_environment_templates`, `preprocess_job_parameters` and
+    // `merge_job_parameter_definitions` check the labels with the same rule,
+    // so each label fails the same way in all four.
     table(&rows, |(labels, expected)| {
         let s = attached(&[HEAD, STEP].concat(), &docs[..labels.len()], &[]).labelled(labels);
         match expected {
@@ -2734,6 +2734,12 @@ fn an_attachments_label_is_checked_first() {
                 s.create_ok();
                 s.preprocess(&[]).unwrap();
                 s.merge().unwrap();
+                openjd_model::check_environment_templates(
+                    &s.jt,
+                    &s.attachments(),
+                    &template_ctx(&s.jt),
+                )
+                .unwrap();
             }
             Some(expected) => {
                 assert_eq!(abort(&s), *expected, "job creation");
@@ -2746,6 +2752,17 @@ fn an_attachments_label_is_checked_first() {
                     s.merge().unwrap_err().to_string(),
                     *expected,
                     "merge_job_parameter_definitions"
+                );
+                assert_eq!(
+                    openjd_model::check_environment_templates(
+                        &s.jt,
+                        &s.attachments(),
+                        &template_ctx(&s.jt),
+                    )
+                    .unwrap_err()
+                    .to_string(),
+                    *expected,
+                    "check_environment_templates"
                 );
             }
         }
@@ -2761,7 +2778,8 @@ fn an_attachments_label_is_checked_first() {
         label(0, "is empty")
     );
     // Before `preprocess_job_parameters` checks the template directory, and
-    // before `merge_job_parameter_definitions` and it check a conflict.
+    // before `merge_job_parameter_definitions`, `check_environment_templates`
+    // and it check a conflict.
     let n = |ty: &str| {
         et_head(&format!("parameterDefinitions: [{{name: N, type: {ty}}}]\nenvironment: {{name: A, variables: {{V: v}}}}\n"))
     };
@@ -2786,6 +2804,16 @@ fn an_attachments_label_is_checked_first() {
     );
     assert_eq!(
         conflicting.merge().unwrap_err().to_string(),
+        label(0, "is empty")
+    );
+    assert_eq!(
+        openjd_model::check_environment_templates(
+            &conflicting.jt,
+            &attachments,
+            &template_ctx(&conflicting.jt),
+        )
+        .unwrap_err()
+        .to_string(),
         label(0, "is empty")
     );
 }

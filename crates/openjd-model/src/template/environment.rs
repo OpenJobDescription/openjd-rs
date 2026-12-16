@@ -52,7 +52,10 @@ pub struct Environment {
     /// (an empty object means no requirements). Template validation rejects
     /// the field without `ENV_PARAMS` and on a `stepEnvironments` entry, and pass 8
     /// checks its format strings in the Environment's §7.3.2 scope. Job
-    /// creation does not read it.
+    /// creation resolves it for each Step whose Sessions enter the
+    /// Environment, with that Step's effective values, and combines it with
+    /// the Step's own (§3.3.3, §7.4.1 step 8); in a document that does not
+    /// list `ENV_PARAMS` it is not read.
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub host_requirements: Option<HostRequirements>,
     /// §4 item 6 `enableIf` (`ENV_PARAMS` extension): an expression field of
@@ -62,12 +65,12 @@ pub struct Environment {
     /// `environment`. Template validation rejects the field without
     /// `ENV_PARAMS`, and pass 8 checks it in its §7.3.2 scope with the
     /// expression-field checker. Job creation resolves it once for each
-    /// Step that the Environment applies to (§3.2 constraint 7): an
-    /// Environment of the Job's with that Step's concrete effective values in its
-    /// `hostRequirements` scope (§3.2.2 item 2; it is not evaluated, and
-    /// does not disable the Environment, when it reads a value that is
-    /// missing, fails to resolve, or does not convert), a Step
-    /// Environment's in the Step's template scope. A Step for which it is
+    /// Step that the Environment applies to (§3.2 constraint 7): for an
+    /// Environment of the Job, in its `hostRequirements` scope with that
+    /// Step's concrete effective values for it (§3.2.2 item 2; it is not
+    /// evaluated, and does not disable the Environment, when it reads a
+    /// value that is missing, fails to resolve, or does not convert); for a
+    /// Step Environment, in the Step's template scope. A Step for which it is
     /// `false` does not enter the Environment, and it never decides
     /// constraint 7 (§4 item 6, §7.4.1 step 6). In a document that does
     /// not list `ENV_PARAMS` it is not read.

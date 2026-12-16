@@ -930,6 +930,226 @@ pub(super) fn combine_step_host_requirements(
     }
 }
 
+/// Whether every format string of `hr` reads only values known in
+/// `symtab` ([`super::env_params::reads_only`]; a literal reads none), or,
+/// when `env`, the Environment's own `Env.*` values, which job creation
+/// binds per Step, so
+/// that `check_environment_templates` resolves the object before the Job
+/// is created as job creation does: whole, so that its errors, and which
+/// of them comes first, are job creation's. One with any item that reads a
+/// value not known then is left to job creation.
+pub(super) fn all_known(hr: &template::HostRequirements, symtab: &SymbolTable, env: bool) -> bool {
+    let known = |fs: &openjd_expr::FormatString| {
+        let symbols = fs.accessed_symbols();
+        if env {
+            let others = symbols
+                .into_iter()
+                .filter(|s| !s.starts_with("Env."))
+                .collect();
+            super::env_params::symbols_known(&others, symtab)
+        } else {
+            super::env_params::symbols_known(&symbols, symtab)
+        }
+    };
+    let values_known = |v: &template::AttributeValues| match v {
+        template::AttributeValues::List(items) => items.iter().all(known),
+        template::AttributeValues::Expression(fs) => known(fs),
+    };
+    hr.amounts
+        .iter()
+        .flatten()
+        .all(|a| known(&a.name) && a.min.iter().chain(&a.max).all(known))
+        && hr.attributes.iter().flatten().all(|a| {
+            known(&a.name) && a.any_of.iter().all(values_known) && a.all_of.iter().all(values_known)
+        })
+}
+
+/// What `check_environment_templates` knows of one Step's relation to one
+/// Environment of the Job at §7.4.1 step 8, for
+/// [`check_known_combined_host_requirements`].
+pub(super) enum KnownUse<'v, 'd> {
+    /// The Step certainly enters it, with these values, which are known
+    /// when the Environment declares none or they are `Some`.
+    Enters(Option<&'v job::EnvironmentParameterValues>),
+    /// It is certainly superseded for the Step, and job creation resolves
+    /// its requirements for the Step to report their errors, with these
+    /// values (§4 item 7).
+    Superseded(super::env_params::SupersededValues<'d>),
+    /// Job creation may resolve its requirements for the Step, with values
+    /// not known before then.
+    Maybe,
+    /// Job creation certainly does not resolve them for the Step.
+    No,
+}
+
+/// §7.4.1 step 8 for `check_environment_templates`, before any Job
+/// Parameter value is known, by job creation's functions where what they
+/// read is known. Each Environment of the Job whose document lists
+/// `ENV_PARAMS` and whose `hostRequirements` read only what is known then
+/// ([`all_known`] of its TEMPLATE scope, `Job.EnvNames`; an `Env.*` value is
+/// bound per Step) has them resolved as job creation resolves them
+/// ([`resolve_for_group`]), for the Steps that `use_of(s, c)` says certainly
+/// enter it or are certainly superseded with every value known, grouped by
+/// their values as at job creation (its error names only those Steps);
+/// where no Step can resolve them at job creation, they are checked once
+/// for the Job, as job creation checks them, when they read nothing but
+/// `Job.EnvNames` and the Environment's own `Env.*` values. A superseded
+/// Environment's are only checked (§4 item 7). Then, per Step, its own
+/// known requirements, `own[s]`, resolved when its known scope was built,
+/// and those of each Environment it certainly enters are [`combine`]d. Each
+/// error is filed in `staged` under step 8. More sources can only raise a
+/// `min`, lower a `max` or narrow the common values, so each conflict found
+/// is one job creation finds too. See `specs/model/job-creation.md`,
+/// "check_environment_templates".
+pub(super) fn check_known_combined_host_requirements<'v, 'd>(
+    sub: &super::Submission<'_>,
+    own: &[Option<job::HostRequirements>],
+    use_of: impl Fn(usize, usize) -> KnownUse<'v, 'd>,
+    staged: &mut super::staged::StagedErrors,
+) {
+    use super::staged::{Stage, NO_SINGLE_INDEX};
+    let steps = &sub.job_template.steps;
+    // resolved[s][c]: Environment c's known requirements for Step s, which
+    // it enters.
+    let mut resolved: Vec<Vec<Option<job::HostRequirements>>> =
+        vec![vec![None; sub.candidates.len()]; steps.len()];
+    for (c, source) in sub.candidates.iter().enumerate() {
+        let Some(hr) = source
+            .environment
+            .host_requirements
+            .as_ref()
+            .filter(|_| source.lists_env_params)
+        else {
+            continue;
+        };
+        let base = sub.template_scope(source, true);
+        let hr_path = path_field(&source.path, "hostRequirements");
+        let declares = source
+            .environment
+            .env_parameter_definitions
+            .as_ref()
+            .is_some_and(|d| !d.is_empty());
+        // The Steps grouped by their values, as job creation groups them
+        // (with whether each enters), and whether some Step may resolve
+        // them at job creation.
+        let mut groups: ByValues<Option<job::EnvironmentParameterValues>, (usize, bool)> =
+            ByValues::default();
+        let mut any = false;
+        let mut known = true;
+        for s in 0..steps.len() {
+            let (values, enters) = match use_of(s, c) {
+                KnownUse::No => continue,
+                KnownUse::Maybe => {
+                    any = true;
+                    continue;
+                }
+                KnownUse::Enters(values) => {
+                    any = true;
+                    if declares && values.is_none() {
+                        known = false;
+                        continue;
+                    }
+                    (values.cloned(), true)
+                }
+                KnownUse::Superseded(sv) => {
+                    any = true;
+                    if !sv.unresolved.is_empty() {
+                        known = false;
+                        continue;
+                    }
+                    (sv.values, false)
+                }
+            };
+            let key = values
+                .as_ref()
+                .map_or_else(String::new, |v| v.equality_key());
+            groups.add(key, (s, enters), || values);
+        }
+        if !any {
+            // Resolved for no Step at job creation, so checked once for the
+            // Job with every value unresolved (§4 item 5), where it reads
+            // only what that check binds.
+            if reads_only_bound(hr, base) {
+                let every: Vec<_> =
+                    crate::template::validate_v2023_09::format_strings::env_param_names_and_types(
+                        source.environment,
+                    )
+                    .collect();
+                check_partially_resolved(
+                    sub,
+                    source,
+                    hr,
+                    None,
+                    &every,
+                    &hr_path,
+                    REQUIREMENTS_FOR_THE_JOB_NOTE,
+                    staged.at(Stage::Step8, NO_SINGLE_INDEX, c),
+                );
+            }
+            continue;
+        }
+        if !known || !all_known(hr, base, true) {
+            continue;
+        }
+        for (values, group) in groups.groups() {
+            let names: Vec<&str> = group.iter().map(|(s, _)| steps[*s].name.as_str()).collect();
+            match resolve_for_group(sub, source, hr, values.as_ref(), &names) {
+                Ok((requirements, _)) => {
+                    for &(s, enters) in group {
+                        if enters {
+                            resolved[s][c] = requirements.clone();
+                        }
+                    }
+                }
+                Err(ve) => staged
+                    .at(Stage::Step8, group[0].0, c)
+                    .errors
+                    .extend(ve.errors),
+            }
+        }
+    }
+    for (s, step) in steps.iter().enumerate() {
+        let mut sources: Vec<Source> = resolved[s]
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(c, r)| r.take().map(|r| environment_source(&sub.candidates[c], r)))
+            .collect();
+        if sources.is_empty() {
+            continue;
+        }
+        let step_path = path_index(&path_field(&sub.job_path, "steps"), s);
+        if let Some(own) = own.get(s).cloned().flatten() {
+            sources.insert(0, step_source(&step_path, own));
+        }
+        combine(
+            &step.name,
+            &step_path,
+            &sources,
+            staged.at(Stage::Step8, s, NO_SINGLE_INDEX),
+        );
+    }
+}
+
+/// Whether every format string of `hr` reads only what `symtab` binds,
+/// known or `unresolved`, or the Environment's own `Env.*` values
+/// ([`super::env_params::symbols_bound`]).
+fn reads_only_bound(hr: &template::HostRequirements, symtab: &SymbolTable) -> bool {
+    let bound = |fs: &openjd_expr::FormatString| {
+        super::env_params::symbols_bound(&fs.accessed_symbols(), symtab, true)
+    };
+    let values_bound = |v: &template::AttributeValues| match v {
+        template::AttributeValues::List(items) => items.iter().all(bound),
+        template::AttributeValues::Expression(fs) => bound(fs),
+    };
+    hr.amounts
+        .iter()
+        .flatten()
+        .all(|a| bound(&a.name) && a.min.iter().chain(&a.max).all(bound))
+        && hr.attributes.iter().flatten().all(|a| {
+            bound(&a.name) && a.any_of.iter().all(values_bound) && a.all_of.iter().all(values_bound)
+        })
+}
+
 /// Environment `source`'s requirements `hr`, at `hr_path`, checked with
 /// the concrete values `values` and the parameters `unresolved` (name and
 /// type) as `unresolved[T]` (§4 items 5 and 7), in the scope §7.3.2 gives,

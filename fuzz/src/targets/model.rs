@@ -37,16 +37,17 @@ use openjd_expr::{
     ExprValue, ExpressionError, FormatString, FormatStringOptions, FunctionLibrary, HostContext,
     PathFormat, SymbolTable,
 };
-use openjd_model::job::{Document, Job, Step};
+use openjd_model::job::{Document, EnvironmentStatus, Job, Step};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
 use openjd_model::{
-    capabilities, create_job, decode_environment_template, decode_job_template, decode_template,
-    evaluate_let_bindings, merge_job_parameter_definitions, preprocess_job_parameters,
+    capabilities, check_environment_templates, create_job, decode_environment_template,
+    decode_job_template, decode_template, evaluate_let_bindings, known_environment_statuses,
+    merge_job_parameter_definitions, preprocess_job_parameters,
     template::parse::{document_string_to_object, document_string_to_value},
     AttachedEnvironmentTemplate, CallerLimits, DocumentType, JobParameterInputValues,
-    JobParameterType, JobParameterValues, ModelError, ModelExtension, PathParameterOptions,
-    StepDependencyGraph, StepParameterSpaceIterator, TaskParameterSet,
-    TemplateSpecificationVersion,
+    JobParameterType, JobParameterValues, ModelError, ModelExtension, PathElement,
+    PathParameterOptions, StepDependencyGraph, StepParameterSpaceIterator, SubmissionWarning,
+    TaskParameterSet, TemplateSpecificationVersion,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -420,6 +421,14 @@ fn attachment_label(i: usize) -> String {
 /// - Job creation is deterministic.
 /// - The Job lists the attached Environments first, and names each
 ///   Environment of the Job's document, the attachments by their labels.
+/// - Labels rename the documents of `check_environment_templates`'
+///   warnings and errors and nothing else; a warning displays as its path,
+///   starting with its document, then its message.
+/// - `known_environment_statuses` has one entry per Step, and a status it
+///   knows is the status job creation gives.
+/// - A Job that job creation creates is one `check_environment_templates`
+///   reports no error for, since it reports only violations that are
+///   certain before any value is known.
 fn attached(
     template: &JobTemplate,
     env_templates: &[EnvironmentTemplate],
@@ -454,6 +463,48 @@ fn attached(
             s.replace(&format!("EnvironmentTemplate[{i}]"), &labels[i])
         })
     };
+    let checked = check_environment_templates(template, &plain, ctx);
+    let checked_labelled = check_environment_templates(template, &labelled, ctx);
+    match (&checked, &checked_labelled) {
+        (Ok(ws), Ok(wls)) => {
+            oracle!(
+                ws.len() == wls.len(),
+                "labels change the warnings: {ws:?} vs {wls:?}"
+            );
+            for (w, wl) in ws.iter().zip(wls) {
+                warning_display(w, &labels);
+                warning_display(wl, &labels);
+                oracle!(
+                    relabel_path(&w.path, &labels) == wl.path,
+                    "labels change a warning's path beyond its document: {:?} vs {:?}",
+                    w.path,
+                    wl.path
+                );
+                oracle!(
+                    !renamable || rename(&w.message) == wl.message,
+                    "labels change a warning's message beyond its document names: {:?} vs {:?}",
+                    w.message,
+                    wl.message
+                );
+            }
+        }
+        (Err(e), Err(el)) => oracle!(
+            !renamable || rename(&e.to_string()) == el.to_string(),
+            "labels change a check error beyond its document names: {e} vs {el}"
+        ),
+        _ => oracle!(
+            false,
+            "labels change whether check_environment_templates accepts: {checked:?} vs \
+             {checked_labelled:?}"
+        ),
+    }
+    let known = known_environment_statuses(template, &labelled, ctx);
+    oracle!(
+        known.len() == template.steps.len(),
+        "known_environment_statuses has {} entries for {} Steps",
+        known.len(),
+        template.steps.len()
+    );
     let created = create_job(template, &plain, values, ctx);
     let job = match (created, create_job(template, &labelled, values, ctx)) {
         (Ok(_), Ok(job)) => job,
@@ -474,6 +525,38 @@ fn attached(
             return;
         }
     };
+    if let Err(e) = &checked_labelled {
+        oracle!(
+            false,
+            "check_environment_templates reports an error for a submission whose Job is created: \
+             {e}"
+        );
+    }
+    for (step, known) in job.steps.iter().zip(&known) {
+        for k in known
+            .environments
+            .iter()
+            .filter(|k| k.status != EnvironmentStatus::NotKnown)
+        {
+            // Without statuses (no document lists ENV_PARAMS), the Step's
+            // Sessions enter every Environment of the Job.
+            let agrees = match &step.environment_statuses {
+                None => k.status == EnvironmentStatus::Entered,
+                Some(s) => s.environments.iter().any(|r| {
+                    r.document == k.document
+                        && r.environment == k.environment
+                        && r.scope == k.scope
+                        && r.status == k.status
+                }),
+            };
+            oracle!(
+                agrees,
+                "step {:?}: known status {k:?} is not job creation's {:?}",
+                step.name,
+                step.environment_statuses
+            );
+        }
+    }
     match create_job(template, &labelled, values, ctx) {
         Ok(again) => oracle!(
             again == job,
@@ -525,6 +608,42 @@ fn attached(
             );
         }
     }
+}
+
+/// `path` with each attachment's leading `EnvironmentTemplate[i]` replaced
+/// by its label.
+fn relabel_path(path: &[PathElement], labels: &[String]) -> Vec<PathElement> {
+    match path {
+        [PathElement::Field(f), PathElement::Index(i), rest @ ..]
+            if f == "EnvironmentTemplate" && *i < labels.len() =>
+        {
+            std::iter::once(PathElement::Field(labels[*i].clone()))
+                .chain(rest.iter().cloned())
+                .collect()
+        }
+        _ => path.to_vec(),
+    }
+}
+
+/// With attachments, a warning's path starts with its document, and it
+/// displays as that document's name, then the rest of the path, then its
+/// message.
+fn warning_display(w: &SubmissionWarning, labels: &[String]) {
+    let shown = w.to_string();
+    let doc = match w.path.as_slice() {
+        [PathElement::Field(f), PathElement::Index(i), ..] if f == "EnvironmentTemplate" => {
+            format!("EnvironmentTemplate[{i}]")
+        }
+        [PathElement::Field(f), ..] if f == "JobTemplate" || labels.contains(f) => f.clone(),
+        _ => {
+            oracle!(false, "warning {w:?} does not start with its document");
+            return;
+        }
+    };
+    oracle!(
+        shown.starts_with(&doc) && shown.ends_with(&format!(": {}", w.message)),
+        "warning {w:?} displays as {shown:?}"
+    );
 }
 
 /// Spec spelling and serde agreement of a decoded template's parameter

@@ -23,7 +23,9 @@ worker-host-agnostic way. An `openjd-model` caller's typical flow is:
    attaches, if any, the preprocessed values and the [`ValidationContext`].
    The result is
    an owned [`job::Job`] ready for the session runtime, with each Step's
-   Environment statuses on it (ENV_PARAMS).
+   Environment statuses on it (ENV_PARAMS). Before any Job Parameter value
+   is known, [`check_environment_templates`] checks a Job Template against
+   the Environment Templates it would be submitted with.
 
 Beyond that core flow, the crate exposes low-level building blocks —
 symbol-table construction, step dependency graphs, lazy parameter-space
@@ -214,6 +216,27 @@ impl<'a> AttachedEnvironmentTemplate<'a> {
 
 impl<'a> From<&'a EnvironmentTemplate> for AttachedEnvironmentTemplate<'a>; // `new`
 
+pub fn check_environment_templates(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    ctx: &ValidationContext,
+) -> Result<Vec<SubmissionWarning>, ModelError>;
+
+#[must_use]
+pub fn known_environment_statuses(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
+    ctx: &ValidationContext,
+) -> Vec<job::StepEnvironmentStatuses>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmissionWarning {
+    pub path: Vec<PathElement>,           // starts with its document when attached
+    pub message: String,
+}
+
+impl std::fmt::Display for SubmissionWarning; // "path: message"
+
 pub fn preprocess_job_parameters(
     job_template: &JobTemplate,
     input_values: &JobParameterInputValues,
@@ -325,8 +348,41 @@ merged. With attachments the model of a `ModelValidation` is `Submission`, and
 every path starts with its document (`JobTemplate -> steps[0] -> ...`,
 `conda.yaml -> environment -> ...`). The aborts, in order with the form of
 each, are in [job-creation.md](job-creation.md#error-order), "Error order".
-It reports no warnings. See
+It reports no warnings; [`check_environment_templates`] does. See
 [job-creation.md](job-creation.md#attached-environment-templates).
+
+[`check_environment_templates`] runs the checks of
+`create_job` that need no Job Parameter values,
+before any are known (Template Schemas §3.2, last paragraph): the same
+§7.4.1 steps, with what is known then in place of the values
+(`Job.EnvNames`, the combined Job's, `Step.Name`, and Step `let` bindings
+of them; any other `enableIf` as template validation knows it, §7.6 rule
+5), each field that reads only those evaluated by job creation's own
+resolvers. It rejects only a submission job creation rejects for every Job
+Parameter value, unless `ctx`'s evaluation budgets are exceeded only because
+an evaluation with a value unresolved counts both branches of an
+`if`/`else`. Beyond that it is best effort: its errors are job
+creation's, with its messages and paths, where it can know them, and it
+may report fewer, name fewer Steps, or miss a check job creation makes. A
+known gap: a Step `let` binding or an aborting field that reads a Job
+Parameter and fails for some or every allowed value hides, at job
+creation, errors that `check_environment_templates` still reports. Its error is
+of the form job creation's is: one `ModelValidation`, for `JobTemplate`
+without an attachment and `Submission` with one, or the label check's
+`DecodeValidation`, or, for Job Parameter definitions that do not merge, the
+same `Compatibility` error as job creation's. On success it returns the
+[`SubmissionWarning`]s, which job creation does not report: the conditions
+§3.2.1 says an implementation should warn of, an attachment named like a
+`jobEnvironments` entry (item 4) or like a `stepEnvironments` entry of a
+Step (item 5), and an enabled `required: false` entry that names nothing
+(item 2, which says only that it is ignored). A warning displays as
+`path: message`, as an error does. `ctx` gives the caller limits; the Job
+Template is checked under its own profile, each attachment under its own.
+[`known_environment_statuses`] returns, per Step, what the same pass knows
+of the Step's Environments, with `EnvironmentStatus::NotKnown` where it is
+decided only when the Job is created, and reports nothing. A submission
+that passes can still be rejected at job creation. See
+[job-creation.md](job-creation.md#check_environment_templates).
 
 [`preprocess_job_parameters`] implements the parameter coercion and
 default-value pipeline from spec §2: type coercion, constraint checks,
@@ -890,6 +946,7 @@ pub enum job::EnvironmentStatus {
     Declined,                                    // "DECLINED"
     Disabled,                                    // "DISABLED"
     Superseded,                                  // "SUPERSEDED"
+    NotKnown,                                    // "NOT_KNOWN"; only before job creation
     #[serde(other, skip_serializing)]
     Unrecognized,                                // any other variant name; serializing fails
 }
@@ -930,6 +987,7 @@ Environment Template's, whose `document` is `EnvironmentTemplate`), then
 | `Declined` | A `BY_DEFAULT` Environment that a disabled entry of the Step declines (§3.2 item 3.2). |
 | `Disabled` | Its own `enableIf` is `false` for the Step (§4 item 6). A Step Environment with it is not in `job::Step::step_environments`. |
 | `Superseded` | An earlier Environment of its `exclusiveGroup`, attached or a `jobEnvironments` entry, remains in the Step's set (§4 item 7); `superseded_by` names it. |
+| `NotKnown` | Only from `known_environment_statuses`, never from job creation: decided when the Job is created, by an `enableIf` not known before then, or the Step has an error from §7.4.1 steps 2–4. |
 | `Unrecognized` | A status this version does not know, read from JSON a later version wrote; for a row of a scope other than `Step`, the Environment is not entered. Job creation never writes it. |
 
 `Entered` is the only status whose Environment is entered. The `Entered`
@@ -940,7 +998,10 @@ row that is `Entered`, and a Step Environment it disabled a `Disabled` row. An u
 Step, so a reader that does not know `ATTACHED` rejects a Step with attached
 rows. A Job none of whose documents lists `ENV_PARAMS` gets `None`: every
 Environment behaves as `ALWAYS`, and a disabled entry in a template built in
-code has no effect (§4 item 4).
+code has no effect (§4 item 4). `known_environment_statuses` gives the same
+rows for every Step whatever the documents list, including an `ON_REQUEST`
+Environment a Step may request, and `superseded_by` only where the winner is
+certain.
 
 The ENV_PARAMS fields of `job::Step`, `job::Document`, the value transport
 form, and §3.2.2 equality are described in

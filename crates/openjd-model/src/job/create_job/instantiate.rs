@@ -262,13 +262,14 @@ pub(super) fn instantiate_step<'a>(
 /// the symbols of its template scope that its script, `let` bindings and
 /// remaining Step Environments reference. The scope itself is dropped.
 pub(super) fn finish_step(step: &mut job::Step, state: &mut super::env_params::StepState<'_>) {
+    // Job creation decides every one (`Some`).
     let enabled = &state.step_environments_enabled;
-    if enabled.contains(&false) {
+    if enabled.contains(&Some(false)) {
         step.step_environments = step.step_environments.take().and_then(|envs| {
             let kept: Vec<_> = envs
                 .into_iter()
                 .zip(enabled)
-                .filter_map(|(env, &enabled)| enabled.then_some(env))
+                .filter_map(|(env, &enabled)| (enabled != Some(false)).then_some(env))
                 .collect();
             (!kept.is_empty()).then_some(kept)
         });

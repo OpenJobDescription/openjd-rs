@@ -100,8 +100,17 @@ pub(crate) fn step_template_scope(
 /// scope (§7.3.2): a `jobEnvironments` entry's, the `hostRequirements` scope; an
 /// entry's and a Step Environment's, the Step's template scope with its
 /// `let` bindings evaluated (a failed binding is `unresolved`).
-pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> KnownEnableIfs {
-    let f = FsCtx::new(ctx, jt.parameter_definitions.as_deref());
+/// `Job.EnvNames` is `env_names` when it is given, the combined Job's for
+/// `check_environment_templates`, else `unresolved`.
+pub(crate) fn known_enable_ifs(
+    jt: &JobTemplate,
+    ctx: &ValidationContext,
+    env_names: Option<&openjd_expr::ExprValue>,
+) -> KnownEnableIfs {
+    let f = FsCtx {
+        env_names: env_names.cloned(),
+        ..FsCtx::new(ctx, jt.parameter_definitions.as_deref())
+    };
     let job_environments = jt
         .job_environments
         .iter()
@@ -165,16 +174,21 @@ pub(crate) fn known_enable_ifs(jt: &JobTemplate, ctx: &ValidationContext) -> Kno
 
 /// What an Environment Template's own `enableIf` is known to be at
 /// template validation, in its `hostRequirements` scope (§7.3.2, §7.6
-/// rule 5); `Some(true)` when it is absent.
+/// rule 5); `Some(true)` when it is absent. `Job.EnvNames` is `env_names`
+/// when it is given, as for [`known_enable_ifs`].
 pub(crate) fn known_environment_template_enable_if(
     et: &crate::template::EnvironmentTemplate,
     ctx: &ValidationContext,
+    env_names: Option<&openjd_expr::ExprValue>,
 ) -> Option<bool> {
     let env = &et.environment;
     let Some(field) = &env.enable_if else {
         return Some(true);
     };
-    let f = FsCtx::new(ctx, et.parameter_definitions.as_deref());
+    let f = FsCtx {
+        env_names: env_names.cloned(),
+        ..FsCtx::new(ctx, et.parameter_definitions.as_deref())
+    };
     expr_field::known_bool(Some(field), &f.env_host_requirements_scope(env), &f.field)
 }
 

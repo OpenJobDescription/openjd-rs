@@ -101,7 +101,7 @@ fn scope_of(document: &job::Document) -> job::EnvironmentScope {
 /// What job creation decided about one Step's Environments: every
 /// Environment it considered, with its status, and its optional entries
 /// that named nothing.
-fn step_statuses(
+pub(super) fn step_statuses(
     sub: &super::Submission<'_>,
     envs: &super::env_params::Environments<'_>,
     state: StepState<'_>,
@@ -154,10 +154,12 @@ fn step_statuses(
             document: job::Document::JobTemplate,
             environment: env.name.clone(),
             scope: job::EnvironmentScope::Step,
-            status: if enabled {
-                job::EnvironmentStatus::Entered
-            } else {
-                job::EnvironmentStatus::Disabled
+            status: match KnownStatus::from_enable_if(enabled) {
+                KnownStatus::Known(status) => status,
+                // Only before the Job is created.
+                KnownStatus::NotKnown | KnownStatus::NotConsidered => {
+                    job::EnvironmentStatus::NotKnown
+                }
             },
             // Template validation rejects `exclusiveGroup` on a
             // `stepEnvironments` entry, so none is superseded.
@@ -181,12 +183,12 @@ fn step_statuses(
 /// Environment, an `exclusiveGroup` that template validation does not
 /// decide, and the attached Environments, which it does not know. Steps
 /// with the same layers get one error, filed under the first.
-fn check_wrap_layers(
+pub(super) fn check_wrap_layers(
     sub: &super::Submission<'_>,
     states: &[StepState<'_>],
     staged: &mut StagedErrors,
 ) {
-    use job::EnvironmentStatus::{Disabled, Entered};
+    use job::EnvironmentStatus::Entered;
     // A stopped Step enters no Environment for the rule, so it neither
     // joins nor heads a group.
     let steps = states.iter().filter(|state| !state.stopped).map(|state| {
@@ -211,12 +213,7 @@ fn check_wrap_layers(
             .iter()
             .flatten()
             .zip(&state.step_environments_enabled)
-            .map(|(env, &enabled)| {
-                (
-                    env,
-                    KnownStatus::Known(if enabled { Entered } else { Disabled }),
-                )
-            });
+            .map(|(env, &enabled)| (env, KnownStatus::from_enable_if(enabled)));
         (
             state.index,
             state.template.name.as_str(),
