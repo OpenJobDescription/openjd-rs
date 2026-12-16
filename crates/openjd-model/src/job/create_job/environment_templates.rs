@@ -1139,12 +1139,32 @@ fn check_fields_with_env_names(
             environments.errors.push(prefix(&sub.job_path, e));
         }
     }
+    // One template whose single Step is each Step in turn. Its other fields
+    // are copied from `jt` once, without the `jobEnvironments`, and each
+    // Step is copied once, so the work grows with the template's size
+    // rather than with the number of Steps times it.
+    let JobTemplate {
+        specification_version,
+        schema,
+        extensions,
+        name,
+        description,
+        parameter_definitions,
+        job_environments: _,
+        steps: _,
+    } = jt;
+    let mut one = JobTemplate {
+        specification_version: specification_version.clone(),
+        schema: schema.clone(),
+        extensions: extensions.clone(),
+        name: name.clone(),
+        description: description.clone(),
+        parameter_definitions: parameter_definitions.clone(),
+        job_environments: None,
+        steps: Vec::new(),
+    };
     for (i, st) in jt.steps.iter().enumerate() {
-        let one = JobTemplate {
-            job_environments: None,
-            steps: vec![st.clone()],
-            ..jt.clone()
-        };
+        one.steps = vec![st.clone()];
         let one_known = format_strings::known_enable_ifs(&one, sub.ctx, Some(&known.env_names));
         let one_envs = env_params::index_job_environments(&one, sub.ctx, &one_known);
         let mut found = ValidationErrors::default();
