@@ -40,6 +40,12 @@ pub mod common;
 #[allow(dead_code, clippy::all)]
 pub mod cli_params;
 
+/// The bounded line the helper's framer keeps a line in. `helper_framer`
+/// refers to it as `crate::bounded_line`.
+#[path = "../../crates/openjd-sessions/src/helper/src/bounded_line.rs"]
+#[allow(dead_code, clippy::all)]
+pub mod bounded_line;
+
 /// The cross-user helper's line framer (std + serde_json only).
 #[path = "../../crates/openjd-sessions/src/helper/src/framer.rs"]
 #[allow(dead_code, clippy::all)]
