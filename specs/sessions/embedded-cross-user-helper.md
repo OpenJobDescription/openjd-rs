@@ -316,13 +316,27 @@ fn run_command(
 
     let mut child_buf = BufReader::new(child.stdout.take().unwrap());
     let mut child_killed = false;
+    let mut command_exit = None;   // the direct command's status once it has exited
+    let mut stdout_done = false;   // child output reached EOF or hung up
 
     loop {
+        // The direct command and its output can finish in either order; each is
+        // followed by a bounded 5-second wait for the other. A notify period still
+        // pending when the action ends continues on a detached thread.
+        if command_exit is Some && (stdout_done || drain deadline passed) {
+            if escalation pending { spawn_detached_escalation(child_pgid, deadline) }
+            framer.finish(); return command_exit.code();
+        }
+        if stdout_done && command_exit is None && no escalation pending && eof deadline passed {
+            killpg(child_pgid, SIGKILL)
+        }
+
         // Check BufReader buffer before poll — data may be buffered from main loop
         let stdin_has_buffered = !stdin_buf.buffer().is_empty();
-        let timeout = if child_killed { 100ms } else if stdin_has_buffered { skip poll } else { NONE };
-
-        if !stdin_has_buffered { poll([stdin_fd, child_fd], timeout); }
+        // Poll timeouts: 100ms after a kill, the remaining escalation/drain/EOF deadline,
+        // otherwise 50ms so the direct command's exit is noticed without an fd event.
+        // After EOF only stdin is polled, so cancels still reach a running command.
+        if !stdin_has_buffered { poll(if stdout_done { [stdin_fd] } else { [stdin_fd, child_fd] }, timeout); }
 
         // Cancel on stdin → parse, verify token, then killpg(child_pgid, signal).
         // A cancel with a bad token is dropped (send {"error":"invalid token"})
@@ -330,12 +344,14 @@ fn run_command(
         // cancel a running action.
         if stdin ready { read line, parse Command::Cancel(sig), verify token, killpg, child_killed = true }
 
-        // Child output → send {"out": line}
+        // Direct command output → send {"out": line}; EOF/HUP → flush the partial
+        // line, stdout_done = true, arm the 5-second EOF deadline if still running.
         if child ready { read line, send }
 
-        // Child exited (POLLHUP or try_wait after kill)
-        // Kill process group to clean up descendants (e.g. grandchild shells)
-        if child done { killpg(child_pgid, SIGKILL); return child.wait().code() }
+        // After a hard kill: reap, killpg the group, drain, return. Otherwise, including
+        // after a notify, record the direct command's exit and arm the 5-second drain
+        // deadline; the remaining group keeps its notify period.
+        if child exited { command_exit = Some(status); arm drain deadline }
     }
 }
 ```
@@ -343,16 +359,68 @@ fn run_command(
 Key details:
 - `stdin(Stdio::null())` prevents child processes from reading cancel messages
 - Checks `stdin_buf.buffer()` before `poll(2)` to handle buffered data
-- After `killpg`, uses `try_wait()` with a 100ms poll timeout to detect exit
-  even when POLLHUP isn't delivered
-- Checks `POLLHUP | POLLERR` for child stdout close
-- Drains remaining buffered output before returning exit code
-- Kills the child's process group on exit to clean up descendants
+- Polls the direct command independently of its output descriptor, so a background
+  descendant that inherited stdout cannot hold the Action open
+- After direct command exit, forwards output for at most 5 seconds, then returns the
+  direct command's exit code and leaves descendants running for later Actions
+- After output EOF, keeps polling stdin so a cancel still reaches a command that closed
+  its output; a command still running 5 seconds after EOF is killed with its group,
+  unless a notify period is pending, in which case the notify escalation decides when
+  the group is killed
+- Polls for at most 50 ms (100 ms after a kill), so the direct command's exit is
+  observed within that bound even while a descendant holds stdout open and the poll
+  has no fd event to wake on, including while a notify period is pending
+- A cancel needs no knowledge of whether the command has already exited: a hard kill
+  is followed by the reap-drain-return path either way, and a notify leaves the group
+  its period either way, so an exit the loop had not yet polled for when the cancel
+  arrived is handled the same as one recorded before it
+- A notify cancel leaves the remaining group its notify period whether the command
+  exits in response or had already exited, and never holds the action open: the
+  command's exit is recorded like any other exit, the action ends when the group closes
+  stdout or at the 5-second drain deadline, whichever comes first, and a notify period
+  still pending at that point is escalated to SIGKILL from a detached thread when it
+  ends. Only a hard kill (`TERMINATE`, the escalation itself, or the EOF-grace kill) is
+  followed by an immediate reap, drain and return. This is the same rule as the
+  same-user loop's `spawn_delayed_terminate` and the Windows runner's escalation.
+  Delivery of a detached escalation depends on the helper still running at the
+  deadline: a shutdown before then (what `Session::cleanup` sends) ends the thread with
+  the process and leaves the group alone, as the same-user task does when its runtime
+  is dropped. The Python reference's grace timer likewise kills the remaining group at
+  a notify deadline that falls before its drain ends, and never after the action
+  ended: `_on_process_exit` cancels the timer and `terminate()` is a no-op once `run()`
+  cleared `_process`
+- Checks `POLLHUP | POLLERR` for direct command stdout close
+- Drains remaining buffered output before returning when the stream closes within the
+  grace period
 - Every cancel line read inside the runner is passed through the same
   constant-time token check the main loop uses. The Windows runner
   (`runner_win.rs`) receives already-validated `CancelMethod` values
   over its `mpsc::Receiver`, so token validation for it stays in
   `main.rs` where stdin is actually read.
+- `runner_common.rs` holds the 5-second `OUTPUT_DRAIN_AFTER_COMMAND_EXIT` both runners
+  use; a test in `subprocess.rs` pins it to the same-user `STDOUT_GRACE_TIME`.
+
+### Windows runner: command exit and output in either order
+
+`runner_win::run_command` reads the workload's stdout and stderr on two threads that
+forward raw 8 KiB chunks over a bounded channel (`OUT_QUEUE_CHUNKS`); the runner
+thread frames them into lines, so a trailing newline-less line can be flushed when the
+action ends while a descendant still holds a pipe open. Its loop services `cancel_rx`
+on every iteration and applies the same two bounded waits as the Unix runner: after the
+direct command exits it drains output for at most `OUTPUT_DRAIN_AFTER_COMMAND_EXIT`
+and then returns the command's exit code, detaching reader threads still blocked on a
+descendant's pipe; after both pipes reach EOF it waits the same bound for the command
+to exit and then kills its process tree, unless a notify period is pending. A pending
+notify escalation is never dropped by the drain deadline and never holds the action
+open: the action ends when the notified tree closed its pipes or at the drain deadline,
+and an escalation still pending then runs on a detached thread that kills the tree when
+the notify period ends, if the helper is still running then (see the Unix list above
+for the shutdown case). By then `run_command` has dropped its `Child`, so nothing pins
+the PID; a `None` root identity (creation time unreadable at spawn) skips that kill
+rather than walk whatever process holds the PID, as the same-user
+`spawn_delayed_terminate` does. Every kill passes the
+command's creation time read at spawn as the root identity, so a kill issued after the
+command exited still reaches its descendants (see subprocess.md § Root identity).
 
 ### Windows runner: Job Object kill-on-close
 

@@ -4,8 +4,9 @@
 
 //! Windows implementation of the helper runner.
 //!
-//! Spawns a child process with CREATE_NEW_PROCESS_GROUP, reads its stdout
-//! on background threads, and handles cancel commands via a channel from main.
+//! Spawns a child process with CREATE_NEW_PROCESS_GROUP, reads raw chunks of
+//! its stdout and stderr on background threads, frames them into lines on the
+//! runner thread, and handles cancel commands via a channel from main.
 //!
 //! When the helper is configured with a [`JobObject`], every workload is
 //! also assigned to the job. This is technically redundant — Windows
@@ -16,25 +17,26 @@
 
 use super::job_object::JobObject;
 use super::protocol::{send, CancelMethod, Response, RunCommand};
+use super::runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
 use crate::framer::{fit_out_payload, LineFramer};
 // The helper can't log, so it ignores the returned kill outcomes. See
 // specs/sessions/subprocess.md § Logging skipped kills.
-use crate::process_tree_win::kill_process_tree;
+use crate::process_tree_win::{kill_process_tree, process_creation_time};
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
 /// Queue slots shared by the stdout and stderr reader threads. Bounds the
-/// worst-case aggregate queue at 256 lines of at most `MAX_LINE_BYTES`
-/// (64 KiB) each, ~16 MiB, while staying far above what the 50 ms consumer
-/// poll drains per tick in normal operation.
-const OUT_QUEUE_LINES: usize = 256;
+/// worst-case aggregate queue at 256 chunks of at most 8 KiB each, 2 MiB,
+/// while staying far above what the 50 ms consumer poll drains per tick in
+/// normal operation.
+const OUT_QUEUE_CHUNKS: usize = 256;
 
 /// Run a command, receiving cancel signals from the provided channel.
 ///
 /// Architecture:
-/// - Background threads read child stdout + stderr, send lines via channel
-/// - Main thread drains output lines
+/// - Background threads read child stdout + stderr and send raw chunks via channel
+/// - Main thread frames the chunks into lines and sends them as `Out` responses
 /// - Cancel signals arrive via `cancel_rx` from the stdin reader in main.rs
 ///
 /// If `job` is `Some`, the spawned workload is explicitly assigned to it.
@@ -85,108 +87,184 @@ pub fn run_command(
     let child_stdout = child.stdout.take().unwrap();
     let child_stderr = child.stderr.take().unwrap();
 
-    // Background threads frame child output into bounded lines, sent via a
-    // bounded channel. The bound restores the backpressure the Unix runner
-    // gets for free (frame + emit in one loop): when the parent drains our
-    // stdout slowly, the queue fills, the reader threads park in `send`, and
-    // the child blocks on its full pipe instead of growing host memory.
-    let (out_tx, out_rx) = mpsc::sync_channel::<String>(OUT_QUEUE_LINES);
+    // Background threads read raw chunks of child output and send them over a
+    // bounded channel; this thread frames them into lines. Framing here, rather
+    // than in the reader threads, lets a trailing newline-less line be flushed
+    // when the action ends while a descendant still holds the pipe open. The
+    // bound restores the backpressure the Unix runner gets for free (frame +
+    // emit in one loop): when the parent drains our stdout slowly, the queue
+    // fills, the reader threads park in `send`, and the child blocks on its
+    // full pipe instead of growing host memory.
+    let (out_tx, out_rx) = mpsc::sync_channel::<(Stream, Vec<u8>)>(OUT_QUEUE_CHUNKS);
 
     let tx1 = out_tx.clone();
-    let stdout_thread = std::thread::spawn(move || frame_child_output(child_stdout, tx1));
+    let stdout_thread =
+        std::thread::spawn(move || forward_child_output(child_stdout, Stream::Stdout, tx1));
 
     let tx2 = out_tx.clone();
-    let stderr_thread = std::thread::spawn(move || frame_child_output(child_stderr, tx2));
+    let stderr_thread =
+        std::thread::spawn(move || forward_child_output(child_stderr, Stream::Stderr, tx2));
 
     drop(out_tx);
 
-    // Drain output lines, checking for cancel between receives.
+    let mut framers = [LineFramer::new(), LineFramer::new()];
+    let emit_chunk = |framers: &mut [LineFramer; 2], stream: Stream, chunk: &[u8]| {
+        framers[stream as usize].push(chunk, &mut |line| {
+            send(&Response::Out {
+                out: to_payload(&line),
+            })
+        });
+    };
+    let finish_framers = |framers: &mut [LineFramer; 2]| {
+        for framer in framers.iter_mut() {
+            framer.finish(&mut |line| {
+                send(&Response::Out {
+                    out: to_payload(&line),
+                })
+            });
+        }
+    };
+
+    // The command and its output can finish in either order, each followed by a
+    // bounded wait for the other. Cancel requests are serviced throughout:
+    // - output EOF first: `eof_deadline` bounds the wait for the command to exit,
+    //   then its tree is terminated;
+    // - command exit first: `command_exit_deadline` bounds how long output is
+    //   drained from descendants that inherited a pipe. A notify period still
+    //   pending when the action ends continues as a detached escalation.
+    //
+    // Kills pass the creation time read at spawn as the root identity, so they
+    // still find the command's descendants after the command itself has exited.
+    let root_identity = process_creation_time(child_pid);
     let mut escalation_deadline: Option<std::time::Instant> = None;
+    let mut tree_killed = false;
+    let mut command_exit_status = None;
+    let mut command_exit_deadline: Option<std::time::Instant> = None;
+    let mut readers_finished = false;
+    let mut eof_deadline: Option<std::time::Instant> = None;
     loop {
         // Check for cancel (non-blocking)
         if let Ok(method) = cancel_rx.try_recv() {
-            escalation_deadline = handle_cancel(child_pid, &method);
+            match handle_cancel(child_pid, root_identity, &method) {
+                Some(deadline) => escalation_deadline = Some(deadline),
+                None => tree_killed = true,
+            }
         }
 
         // If a soft signal was sent and the grace window expired, escalate.
-        if let Some(deadline) = escalation_deadline {
-            if std::time::Instant::now() >= deadline {
-                kill_process_tree(child_pid, None);
-                escalation_deadline = None;
+        if escalation_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            kill_process_tree(child_pid, root_identity);
+            escalation_deadline = None;
+            tree_killed = true;
+        }
+
+        // Command exit, not pipe closure, ends the action. A background descendant can
+        // inherit either pipe and keep the reader threads blocked after this process exits.
+        if command_exit_status.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    command_exit_status = Some(status);
+                    command_exit_deadline =
+                        Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
+                }
+                Ok(None) => {}
+                Err(e) => return Err(e.to_string()),
             }
         }
 
-        // Read output with a short timeout so we can check cancel periodically
-        match out_rx.recv_timeout(std::time::Duration::from_millis(50)) {
-            Ok(line) => {
-                send(&Response::Out { out: line });
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // Check if child has exited
-                if let Ok(Some(_)) = child.try_wait() {
-                    break;
+        if command_exit_status.is_some() {
+            // The action ends once the command's output settled: both pipes at EOF, or
+            // the drain deadline while a descendant still holds one. A notify period
+            // still pending at that point continues as a detached escalation, as the
+            // same-user path's delayed terminate does. Past the drain deadline the
+            // reader threads stay blocked and are detached below; they exit when that
+            // descendant closes the pipe or next tries to send.
+            let drain_over =
+                command_exit_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline);
+            if readers_finished || drain_over {
+                if let Some(deadline) = escalation_deadline {
+                    spawn_detached_escalation(child_pid, root_identity, deadline);
                 }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                // Both stdout and stderr closed
                 break;
             }
         }
+
+        if !tree_killed
+            && escalation_deadline.is_none()
+            && eof_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            // The command closed its output but is still running past the grace
+            // period, with no notify period pending. Terminate its tree rather than
+            // wait for it indefinitely.
+            kill_process_tree(child_pid, root_identity);
+            tree_killed = true;
+        }
+
+        if readers_finished {
+            // Nothing left to read; wait for the command exit with cancel polling.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
+        }
+
+        // Read output with a short timeout so cancel and command exit remain responsive.
+        match out_rx.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok((stream, chunk)) => emit_chunk(&mut framers, stream, &chunk),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                readers_finished = true;
+                if command_exit_status.is_none() {
+                    eof_deadline =
+                        Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
+                }
+            }
+        }
     }
 
-    // Drain until both reader threads finish and drop their senders. With the
-    // bounded channel a `try_recv` pass followed by `join` could deadlock: a
-    // reader parked in `send` on a full queue would never exit, and nothing
-    // would drain. Blocking `recv` returns Err(Disconnected) only after both
-    // threads have flushed their final (possibly newline-less) line via
-    // `framer.finish()` and exited, so this delivers everything and makes the
-    // joins below immediate. Its wait is bounded by the readers reaching EOF,
-    // the same bound the joins already had.
-    while let Ok(line) = out_rx.recv() {
-        send(&Response::Out { out: line });
-    }
+    finish_framers(&mut framers);
 
-    // Wait for child to exit
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = match command_exit_status {
+        Some(status) => status,
+        None => child.wait().map_err(|e| e.to_string())?,
+    };
     let exit_code = status.code().unwrap_or(-1);
 
-    let _ = stdout_thread.join();
-    let _ = stderr_thread.join();
+    if readers_finished {
+        let _ = stdout_thread.join();
+        let _ = stderr_thread.join();
+    }
 
     Ok(exit_code)
 }
 
-/// Frame `reader` into bounded lines, one Out payload per line sent via `tx`.
+/// Which child pipe a chunk came from; indexes the runner's per-stream framers.
+#[derive(Clone, Copy)]
+enum Stream {
+    Stdout = 0,
+    Stderr = 1,
+}
+
+/// Forward raw chunks of `reader` to `tx` until EOF or a read error.
 ///
-/// Caps per-line memory at 64 KiB, escapes invalid UTF-8 instead of erroring
-/// the thread, and flushes the trailing partial line at EOF. Aggregate memory
-/// is bounded by the sync channel: `send` parks this thread when the queue is
-/// full, so a slow consumer backpressures into the child's pipe instead of
-/// growing the queue. Blocking 8 KiB reads on this dedicated thread are fine.
-fn frame_child_output<R: Read>(mut reader: R, tx: mpsc::SyncSender<String>) {
-    let mut framer = LineFramer::new();
+/// Blocking 8 KiB reads on this dedicated thread are fine. Aggregate memory is
+/// bounded by the sync channel: `send` parks this thread when the queue is full,
+/// so a slow consumer backpressures into the child's pipe instead of growing
+/// the queue. A dropped receiver ends the thread.
+fn forward_child_output<R: Read>(
+    mut reader: R,
+    stream: Stream,
+    tx: mpsc::SyncSender<(Stream, Vec<u8>)>,
+) {
     let mut buf = [0u8; 8 * 1024];
     loop {
         let n = match reader.read(&mut buf) {
-            Ok(0) => break, // EOF
+            Ok(0) => return, // EOF
             Ok(n) => n,
             // A signal can interrupt the read mid-call; retry rather than end the stream.
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break, // read error ends the thread, as lines() did
+            Err(_) => return, // a read error ends the stream like EOF
         };
-        let mut lines = Vec::new();
-        framer.push(&buf[..n], &mut |line| lines.push(to_payload(&line)));
-        for line in lines {
-            if tx.send(line).is_err() {
-                return; // receiver dropped; stop without flushing
-            }
-        }
-    }
-    let mut lines = Vec::new();
-    framer.finish(&mut |line| lines.push(to_payload(&line)));
-    for line in lines {
-        if tx.send(line).is_err() {
-            return;
+        if tx.send((stream, buf[..n].to_vec())).is_err() {
+            return; // receiver dropped
         }
     }
 }
@@ -200,12 +278,47 @@ fn to_payload(line: &str) -> String {
     fit_out_payload(stripped).to_string()
 }
 
+/// Kill the command's process tree at `deadline` from a detached thread.
+///
+/// Used when an action ends while a notify period is still pending: the remaining
+/// tree keeps its notify period, and the helper delivers the escalation without
+/// holding the action open, provided it is still running at the deadline. A
+/// helper shutdown before then ends this thread with the process and leaves the
+/// tree alone, as the same-user `spawn_delayed_terminate` task does when its
+/// runtime is dropped.
+///
+/// By the time the thread fires, `run_command` has returned and dropped its
+/// `Child`, so nothing pins the PID: without a creation time read at spawn the
+/// tree is not walked at all, as in the same-user `spawn_delayed_terminate`
+/// (the helper can't log the skip; see specs/sessions/subprocess.md § Root
+/// identity).
+fn spawn_detached_escalation(
+    child_pid: u32,
+    root_identity: Option<u64>,
+    deadline: std::time::Instant,
+) {
+    let Some(root_ct) = root_identity else {
+        return;
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+        kill_process_tree(child_pid, Some(root_ct));
+    });
+}
+
 /// Handle a cancel request. Returns an escalation deadline for soft signals
-/// (the caller must force-kill if the child is still alive after this instant).
-fn handle_cancel(child_pid: u32, method: &CancelMethod) -> Option<std::time::Instant> {
+/// (the caller must force-kill if the tree is still alive after this instant);
+/// `None` means the tree was killed. `root_identity` is the creation time read
+/// at spawn, which lets a kill find the command's descendants after the command
+/// has exited.
+fn handle_cancel(
+    child_pid: u32,
+    root_identity: Option<u64>,
+    method: &CancelMethod,
+) -> Option<std::time::Instant> {
     match method {
         CancelMethod::Terminate => {
-            kill_process_tree(child_pid, None);
+            kill_process_tree(child_pid, root_identity);
             None
         }
         CancelMethod::NotifyThenTerminate {
@@ -214,7 +327,7 @@ fn handle_cancel(child_pid: u32, method: &CancelMethod) -> Option<std::time::Ins
             // Platform-appropriate soft signal
             if !send_ctrl_break(child_pid) {
                 // Couldn't even deliver the signal; kill immediately.
-                kill_process_tree(child_pid, None);
+                kill_process_tree(child_pid, root_identity);
                 None
             } else {
                 // Signal delivered — give the child the notify period to exit.
@@ -298,15 +411,22 @@ mod tests {
         out
     }
 
-    /// Drive the real `frame_child_output` over `input` (a `&[u8]` is a
-    /// `Read`), returning the payloads its thread would send. Both the stdout
-    /// and stderr threads call this one function, so exercising it once covers
-    /// the framing both channels receive. Runs single-threaded, so the
-    /// capacity must exceed the lines any one test emits (all emit < 10).
+    /// Drive the real `forward_child_output` over `input` (a `&[u8]` is a
+    /// `Read`) and frame its chunks the way the runner does, returning the
+    /// payloads the runner would send. Both the stdout and stderr threads call
+    /// this one function, so exercising it once covers the framing both
+    /// channels receive. Runs single-threaded, so the capacity must exceed the
+    /// chunks any one test emits (all emit < 256).
     fn frame_reader(input: &[u8]) -> Vec<String> {
-        let (tx, rx) = mpsc::sync_channel::<String>(OUT_QUEUE_LINES);
-        frame_child_output(input, tx);
-        rx.into_iter().collect()
+        let (tx, rx) = mpsc::sync_channel::<(Stream, Vec<u8>)>(OUT_QUEUE_CHUNKS);
+        forward_child_output(input, Stream::Stdout, tx);
+        let mut framer = LineFramer::new();
+        let mut out = Vec::new();
+        for (_, chunk) in rx.into_iter() {
+            framer.push(&chunk, &mut |line| out.push(to_payload(&line)));
+        }
+        framer.finish(&mut |line| out.push(to_payload(&line)));
+        out
     }
 
     /// Guards CRLF stripping: the framer keeps the `\r` (only `\n` ends a
@@ -487,10 +607,11 @@ mod tests {
     }
 
     /// Guards stdout/stderr symmetry: both threads route through this one
-    /// `frame_child_output`, so this shared-path check (lines split on `\n`,
-    /// CRLF stripped, EOF partial flushed) is the framing both channels get.
+    /// `forward_child_output` and one per-stream `LineFramer`, so this
+    /// shared-path check (lines split on `\n`, CRLF stripped, EOF partial
+    /// flushed) is the framing both channels get.
     #[test]
-    fn frame_child_output_shared_by_both_channels() {
+    fn forward_child_output_shared_by_both_channels() {
         assert_eq!(
             frame_reader(b"one\r\ntwo\nthree"),
             vec!["one".to_string(), "two".to_string(), "three".to_string()]

@@ -46,6 +46,10 @@ pub mod win32_permissions;
 #[path = "helper/src/framer.rs"]
 mod helper_framer;
 
+#[cfg(test)]
+#[path = "helper/src/runner_common.rs"]
+mod helper_runner_common;
+
 // The helper's wire protocol, included under test only so
 // `cross_user_helper::helper_cancel_line`'s output can be parsed by the
 // helper's own `Command` deserializer. The session doesn't use it at run

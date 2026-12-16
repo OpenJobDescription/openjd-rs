@@ -16,6 +16,7 @@ mod process_tree_win;
 mod protocol;
 #[cfg(unix)]
 mod runner;
+mod runner_common;
 #[cfg(windows)]
 mod runner_win;
 #[cfg(windows)]
