@@ -131,6 +131,13 @@ current behavior follow quality-criteria §3: cite `file:line`, or run it.
 - Write spec text and comments about the code as it is, not about the change
   or what it replaced. That history goes in the commit message (Q10).
 - Strike through resolved report items in the same change (Q9).
+- Write a change summary and, when the change touches code, its call stack.
+  The change summary says in two to four sentences what was wrong or missing
+  and what the change does, and follows one real input through it. The call
+  stack runs from each entry point a caller uses down to every function the
+  change adds or changes, with loops and error paths marked. Update both when
+  a fix round changes what they describe. The auditors use them (step 5), and
+  the PR description gives them (see "The pull request").
 
 ### 4. Gate
 
@@ -260,7 +267,8 @@ Give the auditor these inputs:
    of scope, or decided by the user and the decision), and the root-cause
    class of each high (step 7);
 7. for a change that edits spec, doc or skill text, the standing audit
-   checklist (below), if the project keeps one.
+   checklist (below), if the project keeps one;
+8. the change summary and the call stack from step 3.
 
 **Standing audit checklist.** The project that runs the loop may keep one file
 of the checks its auditors have found worth repeating, such as how to
@@ -283,6 +291,12 @@ Instruct the auditor to:
 - write, compile, and run its own probe tests to explore the change and to
   produce the evidence §3 requires. Reading alone is not enough to confirm a
   bug, a gap in test coverage, or a fix;
+- read the change summary, then use the call stack to look around the
+  change. For each function the change adds or changes, read where its
+  inputs come from, the whole of each function it calls, every reader of what
+  it returns or writes, and what one pass of each of its loops costs. An
+  assumption the change makes about one of these that does not hold is a
+  finding;
 - apply the criteria to the change **and its blast radius**: the code that
   calls what changed, specs and docs anywhere in the repo that describe it
   (Q8), and tests that should have changed but did not;
@@ -517,6 +531,10 @@ that a caller can observe:
 - error kinds and variants, error messages, field paths, and column offsets;
 - the sequence of status callbacks;
 - metrics such as `peak_memory`, and limits.
+
+The description gives the change summary from step 3 under "What was the
+problem/requirement?" and the call stack under "What was the solution?", so
+that a reviewer can follow the change from its entry point.
 
 For a change to a public type, signature, error variant, or rendered value,
 they also say what each consumer outside this repository needs when it next
