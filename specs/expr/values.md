@@ -137,7 +137,11 @@ The estimator is intentionally conservative — it sums `len * size_of::<ExprVal
 plus each element's `heap_size()`, which is an upper bound on the resulting
 list's own heap size regardless of which typed-list variant `make_list`
 ultimately produces. A false early rejection (estimator over-counts) is
-preferable to a late rejection (allocation already happened).
+preferable to a late rejection (allocation already happened). It also adds the
+elements' spare capacity, since the list is built in their buffer, and for a
+list of strings or paths the `len × size_of::<String>()` buffer it is shrunk
+into, and for a list of bools the buffer it is collected into, up to twice its
+length, each live beside the original while it is copied.
 
 See `crates/openjd-expr/src/value.rs`.
 
@@ -287,7 +291,8 @@ regardless of variant. The variable part is heap allocations:
 | ListBool | vec capacity |
 | ListInt | vec capacity × 8 |
 | ListFloat | vec capacity × 16 |
-| ListString, ListPath, ListList | cached `usize` field (sum of element heap sizes + vec buffer) |
+| ListString, ListPath | cached `usize` field (vec capacity × 24 + each string's capacity; the vec is shrunk to its length when built) |
+| ListList | cached `usize` field (sum of element heap sizes + vec buffer) |
 | RangeExpr | heap size of internal range vectors |
 
 The evaluator calls `_track(value)` after creating a value and `_release(value)` before

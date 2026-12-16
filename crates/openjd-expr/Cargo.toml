@@ -19,6 +19,7 @@ shlex = { workspace = true }
 thiserror = { workspace = true }
 regex = { workspace = true }
 regex-syntax = { workspace = true }
+regex-automata = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # Shortest round-trip digits for `format_float`. Rust's own `{}` shortest form

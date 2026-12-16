@@ -273,7 +273,7 @@ pub fn count_fn(ctx: Ctx, a: &[ExprValue]) -> R {
 /// Extract the optional third `maxsplit` argument for split()/rsplit().
 /// Negative values mean "no limit", matching Python's `str.split`.
 /// (`re_split` deliberately differs: Python's `re.split` treats negative as
-/// "no splits" and 0 as unlimited — see `functions/regex.rs`.)
+/// "no splits" and 0 as unlimited — see `functions/regex/mod.rs`.)
 ///
 /// The `i64 -> usize` conversion saturates rather than casting: on 32-bit
 /// targets `usize` is narrower than `i64`, and a plain `as` cast would wrap a
