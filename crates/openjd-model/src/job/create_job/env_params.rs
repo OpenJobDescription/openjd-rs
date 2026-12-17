@@ -1978,6 +1978,10 @@ pub(crate) fn report_enable_if_errors(
 /// applies to some Step of `states` that is not stopped (its status after
 /// step 4 is not `Declined`, and so is `Entered`, `Disabled` or
 /// `Superseded` after step 6), filed after every Step's errors of step 5.
+/// Whether it applies does not depend on its own `enableIf` (§3.2
+/// constraint 7), so before the Job is created, where step 6 may leave its
+/// status `NotKnown`, it applies to a Step where step 4 alone certainly
+/// enters it.
 pub(crate) fn report_unreachable_attachments(
     envs: &Environments<'_>,
     states: &[StepState<'_>],
@@ -1986,11 +1990,10 @@ pub(crate) fn report_unreachable_attachments(
     use EnvironmentStatus::{Disabled, Entered, Superseded};
     let applies = |doc: usize| {
         states.iter().any(|state| {
+            let env = &state.envs[doc];
             !state.stopped
-                && matches!(
-                    state.envs[doc].status,
-                    Some(Entered | Disabled | Superseded)
-                )
+                && (matches!(env.status, Some(Entered | Disabled | Superseded))
+                    || envs.get(doc).step_status(env.entry, true) == KnownStatus::Known(Entered))
         })
     };
     envs.attachments

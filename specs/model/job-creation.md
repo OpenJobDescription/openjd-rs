@@ -1454,7 +1454,11 @@ takes what template validation knows of it (§7.6 rule 5), with the list known. 
   `Job.EnvNames` and the Environment's own `Env.*` values; and so is a stopped Step's Step
   Environment's, where it reads nothing but what the Step's known scope binds, its `let` bindings
   unresolved as at job creation. Where that is not certain, job creation's message would be the
-  per-Step one, so nothing is reported;
+  per-Step one, so nothing is reported. An unreachable attachment's parameters without a
+  `default` ([Unreachable attachments](#attached-environment-templates)) are reported where it
+  applies to a Step that is not stopped, which does not depend on its own `enableIf` (§3.2
+  constraint 7): where step 4 alone certainly enters it, it applies, even where step 6 leaves it
+  `NotKnown`;
 - step 7: the value checks are reported for each Environment certainly `Entered`, and the
   single-layer rule counts the Environments and Step Environments certainly entered, with the
   layer function template validation and job creation share (`wrap_layers_of_documents`), so this
