@@ -1972,8 +1972,9 @@ pub(crate) fn report_enable_if_errors(
     }
 }
 
-/// §3.2 constraint 7 for the attachments no enabled entry can reach
-/// (§3.2.1 items 3 and 4): one error at each with parameters without a
+/// §3.2 constraint 7 for the attachments no enabled entry can reach (§3.2.1
+/// items 3 and 4, and every attachment to a Job Template that does not
+/// list `ENV_PARAMS`, §3.2 item 3): one error at each with parameters without a
 /// `default` ([`environment_templates::Attachments::report_unreachable`]), where it
 /// applies to some Step of `states` that is not stopped (its status after
 /// step 4 is not `Declined`, and so is `Entered`, `Disabled` or

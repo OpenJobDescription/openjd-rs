@@ -718,7 +718,8 @@ fn unreachable_attachments() {
 }
 
 /// §3.2 constraint 7 for an attachment no enabled entry can reach (§3.2.1
-/// items 3 and 4), with a parameter without a `default`: it applies to every
+/// items 3 and 4, and an attachment to a Job Template that does not list
+/// `ENV_PARAMS`, §3.2 item 3), with a parameter without a `default`: it applies to every
 /// Step that does not decline it whatever its own `enableIf`, so `check`
 /// rejects the submission with job creation's error whether that
 /// `enableIf` is absent, a literal, or an expression `check` cannot
@@ -745,6 +746,11 @@ fn an_unreachable_attachment_is_held_to_constraint_7_whatever_its_enable_if() {
                       decline it with a disabled entry, whatever its enableIf and exclusiveGroup \
                       (§3.2 constraint 7), and at least one Step does not decline it";
     let always = "Its activation is ALWAYS, so every Session enters it";
+    let no_env_params = "is attached to a Job Template that does not list ENV_PARAMS, so no \
+                         'environment:' dependency can reach it (Template Schemas §3.2 item 3)";
+    let expr_only =
+        format!("specificationVersion: jobtemplate-2023-09\nextensions: [EXPR]\nname: J\n{STEP}");
+    let no_extensions = format!("{PLAIN_HEAD}{STEP}");
     let needs_n_if = |activation: &str, enable_if: &str| {
         attached_env(
             "A",
@@ -781,6 +787,16 @@ fn an_unreachable_attachment_is_held_to_constraint_7_whatever_its_enable_if() {
                     Gives::Same(vec![unreachable(0, item_4, how)]),
                 ),
             ));
+            for (template, jt) in [("EXPR only", &expr_only), ("no extensions", &no_extensions)] {
+                rows.push((
+                    format!("a Job Template with {template}, {activation}, enableIf {enable_if}"),
+                    case(
+                        jt,
+                        &[&a],
+                        Gives::Same(vec![unreachable(0, no_env_params, how)]),
+                    ),
+                ));
+            }
         }
         let a = needs_n_if("BY_DEFAULT", enable_if);
         rows.push((
