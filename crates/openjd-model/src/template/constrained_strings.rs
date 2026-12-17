@@ -16,7 +16,7 @@ pub struct Identifier(pub String);
 /// Whether `s` is an `<Identifier>` (Template Schemas §7.1),
 /// `[A-Za-z_][A-Za-z0-9_]*`: an ASCII letter or `_`, then ASCII letters,
 /// digits, or `_`, of any length.
-pub(crate) fn is_identifier(s: &str) -> bool {
+pub fn is_identifier(s: &str) -> bool {
     let mut chars = s.chars();
     chars
         .next()

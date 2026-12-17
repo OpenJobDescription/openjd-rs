@@ -710,7 +710,7 @@ pub struct CallerLimits {
     /// the same stages as [`max_eval_memory_bytes`](Self::max_eval_memory_bytes).
     pub max_eval_operations: Option<usize>,
     /// Accept a template that lists `ENV_PARAMS` (RFC 0010), whose support
-    /// is not complete. Not a limit: an opt-in for this crate's own tests,
+    /// is not complete. Not a limit: an opt-in for the workspace's own tests,
     /// which may change or go away in any release. With the default
     /// `false`, decoding reports `ENV_PARAMS` as an unsupported extension
     /// name, as for an unknown one, even when `supported_extensions` lists

@@ -27,6 +27,7 @@
 //! The rule's heuristic assumes web-application session cookies, which is not
 //! the concept modeled here.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,7 +36,7 @@ use std::time::Duration;
 
 use openjd_expr::function_library::FunctionLibrary;
 use openjd_expr::path_mapping::{PathMapper, PathMappingRule};
-use openjd_model::job::{Environment, StepScript};
+use openjd_model::job::{Environment, EnvironmentParameterValues, StepScript};
 use openjd_model::symbol_table::SymbolTable;
 use openjd_model::types::JobParameterValues;
 use tokio_util::sync::CancellationToken;
@@ -632,6 +633,12 @@ pub struct Session {
     /// files do not accumulate on disk; contents are re-written per invocation
     /// so each invocation starts from the authored content.
     wrap_env_file_records: HashMap<EnvironmentIdentifier, EmbeddedFiles>,
+    /// `ENV_PARAMS`: the Environment parameter values each entered
+    /// Environment was entered with, keyed by identifier. Kept until the
+    /// Environment is exited, so its `onEnter`, wrap hooks, and `onExit`
+    /// all bind the same `Env.Param.*` / `Env.RawParam.*` values (Template
+    /// Schemas §3.2.2). An Environment entered without values has no entry.
+    environment_parameters: HashMap<EnvironmentIdentifier, EnvironmentParameterValues>,
     // Env var tracking
     env_vars: HashMap<String, String>,
     process_env: HashMap<String, String>,
@@ -683,6 +690,7 @@ impl Session {
             environments: HashMap::new(),
             environments_entered: Vec::new(),
             wrap_env_file_records: HashMap::new(),
+            environment_parameters: HashMap::new(),
             env_vars: HashMap::new(),
             process_env: HashMap::new(),
             created_env_vars: HashMap::new(),
@@ -954,6 +962,7 @@ impl Session {
             environments: HashMap::new(),
             environments_entered: Vec::new(),
             wrap_env_file_records: HashMap::new(),
+            environment_parameters: HashMap::new(),
             env_vars: HashMap::new(),
             process_env,
             created_env_vars: HashMap::new(),
@@ -1459,7 +1468,10 @@ impl Session {
     }
 
     /// Enter an environment asynchronously (non-blocking).
-    /// Returns the environment identifier on success.
+    /// Returns the environment identifier on success; use
+    /// [`enter_environment_with_output`](Self::enter_environment_with_output)
+    /// to also get the stdout of the `onEnter` script, which the Session
+    /// captures when [`SessionConfig::debug_collect_stdout`] is true.
     ///
     /// `resolved_symtab` is optional, and supplying it here is equivalent to
     /// setting [`Environment::resolved_symtab`]. The environment's `variables`,
@@ -1471,39 +1483,85 @@ impl Session {
     /// [`exit_environment`](Self::exit_environment) and the RFC 0008 wrap
     /// hooks, see the same table either way.
     ///
+    /// `parameters` is the Environment's parameter values (`ENV_PARAMS`,
+    /// Template Schemas §3.2.2): the entry of the Step's
+    /// [`environment_parameters`](openjd_model::job::Step::environment_parameters)
+    /// for this Environment, or `None` for an Environment that declares no
+    /// parameters, which binds no `Env.Param.*` or `Env.RawParam.*` symbols.
+    /// Its `environment` must equal `env.name`; its `document` is not checked,
+    /// since a `job::Environment` does not record its document, so the caller
+    /// picks the entry by `(document, environment)`. Each entry of its `values`
+    /// table is bound as `Env.Param.<name>` and `Env.RawParam.<name>` for
+    /// this Environment's `variables`, its script `let` bindings, `onEnter`,
+    /// `onExit`, embedded files, and (when it defines RFC 0008 wrap hooks)
+    /// its wrap hooks, and for nothing else: not for Tasks, other
+    /// Environments, or a wrap hook of another Environment that wraps this
+    /// one's actions. A PATH value, and each element of a `LIST[PATH]` value,
+    /// is path-mapped in `Env.Param.<name>` with the Session's rules and left
+    /// as given in `Env.RawParam.<name>`. Values are not checked against the
+    /// parameter definitions: job creation already did, and path mapping does
+    /// not re-check them (§4.5). The Session keeps the values until the
+    /// Environment is exited; read them back with
+    /// [`environment_parameters`](Self::environment_parameters).
+    ///
     /// # Errors
     ///
     /// [`SessionError::InvalidState`] if the session isn't `Ready`,
     /// [`SessionError::DuplicateEnvironment`] if `identifier` is already
     /// entered, or [`SessionError::MultipleWrapEnvironments`] under the RFC
-    /// 0008 single-layer rule. These change nothing.
+    /// 0008 single-layer rule. With `parameters`, also
+    /// [`SessionError::InvalidEnvironmentParameters`] when they name another
+    /// Environment or their table cannot be bound, and
+    /// [`SessionError::Runtime`] when a PATH value, or an element of a
+    /// `LIST[PATH]` value, is longer than
+    /// [`MAX_PATH_LEN`](openjd_expr::path_mapping::MAX_PATH_LEN) bytes, so
+    /// path mapping refuses it. These are raised before any state for the
+    /// Environment is recorded, and change nothing.
     ///
     /// Any other error fails the action and makes the session ending-only;
     /// the environment stays entered, so the caller must still exit it (it
     /// is the last entry of
     /// [`environments_entered`](Self::environments_entered)). For a failure
     /// before the `onEnter` subprocess starts — an undeserializable
-    /// `resolved_symtab`, a `variables` value that can't be resolved, a path
-    /// mapping or wrap-hook setup error — the action status is `Failed` with
-    /// the error's message, as in the Python runtime; this is the only kind
-    /// of failure possible when the environment has no `onEnter`. If the
-    /// `onEnter` runs and ends non-`Success`, the error is
-    /// [`SessionError::EnvironmentScriptFailed`] and the action status is
-    /// that terminal state (`Failed`, `Canceled` or `Timeout`).
+    /// `resolved_symtab`, a `variables` value or an action that can't be
+    /// resolved ([`SessionError::FormatString`]), a path mapping or wrap-hook
+    /// setup error — the action status is `Failed` with the error's message, as in
+    /// the Python runtime; this is the only kind of failure possible when the
+    /// environment has no `onEnter`. If the `onEnter` runs and ends
+    /// non-`Success`, the error is [`SessionError::EnvironmentScriptFailed`]
+    /// and the action status is that terminal state (`Failed`, `Canceled` or
+    /// `Timeout`). See `specs/sessions/error-handling.md`.
     pub async fn enter_environment(
         &mut self,
         env: &Environment,
         resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
+        parameters: Option<&EnvironmentParameterValues>,
         identifier: Option<&str>,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<String, SessionError> {
         let (id, _stdout) = self
-            .enter_environment_with_output(env, resolved_symtab, identifier, os_env_vars)
+            .enter_environment_with_output(
+                env,
+                resolved_symtab,
+                parameters,
+                identifier,
+                os_env_vars,
+            )
             .await?;
         Ok(id)
     }
 
-    /// Enter an environment, returning both the identifier and the stdout from the onEnter script.
+    /// Enter an environment, returning both the identifier and the stdout
+    /// from the `onEnter` script. The stdout is empty when the Environment
+    /// has no `onEnter`, and when
+    /// [`SessionConfig::debug_collect_stdout`] is false, since the Session
+    /// captures it only then.
+    ///
+    /// `resolved_symtab`, `parameters`, `identifier` and `os_env_vars` are as
+    /// for [`enter_environment`](Self::enter_environment): `parameters` is
+    /// the Environment's parameter values (`ENV_PARAMS`, Template Schemas
+    /// §3.2.2), bound as `Env.Param.*` and `Env.RawParam.*` for this
+    /// Environment only, or `None` for an Environment that declares none.
     ///
     /// # Errors
     ///
@@ -1512,6 +1570,7 @@ impl Session {
         &mut self,
         env: &Environment,
         resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
+        parameters: Option<&EnvironmentParameterValues>,
         identifier: Option<&str>,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<(String, String), SessionError> {
@@ -1548,6 +1607,25 @@ impl Session {
             }
         }
 
+        // ENV_PARAMS: bind this Environment's own parameter values. Checked
+        // here, before any state for the Environment is recorded, so a
+        // rejected entry leaves the Session Ready with nothing to clean up.
+        let env_param_symbols = match parameters {
+            Some(p) => {
+                if p.environment != env.name {
+                    return Err(SessionError::InvalidEnvironmentParameters {
+                        environment: env.name.clone(),
+                        reason: format!(
+                            "the values are for Environment '{}'.",
+                            shortened(&p.environment)
+                        ),
+                    });
+                }
+                Some(self.environment_parameter_symbols(&env.name, p)?)
+            }
+            None => None,
+        };
+
         let identifier = match identifier {
             Some(id) => id.to_string(),
             None => format!("{}:{}", self.session_id, uuid::Uuid::new_v4().simple()),
@@ -1565,6 +1643,10 @@ impl Session {
             stored_env.resolved_symtab = Some(st.clone());
         }
         self.environments.insert(identifier.clone(), stored_env);
+        if let Some(p) = parameters {
+            self.environment_parameters
+                .insert(identifier.clone(), p.clone());
+        }
         self.environments_entered.push(identifier.clone());
         self.created_env_vars
             .insert(identifier.clone(), HashMap::new());
@@ -1584,10 +1666,11 @@ impl Session {
             Ok(symtab) => symtab,
             Err(e) => return Err(self.fail_action_before_start(&banner, e)),
         };
-
         // Set static variables. All of them resolve before any is set, so a
-        // failure sets none of them, as in the Python runtime.
-        let variables = match self.resolve_env_variables(env, &symtab) {
+        // failure sets none of them, as in the Python runtime. They resolve
+        // in the Environment's own scope, with its Env.Param.*.
+        let own_symtab = with_layer(&symtab, env_param_symbols.as_ref());
+        let variables = match self.resolve_env_variables(env, &own_symtab) {
             Ok(variables) => variables,
             Err(e) => return Err(self.fail_action_before_start(&banner, e)),
         };
@@ -1632,20 +1715,18 @@ impl Session {
                 .as_ref()
                 .and_then(|s| s.actions.on_enter.as_ref())
                 .expect("outer branch guard");
-            let wrap_action = self.wrap_env_excluding(&identifier).and_then(|outer| {
-                outer
-                    .script
-                    .as_ref()
-                    .and_then(|s| s.actions.on_wrap_env_enter.as_ref())
-                    .cloned()
-                    .map(|action| (WrapEnvironmentScope::from(outer), action))
-            });
+            let wrap_env_id = self.wrap_env_id_excluding(&identifier).cloned();
+            let wrap_action = self
+                .wrap_scope(wrap_env_id.as_ref(), |a| &a.on_wrap_env_enter)
+                .map_err(|e| self.fail_action_setup(e))?;
 
             let lib = self.library.clone();
             if let Some((wrap_env, _)) = wrap_action.as_ref() {
                 // Build inner_symtab BEFORE registering wrap env files so the
                 // inner scope is derived from a symtab that does NOT contain
                 // the wrapper's Env.File.* entries — preventing scope leak.
+                // The inner scope is this Environment's own, with its
+                // Env.Param.*; the hook's scope (`action_symtab`) is not.
                 let inner_symtab = self
                     .build_wrapped_inner_scope(
                         EmbeddedFilesScope::Env,
@@ -1653,14 +1734,13 @@ impl Session {
                         env.script
                             .as_ref()
                             .and_then(|s| s.embedded_files.as_deref()),
-                        &action_symtab,
+                        &with_layer(&action_symtab, env_param_symbols.as_ref()),
                         Some(&lib),
                     )
                     .map_err(|e| self.fail_action_setup(e))?;
 
                 // Register wrap env's embedded file paths BEFORE seed so the
                 // wrap env's let bindings can reference Env.File.*.
-                let wrap_env_id = self.wrap_env_id_excluding(&identifier).cloned();
                 if let Some(ref wid) = wrap_env_id {
                     let files = self
                         .environments
@@ -1689,6 +1769,11 @@ impl Session {
                     self.write_wrap_env_file_contents(wid, &action_symtab, Some(&lib))
                         .map_err(|e| self.fail_action_setup(e))?;
                 }
+            }
+
+            // Unwrapped, the onEnter runs in this Environment's own scope.
+            if let (None, Some(layer)) = (&wrap_action, &env_param_symbols) {
+                action_symtab.merge_from(layer);
             }
 
             // The effective action is now resolved (wrap hook or the env's
@@ -1939,6 +2024,14 @@ impl Session {
             });
         }
 
+        // ENV_PARAMS: the onExit binds the values the Environment was
+        // entered with (How Jobs Are Run, Environment Parameters), not anything the caller passes now.
+        // This rebuilds the symbols enter built from the same stored values.
+        // It cannot fail here once enter succeeded: the only step that reads
+        // more than the values is path mapping, which reads the current
+        // rules, and it fails only on the unmapped value's length.
+        let env_param_symbols = self.stored_environment_parameter_symbols(identifier)?;
+
         // Evaluate env vars BEFORE removing from tracking (matching Python)
         // Box to keep off the async state machine — see run_task for rationale.
         let env_vars = Box::new(self.evaluate_env_vars(os_env_vars));
@@ -1958,6 +2051,7 @@ impl Session {
             }
         })?;
         self.environments_entered.pop();
+        self.environment_parameters.remove(identifier);
 
         // Evict the wrap-env file cache unconditionally alongside other
         // environment teardown. This runs before the exit script so the
@@ -2035,27 +2129,25 @@ impl Session {
 
             // RFC 0008: does an outer active wrap env wrap this onExit?
             // The env being exited has already been popped from the stack
-            // by this point, so `active_wrap_env` correctly returns only
+            // by this point, so `active_wrap_env_id` correctly returns only
             // the remaining envs — which is what we want.
             let inner_on_exit = env
                 .script
                 .as_ref()
                 .and_then(|s| s.actions.on_exit.as_ref())
                 .expect("outer branch guard");
-            let wrap_action = self.active_wrap_env().and_then(|outer| {
-                outer
-                    .script
-                    .as_ref()
-                    .and_then(|s| s.actions.on_wrap_env_exit.as_ref())
-                    .cloned()
-                    .map(|action| (WrapEnvironmentScope::from(outer), action))
-            });
+            let wrap_env_id = self.active_wrap_env_id().cloned();
+            let wrap_action = self
+                .wrap_scope(wrap_env_id.as_ref(), |a| &a.on_wrap_env_exit)
+                .map_err(|e| self.fail_action_setup(e))?;
 
             let lib = self.library.clone();
             if let Some((wrap_env, _)) = wrap_action.as_ref() {
                 // Build inner_symtab BEFORE registering wrap env files so the
                 // inner scope is derived from a symtab that does NOT contain
                 // the wrapper's Env.File.* entries — preventing scope leak.
+                // As on the onEnter path, the inner scope has the exiting
+                // Environment's Env.Param.* and the hook's does not.
                 let inner_symtab = self
                     .build_wrapped_inner_scope(
                         EmbeddedFilesScope::Env,
@@ -2063,14 +2155,13 @@ impl Session {
                         env.script
                             .as_ref()
                             .and_then(|s| s.embedded_files.as_deref()),
-                        &action_symtab,
+                        &with_layer(&action_symtab, env_param_symbols.as_ref()),
                         Some(&lib),
                     )
                     .map_err(|e| self.fail_action_setup(e))?;
 
                 // Register wrap env's embedded file paths BEFORE seed so the
                 // wrap env's let bindings can reference Env.File.*.
-                let wrap_env_id = self.active_wrap_env_id().cloned();
                 if let Some(ref wid) = wrap_env_id {
                     let files = self
                         .environments
@@ -2099,6 +2190,11 @@ impl Session {
                     self.write_wrap_env_file_contents(wid, &action_symtab, Some(&lib))
                         .map_err(|e| self.fail_action_setup(e))?;
                 }
+            }
+
+            // Unwrapped, the onExit runs in this Environment's own scope.
+            if let (None, Some(layer)) = (&wrap_action, &env_param_symbols) {
+                action_symtab.merge_from(layer);
             }
 
             // See the onEnter path: record the effective action's cancel
@@ -2307,14 +2403,10 @@ impl Session {
         }
 
         let wrap_action: Option<openjd_model::job::Action> = self
-            .active_wrap_env()
-            .and_then(|wrap_env| {
-                wrap_env
-                    .script
-                    .as_ref()
-                    .and_then(|s| s.actions.on_wrap_task_run.clone())
-                    .map(|action| (WrapEnvironmentScope::from(wrap_env), action))
+            .wrap_scope(wrap_env_id_and_files.as_ref().map(|(id, _)| id), |a| {
+                &a.on_wrap_task_run
             })
+            .map_err(|e| self.fail_action_setup(e))?
             .map(|(wrap_env, action)| {
                 // Seed WrappedAction.* / WrappedStep.Name from the step's own
                 // onRun. The wrapped onRun resolves against the STEP's own
@@ -2914,6 +3006,170 @@ impl Session {
         &self.job_parameter_values
     }
 
+    /// The Environment parameter values (`ENV_PARAMS`) that the entered
+    /// Environment `identifier` was entered with: the `parameters` argument
+    /// of [`enter_environment`](Self::enter_environment) or
+    /// [`enter_environment_with_output`](Self::enter_environment_with_output).
+    ///
+    /// `None` when no such Environment is entered, or when it was entered
+    /// without values. A scheduler compares these with a Step's
+    /// [`environment_parameters`](openjd_model::job::Step::environment_parameters)
+    /// (using [`EnvironmentParameterValues::values_equal`]) to decide whether
+    /// this Session may run the Step's Tasks (How Jobs Are Run, Environment
+    /// Parameters; Template Schemas §3.2.2 defines equality).
+    pub fn environment_parameters(&self, identifier: &str) -> Option<&EnvironmentParameterValues> {
+        self.environment_parameters.get(identifier)
+    }
+
+    /// The `Env.Param.*` / `Env.RawParam.*` symbols of the entered
+    /// Environment `identifier`, from the values it was entered with, mapped
+    /// with the Session's current path-mapping rules. `Ok(None)` when the
+    /// Environment was entered without values.
+    fn stored_environment_parameter_symbols(
+        &self,
+        identifier: &EnvironmentIdentifier,
+    ) -> Result<Option<SymbolTable>, SessionError> {
+        self.environment_parameters
+            .get(identifier)
+            .map(|p| self.environment_parameter_symbols(&p.environment, p))
+            .transpose()
+    }
+
+    /// Build the `Env.Param.<name>` and `Env.RawParam.<name>` symbols for
+    /// one Environment's parameter values (`ENV_PARAMS`, Template Schemas
+    /// §4.5).
+    ///
+    /// Each transport entry is `{name, type, value}` with a bare parameter
+    /// name and the type of an Environment parameter, and each is decoded on
+    /// its own so an error names its parameter. Each name, type, value or
+    /// error text from the caller that a message quotes keeps at most its
+    /// first and last 50 characters ([`shortened`]). A `path` value is the unmapped string as the Job stores
+    /// it, of any form (Template Schemas §4.5 item 3): `Env.RawParam` gets
+    /// it unchanged as a `string`, and
+    /// `Env.Param` gets it path-mapped with the Session's rules as a `path`
+    /// in the host format, as `Param.*` does for a PATH Job Parameter. A
+    /// `list[path]` value is handled the same way element by element
+    /// (`list[string]` raw, `list[path]` mapped). Every other value decodes
+    /// with its type and is bound unchanged under both names. Nothing is
+    /// checked against the parameter definitions (§4.5: path mapping does
+    /// not re-check constraints).
+    fn environment_parameter_symbols(
+        &self,
+        environment: &str,
+        params: &EnvironmentParameterValues,
+    ) -> Result<SymbolTable, SessionError> {
+        use openjd_expr::{ExprType, ExprValue};
+        let host = openjd_expr::path_mapping::PathFormat::host();
+        let invalid = |reason: String| SessionError::InvalidEnvironmentParameters {
+            environment: environment.to_string(),
+            reason,
+        };
+        use openjd_expr::SerializedSymbolTableError as E;
+        let reason = |e: E| match e {
+            E::NotAnArray => "the values table is not a JSON array of entries.".to_string(),
+            E::NoName(index) => format!("entry {index} has no string 'name'."),
+            E::NoType(name) => format!("parameter '{}' has no string 'type'.", shortened(&name)),
+            E::BadType {
+                name,
+                type_str,
+                reason,
+            } => format!(
+                "parameter '{}': type '{}' is not an expression type ({}).",
+                shortened(&name),
+                shortened(&type_str),
+                shortened(&reason)
+            ),
+            E::NoValue(name) => format!("parameter '{}' has no 'value'.", shortened(&name)),
+            E::TooManyEntries(n) => format!(
+                "the values table has {n} entries, more than the limit of {}.",
+                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+            ),
+            other => other.to_string(),
+        };
+        let mut layer = SymbolTable::new();
+        let mut seen = HashSet::new();
+        for entry in params.values.entries().map_err(|e| invalid(reason(e)))? {
+            let entry = entry.map_err(|e| invalid(reason(e)))?;
+            let (name, ty, value) = (entry.name, &entry.ty, entry.value);
+            let quoted = shortened(name);
+            if !openjd_model::template::is_identifier(name) {
+                // A dotted name is most likely a full symbol such as
+                // `Env.Param.X`; say what the key should be.
+                return Err(invalid(if name.contains('.') {
+                    format!(
+                        "'{quoted}' is not a parameter name; each entry must be keyed by the bare name."
+                    )
+                } else {
+                    format!(
+                        "'{quoted}' is not a parameter name; a name is a letter or '_' followed by \
+                         letters, digits, or '_'."
+                    )
+                }));
+            }
+            if !seen.insert(name) {
+                return Err(invalid(format!(
+                    "parameter '{quoted}' appears more than once."
+                )));
+            }
+            // A conversion error can quote the whole value, so it is shortened too.
+            let in_parameter =
+                |e: String| invalid(format!("parameter '{quoted}': {}", shortened(&e)));
+            // Only the type of an Environment parameter, which is any Job
+            // Parameter type available with EXPR (Template Schemas §4.5),
+            // can come from job creation; any other expression type is
+            // rejected rather than bound without path mapping.
+            if !openjd_model::JobParameterType::from_spec_str(&ty.to_string())
+                .is_some_and(|t| t.expr_type() == *ty)
+            {
+                return Err(invalid(format!(
+                    "parameter '{quoted}': type '{}' is not the type of an Environment parameter.",
+                    shortened(&ty.to_string())
+                )));
+            }
+            // A path value is the unmapped string as given: a POSIX `path`
+            // keeps its separators.
+            let unmapped =
+                |s: &str| ExprValue::new_path(s, openjd_expr::path_mapping::PathFormat::Posix);
+            let value = if *ty == ExprType::PATH {
+                unmapped(
+                    value.as_str().ok_or_else(|| {
+                        in_parameter("a path value must be a string.".to_string())
+                    })?,
+                )
+            } else if ExprType::list(ExprType::PATH).is_ok_and(|t| *ty == t) {
+                let elements = value
+                    .as_array()
+                    .and_then(|a| a.iter().map(|v| v.as_str().map(unmapped)).collect())
+                    .ok_or_else(|| {
+                        in_parameter("a list[path] value must be a list of strings.".to_string())
+                    })?;
+                ExprValue::make_list(elements, ExprType::PATH)
+                    .map_err(|e| in_parameter(e.to_string()))?
+            } else {
+                entry
+                    .decode(host)
+                    .map_err(|e| in_parameter(format!("{e}.")))?
+            };
+            // Only the path-length error quotes the key.
+            let key = format!("Env.Param.{quoted}");
+            let mut map = |raw: &str| {
+                self.apply_path_mapping_to_string(&key, raw)
+                    .map(|m| ExprValue::new_path(m, host))
+            };
+            openjd_model::job::bind_environment_parameter(
+                &mut layer,
+                name,
+                &value,
+                Some(&mut map),
+                // It fails only on a key conflict, which the fresh layer,
+                // the identifier names and the repeat check rule out; its
+                // message, which quotes the name, is shortened whole.
+                |e| invalid(shortened(&e).into_owned()),
+            )?;
+        }
+        Ok(layer)
+    }
+
     /// Build a SymbolTable for running actions, mirroring Python's Session._symbol_table().
     /// Populates job parameters (Param.* and RawParam.*), task parameters (Task.Param.* and Task.RawParam.*),
     /// and Session.WorkingDirectory.
@@ -3339,47 +3595,11 @@ impl Session {
         Ok(st)
     }
 
-    /// Return the innermost currently-active environment that defines *any*
-    /// wrap hook, if one exists.
-    ///
-    /// The model-level validator rejects templates with two or more wrap
-    /// layers in a single session, so this is effectively "the wrap env"
-    /// at runtime. The innermost-wins traversal defends against templates
-    /// that slipped past validation (e.g. if a future extension ever
-    /// permits nested composition) by picking the behavior closest to
-    /// the task and keeping the dispatch deterministic.
-    fn active_wrap_env(&self) -> Option<&Environment> {
-        for id in self.environments_entered.iter().rev() {
-            if let Some(env) = self.environments.get(id) {
-                if env_has_any_wrap_hook(env) {
-                    return Some(env);
-                }
-            }
-        }
-        None
-    }
-
-    /// Return the active wrap environment *excluding* the environment
-    /// currently entering or exiting (referenced by `self_id`). This is
-    /// what `onWrapEnvEnter` / `onWrapEnvExit` dispatch needs: an environment's
-    /// own lifecycle actions are never wrapped by its own wrap hooks.
-    fn wrap_env_excluding(&self, self_id: &str) -> Option<&Environment> {
-        for id in self.environments_entered.iter().rev() {
-            if id == self_id {
-                continue;
-            }
-            if let Some(env) = self.environments.get(id) {
-                if env_has_any_wrap_hook(env) {
-                    return Some(env);
-                }
-            }
-        }
-        None
-    }
-
-    /// Like `wrap_env_excluding` but returns the identifier instead of a
-    /// reference to the environment, avoiding borrow conflicts when `&mut self`
-    /// is needed after the lookup.
+    /// The identifier of the active wrap environment *excluding* the
+    /// environment currently entering or exiting (referenced by `self_id`).
+    /// This is what `onWrapEnvEnter` / `onWrapEnvExit` dispatch needs: an
+    /// environment's own lifecycle actions are never wrapped by its own wrap
+    /// hooks.
     fn wrap_env_id_excluding(&self, self_id: &str) -> Option<&EnvironmentIdentifier> {
         for id in self.environments_entered.iter().rev() {
             if id == self_id {
@@ -3394,9 +3614,15 @@ impl Session {
         None
     }
 
-    /// Return the `EnvironmentIdentifier` of the active wrap environment, if
-    /// one exists. Like `active_wrap_env` but returns the id rather than a
-    /// reference, avoiding borrow conflicts when mutation is needed.
+    /// Return the `EnvironmentIdentifier` of the innermost currently-active
+    /// environment that defines *any* wrap hook, if one exists.
+    ///
+    /// The model-level validator rejects templates with two or more wrap
+    /// layers in a single session, so this is effectively "the wrap env"
+    /// at runtime. The innermost-wins traversal defends against templates
+    /// that slipped past validation (e.g. if a future extension ever
+    /// permits nested composition) by picking the behavior closest to
+    /// the task and keeping the dispatch deterministic.
     fn active_wrap_env_id(&self) -> Option<&EnvironmentIdentifier> {
         for id in self.environments_entered.iter().rev() {
             if let Some(env) = self.environments.get(id) {
@@ -3406,6 +3632,33 @@ impl Session {
             }
         }
         None
+    }
+
+    /// The `hook` of the entered wrap environment `id`, with the scope it
+    /// resolves in, or `None` when there is no wrap environment or it does
+    /// not define `hook`. `ENV_PARAMS`: the scope has the wrap environment's
+    /// own `Env.Param.*` / `Env.RawParam.*`, from the values it was entered
+    /// with.
+    fn wrap_scope(
+        &self,
+        id: Option<&EnvironmentIdentifier>,
+        hook: fn(&openjd_model::job::EnvironmentActions) -> &Option<openjd_model::job::Action>,
+    ) -> Result<Option<(WrapEnvironmentScope, openjd_model::job::Action)>, SessionError> {
+        let found = id.and_then(|id| {
+            let env = self.environments.get(id)?;
+            let script = env.script.as_ref()?;
+            Some((id, env, script, hook(&script.actions).clone()?))
+        });
+        let Some((id, env, script, action)) = found else {
+            return Ok(None);
+        };
+        let scope = WrapEnvironmentScope {
+            name: env.name.clone(),
+            resolved_symtab: env.resolved_symtab.clone(),
+            let_bindings: script.let_bindings.clone(),
+            env_param_symbols: self.stored_environment_parameter_symbols(id)?,
+        };
+        Ok(Some((scope, action)))
     }
 
     /// Ensure the wrap environment's embedded file paths are allocated and
@@ -3475,18 +3728,38 @@ struct WrapEnvironmentScope {
     name: String,
     resolved_symtab: Option<openjd_expr::SerializedSymbolTable>,
     let_bindings: Option<Vec<String>>,
+    /// `ENV_PARAMS`: the wrap environment's own `Env.Param.*` /
+    /// `Env.RawParam.*`, built from the values it was entered with.
+    env_param_symbols: Option<SymbolTable>,
 }
 
-impl From<&Environment> for WrapEnvironmentScope {
-    fn from(env: &Environment) -> Self {
-        Self {
-            name: env.name.clone(),
-            resolved_symtab: env.resolved_symtab.clone(),
-            let_bindings: env
-                .script
-                .as_ref()
-                .and_then(|script| script.let_bindings.clone()),
+/// `text` itself when it has at most 100 characters; otherwise its first 50
+/// and last 50 characters with `...` between, so that an error message
+/// quoting a caller's value stays short and keeps both ends, such as the
+/// value and the reason of a conversion error that quotes the value first.
+fn shortened(text: &str) -> Cow<'_, str> {
+    const KEEP: usize = 50;
+    let count = text.chars().count();
+    if count <= 2 * KEEP {
+        return Cow::Borrowed(text);
+    }
+    let head: String = text.chars().take(KEEP).collect();
+    let tail: String = text.chars().skip(count - KEEP).collect();
+    Cow::Owned(format!("{head}...{tail}"))
+}
+
+/// `ENV_PARAMS`: `base` with an Environment's own `Env.Param.*` /
+/// `Env.RawParam.*` layered on, or `base` itself when it has none. Only that
+/// Environment's own actions resolve in it, never another Environment's wrap
+/// hook.
+fn with_layer<'a>(base: &'a SymbolTable, layer: Option<&SymbolTable>) -> Cow<'a, SymbolTable> {
+    match layer {
+        Some(layer) => {
+            let mut table = base.clone();
+            table.merge_from(layer);
+            Cow::Owned(table)
         }
+        None => Cow::Borrowed(base),
     }
 }
 
@@ -3513,8 +3786,9 @@ pub(crate) enum WrappedContext<'a> {
 ///   resolved against this table, so a wrapper-defined name can never
 ///   leak into the wrapped action's resolved values.
 /// - **Hook scope** (`action_symtab`, mutated in place) — the wrap
-///   environment's own scope: its frozen `resolved_symtab` (its `Param.*`)
-///   and its script-level `let` bindings (Template Schemas §4.2: an
+///   environment's own scope: its frozen `resolved_symtab` (its `Param.*`),
+///   its own `Env.Param.*` / `Env.RawParam.*` from the values it was
+///   entered with (`ENV_PARAMS`), and its script-level `let` bindings (Template Schemas §4.2: an
 ///   environment script's `let` names "are available in actions" — the
 ///   wrap hooks are actions of the wrap environment's script), plus the
 ///   `WrappedAction.*` overlay. The hook action resolves against this
@@ -3561,13 +3835,20 @@ fn seed_wrapped_action_symbols(
             }
         }
     }
+    // ENV_PARAMS: the wrap environment's own Env.Param.* / Env.RawParam.*,
+    // layered before its `let` bindings so they can read them. The caller
+    // built `action_symtab` without the wrapped Environment's own values, so
+    // only the wrapper's are visible to the hook.
+    if let Some(layer) = wrap_env.env_param_symbols.as_ref() {
+        action_symtab.merge_from(layer);
+    }
 
     // The wrap env's own script-level `let` bindings are part of the scope
     // its hooks resolve against. They are evaluated here — against the wrap
     // env's frozen symtab merged above — rather than carried from enter
     // time, because the session does not persist per-environment evaluated
     // let scopes. The bindings only reference environment-scope symbols
-    // (Param.*, Session.*), so re-evaluation is deterministic.
+    // (Param.*, Env.Param.*, Session.*), so re-evaluation is deterministic.
     if let Some(bindings) = wrap_env.let_bindings.as_deref() {
         let with_lets = crate::let_bindings::evaluate_let_bindings(
             bindings,
@@ -5040,6 +5321,42 @@ mod typed_param_seeding_tests {
                  Cannot convert 'x' to int: invalid digit found in string",
                 "run {run}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod shortened_tests {
+    use super::shortened;
+
+    /// `shortened` keeps a text of at most 100 characters and replaces the
+    /// middle of a longer one with `...`, keeping its first and last 50
+    /// characters, which may be multi-byte.
+    #[test]
+    fn keeps_the_first_and_last_50_characters() {
+        let rows = [
+            ("a".repeat(100), "a".repeat(100)),
+            (
+                format!("{}b{}", "a".repeat(50), "c".repeat(50)),
+                format!("{}...{}", "a".repeat(50), "c".repeat(50)),
+            ),
+            ("é".repeat(100), "é".repeat(100)),
+            (
+                "é".repeat(101),
+                format!("{}...{}", "é".repeat(50), "é".repeat(50)),
+            ),
+            (
+                format!("{}€x{}", "a".repeat(49), "z".repeat(100)),
+                format!("{}€...{}", "a".repeat(49), "z".repeat(50)),
+            ),
+            (
+                format!("{}€{}", "a".repeat(100), "z".repeat(49)),
+                format!("{}...€{}", "a".repeat(50), "z".repeat(49)),
+            ),
+            (String::new(), String::new()),
+        ];
+        for (text, expected) in rows {
+            assert_eq!(shortened(&text), expected, "{text}");
         }
     }
 }

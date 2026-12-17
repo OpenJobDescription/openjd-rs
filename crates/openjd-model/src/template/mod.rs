@@ -90,10 +90,9 @@ pub use task_parameters::{
     StringTaskParameterDefinition, TaskParameterDefinition,
 };
 // constrained_strings
-pub(crate) use constrained_strings::is_identifier;
 #[cfg(test)]
 pub use constrained_strings::Identifier;
-pub use constrained_strings::{Description, ExtensionName};
+pub use constrained_strings::{is_identifier, Description, ExtensionName};
 
 #[cfg(test)]
 pub(crate) mod test_support {

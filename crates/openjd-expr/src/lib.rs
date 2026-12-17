@@ -48,7 +48,8 @@ pub use profile::{ExprExtension, ExprProfile, ExprRevision, HostContext};
 pub use py_escape::is_printable;
 pub use range_expr::{RangeExpr, RangeExprError, MAX_RANGE_EXPR_CHUNKS, MAX_RANGE_EXPR_LEN};
 pub use symbol_table::{
-    SerializedSymbolTable, SymbolTable, SymbolTableError, MAX_SYMBOL_TABLE_ENTRIES,
+    SerializedSymbolTable, SerializedSymbolTableEntry, SerializedSymbolTableError, SymbolTable,
+    SymbolTableError, MAX_SYMBOL_TABLE_ENTRIES,
 };
 pub use types::{ExprType, TypeCode, TypeFitError, MAX_TYPE_DEPTH};
 pub use value::{ExprValue, ValueFitError};

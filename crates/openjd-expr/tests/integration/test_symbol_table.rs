@@ -829,17 +829,6 @@ fn build_transport_json(n: usize) -> String {
 }
 
 #[test]
-fn serialized_symtab_rejects_oversize_array() {
-    let json = build_transport_json(MAX_SYMBOL_TABLE_ENTRIES + 1);
-    let serialized = SerializedSymbolTable::from_json_str(&json).unwrap();
-    let err = serialized.to_symtab(PathFormat::Posix).unwrap_err();
-    assert!(
-        err.contains("too many entries"),
-        "expected entry-cap error, got: {err}"
-    );
-}
-
-#[test]
 fn serialized_symtab_accepts_exactly_max_entries() {
     let json = build_transport_json(MAX_SYMBOL_TABLE_ENTRIES);
     let serialized = SerializedSymbolTable::from_json_str(&json).unwrap();
@@ -867,6 +856,114 @@ fn symbol_table_deserialize_accepts_exactly_max_entries() {
     let st: SymbolTable =
         serde_json::from_str(&json).expect("exactly MAX_SYMBOL_TABLE_ENTRIES must deserialize");
     assert_eq!(st.all_paths("").len(), MAX_SYMBOL_TABLE_ENTRIES);
+}
+
+/// `entries` checks the cap before it reads any entry: a table at the cap
+/// passes and fails on its first (nameless) entry.
+#[test]
+fn entries_checks_the_cap_before_reading_an_entry() {
+    use openjd_expr::SerializedSymbolTableError;
+    let nameless = |n| {
+        SerializedSymbolTable::from_value(serde_json::Value::Array(vec![serde_json::json!({}); n]))
+    };
+    let over = nameless(MAX_SYMBOL_TABLE_ENTRIES + 1);
+    let too_many = SerializedSymbolTableError::TooManyEntries(MAX_SYMBOL_TABLE_ENTRIES + 1);
+    assert_eq!(over.entries().err(), Some(too_many.clone()));
+    // `to_symtab` reports it too, before reading an entry.
+    assert_eq!(
+        over.to_symtab(PathFormat::Posix).unwrap_err(),
+        too_many.to_string()
+    );
+    let at = nameless(MAX_SYMBOL_TABLE_ENTRIES);
+    let first = at.entries().unwrap().next().unwrap();
+    assert_eq!(first, Err(SerializedSymbolTableError::NoName(0)));
+}
+
+/// Each malformed transport value or entry gives its own error, and
+/// `Display` (what `to_symtab` reports) names what is wrong.
+#[test]
+fn entries_reports_each_malformed_entry() {
+    use openjd_expr::SerializedSymbolTableError as E;
+    use serde_json::json;
+    let first_error = |v: serde_json::Value| -> E {
+        let t = SerializedSymbolTable::from_value(v);
+        let e = match t.entries() {
+            Err(e) => e,
+            Ok(mut it) => it.find_map(Result::err).expect("an entry error"),
+        };
+        assert_eq!(t.to_symtab(PathFormat::Posix).unwrap_err(), e.to_string());
+        e
+    };
+    let rows: Vec<(serde_json::Value, E, &str)> = vec![
+        (json!({"a": 1}), E::NotAnArray, "expected JSON array"),
+        (
+            json!([{"name": "a", "type": "int", "value": "1"}, {"name": 5, "type": "int", "value": "1"}]),
+            E::NoName(1),
+            "missing 'name' field",
+        ),
+        (
+            json!([{"name": "a", "value": "1"}]),
+            E::NoType("a".into()),
+            "missing 'type' field",
+        ),
+        (
+            json!([{"name": "a", "type": 7, "value": "1"}]),
+            E::NoType("a".into()),
+            "missing 'type' field",
+        ),
+        (
+            json!([{"name": "a", "type": "INT", "value": "1"}]),
+            E::BadType {
+                name: "a".into(),
+                type_str: "INT".into(),
+                reason: "Unknown type string: INT".into(),
+            },
+            "bad type 'INT': Unknown type string: INT",
+        ),
+        (
+            json!([{"name": "a", "type": "int"}]),
+            E::NoValue("a".into()),
+            "missing 'value' field",
+        ),
+    ];
+    for (value, error, message) in rows {
+        let e = first_error(value);
+        assert_eq!(e, error);
+        assert_eq!(e.to_string(), format!("SerializedSymbolTable: {message}"));
+    }
+    let over = E::TooManyEntries(MAX_SYMBOL_TABLE_ENTRIES + 1).to_string();
+    assert_eq!(
+        over,
+        format!(
+            "SerializedSymbolTable: too many entries ({}); maximum is {MAX_SYMBOL_TABLE_ENTRIES}",
+            MAX_SYMBOL_TABLE_ENTRIES + 1
+        )
+    );
+}
+
+/// A well-formed entry keeps its name, parsed type and
+/// raw value; `decode` reads the value as its type.
+#[test]
+fn entries_yields_each_entry_with_its_type() {
+    let t = SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "A.b", "type": "list[int]", "value": ["1", "2"]},
+        {"name": "P", "type": "path", "value": "a\\b"},
+    ]));
+    let entries: Vec<_> = t.entries().unwrap().map(Result::unwrap).collect();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        (entries[0].name, &entries[0].ty),
+        ("A.b", &ExprType::list(ExprType::INT).unwrap())
+    );
+    assert_eq!(entries[0].value, &serde_json::json!(["1", "2"]));
+    assert_eq!(
+        entries[0].decode(PathFormat::Posix).unwrap(),
+        ExprValue::make_list(vec![ExprValue::Int(1), ExprValue::Int(2)], ExprType::INT).unwrap()
+    );
+    assert_eq!(
+        entries[1].decode(PathFormat::Windows).unwrap(),
+        ExprValue::new_path("a\\b", PathFormat::Windows)
+    );
 }
 
 #[test]

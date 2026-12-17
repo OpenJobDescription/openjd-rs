@@ -1890,6 +1890,7 @@ impl core::fmt::Debug for openjd_model::template::StringUserInterface
 pub fn openjd_model::template::StringUserInterface::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::template::StringUserInterface
 pub fn openjd_model::template::StringUserInterface::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn openjd_model::template::is_identifier(&str) -> bool
 pub mod openjd_model::types
 pub enum openjd_model::types::DataFlow
 pub openjd_model::types::DataFlow::In
