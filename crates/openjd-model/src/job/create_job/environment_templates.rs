@@ -1167,8 +1167,10 @@ fn check_fields_with_env_names(
     }
     // One template whose single Step is each Step in turn. Its other fields
     // are copied from `jt` once, without the `jobEnvironments`, and each
-    // Step is copied once, so the work grows with the template's size
-    // rather than with the number of Steps times it.
+    // Step is copied once. Each pass still builds its scope from the Job
+    // Parameter definitions, so the loop costs the Steps' total size plus
+    // the number of Steps times the number of Job Parameters, which
+    // decoding caps.
     let JobTemplate {
         specification_version,
         schema,

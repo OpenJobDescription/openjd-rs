@@ -551,8 +551,9 @@ impl SerializedSymbolTableEntry<'_> {
 }
 
 /// Why [`SerializedSymbolTable::entries`] rejected a transport value or one
-/// of its entries, naming the entry by index or name. `Display` gives the
-/// message [`SerializedSymbolTable::to_symtab`] reports.
+/// of its entries. A variant carries the entry's index or name; `Display`
+/// gives the message [`SerializedSymbolTable::to_symtab`] reports, which
+/// does not name the entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SerializedSymbolTableError {

@@ -941,7 +941,7 @@ fn entries_reports_each_malformed_entry() {
     );
 }
 
-/// A well-formed entry keeps its name, type as written, parsed type and
+/// A well-formed entry keeps its name, parsed type and
 /// raw value; `decode` reads the value as its type.
 #[test]
 fn entries_yields_each_entry_with_its_type() {

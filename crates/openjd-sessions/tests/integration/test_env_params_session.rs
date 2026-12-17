@@ -1040,6 +1040,57 @@ fn path_values_are_mapped_in_env_param_and_raw_in_env_raw_param() {
     });
 }
 
+/// A Job Environment with one parameter of each type an Environment
+/// parameter may have (Template Schemas §4.5: every Job Parameter type
+/// available with EXPR), each echoed through `Env.Param` and the
+/// LIST[LIST[INT]] and LIST[PATH] ones through `Env.RawParam` at exit.
+const EVERY_TYPE: &str = r#"
+specificationVersion: jobtemplate-2023-09
+extensions: [ENV_PARAMS, EXPR]
+name: J
+jobEnvironments:
+- name: All
+  envParameterDefinitions:
+  - {name: S, type: STRING, default: s}
+  - {name: I, type: INT, default: 3}
+  - {name: F, type: FLOAT, default: 1.5}
+  - {name: B, type: BOOL, default: true}
+  - {name: R, type: RANGE_EXPR, default: "1-3"}
+  - {name: P, type: PATH, default: /mnt/src/p}
+  - {name: LS, type: "LIST[STRING]", default: [a, b]}
+  - {name: LI, type: "LIST[INT]", default: [1, 2]}
+  - {name: LF, type: "LIST[FLOAT]", default: [1.5]}
+  - {name: LB, type: "LIST[BOOL]", default: [true, false]}
+  - {name: LP, type: "LIST[PATH]", default: [/mnt/src/q]}
+  - {name: LLI, type: "LIST[LIST[INT]]", default: [[1, 2], [3]]}
+  script:
+    actions:
+      onEnter:
+        command: sh
+        args: ["-c", "echo enter {{Env.Param.S}} {{Env.Param.I}} {{Env.Param.F}} {{Env.Param.B}} {{Env.Param.R}} {{Env.Param.P}} {{Env.Param.LS}} {{Env.Param.LI}} {{Env.Param.LF}} {{Env.Param.LB}} {{Env.Param.LP}} {{Env.Param.LLI}}"]
+      onExit:
+        command: sh
+        args: ["-c", "echo exit {{Env.RawParam.LLI}} {{Env.RawParam.LP}}"]
+steps:
+- name: S
+  script: {actions: {onRun: {command: "true"}}}
+"#;
+
+/// A value of every Environment parameter type is accepted and bound, with
+/// PATH and LIST[PATH] mapped in `Env.Param` only.
+#[tokio::test]
+async fn a_value_of_every_parameter_type_is_bound() {
+    let sub = submit_ok(EVERY_TYPE, &[]);
+    assert_eq!(
+        run_step(&sub, "S", vec![rule("/mnt/src", "/mnt/dst")]).await,
+        vec![
+            "enter s 3 1.5 true 1-3 /mnt/dst/p [a, b] [1, 2] [1.5] [true, false] [/mnt/dst/q] \
+             [[1, 2], [3]]",
+            "exit [[1, 2], [3]] [/mnt/src/q]",
+        ]
+    );
+}
+
 /// Path mapping is applied at each use with the Session's current rules,
 /// as for `Param.*`: rules added after entry map the onExit's value, and
 /// `Env.RawParam` is unchanged.
