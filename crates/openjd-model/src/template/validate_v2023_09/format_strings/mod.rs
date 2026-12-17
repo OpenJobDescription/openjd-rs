@@ -219,8 +219,9 @@ pub(crate) fn validate_format_strings_of(
         validate_step(&f, step, i, kept, known, job_envs, &step_path, errors);
     }
     // The comprehension-variable errors have no path, and
-    // `check_environment_templates` keeps none of them, so only template
-    // validation checks them.
+    // `check_environment_templates` keeps none of a Job Template's, so of
+    // a Job Template only template validation checks them (an attached
+    // Environment Template's pass still does).
     if f.expr && fields == Fields::All {
         let envs = jt
             .steps

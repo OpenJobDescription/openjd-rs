@@ -739,6 +739,32 @@ steps:
     );
 }
 
+/// The comprehension-variable rules are `EXPR`'s: a template without it
+/// gets only the errors that `let` and the expression require `EXPR`, none
+/// for the comprehension variable shadowing the binding.
+#[test]
+fn comprehension_shadowing_without_expr_is_not_checked() {
+    assert_message(
+        &[],
+        r#"
+specificationVersion: jobtemplate-2023-09
+name: Test
+jobEnvironments:
+- name: J
+  script:
+    let: ["x = 1"]
+    actions: {onEnter: {command: echo, args: ["{{ [x for x in [1]] }}"]}}
+steps:
+- name: S
+  script: {actions: {onRun: {command: foo}}}
+"#,
+        "Model validation error: 2 validation errors for JobTemplate\n\
+         jobEnvironments[0] -> script -> let:\n\t'let' requires the EXPR extension.\n\
+         jobEnvironments[0] -> script -> actions -> onEnter -> args[0]:\n\t\
+         complex expressions require the EXPR extension.",
+    );
+}
+
 #[test]
 fn complex_expr_without_expr() {
     check_err(r#"{

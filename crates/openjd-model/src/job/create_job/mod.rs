@@ -1007,9 +1007,12 @@ mod tests {
             }}}}],
         }));
         let message = job_creation_error(&jt, &[]);
-        assert!(
-            message.contains("Undefined variable: 'Param.Nam'. Did you mean: Param.Name"),
-            "{message}"
+        assert_eq!(
+            message,
+            "Model validation error: 1 validation error for JobTemplate\n\
+             jobEnvironments[0] -> script -> actions -> onEnter -> args[0]:\n\
+             \tFailed to parse interpolation expression at [0, 15]. Undefined variable: \
+             'Param.Nam'. Did you mean: Param.Name\n  Param.Nam\n  ~~~~~~^~~"
         );
     }
 
@@ -1035,9 +1038,12 @@ mod tests {
         .unwrap();
         let attached = [AttachedEnvironmentTemplate::new(&et)];
         let message = job_creation_error(&jt, &attached);
-        assert!(
-            message.contains("Undefined variable: 'Job.EnvNamez'. Did you mean: Job.Name."),
-            "{message}"
+        assert_eq!(
+            message,
+            "Model validation error: 1 validation error for Submission\n\
+             EnvironmentTemplate[0] -> environment -> hostRequirements -> attributes[0] -> \
+             anyOf:\n\tFormat string error: Undefined variable: 'Job.EnvNamez'. Did you \
+             mean: Job.Name. Resolved for Step 'S'.\n  Job.EnvNamez\n  ~~~~^~~~~~~~"
         );
     }
 
