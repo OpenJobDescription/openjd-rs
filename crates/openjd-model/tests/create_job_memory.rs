@@ -78,6 +78,14 @@ enum Kind {
     /// `hostRequirements`, which read a Job Parameter, are resolved for the
     /// Step (§7.4.1 step 8).
     HostRequirements,
+    /// As [`Kind::HostRequirements`] with `activation: ON_REQUEST` and
+    /// requested by no Step: its `hostRequirements` are checked once for the
+    /// Job with its own parameters unresolved (§4 item 5).
+    HostRequirementsForJob,
+    /// As [`Kind::HostRequirements`] with an `enableIf` that reads a Job
+    /// Parameter and is false: its `hostRequirements` are checked for the
+    /// Step that disables it, with its own parameters unresolved (§4 item 5).
+    HostRequirementsDisabled,
 }
 
 /// `n` Environment Templates of `kind`, each defining [`PARAMS`] STRING
@@ -105,19 +113,28 @@ fn environment_templates(n: usize, kind: Kind) -> Vec<openjd_model::template::En
             let activation = match kind {
                 Kind::CarriedForward | Kind::PathParameter => None,
                 Kind::EnableIfForStep => Some("ALWAYS"),
-                Kind::EnableIfForJob => Some("ON_REQUEST"),
+                Kind::EnableIfForJob | Kind::HostRequirementsForJob => Some("ON_REQUEST"),
                 Kind::HostRequirements => Some("ALWAYS"),
+                Kind::HostRequirementsDisabled => Some("BY_DEFAULT"),
             };
             if let Some(activation) = activation {
                 et["extensions"] = serde_json::json!(["EXPR", "ENV_PARAMS"]);
                 env["activation"] = serde_json::json!(activation);
                 env["envParameterDefinitions"] =
                     serde_json::json!([{"name": "P", "type": "STRING", "default": "d"}]);
-                if matches!(kind, Kind::HostRequirements) {
+                if matches!(
+                    kind,
+                    Kind::HostRequirements
+                        | Kind::HostRequirementsForJob
+                        | Kind::HostRequirementsDisabled
+                ) {
                     env["hostRequirements"] = serde_json::json!({"attributes": [{
                         "name": format!("attr.custom.a{i}"),
                         "anyOf": [format!("{{{{ Param.E{i}x1 }}}}")],
                     }]});
+                    if matches!(kind, Kind::HostRequirementsDisabled) {
+                        env["enableIf"] = serde_json::json!(format!("Param.E{i}x2 == 'y'"));
+                    }
                 } else {
                     env["enableIf"] =
                         serde_json::json!(format!("Param.E{i}x1 == 'x' and Env.Param.P == 'd'"));
@@ -171,6 +188,8 @@ fn create_job_allocates_in_proportion_to_the_attachments_and_job_parameters() {
         Kind::EnableIfForStep,
         Kind::EnableIfForJob,
         Kind::HostRequirements,
+        Kind::HostRequirementsForJob,
+        Kind::HostRequirementsDisabled,
     ] {
         let (n, two_n) = (allocated(64, kind), allocated(128, kind));
         assert!(

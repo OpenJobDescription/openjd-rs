@@ -706,13 +706,16 @@ pub fn known_environment_statuses(
 enum Wanted {
     /// The errors, and the warnings and statuses.
     Errors,
-    /// Only the statuses, so the checks that only file errors are not
+    /// Only the statuses, so these checks, which only file errors, are not
     /// made: the re-run of pass 8 ([`check_fields_with_env_names`]),
     /// each Step's own `hostRequirements` and `parameterSpace`
     /// ([`known_step_fields`]), and the checks made once every Step is
     /// decided (the Environments' `enableIf` errors, the unreachable
     /// attachments, the single-layer rule and the combined
-    /// `hostRequirements`). Each Step's statuses depend on none of them:
+    /// `hostRequirements`). The Environments' definitions are still
+    /// checked as [`super::env_params::environments`] reads them, and those
+    /// errors discarded. Each Step's statuses depend on none of the
+    /// skipped checks:
     /// a Step is stopped only by its own errors of §7.4.1 steps 2–4
     /// ([`StagedErrors::stopped`]), which `take_job_creation_steps`
     /// files, and the statuses are read from the Steps' states, which
@@ -1165,7 +1168,7 @@ fn check_fields_with_env_names(
     };
     for (d, (att, cand)) in sub.attached.iter().zip(&sub.candidates).enumerate() {
         let mut found = ValidationErrors::default();
-        format_strings::validate_format_strings_environment_template_of(
+        format_strings::validate_format_strings_environment_template_in_fields(
             format_strings::Fields::JobEnvironments,
             att.template,
             &cand.ctx,
@@ -1184,7 +1187,7 @@ fn check_fields_with_env_names(
     let jt = sub.job_template;
     let job_envs = env_params::index_job_environments(jt, sub.ctx, &known.enable_ifs);
     let mut found = ValidationErrors::default();
-    format_strings::validate_format_strings_of(
+    format_strings::validate_format_strings_in_fields(
         format_strings::Fields::JobEnvironments,
         jt,
         sub.ctx,
@@ -1194,10 +1197,9 @@ fn check_fields_with_env_names(
         None,
         &mut found,
     );
-    // The `jobEnvironments` entries' errors from the whole template, which
-    // decides which `default`s its Steps take; each Step's from a template
-    // of that Step alone, with its `Step.Name` known, as job creation knows
-    // it. Each field is evaluated in one of the two. An error at another
+    // The `jobEnvironments` entries' errors from the whole template; each
+    // Step's from a template of that Step alone, with its `Step.Name` known,
+    // as job creation knows it. Each field is evaluated in one of the two. An error at another
     // path, such as a comprehension-variable error, which has none, is
     // template validation's alone.
     for e in found.errors.into_iter().filter(kept) {
@@ -1239,7 +1241,7 @@ fn check_fields_with_env_names(
         one.steps = vec![st.clone()];
         let one_envs = env_params::index_job_environments(&one, sub.ctx, &no_known);
         let mut found = ValidationErrors::default();
-        format_strings::validate_format_strings_of(
+        format_strings::validate_format_strings_in_fields(
             format_strings::Fields::Steps,
             &one,
             sub.ctx,

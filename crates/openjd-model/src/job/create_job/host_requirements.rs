@@ -1162,6 +1162,15 @@ fn reads_only_bound(hr: &template::HostRequirements, symtab: &SymbolTable) -> bo
 /// field past the maximum keeps only its count error and its items'
 /// evaluation errors. Each error has `note` added. The result is
 /// discarded.
+///
+/// The check is made first with only the entries of the TEMPLATE scope that
+/// `hr` reads ([`super::in_entries_read`]), and again with the whole scope
+/// only when that reports an error, so on success its cost does not grow
+/// with the number of Job Parameters. The parts of the check that discard
+/// an evaluation's error evaluate the format strings pass 8 has just
+/// evaluated in the same table, so a symbol the copy lacks is pass 8's
+/// undefined-variable error first, and the whole scope's errors are the
+/// ones reported.
 #[allow(clippy::too_many_arguments)]
 fn check_partially_resolved(
     sub: &super::Submission<'_>,
@@ -1173,8 +1182,39 @@ fn check_partially_resolved(
     note: &str,
     errors: &mut ValidationErrors,
 ) {
+    let scope = sub.template_scope(source, reads_env_names(hr));
+    let checked = super::in_entries_read(&accessed_symbols(hr), scope, |scope| {
+        let mut found = ValidationErrors::default();
+        check_partially_resolved_in(
+            scope, sub, source, hr, values, unresolved, hr_path, note, &mut found,
+        );
+        if found.is_empty() {
+            Ok(())
+        } else {
+            Err(found)
+        }
+    });
+    if let Err(found) = checked {
+        errors.errors.extend(found.errors);
+    }
+}
+
+/// [`check_partially_resolved`] with `scope` as the Environment's TEMPLATE
+/// scope.
+#[allow(clippy::too_many_arguments)]
+fn check_partially_resolved_in(
+    scope: &SymbolTable,
+    sub: &super::Submission<'_>,
+    source: &super::Candidate<'_>,
+    hr: &template::HostRequirements,
+    values: Option<&job::EnvironmentParameterValues>,
+    unresolved: &[(&str, crate::types::JobParameterType)],
+    hr_path: &[PathElement],
+    note: &str,
+    errors: &mut ValidationErrors,
+) {
     use crate::template::validate_v2023_09::format_strings as tvfs;
-    let mut symtab = match environment_symtab(sub, source, hr, values) {
+    let mut symtab = match environment_symtab_in(scope, source, values) {
         Ok(symtab) => symtab,
         Err(e) => {
             errors.add(hr_path, with_note(&e.to_string(), note));
@@ -1429,7 +1469,7 @@ fn resolve_for_group(
         ModelError::ModelValidation(ve) => ve,
         // Every error exit of `resolve_host_requirements` and its
         // callees goes through `Site::err` or `Site::finish` (as does
-        // `environment_symtab`'s, above), and for an Environment's site
+        // `environment_symtab_in`'s, above), and for an Environment's site
         // both give a `ModelValidation`. A new exit must too.
         other => unreachable!("an Environment's site gave {other:?}"),
     })?;
@@ -1470,29 +1510,15 @@ fn step_source(step_path: &[PathElement], requirements: job::HostRequirements) -
 }
 
 /// The scope of Environment `source`'s `hostRequirements` for a Step with
-/// effective values `values` (§7.3.2): its TEMPLATE scope
+/// effective values `values` (§7.3.2): `scope`, its TEMPLATE scope
 /// ([`Submission::template_scope`](super::Submission::template_scope),
 /// without `Job.EnvNames` when the requirements do not read it, so the
 /// cost of copying the table does not grow with the number of
-/// Environments) and the Environment's `Env.RawParam.*` of any type (a path as its
-/// unmapped string) and `Env.Param.*` of types other than PATH and
-/// LIST[PATH]. Template validation has rejected every other reference, so
+/// Environments, or only the entries of it they read), and the
+/// Environment's `Env.RawParam.*` of any type (a path as its unmapped
+/// string) and `Env.Param.*` of types other than PATH and LIST[PATH]. Template validation has rejected every other reference, so
 /// binding more of the Job Parameters than the document's non-PATH ones
 /// changes nothing.
-fn environment_symtab(
-    sub: &super::Submission<'_>,
-    source: &super::Candidate<'_>,
-    hr: &template::HostRequirements,
-    values: Option<&job::EnvironmentParameterValues>,
-) -> Result<SymbolTable, ModelError> {
-    environment_symtab_in(
-        sub.template_scope(source, reads_env_names(hr)),
-        source,
-        values,
-    )
-}
-
-/// [`environment_symtab`] with `scope` as the Environment's TEMPLATE scope.
 fn environment_symtab_in(
     scope: &SymbolTable,
     source: &super::Candidate<'_>,

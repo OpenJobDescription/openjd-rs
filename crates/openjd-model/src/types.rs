@@ -520,9 +520,13 @@ pub enum ModelExtension {
     /// `ENV_PARAMS` — enables `envParameterDefinitions`, `activation`,
     /// `hostRequirements`, `enableIf` and `exclusiveGroup` on
     /// `<Environment>`, the `step:` and `environment:` forms of
-    /// `<StepDependency>`, `Job.EnvNames`, and the `Env.Param.*` /
-    /// `Env.RawParam.*` value references. A document that lists it must
-    /// also list [`Expr`](Self::Expr) (Template Schemas §1.1 item 3). See
+    /// `<StepDependency>`, `Job.EnvNames`, the `Env.Param.*` /
+    /// `Env.RawParam.*` value references, and an attribute's `anyOf` or
+    /// `allOf` written as one list expression. In a document that lists it,
+    /// a host requirement that resolves to nothing is discarded, and a
+    /// RANGE_EXPR parameter's `minLength` and `maxLength` hold for both the
+    /// value as written and its canonical form. A document that lists it must also
+    /// list [`Expr`](Self::Expr) (Template Schemas §1.1 item 3). See
     /// RFC 0010.
     EnvParams,
 }

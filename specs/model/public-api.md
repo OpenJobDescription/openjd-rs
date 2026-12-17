@@ -1179,11 +1179,15 @@ impl ModelExtension {
     pub fn as_str(&self) -> &'static str;
 }
 
+impl std::str::FromStr for ModelExtension { /* ... */ }
+
 pub type Extensions = HashSet<ModelExtension>;
 ```
 
 `ModelExtension::ALL` lists the extensions the library fully supports, which callers use as
-their default allowlist; it includes `EnvParams`. See
+their default allowlist; it includes `EnvParams`. `FromStr` parses each name `as_str` gives,
+`"ENV_PARAMS"` included, and fails with `Unknown extension: <name>` for any other; decoding and
+`JobTemplate::profile` read a template's `extensions` list with it. See
 [README.md](README.md#specification-version-coverage).
 
 ```rust

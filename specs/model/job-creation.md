@@ -419,11 +419,12 @@ requirements](#step-8-combined-host-requirements)).
    checks (item 5), its own `enableIf` and its `hostRequirements` are given it only when the
    field reads it, so the checks of Environments that do not read it cost the
    same however many Environments the Job has. Each Environment that reads it is checked
-   with, and keeps in its `resolved_symtab`, the whole list. Each of those three, except a
+   with, and keeps in its `resolved_symtab`, the whole list. Each of those three, including a
    `hostRequirements` check with values `unresolved` (a superseded Environment's, or the one
    made for the Job when no Step resolves them), is first evaluated with only the entries of the
    table that it reads, and again with the whole table when that fails, whose result is the one
-   used, so its cost does not grow with the number of Job Parameters either.
+   used, so the cost of one that succeeds does not grow with the number of Job Parameters
+   either; one that fails costs a copy of the whole table.
 4. Carry forward session/task-scope fields as FormatString (plus action
    `timeout`/`notifyPeriodInSeconds`, which validate in template scope but
    resolve on the worker). A SimpleAction step (§8) is desugared here via
@@ -1523,9 +1524,11 @@ false', so it has no effect (Template Schemas §3.2.1 item 2).", the entries job
 (§3.2.1 items 3 to 5, as at job creation).
 
 `known_environment_statuses` returns the same pass's statuses, per Step, index for index, and
-reports nothing, not even a label's error. It makes only the checks the statuses depend on, a
-Step's errors of §7.4.1 steps 2–4, which stop it: not the re-run of pass 8, a Step's own
-`hostRequirements` and `parameterSpace`, or the checks made once every Step is decided. Every
+reports nothing, not even a label's error. It leaves out the checks that only report errors and
+that no status depends on: the re-run of pass 8, a Step's own `hostRequirements` and
+`parameterSpace`, and the checks made once every Step is decided. It still finds a Step's errors
+of §7.4.1 steps 2–4, which stop it, and checks the Environments' definitions as it reads them,
+discarding their errors. Every
 Environment a stopped Step considers, and each of its Step Environments, is `NotKnown`, since the Step has no fixed set; an `ON_REQUEST` Environment
 is listed for a Step that may request it, and `optional_entries_not_found` lists the entries known
 to name nothing. Where it gives a status other than `NotKnown`, a Job created from the same

@@ -59,9 +59,18 @@ pub fn execute(args: CheckArgs) -> Result<(), Box<dyn std::error::Error>> {
             if !attached.is_empty() {
                 check_with_environments(&job_template, &attached, &ctx)?;
             }
-            let statuses = openjd_model::known_environment_statuses(&job_template, &attached, &ctx);
-            for line in left_out_lines(&job_template, &statuses) {
-                println!("{line}");
+            // Only a document that lists `ENV_PARAMS` can disable or
+            // supersede an Environment, so without one there is no line to
+            // print and the statuses are not computed.
+            let lists_env_params = std::iter::once(job_template.profile())
+                .chain(env_templates.iter().map(|t| t.profile()))
+                .any(|p| p.has_extension(openjd_model::ModelExtension::EnvParams));
+            if lists_env_params {
+                let statuses =
+                    openjd_model::known_environment_statuses(&job_template, &attached, &ctx);
+                for line in left_out_lines(&job_template, &statuses) {
+                    println!("{line}");
+                }
             }
         }
         Ok(v) if v.is_environment_template() => {

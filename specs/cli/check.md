@@ -74,7 +74,8 @@ execute(args)
   │   │       merged definition's validate_satisfiable(),
   │   │       then openjd_model::check_environment_templates(job_template, attached, ctx);
   │   │       print its warnings to stderr as "WARNING: <path>: <message>"
-  │   │   └── openjd_model::known_environment_statuses(job_template, attached, ctx);
+  │   │   └── When the Job Template or an attachment lists ENV_PARAMS:
+  │   │       openjd_model::known_environment_statuses(job_template, attached, ctx);
   │   │       print the Environments each Step certainly leaves out (see
   │   │       [Disabled Environments](#disabled-environments))
   │   └── Environment template → reject --environment, then
@@ -89,7 +90,8 @@ With `ENV_PARAMS`, an Environment's own `enableIf` (§4 item 6) and its `exclusi
 item 7) can keep a Step's Sessions out of it. For a valid Job Template, `check` prints to
 stdout, before the success line, what `openjd_model::known_environment_statuses` knows of
 this for certain before the Job is created, given the `--environment` attachments (none
-without it). For each Step, in order, it prints one line naming the Environments its
+without it). When neither the Job Template nor any attachment lists `ENV_PARAMS`, no
+Environment can be left out this way, and `check` does not compute the statuses. For each Step, in order, it prints one line naming the Environments its
 `enableIf` disables, then one line for each Environment that an earlier one of its
 `exclusiveGroup` supersedes, naming the winner when it is known:
 

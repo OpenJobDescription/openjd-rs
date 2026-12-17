@@ -489,8 +489,10 @@ impl<'a> Submission<'a> {
     /// Each check is made first with only the entries of the base table
     /// that the Environment's carried-forward fields read, and again with
     /// the whole table only when it fails ([`in_entries_read`]), so the
-    /// cost of each Environment's checks does not grow with the number of
-    /// Job Parameters.
+    /// cost of each Environment's checks that pass does not grow with the
+    /// number of Job Parameters. One that fails is made again with the whole
+    /// table, so a submission in which every Environment fails costs the
+    /// number of Environments times the number of Job Parameters.
     fn check_job_environments_carried_forward(
         &self,
         errors: &mut crate::error::ValidationErrors,
@@ -647,7 +649,8 @@ impl<'a> Submission<'a> {
 /// looking a symbol up, every symbol read has the same entry in both, and a
 /// lookup the copy misses is an undefined variable, an error no evaluation
 /// absorbs (`openjd_expr::ExpressionError::is_independent_of_values`), so
-/// `evaluate` must not absorb one either. An `Err` there is discarded and
+/// `evaluate` must return an `Err` whenever it meets one, whatever other
+/// evaluation errors it discards. An `Err` there is discarded and
 /// `evaluate` runs again with `base`, whose result is returned: its error
 /// can differ, if only in the defined names an undefined-variable error
 /// suggests from.
@@ -1044,6 +1047,31 @@ mod tests {
              EnvironmentTemplate[0] -> environment -> hostRequirements -> attributes[0] -> \
              anyOf:\n\tFormat string error: Undefined variable: 'Job.EnvNamez'. Did you \
              mean: Job.Name. Resolved for Step 'S'.\n  Job.EnvNamez\n  ~~~~^~~~~~~~"
+        );
+    }
+
+    /// When an Environment's carried-forward check aborts, which only an
+    /// undecoded template can make it do, job creation fails with the
+    /// error of the run with the whole table: here two embedded files
+    /// named `a` and `a.b`, whose `Env.File.*` symbols cannot both be set.
+    #[test]
+    fn an_aborted_carried_forward_check_fails_job_creation() {
+        let jt = undecoded_job_template(serde_json::json!({
+            "jobEnvironments": [{"name": "E", "script": {
+                "actions": {"onEnter": {"command": "true"}},
+                "embeddedFiles": [
+                    {"name": "a", "type": "TEXT", "data": "x"},
+                    {"name": "a.b", "type": "TEXT", "data": "y"},
+                ],
+            }}],
+        }));
+        let ctx = jt.default_validation_context();
+        let message = create_job(&jt, &[], &JobParameterValues::new(), &ctx)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            message,
+            "Expression error: Cannot set 'Env.File.a.b': 'a' is not a table"
         );
     }
 
