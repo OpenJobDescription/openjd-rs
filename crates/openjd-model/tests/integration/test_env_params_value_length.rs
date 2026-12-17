@@ -8,7 +8,9 @@
 //! a literal is checked at template validation, and a resolved value when
 //! the Job is created.
 
-use crate::env_params_common::{create_err, create_ok, doc_expect, table, HEAD};
+use crate::env_params_common::{
+    check_attached_err_same_as_create, create_err, create_ok, doc_expect, env, table, HEAD,
+};
 
 /// A Job Template whose Job Environment `E` has the parameter `V` of type
 /// `ty` and `enableIf: "true"`, and whose Step A supplies `value` (YAML)
@@ -153,5 +155,26 @@ fn a_resolved_value_is_limited_when_the_job_is_created() {
     create_ok(
         &template("STRING", "\"{{Param.Half}}{{Param.Half}}\""),
         &[("Half", &"y".repeat(512))],
+    );
+}
+
+/// A value for an attached Environment's parameter is limited to 1024
+/// characters too: checked at job creation, and by
+/// `check_environment_templates`, which is given the Environment Template.
+#[test]
+fn a_value_for_an_attached_environment_is_limited() {
+    let long = "x".repeat(1025);
+    let jt = format!(
+        "{HEAD}steps:\n  - name: A\n    dependencies:\n      - environment: Ext\n        \
+         parameters: {{V: \"{long}\"}}\n    script:\n      actions:\n        \
+         onRun: {{command: echo, args: [TASK, A]}}\n"
+    );
+    let expected = value_err(&format!("JobTemplate -> {ENTRY}"), 1025);
+    check_attached_err_same_as_create(
+        &jt,
+        &[&env(
+            "name: Ext, envParameterDefinitions: [{name: V, type: STRING}]",
+        )],
+        &[&expected],
     );
 }

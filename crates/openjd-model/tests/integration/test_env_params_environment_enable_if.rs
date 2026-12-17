@@ -21,7 +21,7 @@ use openjd_model::CallerLimits;
 
 use crate::env_params_common::{
     always_false, assert_errors, at, below_minimum, create_err, create_ok, entered_own,
-    entered_unless_every, job_env_ref, job_environment_without_default_and_plain_step, jt,
+    entered_unless_every, job_env_ref, job_environment_without_default_and_plain_step, job_err, jt,
     left_out_refs, left_out_step_environments, missing_parameters_message, not_allowed,
     rendered_values, submission, table, template_ctx, two_wrap_layers, undeclared,
     wrap_layers_for_steps, Created, Expect, Stages, ValidationThenCreation, HEAD, RUN, STEP, WRAP,
@@ -1440,4 +1440,29 @@ fn an_enable_if_reads_job_env_names_and_stays_known_true() {
     Stages::of(known_true)
         .rejects(&[&two_wrap_layers("steps[0]", &["'A'", "'B'"])])
         .run();
+}
+
+/// The `WRAP_ACTIONS` gate applies to an Environment whatever its
+/// `enableIf`: a Job Environment and a Step Environment whose `enableIf` is
+/// `false` are still rejected for defining wrap hooks without it.
+#[test]
+fn a_disabled_environments_wrap_hooks_still_need_the_extension() {
+    let src = jt(&format!(
+        "jobEnvironments:\n- name: W\n  enableIf: false\n  {WRAP}\n\
+         steps:\n- name: S\n  stepEnvironments:\n  - name: L\n    enableIf: false\n    {WRAP}\n  \
+         {RUN}\n"
+    ));
+    let mut expected = Vec::new();
+    for path in ["jobEnvironments[0]", "steps[0] -> stepEnvironments[0]"] {
+        for hook in ["onWrapEnvEnter", "onWrapTaskRun", "onWrapEnvExit"] {
+            expected.push(at(
+                &format!("{path} -> script -> actions -> {hook}"),
+                &format!("{hook} requires the WRAP_ACTIONS extension."),
+            ));
+        }
+    }
+    job_err(
+        &src,
+        &expected.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
 }

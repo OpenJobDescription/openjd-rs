@@ -787,6 +787,26 @@ pub fn create_attached_err(
     attached(jt_src, env_srcs, params).create_err(expected);
 }
 
+/// `check_environment_templates` on `jt_src` with `env_srcs` attached, in
+/// order, under the Job Template's own context: its warnings as text, or
+/// its error.
+pub fn check_attached(jt_src: &str, env_srcs: &[&str]) -> Result<Vec<String>, ModelError> {
+    let s = attached(jt_src, env_srcs, &[]);
+    check_environment_templates(&s.jt, &s.attachments(), &template_ctx(&s.jt))
+        .map(|w| w.iter().map(ToString::to_string).collect())
+}
+
+/// [`check_attached`] fails, and job creation with no Job Parameter values
+/// fails with the same text, for `Submission`: exactly `expected`.
+pub fn check_attached_err_same_as_create(jt_src: &str, env_srcs: &[&str], expected: &[&str]) {
+    let checked = check_attached(jt_src, env_srcs).expect_err("expected check to fail");
+    assert_errors(&checked.to_string(), "Submission", expected);
+    let created = attached(jt_src, env_srcs, &[])
+        .create()
+        .expect_err("expected job creation to fail");
+    assert_eq!(checked.to_string(), created.to_string());
+}
+
 /// The document of attachment `index`, unlabelled.
 pub fn attached_document(index: usize) -> Document {
     Document::EnvironmentTemplate { index, label: None }
