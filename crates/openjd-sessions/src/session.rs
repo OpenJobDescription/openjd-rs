@@ -1468,7 +1468,9 @@ impl Session {
     }
 
     /// Enter an environment asynchronously (non-blocking).
-    /// Returns the environment identifier on success.
+    /// Returns the environment identifier on success; use
+    /// [`enter_environment_with_output`](Self::enter_environment_with_output)
+    /// to also get the stdout of the `onEnter` script.
     ///
     /// `resolved_symtab` is optional, and supplying it here is equivalent to
     /// setting [`Environment::resolved_symtab`]. The environment's `variables`,
@@ -1480,66 +1482,11 @@ impl Session {
     /// [`exit_environment`](Self::exit_environment) and the RFC 0008 wrap
     /// hooks, see the same table either way.
     ///
-    /// # Errors
-    ///
-    /// [`SessionError::InvalidState`] if the session isn't `Ready`,
-    /// [`SessionError::DuplicateEnvironment`] if `identifier` is already
-    /// entered, or [`SessionError::MultipleWrapEnvironments`] under the RFC
-    /// 0008 single-layer rule. These change nothing.
-    ///
-    /// Any other error fails the action and makes the session ending-only;
-    /// the environment stays entered, so the caller must still exit it (it
-    /// is the last entry of
-    /// [`environments_entered`](Self::environments_entered)). For a failure
-    /// before the `onEnter` subprocess starts — an undeserializable
-    /// `resolved_symtab`, a `variables` value that can't be resolved, a path
-    /// mapping or wrap-hook setup error — the action status is `Failed` with
-    /// the error's message, as in the Python runtime; this is the only kind
-    /// of failure possible when the environment has no `onEnter`. If the
-    /// `onEnter` runs and ends non-`Success`, the error is
-    /// [`SessionError::EnvironmentScriptFailed`] and the action status is
-    /// that terminal state (`Failed`, `Canceled` or `Timeout`).
-    pub async fn enter_environment(
-        &mut self,
-        env: &Environment,
-        resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
-        identifier: Option<&str>,
-        os_env_vars: Option<&HashMap<String, String>>,
-    ) -> Result<String, SessionError> {
-        let (id, _stdout) = self
-            .enter_environment_with_output(env, resolved_symtab, identifier, os_env_vars)
-            .await?;
-        Ok(id)
-    }
-
-    /// Enter an environment, returning both the identifier and the stdout from the onEnter script.
-    ///
-    /// Equivalent to [`enter_environment_with_parameters`](Self::enter_environment_with_parameters)
-    /// with no Environment parameter values.
-    ///
-    /// # Errors
-    ///
-    /// As for [`enter_environment`](Self::enter_environment).
-    pub async fn enter_environment_with_output(
-        &mut self,
-        env: &Environment,
-        resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
-        identifier: Option<&str>,
-        os_env_vars: Option<&HashMap<String, String>>,
-    ) -> Result<(String, String), SessionError> {
-        self.enter_environment_with_parameters(env, resolved_symtab, None, identifier, os_env_vars)
-            .await
-    }
-
-    /// Enter an environment with its Environment parameter values
-    /// (`ENV_PARAMS`, Template Schemas §3.2.2), returning the identifier and
-    /// the stdout from the onEnter script.
-    ///
-    /// `parameters` is the entry of the Step's
+    /// `parameters` is the Environment's parameter values (`ENV_PARAMS`,
+    /// Template Schemas §3.2.2): the entry of the Step's
     /// [`environment_parameters`](openjd_model::job::Step::environment_parameters)
     /// for this Environment, or `None` for an Environment that declares no
-    /// parameters (which behaves exactly as
-    /// [`enter_environment_with_output`](Self::enter_environment_with_output)).
+    /// parameters, which binds no `Env.Param.*` or `Env.RawParam.*` symbols.
     /// Its `environment` must equal `env.name`; its `document` is not checked,
     /// since a `job::Environment` does not record its document, so the caller
     /// picks the entry by `(document, environment)`. Each entry of its `values`
@@ -1552,29 +1499,70 @@ impl Session {
     /// is path-mapped in `Env.Param.<name>` with the Session's rules and left
     /// as given in `Env.RawParam.<name>`. Values are not checked against the
     /// parameter definitions: job creation already did, and path mapping does
-    /// not re-check them (§4.5).
-    ///
-    /// The Session keeps the values until the Environment is exited; read
-    /// them back with [`environment_parameters`](Self::environment_parameters).
+    /// not re-check them (§4.5). The Session keeps the values until the
+    /// Environment is exited; read them back with
+    /// [`environment_parameters`](Self::environment_parameters).
     ///
     /// # Errors
     ///
-    /// [`SessionError::InvalidState`] unless the Session is `Ready`;
-    /// [`SessionError::DuplicateEnvironment`] for an identifier in use;
-    /// [`SessionError::MultipleWrapEnvironments`] for a second wrap
-    /// environment; [`SessionError::InvalidEnvironmentParameters`] when
-    /// `parameters` names another Environment or its table cannot be bound;
+    /// [`SessionError::InvalidState`] if the session isn't `Ready`,
+    /// [`SessionError::DuplicateEnvironment`] if `identifier` is already
+    /// entered, or [`SessionError::MultipleWrapEnvironments`] under the RFC
+    /// 0008 single-layer rule. With `parameters`, also
+    /// [`SessionError::InvalidEnvironmentParameters`] when they name another
+    /// Environment or their table cannot be bound, and
     /// [`SessionError::Runtime`] when a PATH value, or an element of a
     /// `LIST[PATH]` value, is longer than
     /// [`MAX_PATH_LEN`](openjd_expr::path_mapping::MAX_PATH_LEN) bytes, so
     /// path mapping refuses it. These are raised before any state for the
-    /// Environment is recorded, and change nothing. Any other error fails
-    /// the action, as for [`enter_environment`](Self::enter_environment):
-    /// for example
-    /// [`SessionError::FormatString`] for a `variables` value or an action
-    /// that does not resolve, and [`SessionError::EnvironmentScriptFailed`]
-    /// when `onEnter` fails; see `specs/sessions/error-handling.md`.
-    pub async fn enter_environment_with_parameters(
+    /// Environment is recorded, and change nothing.
+    ///
+    /// Any other error fails the action and makes the session ending-only;
+    /// the environment stays entered, so the caller must still exit it (it
+    /// is the last entry of
+    /// [`environments_entered`](Self::environments_entered)). For a failure
+    /// before the `onEnter` subprocess starts — an undeserializable
+    /// `resolved_symtab`, a `variables` value or an action that can't be
+    /// resolved ([`SessionError::FormatString`]), a path mapping or wrap-hook
+    /// setup error — the action status is `Failed` with the error's message, as in
+    /// the Python runtime; this is the only kind of failure possible when the
+    /// environment has no `onEnter`. If the `onEnter` runs and ends
+    /// non-`Success`, the error is [`SessionError::EnvironmentScriptFailed`]
+    /// and the action status is that terminal state (`Failed`, `Canceled` or
+    /// `Timeout`). See `specs/sessions/error-handling.md`.
+    pub async fn enter_environment(
+        &mut self,
+        env: &Environment,
+        resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
+        parameters: Option<&EnvironmentParameterValues>,
+        identifier: Option<&str>,
+        os_env_vars: Option<&HashMap<String, String>>,
+    ) -> Result<String, SessionError> {
+        let (id, _stdout) = self
+            .enter_environment_with_output(
+                env,
+                resolved_symtab,
+                parameters,
+                identifier,
+                os_env_vars,
+            )
+            .await?;
+        Ok(id)
+    }
+
+    /// Enter an environment, returning both the identifier and the stdout
+    /// from the `onEnter` script (empty when it has none).
+    ///
+    /// `resolved_symtab`, `parameters`, `identifier` and `os_env_vars` are as
+    /// for [`enter_environment`](Self::enter_environment): `parameters` is
+    /// the Environment's parameter values (`ENV_PARAMS`, Template Schemas
+    /// §3.2.2), bound as `Env.Param.*` and `Env.RawParam.*` for this
+    /// Environment only, or `None` for an Environment that declares none.
+    ///
+    /// # Errors
+    ///
+    /// As for [`enter_environment`](Self::enter_environment).
+    pub async fn enter_environment_with_output(
         &mut self,
         env: &Environment,
         resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
@@ -3015,8 +3003,9 @@ impl Session {
     }
 
     /// The Environment parameter values (`ENV_PARAMS`) that the entered
-    /// Environment `identifier` was entered with through
-    /// [`enter_environment_with_parameters`](Self::enter_environment_with_parameters).
+    /// Environment `identifier` was entered with: the `parameters` argument
+    /// of [`enter_environment`](Self::enter_environment) or
+    /// [`enter_environment_with_output`](Self::enter_environment_with_output).
     ///
     /// `None` when no such Environment is entered, or when it was entered
     /// without values. A scheduler compares these with a Step's

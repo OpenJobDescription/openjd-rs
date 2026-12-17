@@ -5,7 +5,7 @@
 //! `ENV_PARAMS` Session tests that start no process, so they run on every
 //! platform (the end-to-end tests in `test_env_params_session.rs` are
 //! Unix-only). Values are observed through an Environment's `variables`,
-//! which resolve during `enter_environment_with_parameters`.
+//! which resolve during `enter_environment`.
 
 use std::collections::HashMap;
 
@@ -45,13 +45,7 @@ async fn variables(
         values: SerializedSymbolTable::from_value(table),
     };
     session
-        .enter_environment_with_parameters(
-            &env_with_variables(vars),
-            None,
-            Some(&values),
-            None,
-            None,
-        )
+        .enter_environment(&env_with_variables(vars), None, Some(&values), None, None)
         .await?;
     let all = session.evaluate_env_vars(None);
     Ok(vars

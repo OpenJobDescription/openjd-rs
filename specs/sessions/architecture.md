@@ -120,7 +120,7 @@ SessionConfig ──► Session::with_config()
                       └── materialize_path_mapping() ──► JSON file + Session.HasPathMappingRules
                       │
                       ▼
-                 enter_environment() / enter_environment_with_parameters()
+                 enter_environment() / enter_environment_with_output()
                       │
                       ├── (ENV_PARAMS) bind Env.Param.* (path-mapped) and Env.RawParam.*
                       │       from the Environment's values; stored until exit

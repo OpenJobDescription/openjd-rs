@@ -91,7 +91,7 @@ impl RunContext {
         self.print_action_banner(&format!("Entering Environment: {name}"));
         match self
             .session
-            .enter_environment(env, symtab.as_ref(), None, None)
+            .enter_environment(env, symtab.as_ref(), None, None, None)
             .await
         {
             Ok(identifier) => self.entered_envs.push(EnteredEnvironment {

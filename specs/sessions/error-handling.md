@@ -159,8 +159,8 @@ can't undo, `clear_ending_only()` refuses and leaves the session `ReadyEnding`; 
 
 ### InvalidEnvironmentParameters
 
-Returned by `enter_environment_with_parameters` (ENV_PARAMS) when its values name
-another Environment, or their table is not one transport entry per bare parameter name:
+Returned by `enter_environment` and `enter_environment_with_output` (ENV_PARAMS) when
+their `parameters` name another Environment, or their table is not one transport entry per bare parameter name:
 the table is not a JSON array or has more than `MAX_SYMBOL_TABLE_ENTRIES` entries, or an
 entry has no string `name`, a name that does not match `[A-Za-z_][A-Za-z0-9_]*` or repeats,
 no string `type`, one that is not an expression type, or one that is not the type of an
@@ -197,7 +197,8 @@ one of two kinds:
 
 - **A rejection**, from the up-front checks: `InvalidState`, `DuplicateEnvironment`,
   `MultipleWrapEnvironments`, `UnknownEnvironment`, `LifoViolation`, `run_subprocess`'s
-  `Runtime` argument checks, and, from `enter_environment_with_parameters` (ENV_PARAMS),
+  `Runtime` argument checks, and, from `enter_environment` and
+  `enter_environment_with_output` given `parameters` (ENV_PARAMS),
   `InvalidEnvironmentParameters` and `Runtime` for a PATH value over the path mapping
   limit. It changes nothing: the state, the entered environments and
   the last action's status are as they were, and no callback fires.

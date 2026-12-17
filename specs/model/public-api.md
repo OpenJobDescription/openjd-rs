@@ -499,7 +499,7 @@ checked.
 `template::is_identifier(s: &str) -> bool` tests the `<Identifier>` pattern
 of Template Schemas §7.1, `[A-Za-z_][A-Za-z0-9_]*` (ASCII only), with no
 length limit. openjd-sessions uses it to check the Environment parameter
-names given to `Session::enter_environment_with_parameters`.
+names given to `Session::enter_environment` and `Session::enter_environment_with_output`.
 
 ### Job Parameter Definitions
 

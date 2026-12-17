@@ -21,14 +21,14 @@ A typical caller (e.g. the Deadline Cloud worker agent) flow is:
 1. Build a [`SessionConfig`] with the job parameters, path-mapping rules, and
    (optionally) a cross-user [`SessionUser`].
 2. `Session::with_config(config)?` to create the session.
-3. For each job/step environment, `session.enter_environment(env, resolved_symtab, …).await?`.
+3. For each job/step environment, `session.enter_environment(env, resolved_symtab, parameters, …).await?`.
    With `ENV_PARAMS`, enter only the Job Environments the Step enters
    (`job::Job::entered_job_environments`, in that order; for a Job from `create_job`, the
    `job_environments` entries for which `job::Step::enters_job_environment` holds, in Job
    order), pass each one's own `resolved_symtab`, which carries
-   `Job.Name` and `Job.EnvNames` with `EXPR`, and enter one that declares parameters with
-   `session.enter_environment_with_parameters(env, resolved_symtab, step_values, …).await?`,
-   where `step_values` is `job::Step::environment_parameters_for` for it.
+   `Job.Name` and `Job.EnvNames` with `EXPR`, and pass as `parameters`
+   `job::Step::environment_parameters_for` for it, which is `None` for an Environment
+   that declares no parameters.
 4. For each task, `session.run_task(script, task_params, resolved_symtab, …).await?`.
 5. For each environment in reverse LIFO order, `session.exit_environment(id, …).await?`.
 6. `session.cleanup()` when done.
@@ -193,32 +193,11 @@ impl Session {
     /// If both are supplied, the argument wins. With neither, the
     /// session builds the table from its job parameter values.
     ///
-    /// `os_env_vars` supplements the session-level env var map for
-    /// this action only.
-    pub async fn enter_environment(
-        &mut self,
-        env: &Environment,
-        resolved_symtab: Option<&SerializedSymbolTable>,
-        identifier: Option<&str>,
-        os_env_vars: Option<&HashMap<String, String>>,
-    ) -> Result<String, SessionError>;
-
-    /// Same, but also returns the stdout captured from the onEnter
-    /// script. Use when the caller needs to inspect or log the full
-    /// output stream (e.g. openjd_cli's debug mode).
-    pub async fn enter_environment_with_output(
-        &mut self,
-        env: &Environment,
-        resolved_symtab: Option<&SerializedSymbolTable>,
-        identifier: Option<&str>,
-        os_env_vars: Option<&HashMap<String, String>>,
-    ) -> Result<(String, String), SessionError>;
-
-    /// ENV_PARAMS: enter an environment with its effective parameter
-    /// values (`openjd_model::job::EnvironmentParameterValues`, the
-    /// entry of `Step::environment_parameters` whose `(document,
-    /// environment)` names this Environment). `enter_environment_with_output`
-    /// is this with `parameters: None`.
+    /// `parameters` (ENV_PARAMS) is the Environment's effective
+    /// parameter values (`openjd_model::job::EnvironmentParameterValues`,
+    /// the entry of `Step::environment_parameters` whose `(document,
+    /// environment)` names this Environment), or `None`, which binds
+    /// no Environment parameter symbols.
     ///
     /// Each entry of `parameters.values` is bound as `Env.Param.<name>`
     /// (PATH and each LIST[PATH] element path-mapped with the session's
@@ -237,7 +216,23 @@ impl Session {
     /// LIST[PATH] element is longer than path mapping's `MAX_PATH_LEN`
     /// (quoting a long parameter name as `InvalidEnvironmentParameters`
     /// quotes it).
-    pub async fn enter_environment_with_parameters(
+    ///
+    /// `os_env_vars` supplements the session-level env var map for
+    /// this action only.
+    pub async fn enter_environment(
+        &mut self,
+        env: &Environment,
+        resolved_symtab: Option<&SerializedSymbolTable>,
+        parameters: Option<&EnvironmentParameterValues>,
+        identifier: Option<&str>,
+        os_env_vars: Option<&HashMap<String, String>>,
+    ) -> Result<String, SessionError>;
+
+    /// Same arguments, including `parameters`, but also returns the
+    /// stdout captured from the onEnter script. Use when the caller
+    /// needs to inspect or log the full output stream (e.g.
+    /// openjd_cli's debug mode).
+    pub async fn enter_environment_with_output(
         &mut self,
         env: &Environment,
         resolved_symtab: Option<&SerializedSymbolTable>,
@@ -1222,8 +1217,8 @@ pub enum SessionError {
     /// returned to Ready; only `exit_environment` and `cleanup` remain.
     SessionCanceled,
 
-    /// ENV_PARAMS: `enter_environment_with_parameters` was given values
-    /// for another Environment, or a table that is not one entry per
+    /// ENV_PARAMS: `enter_environment` or `enter_environment_with_output`
+    /// was given values for another Environment, or a table that is not one entry per
     /// bare parameter name in transport form, each of an Environment
     /// parameter type. Raised before any state is recorded; the session
     /// stays Ready. `reason` quotes each name, type, value or

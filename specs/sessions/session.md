@@ -118,8 +118,8 @@ fires. The rejections are:
 
 | Call | Rejections |
 |------|------------|
-| `enter_environment` | `InvalidState` (not `Ready`), `DuplicateEnvironment` (an explicit `identifier` already entered), `MultipleWrapEnvironments` (RFC 0008 single wrap layer) |
-| `enter_environment_with_parameters` (ENV_PARAMS) | as for `enter_environment`, and `InvalidEnvironmentParameters` (values for another Environment, or a table that cannot be bound) and `Runtime` for a PATH or `LIST[PATH]` element value over the path mapping limit (`MAX_PATH_LEN`). The Python library has no such call, so these two are Rust-only |
+| `enter_environment`, `enter_environment_with_output` | `InvalidState` (not `Ready`), `DuplicateEnvironment` (an explicit `identifier` already entered), `MultipleWrapEnvironments` (RFC 0008 single wrap layer) |
+| `enter_environment` and `enter_environment_with_output` with `parameters` (ENV_PARAMS) | as above, and `InvalidEnvironmentParameters` (values for another Environment, or a table that cannot be bound) and `Runtime` for a PATH or `LIST[PATH]` element value over the path mapping limit (`MAX_PATH_LEN`). The Python library has no such argument, so these two are Rust-only |
 | `exit_environment` | `InvalidState` (not `Ready` or `ReadyEnding`), `UnknownEnvironment`, `LifoViolation` |
 | `run_task` | `InvalidState` (not `Ready`) |
 | `run_subprocess` | `InvalidState` (not `Ready`), and `Runtime` for an empty command or a zero timeout |
@@ -337,13 +337,18 @@ set to `true`. Production code should always use `Session::with_config`.
 
 ### Enter
 
-`enter_environment(env, resolved_symtab, identifier, os_env_vars) -> Result<String, SessionError>`,
-where `resolved_symtab`, `identifier` and `os_env_vars` are all optional:
+`enter_environment(env, resolved_symtab, parameters, identifier, os_env_vars) -> Result<String, SessionError>`,
+where `resolved_symtab`, `parameters`, `identifier` and `os_env_vars` are all optional.
+`parameters` is the Environment's parameter values (ENV_PARAMS, see
+[Enter with Environment parameter values](#enter-with-environment-parameter-values-env_params));
+`None` binds no Environment parameter symbols.
+[`enter_environment_with_output`](#enter_environment_with_output) takes the same arguments
+and does the same, and also returns the `onEnter` stdout:
 
 1. Validates state is `Ready`, that an explicit `identifier` isn't already entered, and
-   the RFC 0008 single wrap layer rule, and (ENV_PARAMS,
-   `enter_environment_with_parameters` only) checks the Environment parameter values and
-   builds this environment's `Env.Param.*` / `Env.RawParam.*` symbols (see below). A call
+   the RFC 0008 single wrap layer rule, and (ENV_PARAMS, when `parameters` is given)
+   checks the Environment parameter values and builds this environment's
+   `Env.Param.*` / `Env.RawParam.*` symbols (see below). A call
    that fails these is rejected and changes nothing (see
    [Failures before an action starts](#failures-before-an-action-starts))
 2. Stores the environment, folding the `resolved_symtab` argument onto the stored copy's
@@ -402,10 +407,9 @@ Environment's `hostRequirements`; job creation combined them into
 
 ### Enter with Environment parameter values (ENV_PARAMS)
 
-`enter_environment_with_parameters(env, resolved_symtab, parameters, identifier, os_env_vars)
--> Result<(String, String), SessionError>` is the general form of enter:
-`enter_environment_with_output`, and so `enter_environment`, calls it with
-`parameters: None`, which binds no Environment parameter symbols.
+`enter_environment` and `enter_environment_with_output` take the Environment's parameter
+values as their `parameters` argument. `None` binds no Environment parameter symbols, and
+the call behaves as it does for an Environment that declares no parameters.
 
 `parameters` is the entry of the Step's `environment_parameters` for this Environment
 (`job::Step::environment_parameters_for`, keyed by document and name, since an attached
@@ -951,15 +955,17 @@ pub async fn enter_environment_with_output(
     &mut self,
     env: &Environment,
     resolved_symtab: Option<&SerializedSymbolTable>,
+    parameters: Option<&EnvironmentParameterValues>,
     identifier: Option<&str>,
     os_env_vars: Option<&HashMap<String, String>>,
 ) -> Result<(String, String), SessionError>
 ```
 
 Variant of `enter_environment` that returns both the environment identifier and the
-captured stdout from the `onEnter` script as `(identifier, stdout)`. The regular
-`enter_environment` wraps this and discards the stdout. It is itself
-`enter_environment_with_parameters` with no Environment parameter values (ENV_PARAMS).
+captured stdout from the `onEnter` script as `(identifier, stdout)`. It takes the same
+arguments, including the Environment parameter values (ENV_PARAMS), so whether a caller
+passes values and whether it gets the stdout back are independent choices. The regular
+`enter_environment` wraps this and discards the stdout.
 
 Used by the CLI's `run` command to display a unified output stream showing what each
 environment and task printed. The worker agent uses the regular `enter_environment`
