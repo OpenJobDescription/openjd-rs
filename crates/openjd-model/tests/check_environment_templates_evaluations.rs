@@ -72,6 +72,10 @@ enum Field {
     /// decides the Step's Environments (§7.4.1 step 5) and leaves out of
     /// the re-run.
     EntryValue,
+    /// A Step Environment's `enableIf`, which reads only `Step.Name`, so
+    /// the check decides it at §7.4.1 step 6 and leaves it out of the
+    /// re-run.
+    StepEnvironmentEnableIf,
 }
 
 /// A Job Template listing `ENV_PARAMS`, with one ON_REQUEST Job
@@ -81,14 +85,25 @@ fn job_template(field: Field, n: usize) -> JobTemplate {
     let (args, value) = match field {
         Field::Argument => (vec![costly(n)], "v".to_string()),
         Field::EntryValue => (vec!["a".to_string()], costly(n)),
+        Field::StepEnvironmentEnableIf => (vec!["a".to_string()], "v".to_string()),
     };
     let steps: Vec<_> = (0..3)
         .map(|i| {
-            serde_json::json!({
+            let mut step = serde_json::json!({
                 "name": format!("S{i}"),
                 "dependencies": [{"environment": "E", "parameters": {"P": value}}],
                 "script": {"actions": {"onRun": {"command": "echo", "args": args}}},
-            })
+            });
+            if let Field::StepEnvironmentEnableIf = field {
+                step["stepEnvironments"] = serde_json::json!([{
+                    "name": "Own",
+                    "enableIf": format!(
+                        "len([x * 2 for x in range({n})]) > 0 and Step.Name != ''"
+                    ),
+                    "script": {"actions": {"onEnter": {"command": "true"}}},
+                }]);
+            }
+            step
         })
         .collect();
     decode_job_template(
@@ -148,15 +163,20 @@ fn evaluations(field: Field, f: impl Fn(&JobTemplate)) -> f64 {
 fn check_environment_templates_evaluates_each_reported_field_once() {
     let other = unrelated();
     let attached = [AttachedEnvironmentTemplate::from(&other)];
-    for field in [Field::Argument, Field::EntryValue] {
+    for field in [
+        Field::Argument,
+        Field::EntryValue,
+        Field::StepEnvironmentEnableIf,
+    ] {
         for attached in [&[][..], &attached[..]] {
             let check = evaluations(field, |jt| {
                 let ctx = jt.default_validation_context();
                 check_environment_templates(jt, attached, &ctx).unwrap();
             });
-            // The argument once, in the re-run; the value once, at step 5.
+            // The argument once, in the re-run; the value once, at step 5;
+            // the `enableIf` once, at step 6.
             assert!(
-                (0.5..1.5).contains(&check),
+                (0.75..1.25).contains(&check),
                 "{field:?} with {} attachments: check_environment_templates evaluates it \
                  about {check:.2} times",
                 attached.len()
@@ -166,10 +186,11 @@ fn check_environment_templates_evaluates_each_reported_field_once() {
                 drop(known_environment_statuses(jt, attached, &ctx));
             });
             // The argument not at all; the value once, for the Step's
-            // effective values, which an `enableIf` may read.
+            // effective values, which an `enableIf` may read; the
+            // `enableIf` once, for the Step Environment's status.
             let want = match field {
-                Field::Argument => 0.0..0.5,
-                Field::EntryValue => 0.5..1.5,
+                Field::Argument => 0.0..0.25,
+                Field::EntryValue | Field::StepEnvironmentEnableIf => 0.75..1.25,
             };
             assert!(
                 want.contains(&statuses),
