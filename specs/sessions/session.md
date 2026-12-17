@@ -967,9 +967,8 @@ arguments, including the Environment parameter values (ENV_PARAMS), so whether a
 passes values and whether it gets the stdout back are independent choices. The regular
 `enter_environment` wraps this and discards the stdout.
 
-Used by the CLI's `run` command to display a unified output stream showing what each
-environment and task printed. The worker agent uses the regular `enter_environment`
-since it observes output through the real-time callback.
+The CLI's `run` command and the worker agent use the regular `enter_environment`; the
+worker agent observes output through the real-time callback.
 
 Note: stdout is only captured when `SessionConfig.debug_collect_stdout` is `true`.
 

@@ -229,9 +229,10 @@ impl Session {
     ) -> Result<String, SessionError>;
 
     /// Same arguments, including `parameters`, but also returns the
-    /// stdout captured from the onEnter script. Use when the caller
-    /// needs to inspect or log the full output stream (e.g.
-    /// openjd_cli's debug mode).
+    /// stdout captured from the onEnter script: empty without an
+    /// onEnter, and unless `SessionConfig.debug_collect_stdout` is true.
+    /// Use when the caller needs to inspect or log the full output
+    /// stream.
     pub async fn enter_environment_with_output(
         &mut self,
         env: &Environment,

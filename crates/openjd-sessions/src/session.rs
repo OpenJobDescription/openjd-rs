@@ -1470,7 +1470,8 @@ impl Session {
     /// Enter an environment asynchronously (non-blocking).
     /// Returns the environment identifier on success; use
     /// [`enter_environment_with_output`](Self::enter_environment_with_output)
-    /// to also get the stdout of the `onEnter` script.
+    /// to also get the stdout of the `onEnter` script, which the Session
+    /// captures when [`SessionConfig::debug_collect_stdout`] is true.
     ///
     /// `resolved_symtab` is optional, and supplying it here is equivalent to
     /// setting [`Environment::resolved_symtab`]. The environment's `variables`,
@@ -1551,7 +1552,10 @@ impl Session {
     }
 
     /// Enter an environment, returning both the identifier and the stdout
-    /// from the `onEnter` script (empty when it has none).
+    /// from the `onEnter` script. The stdout is empty when the Environment
+    /// has no `onEnter`, and when
+    /// [`SessionConfig::debug_collect_stdout`] is false, since the Session
+    /// captures it only then.
     ///
     /// `resolved_symtab`, `parameters`, `identifier` and `os_env_vars` are as
     /// for [`enter_environment`](Self::enter_environment): `parameters` is
