@@ -1171,6 +1171,10 @@ fn run_time_resolution(
 }
 
 fn decode_any(value: serde_json::Value, u: &mut Unstructured<'_>) {
+    if value.get("template").is_some() {
+        decode_submission(&value, u);
+        return;
+    }
     let exts = all_extensions();
     let supported: Option<&[&str]> = match upto(u, 2) {
         0 => Some(&exts),
@@ -1204,6 +1208,50 @@ fn decode_any(value: serde_json::Value, u: &mut Unstructured<'_>) {
             }
         }
     }
+}
+
+/// A submission written as the specification's conformance tests write
+/// one: a Job Template under `template`, the Environment Templates attached
+/// to it, in order, under `environments`, and Job Parameter values under
+/// `parameters`, each given as the CLI's `Name=Value` gives it (a string, or
+/// the JSON text of any other value). Runs the full pipeline when every
+/// document decodes. (No template has a `template` key, so no input that
+/// decodes as a template takes this path.)
+fn decode_submission(value: &serde_json::Value, u: &mut Unstructured<'_>) {
+    let exts = all_extensions();
+    let lim = limits();
+    let Some(Ok(template)) = value
+        .get("template")
+        .map(|t| decode_job_template(t.clone(), Some(&exts), &lim))
+    else {
+        return;
+    };
+    let mut envs = Vec::new();
+    for e in value
+        .get("environments")
+        .and_then(|e| e.as_array())
+        .into_iter()
+        .flatten()
+    {
+        match decode_environment_template(e.clone(), Some(&exts), &lim) {
+            Ok(t) => envs.push(t),
+            Err(_) => return,
+        }
+    }
+    let mut input = JobParameterInputValues::new();
+    for (name, v) in value
+        .get("parameters")
+        .and_then(|p| p.as_object())
+        .into_iter()
+        .flatten()
+    {
+        let text = match v {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        input.insert(name.clone(), ExprValue::String(text));
+    }
+    pipeline(&template, &envs, &input, u, &value.to_string());
 }
 
 /// `document_string_to_object` (YAML and JSON) + `decode_template` +

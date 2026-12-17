@@ -1,0 +1,47 @@
+template:
+  specificationVersion: jobtemplate-2023-09
+  extensions: [ENV_PARAMS, EXPR]
+  name: K
+  parameterDefinitions:
+  - {name: On, type: BOOL, default: true}
+  jobEnvironments:
+  - name: X
+    variables: {A: x}
+  - name: D
+    enableIf: false
+    variables: {B: d}
+  - name: G1
+    exclusiveGroup: G
+    variables: {C: g1}
+  - name: G2
+    exclusiveGroup: G
+    variables: {C: g2}
+  steps:
+  - name: A
+    dependencies:
+    - environment: X
+      enableIf: false
+    - environment: T
+      enableIf: Param.On
+      parameters: {N: 2}
+    script: {actions: {onRun: {command: x}}}
+  - name: B
+    dependencies:
+    - environment: T
+      parameters: {N: 3}
+    script: {actions: {onRun: {command: x}}}
+environments:
+- specificationVersion: environment-2023-09
+  extensions: [ENV_PARAMS, EXPR]
+  environment:
+    name: T
+    activation: ON_REQUEST
+    envParameterDefinitions:
+    - {name: N, type: INT}
+    variables: {N: "{{Env.Param.N}}"}
+- specificationVersion: environment-2023-09
+  extensions: [ENV_PARAMS, EXPR]
+  environment:
+    name: Off
+    enableIf: false
+    variables: {O: o}
