@@ -63,6 +63,10 @@ enum Kind {
     /// No `ENV_PARAMS`: the Environment's carried-forward check evaluates
     /// its `onEnter` argument, which reads a Job Parameter.
     CarriedForward,
+    /// As [`Kind::CarriedForward`], with the Job Parameter read a PATH, so
+    /// the check reads its `RawParam.*`, which the copy of what it reads
+    /// must hold.
+    PathParameter,
     /// `ENV_PARAMS`, `activation: ALWAYS`: the Step evaluates the
     /// Environment's `enableIf`, which reads a Job Parameter and its own
     /// parameter (§7.4.1 step 6).
@@ -81,8 +85,12 @@ enum Kind {
 fn environment_templates(n: usize, kind: Kind) -> Vec<openjd_model::template::EnvironmentTemplate> {
     (0..n)
         .map(|i| {
+            let path = matches!(kind, Kind::PathParameter);
             let params: Vec<_> = (0..PARAMS)
-                .map(|k| serde_json::json!({"name": format!("E{i}x{k}"), "type": "STRING", "default": "x"}))
+                .map(|k| {
+                    let t = if path && k == 0 { "PATH" } else { "STRING" };
+                    serde_json::json!({"name": format!("E{i}x{k}"), "type": t, "default": "x"})
+                })
                 .collect();
             let mut env = serde_json::json!({
                 "name": format!("A{i}"),
@@ -95,7 +103,7 @@ fn environment_templates(n: usize, kind: Kind) -> Vec<openjd_model::template::En
                 "parameterDefinitions": params,
             });
             let activation = match kind {
-                Kind::CarriedForward => None,
+                Kind::CarriedForward | Kind::PathParameter => None,
                 Kind::EnableIfForStep => Some("ALWAYS"),
                 Kind::EnableIfForJob => Some("ON_REQUEST"),
                 Kind::HostRequirements => Some("ALWAYS"),
@@ -111,9 +119,8 @@ fn environment_templates(n: usize, kind: Kind) -> Vec<openjd_model::template::En
                         "anyOf": [format!("{{{{ Param.E{i}x1 }}}}")],
                     }]});
                 } else {
-                    env["enableIf"] = serde_json::json!(format!(
-                        "Param.E{i}x1 == 'x' and Env.Param.P == 'd'"
-                    ));
+                    env["enableIf"] =
+                        serde_json::json!(format!("Param.E{i}x1 == 'x' and Env.Param.P == 'd'"));
                 }
             }
             et["environment"] = env;
@@ -160,6 +167,7 @@ fn create_job_allocates_in_proportion_to_the_attachments_and_job_parameters() {
     // Parameter for each Environment of the Job, quadruples.
     for kind in [
         Kind::CarriedForward,
+        Kind::PathParameter,
         Kind::EnableIfForStep,
         Kind::EnableIfForJob,
         Kind::HostRequirements,

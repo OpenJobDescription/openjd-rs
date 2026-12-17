@@ -93,11 +93,9 @@ pub fn validate_format_strings(
 pub(crate) enum Fields {
     /// Every field, in [`validate_format_strings`]' order.
     All,
-    /// The `jobEnvironments` entries, their comprehension-variable rules
-    /// included.
+    /// The `jobEnvironments` entries.
     JobEnvironments,
-    /// The Steps, their Step Environments' comprehension-variable rules
-    /// included.
+    /// The Steps.
     Steps,
 }
 
@@ -107,7 +105,8 @@ pub(crate) enum Fields {
 /// fields, such as which `default`s a Step takes, is read as there. With
 /// [`Fields::JobEnvironments`] or [`Fields::Steps`], for
 /// `check_environment_templates`, the fields it leaves to job creation go
-/// unchecked too ([`FsCtx::job_creation_fields_skipped`]).
+/// unchecked too ([`FsCtx::job_creation_fields_skipped`]), and so do the
+/// comprehension-variable rules, whose errors have no path.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_format_strings_of(
     fields: Fields,
@@ -219,18 +218,15 @@ pub(crate) fn validate_format_strings_of(
         };
         validate_step(&f, step, i, kept, known, job_envs, &step_path, errors);
     }
-    if f.expr {
+    // The comprehension-variable errors have no path, and
+    // `check_environment_templates` keeps none of them, so only template
+    // validation checks them.
+    if f.expr && fields == Fields::All {
         let envs = jt
             .steps
             .iter()
-            .filter(|_| steps)
             .flat_map(|s| s.step_environments.iter().flatten());
-        let job_envs = jt
-            .job_environments
-            .iter()
-            .flatten()
-            .filter(|_| job_environments);
-        for env in job_envs.chain(envs) {
+        for env in jt.job_environments.iter().flatten().chain(envs) {
             validate_env_comprehensions(env, errors);
         }
     }

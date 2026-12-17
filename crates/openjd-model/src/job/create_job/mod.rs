@@ -956,4 +956,109 @@ mod tests {
             [PathElement::Field("JobTemplate".to_string())]
         );
     }
+
+    /// A Job Template deserialized without decoding, so not validated,
+    /// listing `EXPR` and `ENV_PARAMS`, with `extra` merged in.
+    fn undecoded_job_template(extra: serde_json::Value) -> JobTemplate {
+        let mut jt = serde_json::json!({
+            "specificationVersion": "jobtemplate-2023-09",
+            "extensions": ["EXPR", "ENV_PARAMS"],
+            "name": "J",
+            "steps": [{"name": "S", "script": {"actions": {"onRun": {"command": "true"}}}}],
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            jt[k] = v.clone();
+        }
+        serde_json::from_value(jt).unwrap()
+    }
+
+    /// Job creation's error for `jt` with `attached` and no Job Parameter
+    /// values but the defaults.
+    fn job_creation_error(
+        jt: &JobTemplate,
+        attached: &[AttachedEnvironmentTemplate<'_>],
+    ) -> String {
+        let mut opts = crate::PathParameterOptions::new("/templates", "/work");
+        opts.path_format = PathFormat::Posix;
+        let values = crate::preprocess_job_parameters(
+            jt,
+            &crate::JobParameterInputValues::new(),
+            attached,
+            &opts,
+        )
+        .unwrap();
+        let ctx = jt.default_validation_context();
+        create_job(jt, attached, &values, &ctx)
+            .unwrap_err()
+            .to_string()
+    }
+
+    /// When an evaluation with only the entries it reads fails,
+    /// `in_entries_read` runs it again with the whole table, so an
+    /// undefined variable's suggestion comes from every defined name: here
+    /// the Job Parameter `Name`, which the copy, holding only what the
+    /// field reads, lacks.
+    #[test]
+    fn a_failed_check_is_reported_from_the_whole_table() {
+        let jt = undecoded_job_template(serde_json::json!({
+            "parameterDefinitions": [{"name": "Name", "type": "STRING", "default": "n"}],
+            "jobEnvironments": [{"name": "E", "script": {"actions": {"onEnter": {
+                "command": "echo", "args": ["{{ Param.Nam }}"],
+            }}}}],
+        }));
+        let message = job_creation_error(&jt, &[]);
+        assert!(
+            message.contains("Undefined variable: 'Param.Nam'. Did you mean: Param.Name"),
+            "{message}"
+        );
+    }
+
+    /// An attached Environment's `hostRequirements` that do not read
+    /// `Job.EnvNames` resolve in a scope without it, on both of
+    /// `in_entries_read`'s runs, so an undefined variable's suggestion
+    /// does not name it.
+    #[test]
+    fn host_requirements_that_do_not_read_job_env_names_resolve_without_it() {
+        let jt = undecoded_job_template(serde_json::json!({}));
+        let et: crate::template::EnvironmentTemplate = serde_json::from_value(serde_json::json!({
+            "specificationVersion": "environment-2023-09",
+            "extensions": ["EXPR", "ENV_PARAMS"],
+            "environment": {
+                "name": "A",
+                "activation": "ALWAYS",
+                "hostRequirements": {"attributes": [{
+                    "name": "attr.custom.a", "anyOf": ["{{ Job.EnvNamez }}"],
+                }]},
+                "script": {"actions": {"onEnter": {"command": "true"}}},
+            },
+        }))
+        .unwrap();
+        let attached = [AttachedEnvironmentTemplate::new(&et)];
+        let message = job_creation_error(&jt, &attached);
+        assert!(
+            message.contains("Undefined variable: 'Job.EnvNamez'. Did you mean: Job.Name."),
+            "{message}"
+        );
+    }
+
+    /// `check_environment_templates` keeps, of the re-run of template
+    /// validation's format-string checks, only the errors at the paths of
+    /// the fields job creation resolves: a comprehension-variable error,
+    /// which has no path, is template validation's alone, and job
+    /// creation accepts the template.
+    #[test]
+    fn the_check_reports_no_comprehension_variable_error() {
+        let jt = undecoded_job_template(serde_json::json!({
+            "jobEnvironments": [{"name": "E", "script": {
+                "let": ["x = 1"],
+                "actions": {"onEnter": {"command": "echo", "args": ["{{ [x for x in [1]] }}"]}},
+            }}],
+        }));
+        let ctx = jt.default_validation_context();
+        assert_eq!(
+            crate::check_environment_templates(&jt, &[], &ctx).unwrap(),
+            Vec::new()
+        );
+        create_job(&jt, &[], &JobParameterValues::new(), &ctx).unwrap();
+    }
 }

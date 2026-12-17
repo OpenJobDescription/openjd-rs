@@ -713,7 +713,10 @@ enum Wanted {
     /// decided (the Environments' `enableIf` errors, the unreachable
     /// attachments, the single-layer rule and the combined
     /// `hostRequirements`). Each Step's statuses depend on none of them:
-    /// a Step is stopped only by its own errors of §7.4.1 steps 2–4.
+    /// a Step is stopped only by its own errors of §7.4.1 steps 2–4
+    /// ([`StagedErrors::stopped`]), which `take_job_creation_steps`
+    /// files, and the statuses are read from the Steps' states, which
+    /// none of the skipped checks writes.
     Statuses,
 }
 
@@ -1194,9 +1197,13 @@ fn check_fields_with_env_names(
     // The `jobEnvironments` entries' errors from the whole template, which
     // decides which `default`s its Steps take; each Step's from a template
     // of that Step alone, with its `Step.Name` known, as job creation knows
-    // it. Each field is evaluated in one of the two.
+    // it. Each field is evaluated in one of the two. An error at another
+    // path, such as a comprehension-variable error, which has none, is
+    // template validation's alone.
     for e in found.errors.into_iter().filter(kept) {
-        environments.errors.push(prefix(&sub.job_path, e));
+        if matches!(e.path.first(), Some(PathElement::Field(f)) if f == "jobEnvironments") {
+            environments.errors.push(prefix(&sub.job_path, e));
+        }
     }
     // One template whose single Step is each Step in turn. Its other fields
     // are copied from `jt` once, without the `jobEnvironments`, and each
