@@ -419,7 +419,11 @@ requirements](#step-8-combined-host-requirements)).
    checks (item 5), its own `enableIf` and its `hostRequirements` are given it only when the
    field reads it, so the checks of Environments that do not read it cost the
    same however many Environments the Job has. Each Environment that reads it is checked
-   with, and keeps in its `resolved_symtab`, the whole list.
+   with, and keeps in its `resolved_symtab`, the whole list. Each of those three, except a
+   `hostRequirements` check with values `unresolved` (a superseded Environment's, or the one
+   made for the Job when no Step resolves them), is first evaluated with only the entries of the
+   table that it reads, and again with the whole table when that fails, whose result is the one
+   used, so its cost does not grow with the number of Job Parameters either.
 4. Carry forward session/task-scope fields as FormatString (plus action
    `timeout`/`notifyPeriodInSeconds`, which validate in template scope but
    resolve on the worker). A SimpleAction step (§8) is desugared here via

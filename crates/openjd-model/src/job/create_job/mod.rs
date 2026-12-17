@@ -485,32 +485,59 @@ impl<'a> Submission<'a> {
     /// submission, not on the worker. The base table is the Environment's
     /// TEMPLATE scope, with `Job.EnvNames` only when a checked field reads
     /// it ([`template_scope`](Self::template_scope)).
+    ///
+    /// Each check is made first with only the entries of the base table
+    /// that the Environment's carried-forward fields read, and again with
+    /// the whole table only when it fails ([`in_entries_read`]), so the
+    /// cost of each Environment's checks does not grow with the number of
+    /// Job Parameters.
     fn check_job_environments_carried_forward(
         &self,
         errors: &mut crate::error::ValidationErrors,
     ) -> Result<(), ModelError> {
         for cand in &self.candidates {
-            let base = self.template_scope(
-                cand,
-                instantiate::reads_symbol(cand.environment, "Job.EnvNames"),
-            );
-            let env_symtab = instantiate::build_env_check_symtab(
-                cand.environment,
-                base,
-                cand.ctx.profile.has_extension(ModelExtension::Expr),
-                &cand.ctx,
-                &cand.path,
-                errors,
-            )?;
-            crate::template::validate_v2023_09::format_strings::check_carried_forward_environment(
-                cand.environment,
-                &env_symtab,
-                base,
-                &cand.ctx,
-                &cand.path,
-                errors,
-            );
+            let symbols = instantiate::carried_forward_symbols(cand.environment);
+            let base = self.template_scope(cand, symbols.contains("Job.EnvNames"));
+            let checked = in_entries_read(&symbols, base, |base| {
+                let mut found = crate::error::ValidationErrors::default();
+                match self.check_environment_carried_forward(cand, base, &mut found) {
+                    Ok(()) if found.is_empty() => Ok(()),
+                    result => Err(Box::new((found, result))),
+                }
+            });
+            if let Err(failed) = checked {
+                let (found, result) = *failed;
+                errors.errors.extend(found.errors);
+                result?;
+            }
         }
+        Ok(())
+    }
+
+    /// The carried-forward checks of `cand` with `base` its TEMPLATE scope
+    /// ([`check_job_environments_carried_forward`](Self::check_job_environments_carried_forward)).
+    fn check_environment_carried_forward(
+        &self,
+        cand: &Candidate<'_>,
+        base: &SymbolTable,
+        errors: &mut crate::error::ValidationErrors,
+    ) -> Result<(), ModelError> {
+        let env_symtab = instantiate::build_env_check_symtab(
+            cand.environment,
+            base,
+            cand.ctx.profile.has_extension(ModelExtension::Expr),
+            &cand.ctx,
+            &cand.path,
+            errors,
+        )?;
+        crate::template::validate_v2023_09::format_strings::check_carried_forward_environment(
+            cand.environment,
+            &env_symtab,
+            base,
+            &cand.ctx,
+            &cand.path,
+            errors,
+        );
         Ok(())
     }
 
@@ -605,6 +632,38 @@ impl<'a> Submission<'a> {
             }),
             job_environment_documents: None,
         }
+    }
+}
+
+/// `evaluate`'s result for `base`, a symbol table, computed first with only
+/// the entries of `base` that `symbols`, every symbol `evaluate` reads,
+/// name: each one's value ([`openjd_expr::format_string::copy_symbol_value`])
+/// and, for a PATH `Param.X` that `base` lacks, `RawParam.X`, as the
+/// worker receives them ([`instantiate::convert_environment_with_symtab`]).
+/// So a copy of the table for each Environment and evaluation costs the
+/// size of what is read, not the number of Job Parameters.
+///
+/// An `Ok` there is `base`'s: the evaluator reads a symbol table only by
+/// looking a symbol up, every symbol read has the same entry in both, and a
+/// lookup the copy misses is an undefined variable, an error no evaluation
+/// absorbs (`openjd_expr::ExpressionError::is_independent_of_values`), so
+/// `evaluate` must not absorb one either. An `Err` there is discarded and
+/// `evaluate` runs again with `base`, whose result is returned: its error
+/// can differ, if only in the defined names an undefined-variable error
+/// suggests from.
+pub(super) fn in_entries_read<T, E>(
+    symbols: &std::collections::HashSet<String>,
+    base: &SymbolTable,
+    mut evaluate: impl FnMut(&SymbolTable) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut read = SymbolTable::new();
+    for symbol in symbols {
+        openjd_expr::format_string::copy_symbol_value(symbol, base, &mut read);
+    }
+    instantiate::include_raw_param_fallbacks(symbols, base, &mut read);
+    match evaluate(&read) {
+        Ok(value) => Ok(value),
+        Err(_) => evaluate(base),
     }
 }
 

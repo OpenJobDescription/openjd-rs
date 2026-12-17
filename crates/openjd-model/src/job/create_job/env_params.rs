@@ -657,19 +657,21 @@ impl<'a> DeclaringEnvironment<'a> {
             openjd_expr::SerializedSymbolTable::from_symtab(&read_values).as_value(),
         );
         let evaluate = || {
-            let mut symtab = base.clone();
-            for &(name, value) in &read {
-                // Before a host is known, a path type has no `Env.Param.*`.
-                job::bind_environment_parameter(&mut symtab, name, value, None, |e| e)?;
-            }
-            tvfs::add_params(&mut symtab, "Env.", unresolved.iter().copied(), false);
-            // The evaluator pass 8 checked the field with: its document's
-            // profile, in template scope, with POSIX paths.
-            let ev = ExprFieldEval::for_template_scope(ctx);
-            // `resolve_partially` returns only values that fit `bool`, and
-            // a concrete one when nothing it reads is unresolved.
-            expr_field::resolve_partially(field, &ExprType::BOOL, &symtab, &ev)
-                .map(|v| v.map(|v| v == ExprValue::Bool(true)))
+            in_entries_read(field, base, ctx, |base| {
+                let mut symtab = base.clone();
+                for &(name, value) in &read {
+                    // Before a host is known, a path type has no `Env.Param.*`.
+                    job::bind_environment_parameter(&mut symtab, name, value, None, |e| e)?;
+                }
+                tvfs::add_params(&mut symtab, "Env.", unresolved.iter().copied(), false);
+                // The evaluator pass 8 checked the field with: its document's
+                // profile, in template scope, with POSIX paths.
+                let ev = ExprFieldEval::for_template_scope(ctx);
+                // `resolve_partially` returns only values that fit `bool`,
+                // and a concrete one when nothing it reads is unresolved.
+                expr_field::resolve_partially(field, &ExprType::BOOL, &symtab, &ev)
+                    .map(|v| v.map(|v| v == ExprValue::Bool(true)))
+            })
         };
         let mut decisions = self.decisions.borrow_mut();
         let result = decisions.add(key, step_name.to_string(), evaluate);
@@ -733,15 +735,18 @@ impl<'a> DeclaringEnvironment<'a> {
         if !self.decisions.borrow().groups().is_empty() {
             return;
         }
-        let mut symtab = base.clone();
-        tvfs::add_params(
-            &mut symtab,
-            "Env.",
-            tvfs::env_param_names_and_types(self.env),
-            false,
-        );
         let ev = ExprFieldEval::for_template_scope(ctx);
-        if let Err(msg) = expr_field::resolve_partially(field, &ExprType::BOOL, &symtab, &ev) {
+        let resolved = in_entries_read(field, base, ctx, |base| {
+            let mut symtab = base.clone();
+            tvfs::add_params(
+                &mut symtab,
+                "Env.",
+                tvfs::env_param_names_and_types(self.env),
+                false,
+            );
+            expr_field::resolve_partially(field, &ExprType::BOOL, &symtab, &ev)
+        });
+        if let Err(msg) = resolved {
             errors.add(
                 &path_field(&self.env_path, "enableIf"),
                 with_note(&msg, ENABLE_IF_FOR_THE_JOB_NOTE),
@@ -862,6 +867,20 @@ pub(crate) fn report_missing_parameters(
         step_path,
         tv::missing_parameters_message(step, missing, why, &HashSet::new()),
     );
+}
+
+/// [`super::in_entries_read`] for `field`, an expression field evaluated in
+/// `base`: `evaluate` with only the entries of `base` that `field` reads,
+/// then, if that fails, with `base`.
+fn in_entries_read<T, E>(
+    field: &ExprField,
+    base: &SymbolTable,
+    ctx: &ValidationContext,
+    evaluate: impl FnMut(&SymbolTable) -> Result<T, E>,
+) -> Result<T, E> {
+    let symbols = expr_field::accessed_symbols(field, &ExprFieldEval::for_template_scope(ctx))
+        .unwrap_or_default();
+    super::in_entries_read(&symbols, base, evaluate)
 }
 
 /// Whether every symbol `fs` reads (references) has a known value in
