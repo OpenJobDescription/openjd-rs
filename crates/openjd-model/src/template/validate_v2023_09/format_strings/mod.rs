@@ -75,26 +75,75 @@ pub fn validate_format_strings(
     step_name: Option<&str>,
     errors: &mut ValidationErrors,
 ) {
+    validate_format_strings_of(
+        Fields::All,
+        jt,
+        ctx,
+        known,
+        job_envs,
+        env_names,
+        step_name,
+        errors,
+    );
+}
+
+/// The fields of a Job Template whose format strings
+/// [`validate_format_strings_of`] checks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fields {
+    /// Every field, in [`validate_format_strings`]' order.
+    All,
+    /// The `jobEnvironments` entries, their comprehension-variable rules
+    /// included.
+    JobEnvironments,
+    /// The Steps, their Step Environments' comprehension-variable rules
+    /// included.
+    Steps,
+}
+
+/// [`validate_format_strings`] for the `fields` of `jt` only, with the
+/// errors of each in the order and with the paths
+/// [`validate_format_strings`] reports them; what it reads of the other
+/// fields, such as which `default`s a Step takes, is read as there. With
+/// [`Fields::JobEnvironments`] or [`Fields::Steps`], for
+/// `check_environment_templates`, the fields it leaves to job creation go
+/// unchecked too ([`FsCtx::job_creation_fields_skipped`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn validate_format_strings_of(
+    fields: Fields,
+    jt: &JobTemplate,
+    ctx: &ValidationContext,
+    known: &KnownEnableIfs,
+    job_envs: &IndexedJobEnvironments<'_>,
+    env_names: Option<&openjd_expr::ExprValue>,
+    step_name: Option<&str>,
+    errors: &mut ValidationErrors,
+) {
+    let job_environments = fields != Fields::Steps;
+    let steps = fields != Fields::JobEnvironments;
     let f = FsCtx {
         // `create_job` takes this from the template too, since its context
         // may enable more extensions than the template declares.
         template_expr: jt.profile().has_extension(ModelExtension::Expr),
         env_names: env_names.cloned(),
         step_name: step_name.map(str::to_string),
+        job_creation_fields_skipped: fields != Fields::All,
         ..FsCtx::new(ctx, jt.parameter_definitions.as_deref())
     };
-    validate_fs_with(
-        &jt.name,
-        &f.template_scope(),
-        &f.template,
-        &path_field(&[], "name"),
-        Some(&ResolvedConstraint::Text {
-            max_len: f.limits.max_job_name_len,
-            forbid_control_chars: true,
-            forbid_empty: true,
-        }),
-        errors,
-    );
+    if fields == Fields::All {
+        validate_fs_with(
+            &jt.name,
+            &f.template_scope(),
+            &f.template,
+            &path_field(&[], "name"),
+            Some(&ResolvedConstraint::Text {
+                max_len: f.limits.max_job_name_len,
+                forbid_control_chars: true,
+                forbid_empty: true,
+            }),
+            errors,
+        );
+    }
     // The `let` bindings and `hostRequirements` of each Step that has
     // `hostRequirements`; the `let` errors of such a Step are reported
     // here and only here. A clean scope's bindings are kept for the Step's
@@ -103,7 +152,7 @@ pub fn validate_format_strings(
     // sites evaluate the bindings again without reporting.
     let mut retained = std::collections::VecDeque::new();
     let mut retained_bytes = RetainedBindings::DEQUE_MIN_BYTES;
-    for (i, step) in jt.steps.iter().enumerate() {
+    for (i, step) in jt.steps.iter().enumerate().filter(|_| steps) {
         let Some(hr) = &step.host_requirements else {
             continue;
         };
@@ -111,18 +160,20 @@ pub fn validate_format_strings(
         let before = errors.len();
         let scope = f.step_let_scope(step, &step_path, errors);
         let clean = errors.len() == before;
-        let hr_path = path_field(&step_path, "hostRequirements");
-        validate_host_requirements_fs(
-            &f,
-            hr,
-            &scope.symtab,
-            &hr_path,
-            HostRequirementsRules {
-                env_params: f.env_params,
-                known_value_checks: true,
-            },
-            errors,
-        );
+        if !f.job_creation_fields_skipped {
+            let hr_path = path_field(&step_path, "hostRequirements");
+            validate_host_requirements_fs(
+                &f,
+                hr,
+                &scope.symtab,
+                &hr_path,
+                HostRequirementsRules {
+                    env_params: f.env_params,
+                    known_value_checks: true,
+                },
+                errors,
+            );
+        }
         if let Some(kept) = clean
             .then(|| RetainedBindings::from_scope(i, scope))
             .flatten()
@@ -137,12 +188,17 @@ pub fn validate_format_strings(
     let job_scope = f.job_scope();
     let default_scope = f.env_default_scope();
     let envs_path = path_field(&[], "jobEnvironments");
-    let defaults_taken = if f.env_params {
+    let defaults_taken = if f.env_params && job_environments {
         super::env_params::defaults_taken(jt, job_envs, known)
     } else {
         Vec::new()
     };
-    for (i, env) in jt.job_environments.iter().flatten().enumerate() {
+    let checked_job_environments = jt
+        .job_environments
+        .iter()
+        .flatten()
+        .filter(|_| job_environments);
+    for (i, env) in checked_job_environments.enumerate() {
         let env_path = path_index(&envs_path, i);
         let taken = |name: &str| defaults_taken.get(i).is_some_and(|t| t.contains(name));
         validate_environment(
@@ -155,7 +211,7 @@ pub fn validate_format_strings(
             errors,
         );
     }
-    for (i, step) in jt.steps.iter().enumerate() {
+    for (i, step) in jt.steps.iter().enumerate().filter(|_| steps) {
         let step_path = path_index(&path_field(&[], "steps"), i);
         let kept = match retained.front() {
             Some(kept) if kept.step == i => retained.pop_front(),
@@ -167,8 +223,14 @@ pub fn validate_format_strings(
         let envs = jt
             .steps
             .iter()
+            .filter(|_| steps)
             .flat_map(|s| s.step_environments.iter().flatten());
-        for env in jt.job_environments.iter().flatten().chain(envs) {
+        let job_envs = jt
+            .job_environments
+            .iter()
+            .flatten()
+            .filter(|_| job_environments);
+        for env in job_envs.chain(envs) {
             validate_env_comprehensions(env, errors);
         }
     }
@@ -190,7 +252,7 @@ fn validate_environment(
     env_path: &[PathElement],
     errors: &mut ValidationErrors,
 ) {
-    if f.env_params {
+    if f.env_params && !f.job_creation_fields_skipped {
         let hr_scope = f.env_host_requirements_scope(env);
         validate_env_enable_if(f, env, &hr_scope, env_path, errors);
         if let Some(hr) = &env.host_requirements {
@@ -254,7 +316,11 @@ fn validate_step(
     .symtab;
     let clean = scratch.is_empty();
     drop(scratch);
-    if let Some(ps) = &step.parameter_space {
+    if let Some(ps) = step
+        .parameter_space
+        .as_ref()
+        .filter(|_| !f.job_creation_fields_skipped)
+    {
         let ps_path = path_field(step_path, "parameterSpace");
         validate_parameter_space(f, ps, &scope, &ps_path, errors);
     }
@@ -274,7 +340,7 @@ fn validate_step(
             "'let' requires the EXPR extension.",
         );
     }
-    if f.env_params {
+    if f.env_params && !f.job_creation_fields_skipped {
         validate_env_entry_values(
             f, job_envs, step, step_index, known, step_scope, step_path, errors,
         );
@@ -331,7 +397,7 @@ fn validate_step(
         let env_path = path_index(&envs_path, j);
         // §7.3.2: a Step Environment's `enableIf` has the Step's template
         // scope, the scope of an `environment:` entry's `enableIf`.
-        if f.env_params {
+        if f.env_params && !f.job_creation_fields_skipped {
             validate_env_enable_if(f, env, step_scope, &env_path, errors);
         }
         let mut symtab = f.session_scope(env, Some((step, step_scope)));
@@ -523,8 +589,24 @@ pub fn validate_format_strings_environment_template(
     env_names: Option<&openjd_expr::ExprValue>,
     errors: &mut ValidationErrors,
 ) {
+    validate_format_strings_environment_template_of(Fields::All, et, ctx, env_names, errors);
+}
+
+/// [`validate_format_strings_environment_template`], without the fields
+/// `check_environment_templates` leaves to job creation unless `fields` is
+/// [`Fields::All`] ([`FsCtx::job_creation_fields_skipped`]). An
+/// Environment Template has no Steps, so [`Fields::JobEnvironments`] and
+/// [`Fields::Steps`] are the same here.
+pub(crate) fn validate_format_strings_environment_template_of(
+    fields: Fields,
+    et: &EnvironmentTemplate,
+    ctx: &ValidationContext,
+    env_names: Option<&openjd_expr::ExprValue>,
+    errors: &mut ValidationErrors,
+) {
     let f = FsCtx {
         env_names: env_names.cloned(),
+        job_creation_fields_skipped: fields != Fields::All,
         ..FsCtx::new(ctx, et.parameter_definitions.as_deref())
     };
     let env_path = path_field(&[], "environment");

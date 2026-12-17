@@ -1413,9 +1413,11 @@ takes what template validation knows of it (§7.6 rule 5), with the list known. 
   Template with `Job.EnvNames` known and every other value as template validation has it, so a
   value the list makes invalid (an action `timeout` of `{{ len(Job.EnvNames) - 3 }}` with one
   attachment) is the error job creation gives, at its path starting with its document: the
-  attachments' first, then the `jobEnvironments` entries', then the Steps'. The other fields pass
-  8 checks (`enableIf`, `hostRequirements`, an entry's `parameters`, `parameterSpace`, and an
-  Environment parameter's `default`, checked as at job creation) are evaluated
+  attachments' first, then the `jobEnvironments` entries', then the Steps'. Each field is
+  evaluated once in that re-run: the `jobEnvironments` entries in a pass over the whole Job
+  Template, each Step in a pass over a template of that Step alone. The other fields pass 8
+  checks (`enableIf`, `hostRequirements`, an entry's `parameters`, `parameterSpace`, and an
+  Environment parameter's `default`, checked as at job creation) are left out of it and evaluated
   in their own steps below, as job creation evaluates them;
 - each Step, before step 2: its known scope. A `let` binding that reads only what is known and
   fails is the error job creation gives (the carried-forward checks above report it), and, as at
@@ -1521,8 +1523,10 @@ false', so it has no effect (Template Schemas §3.2.1 item 2).", the entries job
 (§3.2.1 items 3 to 5, as at job creation).
 
 `known_environment_statuses` returns the same pass's statuses, per Step, index for index, and
-reports nothing, not even a label's error. Every Environment a stopped Step considers, and each of
-its Step Environments, is `NotKnown`, since the Step has no fixed set; an `ON_REQUEST` Environment
+reports nothing, not even a label's error. It makes only the checks the statuses depend on, a
+Step's errors of §7.4.1 steps 2–4, which stop it: not the re-run of pass 8, a Step's own
+`hostRequirements` and `parameterSpace`, or the checks made once every Step is decided. Every
+Environment a stopped Step considers, and each of its Step Environments, is `NotKnown`, since the Step has no fixed set; an `ON_REQUEST` Environment
 is listed for a Step that may request it, and `optional_entries_not_found` lists the entries known
 to name nothing. Where it gives a status other than `NotKnown`, a Job created from the same
 documents gives the Step that status. With no attachments it describes a Job with none. A

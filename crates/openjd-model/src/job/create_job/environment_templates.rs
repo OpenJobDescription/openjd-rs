@@ -676,7 +676,7 @@ pub fn check_environment_templates(
     // The Job Parameter definitions of every document must merge (§1.2.1),
     // which needs no value; job creation aborts with the same error.
     super::parameters::merge_definitions(job_template, attached)?;
-    let (result, warnings, _) = known_steps(job_template, attached, ctx);
+    let (result, warnings, _) = known_steps(job_template, attached, ctx, Wanted::Errors);
     result.map(|()| warnings)
 }
 
@@ -698,17 +698,35 @@ pub fn known_environment_statuses(
     attached: &[AttachedEnvironmentTemplate<'_>],
     ctx: &ValidationContext,
 ) -> Vec<job::StepEnvironmentStatuses> {
-    known_steps(job_template, attached, ctx).2
+    known_steps(job_template, attached, ctx, Wanted::Statuses).2
+}
+
+/// What a caller of [`known_steps`] reads of what it returns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// The errors, and the warnings and statuses.
+    Errors,
+    /// Only the statuses, so the checks that only file errors are not
+    /// made: the re-run of pass 8 ([`check_fields_with_env_names`]),
+    /// each Step's own `hostRequirements` and `parameterSpace`
+    /// ([`known_step_fields`]), and the checks made once every Step is
+    /// decided (the Environments' `enableIf` errors, the unreachable
+    /// attachments, the single-layer rule and the combined
+    /// `hostRequirements`). Each Step's statuses depend on none of them:
+    /// a Step is stopped only by its own errors of §7.4.1 steps 2–4.
+    Statuses,
 }
 
 /// §7.4.1 steps 2–8 for every Step of `job_template` with `attached`, with
 /// what is known before any Job Parameter value is
 /// ([`Submission::before_job_creation`](super::Submission::before_job_creation)):
-/// the errors, the warnings and each Step's statuses.
+/// the errors, the warnings and each Step's statuses. With
+/// [`Wanted::Statuses`], the errors are only those the statuses depend on.
 fn known_steps(
     job_template: &JobTemplate,
     attached: &[AttachedEnvironmentTemplate<'_>],
     ctx: &ValidationContext,
+    wanted: Wanted,
 ) -> (
     Result<(), ModelError>,
     Vec<SubmissionWarning>,
@@ -722,7 +740,11 @@ fn known_steps(
     let mut staged = StagedErrors::default();
     // In job creation's order: the Environments' resolved-value checks,
     // their definitions, then the Steps' (Error order, Validation).
-    let (environment_fields, step_fields) = check_fields_with_env_names(&sub);
+    let (environment_fields, step_fields) = if wanted == Wanted::Errors {
+        check_fields_with_env_names(&sub)
+    } else {
+        (ValidationErrors::default(), ValidationErrors::default())
+    };
     let validation = staged.at(Stage::Validation, 0, 0);
     validation.errors.extend(environment_fields.errors);
     let envs = super::env_params::environments(&sub, validation);
@@ -739,7 +761,7 @@ fn known_steps(
     for (i, st) in job_template.steps.iter().enumerate() {
         let (symtab, failed) = known_step_scope(&sub, st);
         let mut own = None;
-        if !failed {
+        if !failed && wanted == Wanted::Errors {
             match known_step_fields(&sub, i, st, &symtab) {
                 Ok(requirements) => own = requirements,
                 Err(e) => {
@@ -766,7 +788,7 @@ fn known_steps(
     if let_failed.contains(&true) {
         // As at job creation, the other Steps get only §7.4.1 step 2.
         staged.discard_after(Stage::Step2);
-    } else {
+    } else if wanted == Wanted::Errors {
         // Whether it is certain that no Step evaluates Environment c's own
         // `enableIf` at job creation: each Step that is not stopped (whose
         // stop is certain) certainly does not consider it, or declines it.
@@ -1140,7 +1162,8 @@ fn check_fields_with_env_names(
     };
     for (d, (att, cand)) in sub.attached.iter().zip(&sub.candidates).enumerate() {
         let mut found = ValidationErrors::default();
-        format_strings::validate_format_strings_environment_template(
+        format_strings::validate_format_strings_environment_template_of(
+            format_strings::Fields::JobEnvironments,
             att.template,
             &cand.ctx,
             Some(&known.env_names),
@@ -1158,7 +1181,8 @@ fn check_fields_with_env_names(
     let jt = sub.job_template;
     let job_envs = env_params::index_job_environments(jt, sub.ctx, &known.enable_ifs);
     let mut found = ValidationErrors::default();
-    format_strings::validate_format_strings(
+    format_strings::validate_format_strings_of(
+        format_strings::Fields::JobEnvironments,
         jt,
         sub.ctx,
         &known.enable_ifs,
@@ -1167,13 +1191,12 @@ fn check_fields_with_env_names(
         None,
         &mut found,
     );
-    // The `jobEnvironments` entries' errors from the whole template; each
-    // Step's from a template of that Step alone, with its `Step.Name`
-    // known, as job creation knows it.
+    // The `jobEnvironments` entries' errors from the whole template, which
+    // decides which `default`s its Steps take; each Step's from a template
+    // of that Step alone, with its `Step.Name` known, as job creation knows
+    // it. Each field is evaluated in one of the two.
     for e in found.errors.into_iter().filter(kept) {
-        if matches!(e.path.first(), Some(PathElement::Field(f)) if f == "jobEnvironments") {
-            environments.errors.push(prefix(&sub.job_path, e));
-        }
+        environments.errors.push(prefix(&sub.job_path, e));
     }
     // One template whose single Step is each Step in turn. Its other fields
     // are copied from `jt` once, without the `jobEnvironments`, and each
@@ -1201,15 +1224,19 @@ fn check_fields_with_env_names(
         job_environments: None,
         steps: Vec::new(),
     };
+    // What is known of the `enableIf`s is read only by the checks of the
+    // fields left to job creation, which a Step's pass does not make
+    // ([`format_strings::Fields::Steps`]), so it is not computed for it.
+    let no_known = format_strings::KnownEnableIfs::default();
     for (i, st) in jt.steps.iter().enumerate() {
         one.steps = vec![st.clone()];
-        let one_known = format_strings::known_enable_ifs(&one, sub.ctx, Some(&known.env_names));
-        let one_envs = env_params::index_job_environments(&one, sub.ctx, &one_known);
+        let one_envs = env_params::index_job_environments(&one, sub.ctx, &no_known);
         let mut found = ValidationErrors::default();
-        format_strings::validate_format_strings(
+        format_strings::validate_format_strings_of(
+            format_strings::Fields::Steps,
             &one,
             sub.ctx,
-            &one_known,
+            &no_known,
             &one_envs,
             Some(&known.env_names),
             Some(&st.name),
