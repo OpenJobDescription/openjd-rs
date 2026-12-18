@@ -1624,13 +1624,16 @@ fn check_with_environments_rejects_merged_constraints_no_value_meets() {
 
 #[test]
 fn an_environment_path_that_is_not_a_valid_label_is_named_by_position() {
-    // A path job creation cannot take as a label (one with ' -> ', one that
-    // starts with a space) or a repeat of an earlier path names its document
-    // by position, so `run` accepts every path the shell can pass, for a Job
-    // Template with or without ENV_PARAMS, and an error about it names it
-    // `EnvironmentTemplate[i]`.
+    // A path job creation cannot take as a label (one in a directory whose
+    // name the label check rejects, one that starts with a space) or a repeat
+    // of an earlier path names its document by position, so `run` accepts
+    // every path the shell can pass, for a Job Template with or without
+    // ENV_PARAMS, and an error about it names it `EnvironmentTemplate[i]`.
+    // Windows file names cannot contain '>', so there the directory name
+    // holds U+00A0 NO-BREAK SPACE, a separator character, in place of ' -> '.
+    let label_rejected_dir = if cfg!(windows) { "x\u{a0}y" } else { "x -> y" };
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("x -> y")).unwrap();
+    std::fs::create_dir(dir.path().join(label_rejected_dir)).unwrap();
     let env = |name: &str, var: &str| {
         write_file(
             &dir,
@@ -1642,7 +1645,7 @@ fn an_environment_path_that_is_not_a_valid_label_is_named_by_position() {
             ),
         )
     };
-    let arrow = env("x -> y/a.yaml", "1");
+    let arrow = env(&format!("{label_rejected_dir}/a.yaml"), "1");
     let lead = env(" lead.yaml", "2");
     let plain = format!(
         "specificationVersion: jobtemplate-2023-09\nname: J\nsteps:\n- name: S\n  script: \
@@ -1716,7 +1719,7 @@ fn an_environment_path_that_is_not_a_valid_label_is_named_by_position() {
     let wrap = |name: &str| {
         write_file(
             &dir,
-            &format!("x -> y/{name}.yaml"),
+            &format!("{label_rejected_dir}/{name}.yaml"),
             &format!(
                 "specificationVersion: environment-2023-09\nextensions: [WRAP_ACTIONS, EXPR]\n\
                  environment: {{name: {name}, script: {{actions: {{onWrapEnvEnter: {{command: x}}, \
