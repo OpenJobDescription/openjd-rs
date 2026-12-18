@@ -435,8 +435,11 @@ fn display_is_serde<T: std::fmt::Display + serde::Serialize>(x: &T, what: &str) 
 
 /// The document name every attachment gets when labelled, by its index. It
 /// contains no `EnvironmentTemplate[`, so a message can be renamed back.
+/// The label of attachment `i`: as many bytes as its positional name
+/// `EnvironmentTemplate[i]`, so a message's name list, which is capped in
+/// bytes, lists as many names with labels as without.
 fn attachment_label(i: usize) -> String {
-    format!("attached-{i}")
+    format!("attached-environment-{i}")
 }
 
 /// The submission with `env_templates` attached, in order: `values` came
@@ -1215,8 +1218,9 @@ fn decode_any(value: serde_json::Value, u: &mut Unstructured<'_>) {
 /// to it, in order, under `environments`, and Job Parameter values under
 /// `parameters`, each given as the CLI's `Name=Value` gives it (a string, or
 /// the JSON text of any other value). Runs the full pipeline when every
-/// document decodes. (No template has a `template` key, so no input that
-/// decodes as a template takes this path.)
+/// document decodes. (The template decoders reject a field they do not
+/// know, `template` among them, so no input that decodes as a template
+/// takes this path.)
 fn decode_submission(value: &serde_json::Value, u: &mut Unstructured<'_>) {
     let exts = all_extensions();
     let lim = limits();
