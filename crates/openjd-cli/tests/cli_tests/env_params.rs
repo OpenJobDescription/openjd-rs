@@ -2304,6 +2304,66 @@ fn check_says_an_environment_its_exclusive_group_supersedes_is_superseded() {
     );
 }
 
+/// `check` lists the Environments a Step leaves out when any one of the
+/// documents it is given lists `ENV_PARAMS`, not only when all of them do.
+/// Here only the attachment lists it, and its `enableIf: false` disables it.
+#[test]
+fn check_lists_an_attachment_disabled_when_only_the_attachment_lists_env_params() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = write_file(
+        &dir,
+        "att.yaml",
+        &et("environment: {name: Att, enableIf: false, variables: {V: x}}\n"),
+    );
+    let job = write_file(
+        &dir,
+        "plain_job.yaml",
+        "specificationVersion: jobtemplate-2023-09\nname: J\n\
+         steps:\n- name: S\n  script: {actions: {onRun: {command: x}}}\n",
+    );
+    let (stdout, stderr) = run_ok(&["check", &job, "--environment", &env]);
+    assert_eq!(
+        stdout,
+        format!(
+            "Step 'S': enableIf: false disables Environment 'Att' ({env}) for its Sessions.\n\
+             Template at '{job}' passes validation checks.\n"
+        )
+    );
+    assert_eq!(stderr, "");
+}
+
+/// As above, with only the Job Template listing `ENV_PARAMS`: its
+/// `exclusiveGroup` supersedes B, and the attachment does not list it.
+#[test]
+fn check_lists_a_superseded_job_environment_when_only_the_job_template_lists_env_params() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = write_file(
+        &dir,
+        "plain_env.yaml",
+        "specificationVersion: environment-2023-09\n\
+         environment: {name: Plain, variables: {V: x}}\n",
+    );
+    let job = write_file(
+        &dir,
+        "group_job.yaml",
+        &jt(
+            "jobEnvironments:\n- {name: A, exclusiveGroup: G, variables: {V: x}}\n\
+             - {name: B, exclusiveGroup: G, variables: {V: x}}\n\
+             steps:\n- name: S\n  script: {actions: {onRun: {command: x}}}\n",
+        ),
+    );
+    let (stdout, stderr) = run_ok(&["check", &job, "--environment", &env]);
+    assert_eq!(
+        stdout,
+        format!(
+            "Step 'S': exclusiveGroup 'G' supersedes Environment 'B' (jobEnvironments) with 'A' \
+             (jobEnvironments) for its Sessions.\n\
+             Template at '{job}' passes validation checks.\n"
+        )
+    );
+    assert_eq!(stderr, "");
+}
+
 #[test]
 fn summary_lists_the_environments_enable_if_disabled_for_each_step() {
     let dir = tempfile::tempdir().unwrap();
