@@ -4,6 +4,38 @@ All notable changes to this crate are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.19.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-expr-v0.18.1...openjd-expr-v0.19.0) - 2026-12-18
+
+### Bug fixes
+
+- Charge regex compiles, validation, searches and prefilters by their estimated cost ([#644](https://github.com/OpenJobDescription/openjd-rs/pull/644)) ([#644](https://github.com/OpenJobDescription/openjd-rs/pull/644))
+
+- [**breaking**] Refuse a template integer outside the 64-bit range instead of saturating it ([#627](https://github.com/OpenJobDescription/openjd-rs/pull/627)) ([#627](https://github.com/OpenJobDescription/openjd-rs/pull/627))
+
+- Reject a comprehension over an iterable whose type cannot be iterated ([#662](https://github.com/OpenJobDescription/openjd-rs/pull/662)) ([#662](https://github.com/OpenJobDescription/openjd-rs/pull/662))
+
+- Parenthesise a signature in a union or nullable so ExprType text round-trips ([#636](https://github.com/OpenJobDescription/openjd-rs/pull/636)) ([#636](https://github.com/OpenJobDescription/openjd-rs/pull/636))
+
+
+### Features
+
+- [**breaking**] Enter an Environment with its parameter values (ENV_PARAMS) ([#683](https://github.com/OpenJobDescription/openjd-rs/pull/683)) ([#683](https://github.com/OpenJobDescription/openjd-rs/pull/683))
+
+- [**breaking**] Create jobs with attached Environment Templates (ENV_PARAMS) ([#680](https://github.com/OpenJobDescription/openjd-rs/pull/680)) ([#680](https://github.com/OpenJobDescription/openjd-rs/pull/680))
+
+- Check ENV_PARAMS expressions and scopes at template validation ([#650](https://github.com/OpenJobDescription/openjd-rs/pull/650)) ([#650](https://github.com/OpenJobDescription/openjd-rs/pull/650))
+
+
+### Miscellaneous
+
+- [**breaking**] Raise MSRV to 1.98.0; dep sweep (ruff 0.0.23, windows 0.101) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647)) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647))
+
+
+### Refactor
+
+- Split validate_v2023_09/format_strings.rs into a module ([#659](https://github.com/OpenJobDescription/openjd-rs/pull/659)) ([#659](https://github.com/OpenJobDescription/openjd-rs/pull/659))
+
+
 ## [0.18.1](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-expr-v0.18.0...openjd-expr-v0.18.1) - 2026-12-02
 
 ### Bug fixes

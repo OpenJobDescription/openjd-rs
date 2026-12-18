@@ -5,6 +5,36 @@ All notable changes to this crate are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-cli-v0.8.0...openjd-cli-v0.9.0) - 2026-12-18
+
+### Bug fixes
+
+- Accept any number of aliases per YAML anchor ([#668](https://github.com/OpenJobDescription/openjd-rs/pull/668)) ([#668](https://github.com/OpenJobDescription/openjd-rs/pull/668))
+
+- Report invalid names instead of panicking on symbol-table conflicts ([#669](https://github.com/OpenJobDescription/openjd-rs/pull/669)) ([#669](https://github.com/OpenJobDescription/openjd-rs/pull/669))
+
+- Carry step environment script let references in the step symtab ([#637](https://github.com/OpenJobDescription/openjd-rs/pull/637)) ([#637](https://github.com/OpenJobDescription/openjd-rs/pull/637))
+
+
+### Features
+
+- [**breaking**] Enable ENV_PARAMS in openjd-model, openjd-cli and openjd-for-js ([#684](https://github.com/OpenJobDescription/openjd-rs/pull/684)) ([#684](https://github.com/OpenJobDescription/openjd-rs/pull/684))
+
+- [**breaking**] Enter an Environment with its parameter values (ENV_PARAMS) ([#683](https://github.com/OpenJobDescription/openjd-rs/pull/683)) ([#683](https://github.com/OpenJobDescription/openjd-rs/pull/683))
+
+- [**breaking**] Create jobs with attached Environment Templates (ENV_PARAMS) ([#680](https://github.com/OpenJobDescription/openjd-rs/pull/680)) ([#680](https://github.com/OpenJobDescription/openjd-rs/pull/680))
+
+
+### Miscellaneous
+
+- [**breaking**] Raise MSRV to 1.98.0; dep sweep (ruff 0.0.23, windows 0.101) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647)) ([#647](https://github.com/OpenJobDescription/openjd-rs/pull/647))
+
+
+### Performance
+
+- Start the async runtime only for `run`, with 2 workers ([#623](https://github.com/OpenJobDescription/openjd-rs/pull/623)) ([#623](https://github.com/OpenJobDescription/openjd-rs/pull/623))
+
+
 ## [0.8.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-cli-v0.7.3...openjd-cli-v0.8.0) - 2026-12-02
 
 ### Bug fixes
