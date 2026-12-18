@@ -315,7 +315,7 @@ PRs run these checks (all must pass):
 | **Clippy** | `cargo clippy` on Linux, Windows, macOS — includes the helper binary; all features on Linux |
 | **Build** | Release build on all three platforms |
 | **Test** | `cargo test --workspace` + helper tests on all three platforms |
-| **Conformance** | Full OpenJD conformance suite on all three platforms: `'2023-09/*'`, then `'2023-09/ENV_PARAMS'`, which the runner skips unless a pattern names it |
+| **Conformance** | Full OpenJD conformance suite on all three platforms: `'2023-09/*'` |
 | **MSRV** | `cargo check --workspace` with Rust 1.98.0 |
 | **Documentation** | `cargo doc --no-deps --workspace` with `-D warnings` |
 | **Compliance** | Copyright header check |
@@ -378,8 +378,6 @@ cargo build --release
 # Run the full suite (requires openjd-specifications repo checked out nearby)
 cd /path/to/openjd-specifications/conformance-tests
 PATH="/path/to/openjd-rs/target/release:$PATH" uv run run_openjd_cli_tests.py '2023-09/*'
-# ENV_PARAMS, which the runner lists as unreleased and skips unless a pattern names it
-PATH="/path/to/openjd-rs/target/release:$PATH" uv run run_openjd_cli_tests.py '2023-09/ENV_PARAMS'
 
 # Filter to a category
 PATH="/path/to/openjd-rs/target/release:$PATH" uv run run_openjd_cli_tests.py '2023-09/EXPR/*'

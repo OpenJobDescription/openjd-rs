@@ -80,21 +80,28 @@ Current coverage: 87.3% line coverage (see [COVERAGE_REPORT.md](COVERAGE_REPORT.
 
 ## Conformance
 
-Passes 100% of the [OpenJD conformance test suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests) (1,038 tests on Linux):
+Passes 100% of the [OpenJD conformance test suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests) (1,985 tests on Linux):
 
 | Category | Tests |
 |----------|-------|
-| Template validation (base) | 444 |
-| Template validation (EXPR) | 202 |
-| Template validation (FEATURE_BUNDLE_1) | 36 |
-| Template validation (TASK_CHUNKING) | 11 |
-| Environment template validation | 31 |
-| Job execution (base) | 163 |
-| Job execution (EXPR) | 123 |
-| Job execution (FEATURE_BUNDLE_1) | 13 |
-| Job execution (TASK_CHUNKING) | 7 |
+| Template validation (base) | 483 |
+| Template validation (EXPR) | 276 |
+| Template validation (FEATURE_BUNDLE_1) | 42 |
+| Template validation (TASK_CHUNKING) | 12 |
+| Template validation (ENV_PARAMS) | 214 |
+| Environment template validation (base) | 48 |
+| Environment template validation (EXPR) | 6 |
+| Environment template validation (FEATURE_BUNDLE_1) | 10 |
+| Environment template validation (WRAP_ACTIONS) | 20 |
+| Environment template validation (ENV_PARAMS) | 50 |
+| Job execution (base) | 223 |
+| Job execution (EXPR) | 263 |
+| Job execution (FEATURE_BUNDLE_1) | 19 |
+| Job execution (TASK_CHUNKING) | 19 |
 | Job execution (REDACTED_ENV_VARS) | 8 |
-| **Total** | **1,038** |
+| Job execution (WRAP_ACTIONS) | 75 |
+| Job execution (ENV_PARAMS) | 217 |
+| **Total** | **1,985** |
 
 ## Architecture
 
