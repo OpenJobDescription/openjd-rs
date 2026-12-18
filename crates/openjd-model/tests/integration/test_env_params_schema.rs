@@ -13,10 +13,6 @@
 //! `step:` and `environment:` forms of `<StepDependency>` and its
 //! constraint 1 (§3.2); and that `environment:` entries never reach the
 //! job's Step dependency graph (§3.2 item 3).
-//!
-//! These tests decode with `CallerLimits::accept_unreleased_env_params`
-//! set ([`limits`]); without it `ENV_PARAMS` is an unsupported extension
-//! name.
 
 use super::env_params_common::*;
 use openjd_model::template::{EnvironmentActivation, EnvironmentParameterValue, StepDependency};
@@ -77,37 +73,36 @@ fn two_steps(exts: &str, deps: &str) -> String {
 
 // ── §1.1 and §1.2: the extension name, its gate, and its EXPR prerequisite ───
 
-/// The gate: `ENV_PARAMS` is not in `ModelExtension::ALL`, `FromStr` does
-/// not parse it, and decoding reports it as unsupported, with main's
-/// message, unless the caller sets `accept_unreleased_env_params`, even when
-/// `supported_extensions` lists it.
+/// `ENV_PARAMS` is a supported extension: `FromStr` parses it,
+/// `ModelExtension::ALL` lists it, and decoding with default caller limits
+/// accepts a Job Template and an Environment Template that list it when
+/// `supported_extensions` names it, and reports it as unsupported when the
+/// allowlist leaves it out.
 #[test]
-fn env_params_is_rejected_unless_the_caller_opts_in() {
+fn env_params_is_a_supported_extension() {
     assert_eq!(ModelExtension::EnvParams.as_str(), "ENV_PARAMS");
-    assert!(!ModelExtension::ALL.contains(&ModelExtension::EnvParams));
     assert_eq!(
         ModelExtension::from_str("ENV_PARAMS"),
-        Err("Unknown extension: ENV_PARAMS".to_string())
+        Ok(ModelExtension::EnvParams)
     );
+    assert!(ModelExtension::ALL.contains(&ModelExtension::EnvParams));
     let all: Vec<&str> = ModelExtension::ALL.iter().map(|e| e.as_str()).collect();
     let jt = yaml(&jt_step(""));
     let et = yaml(&env("name: E"));
-    let unsupported = "extensions:\n\tUnsupported extension names: ENV_PARAMS";
-    for (allow, limits) in [
-        (ALLOW, CallerLimits::default()),
-        (all.as_slice(), CallerLimits::default()),
-        (all.as_slice(), limits()),
-    ] {
-        let err = decode_job_template(jt.clone(), Some(allow), &limits)
-            .expect_err("ENV_PARAMS is rejected");
-        assert_errors(&err.to_string(), "JobTemplate", &[unsupported]);
-        let err = decode_environment_template(et.clone(), Some(allow), &limits)
-            .expect_err("ENV_PARAMS is rejected");
-        assert_errors(&err.to_string(), "EnvironmentTemplate", &[unsupported]);
+    for allow in [ALLOW, all.as_slice()] {
+        decode_job_template(jt.clone(), Some(allow), &CallerLimits::default())
+            .expect("a Job Template that lists ENV_PARAMS is accepted");
+        decode_environment_template(et.clone(), Some(allow), &CallerLimits::default())
+            .expect("an Environment Template that lists ENV_PARAMS is accepted");
     }
-    // With the opt-in and an allowlist that names it, both decode.
-    decode_job_template(jt, Some(ALLOW), &limits()).expect("accepted with the opt-in");
-    decode_environment_template(et, Some(ALLOW), &limits()).expect("accepted with the opt-in");
+    let without: Vec<&str> = all.iter().copied().filter(|e| *e != "ENV_PARAMS").collect();
+    let unsupported = "extensions:\n\tUnsupported extension names: ENV_PARAMS";
+    let err = decode_job_template(jt, Some(&without), &CallerLimits::default())
+        .expect_err("ENV_PARAMS is rejected when the allowlist leaves it out");
+    assert_errors(&err.to_string(), "JobTemplate", &[unsupported]);
+    let err = decode_environment_template(et, Some(&without), &CallerLimits::default())
+        .expect_err("ENV_PARAMS is rejected when the allowlist leaves it out");
+    assert_errors(&err.to_string(), "EnvironmentTemplate", &[unsupported]);
 }
 
 /// §1.1 item 3: each `ENV_PARAMS` field and dependency form needs the
@@ -382,7 +377,7 @@ fn an_unknown_activation_is_a_decode_error() {
             "jobEnvironments:\n- {name: E, activation: always, variables: {V: v}}\n",
         )),
         Some(ALLOW),
-        &limits(),
+        &CallerLimits::default(),
     )
     .expect_err("activation values are case-sensitive");
     assert!(
@@ -1165,7 +1160,7 @@ fn a_present_null_is_a_decode_error() {
     let rows: Vec<(&str, (String, &str, &str))> =
         cases.into_iter().map(|c| ("a present null", c)).collect();
     table(&rows, |(doc, path, expected)| {
-        let err = decode_job_template(yaml(doc), Some(ALLOW), &limits())
+        let err = decode_job_template(yaml(doc), Some(ALLOW), &CallerLimits::default())
             .expect_err("a present null is rejected");
         assert_eq!(
             err.to_string(),
@@ -1180,7 +1175,7 @@ fn a_present_null_is_a_decode_error() {
     let err = decode_environment_template(
         yaml("specificationVersion: environment-2023-09\nenvironment: {name: E, activation: null, variables: {V: v}}\n"),
         Some(ALLOW),
-        &limits(),
+        &CallerLimits::default(),
     )
     .expect_err("a present null is rejected");
     assert_eq!(
@@ -1204,10 +1199,9 @@ fn a_present_null_is_a_decode_error() {
     );
 }
 
-/// A template's profile is what the document says. Decoding accepts one
-/// that lists `ENV_PARAMS` only with the opt-in, so a decoded template has
-/// it in its profile only then; a template deserialized directly, without
-/// `decode_*`, is not validated, and its profile includes `ENV_PARAMS`.
+/// A template's profile is what the document says: a decoded template
+/// that lists `ENV_PARAMS` has it in its profile, and so does one
+/// deserialized directly, without `decode_*`, which is not validated.
 #[test]
 fn a_template_profile_lists_what_the_document_says() {
     let decoded = job_ok(&jt_step(""));

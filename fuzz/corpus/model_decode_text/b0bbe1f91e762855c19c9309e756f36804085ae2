@@ -1,0 +1,54 @@
+template:
+  specificationVersion: jobtemplate-2023-09
+  extensions: [ENV_PARAMS, EXPR]
+  name: J
+  jobEnvironments:
+  - name: E
+    envParameterDefinitions:
+    - {name: R, type: RANGE_EXPR, default: "1-3"}
+    - {name: S, type: STRING, default: s}
+    activation: BY_DEFAULT
+    enableIf: "len(Env.RawParam.S) > 0"
+    variables: {V: "{{Env.Param.S}}"}
+  - name: Shared
+    activation: ON_REQUEST
+    exclusiveGroup: G
+    variables: {W: w}
+  steps:
+  - name: A
+    dependencies:
+    - environment: E
+      parameters: {S: a, R: "1,2,3"}
+    - environment: Conda
+      parameters: {Packages: ffmpeg}
+    - environment: Docker
+      required: false
+    script: {actions: {onRun: {command: x}}}
+  - name: B
+    dependencies:
+    - dependsOn: A
+    - environment: E
+      enableIf: true
+      parameters: {S: b}
+    script: {actions: {onRun: {command: x}}}
+  - name: C
+    dependencies:
+    - step: A
+    - environment: E
+      parameters: {S: a, R: "1-3"}
+    - environment: Conda
+      parameters: {Packages: ffmpeg}
+    script: {actions: {onRun: {command: x}}}
+environments:
+- specificationVersion: environment-2023-09
+  extensions: [ENV_PARAMS, EXPR]
+  environment:
+    name: Conda
+    activation: ON_REQUEST
+    envParameterDefinitions:
+    - {name: Packages, type: STRING}
+    variables: {P: "{{Env.Param.Packages}}"}
+- specificationVersion: environment-2023-09
+  environment:
+    name: Shared
+    variables: {X: y}

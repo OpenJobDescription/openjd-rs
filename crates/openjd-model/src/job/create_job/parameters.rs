@@ -982,6 +982,8 @@ pub fn preprocess_job_parameters(
 
     let mut errors: Vec<String> = Vec::new();
 
+    // openjd-cli's `check --environment` reports these lines the same way,
+    // without the value checks below (crates/openjd-cli/src/check.rs).
     for param in &merged {
         if let Err(e) = param.validate_satisfiable() {
             errors.push(model_err_message(e));

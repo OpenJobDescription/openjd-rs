@@ -212,6 +212,10 @@ impl<'a> AttachedEnvironmentTemplate<'a> {
     pub const MAX_LABEL_LEN: usize = 1024;                                // bytes
     #[must_use] pub fn new(template: &'a EnvironmentTemplate) -> Self;     // no label
     #[must_use] pub fn with_label(self, label: &'a str) -> Self;
+    /// Whether job creation accepts `label` on its own: every label rule
+    /// except a repeat of another attachment's label and another
+    /// unlabeled attachment's positional name.
+    #[must_use] pub fn is_valid_label(label: &str) -> bool;
 }
 
 impl<'a> From<&'a EnvironmentTemplate> for AttachedEnvironmentTemplate<'a>; // `new`
@@ -315,12 +319,15 @@ their checks in
 
 `attached` lists the Environment Templates the scheduler attaches to the
 submission, in the scheduler's order (Template Schemas §7.4, §3.2.1);
-`&[]` creates the Job from the Job Template alone. Each attachment
-is an [`AttachedEnvironmentTemplate`]: the decoded template and an optional
+`&[]` creates the Job from the Job Template alone. Each attachment is an
+[`AttachedEnvironmentTemplate`]: the decoded template and an optional
 label that names its document in messages, typically the path it was read
 from (without one it is `EnvironmentTemplate[i]`, its 0-based position;
-`new` and `From` give none, `with_label` sets one). `job_parameter_values`
-should come from [`preprocess_job_parameters`] with the same templates.
+`new` and `From` give none, `with_label` sets one;
+`is_valid_label` says whether job creation accepts a label on its own,
+leaving the caller to check it does not repeat another attachment's label
+or name an unlabeled one by position). `job_parameter_values` should come
+from [`preprocess_job_parameters`] with the same templates.
 
 Each attachment's `environment` is an Environment of the Job, before the
 Job Template's `jobEnvironments` (§1.1 item 7): the Job's `job_environments`
@@ -447,12 +454,10 @@ impl JobTemplate {
 
     /// Build a ModelProfile from the template's declared
     /// specificationVersion + extensions. Entries in `extensions` that
-    /// don't name a known `ModelExtension` are silently skipped.
-    /// `ENV_PARAMS` is included; decoding accepts a template that lists
-    /// it only with `CallerLimits::accept_unreleased_env_params`, but a
+    /// don't name a known `ModelExtension` are silently skipped. A
     /// template deserialized directly, without `decode_*`, is not
-    /// validated and keeps it, so `create_job` needs a context that
-    /// enables ENV_PARAMS for it.
+    /// validated and keeps every known extension it lists, so
+    /// `create_job` needs a context that enables them.
     pub fn profile(&self) -> ModelProfile;
 
     /// Convenience: `ValidationContext::from_profile(self.profile())`.
@@ -1166,8 +1171,7 @@ pub enum ModelExtension {
     FeatureBundle1,    // RFC 0004 — "FEATURE_BUNDLE_1"
     Expr,              // RFC 0005 — "EXPR"
     WrapActions,       // RFC 0008 — "WRAP_ACTIONS"
-    #[doc(hidden)]
-    EnvParams,         // RFC 0010 — "ENV_PARAMS", unstable (see below)
+    EnvParams,         // RFC 0010 — "ENV_PARAMS"
 }
 
 impl ModelExtension {
@@ -1175,14 +1179,15 @@ impl ModelExtension {
     pub fn as_str(&self) -> &'static str;
 }
 
+impl std::str::FromStr for ModelExtension { /* ... */ }
+
 pub type Extensions = HashSet<ModelExtension>;
 ```
 
 `ModelExtension::ALL` lists the extensions the library fully supports, which callers use as
-their default allowlist. `EnvParams` is not in it, and `"ENV_PARAMS".parse::<ModelExtension>()`
-fails as for any unknown name. Decoding accepts a template that lists `ENV_PARAMS` only with
-the `#[doc(hidden)]` opt-in `CallerLimits::accept_unreleased_env_params` (below), which only
-the workspace's own tests set (openjd-model's and openjd-sessions'). Both are unstable and may change in any release. See
+their default allowlist; it includes `EnvParams`. `FromStr` parses each name `as_str` gives,
+`"ENV_PARAMS"` included, and fails with `Unknown extension: <name>` for any other; decoding and
+`JobTemplate::profile` read a template's `extensions` list with it. See
 [README.md](README.md#specification-version-coverage).
 
 ```rust
@@ -1267,13 +1272,6 @@ pub struct CallerLimits {
     /// spec-recommended default (`openjd_expr::DEFAULT_OPERATION_LIMIT`,
     /// 10 million).
     pub max_eval_operations: Option<usize>,
-    /// Not a limit: accept a template that lists `ENV_PARAMS`, whose
-    /// support is not complete. Default `false`, under which decoding
-    /// reports `ENV_PARAMS` as unsupported even when
-    /// `supported_extensions` lists it. Only the workspace's own tests set
-    /// it; it goes away once the extension is fully supported.
-    #[doc(hidden)]
-    pub accept_unreleased_env_params: bool,
 }
 
 /// The thing every validation and instantiation function takes — a

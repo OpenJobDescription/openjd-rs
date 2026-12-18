@@ -2038,7 +2038,6 @@ fn every_error_has_the_documented_form() {
                     )?;
                     let ctx = ctx.with_caller_limits(CallerLimits {
                         max_task_count: Some(2),
-                        accept_unreleased_env_params: true,
                         ..Default::default()
                     });
                     Some((s, ctx))
@@ -2107,10 +2106,7 @@ fn of_two_aborts_the_earlier_in_the_documented_order_wins() {
             openjd_model::SpecificationRevision::V2023_09,
             exts,
         )
-        .with_caller_limits(CallerLimits {
-            accept_unreleased_env_params: true,
-            ..Default::default()
-        })
+        .with_caller_limits(CallerLimits::default())
     };
     let missing_env_params = "Compatibility error: create_job \
                               requires a context enabling every extension the template \
@@ -2766,6 +2762,22 @@ fn an_attachments_label_is_checked_first() {
                 );
             }
         }
+        // `is_valid_label` is the same rule without the other attachments:
+        // it rejects a label exactly when job creation does for a reason
+        // that is not another attachment's label or positional name.
+        let depends_on_others = expected.as_deref().is_some_and(|e| {
+            e.contains("the label of attached Environment Template")
+                || e.contains("without a label")
+        });
+        let rejected_alone = expected.is_some() && !depends_on_others;
+        assert_eq!(
+            labels
+                .iter()
+                .flatten()
+                .any(|l| !AttachedEnvironmentTemplate::is_valid_label(l)),
+            rejected_alone,
+            "{labels:?}"
+        );
     });
     // Before the context is checked.
     let s = attached(&[HEAD, STEP].concat(), &[&a], &[]).labelled(&[Some("")]);

@@ -20,7 +20,7 @@
 use openjd_model::{decode_environment_template, decode_job_template, CallerLimits};
 
 use crate::env_params_common::{
-    assert_errors, doc_expect, limits, table, yaml, ALLOW, ENV_HEAD, HEAD, RUN,
+    assert_errors, doc_expect, table, yaml, ALLOW, ENV_HEAD, HEAD, RUN,
 };
 
 /// A row: its name, a template, and the errors its template validation gives.
@@ -553,7 +553,7 @@ fn an_exceeded_operation_budget_is_reported_in_a_value_that_may_not_be_evaluated
     // A caller's operation limit of 5 makes `len(range(10))` exceed it.
     let limits = CallerLimits {
         max_eval_operations: Some(5),
-        ..limits()
+        ..CallerLimits::default()
     };
     let message = "Expression operation count (6) exceeded limit (5)";
     let doc = entry_jt(

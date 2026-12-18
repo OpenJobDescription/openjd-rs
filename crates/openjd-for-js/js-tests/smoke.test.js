@@ -604,6 +604,78 @@ describe("getDefaultMemoryLimit / getDefaultOperationLimit", () => {
 
 // ── Job Creation ───────────────────────────────────────────────────
 
+// A Job Template with a BY_DEFAULT (activation omitted) and an ON_REQUEST
+// Job Environment, the second with hostRequirements read from its
+// parameter, one Step that requests it (entry enableIf), and one that does
+// not.
+const ENV_PARAMS_JOB = {
+  specificationVersion: "jobtemplate-2023-09",
+  extensions: ["ENV_PARAMS", "EXPR", "FEATURE_BUNDLE_1"],
+  name: "J",
+  jobEnvironments: [
+    { name: "Always", variables: { A: "a" } },
+    {
+      name: "Gpu",
+      activation: "ON_REQUEST",
+      envParameterDefinitions: [{ name: "Count", type: "INT", default: 1 }],
+      hostRequirements: {
+        amounts: [{ name: "amount.worker.gpu", min: "{{ Env.Param.Count }}" }],
+      },
+      variables: { G: "{{ Env.Param.Count }}" },
+    },
+  ],
+  steps: [
+    {
+      name: "Requester",
+      hostRequirements: { amounts: [{ name: "amount.worker.gpu", max: 4 }] },
+      dependencies: [
+        {
+          environment: "Gpu",
+          enableIf: "'Gpu' in Job.EnvNames",
+          parameters: { Count: "2" },
+        },
+      ],
+      script: { actions: { onRun: { command: "x", args: ["{{ Job.EnvNames }}"] } } },
+    },
+    {
+      name: "Other",
+      hostRequirements: { amounts: [{ name: "amount.worker.gpu", max: 4 }] },
+      script: { actions: { onRun: { command: "x" } } },
+    },
+  ],
+};
+
+// The start of a Job Template with ENV_PARAMS and EXPR named J.
+const ENV_PARAMS_HEAD = {
+  specificationVersion: "jobtemplate-2023-09",
+  extensions: ["ENV_PARAMS", "EXPR"],
+  name: "J",
+};
+
+// Decode ENV_PARAMS_HEAD followed by `rest` with ENV_PARAMS and EXPR
+// supported, create its Job with POSIX path options, and return the Job's
+// JSON steps.
+function envParamsJobSteps(rest) {
+  const doc = JSON.stringify({ ...ENV_PARAMS_HEAD, ...rest });
+  const template = mod.decodeJobTemplate(doc, mod.DocumentType.Json, undefined, [
+    "ENV_PARAMS",
+    "EXPR",
+  ]);
+  const opts = new mod.PathParameterOptions("/tmpl", "/cwd");
+  const job = mod.createJob(template, {}, opts);
+  const steps = job.toJSON().steps;
+  // The statuses are the only record of the Job Environments a Step
+  // enters; `entered` is what `Job.enteredJobEnvironments` gives, by name.
+  steps.forEach((step, i) => {
+    expect("enteredJobEnvironments" in step).toBe(false);
+    step.entered = job.enteredJobEnvironments(i).map((e) => e.environment);
+  });
+  job.free();
+  opts.free();
+  template.free();
+  return steps;
+}
+
 describe("createJob", () => {
   const TEMPLATE_WITH_PARAMS = JSON.stringify({
     specificationVersion: "jobtemplate-2023-09",
@@ -641,6 +713,438 @@ describe("createJob", () => {
     const job = mod.createJob(template, { JobName: "MyJob" }, opts);
     expect(job.name).toBe("MyJob");
     job.free();
+    opts.free();
+    template.free();
+  });
+
+  it("a Job without Environment parameters has no new Step keys", () => {
+    const template = mod.decodeJobTemplate(TEMPLATE_WITH_PARAMS);
+    const opts = new mod.PathParameterOptions("/tmpl", "/cwd");
+    const job = mod.createJob(template, {}, opts);
+    const step = job.toJSON().steps[0];
+    expect("environmentParameters" in step).toBe(false);
+    expect("enteredJobEnvironments" in step).toBe(false);
+    expect("environmentStatuses" in step).toBe(false);
+    // Without statuses, the Step enters every Job Environment: none here.
+    expect(job.enteredJobEnvironments(0)).toEqual([]);
+    expect(() => job.enteredJobEnvironments(1)).toThrow(
+      "step index 1 is out of range for a Job with 1 Steps",
+    );
+    // A number that names no Step throws, whatever its form: wasm-bindgen
+    // would wrap it modulo 2^32 as a `usize`.
+    for (const index of [-1, 1.5, 2 ** 32, 2 ** 32 + 1, 2 ** 53, NaN, Infinity]) {
+      expect(() => job.enteredJobEnvironments(index)).toThrow(
+        `step index ${index} is out of range for a Job with 1 Steps`,
+      );
+    }
+    for (const index of ["0", 0n, null, undefined]) {
+      expect(() => job.enteredJobEnvironments(index)).toThrow("step index must be a number");
+    }
+    // A fractional index below the Step count throws too: it is not read
+    // as the Step it truncates to.
+    const three = JSON.parse(TEMPLATE_WITH_PARAMS);
+    three.steps = ["A", "B", "C"].map((name) => ({ ...three.steps[0], name }));
+    const threeTemplate = mod.decodeJobTemplate(JSON.stringify(three));
+    const threeJob = mod.createJob(threeTemplate, {}, opts);
+    expect(threeJob.enteredJobEnvironments(2)).toEqual([]);
+    for (const index of [0.5, 1.25, 2.9]) {
+      expect(() => threeJob.enteredJobEnvironments(index)).toThrow(
+        `step index ${index} is out of range for a Job with 3 Steps`,
+      );
+    }
+    threeJob.free();
+    threeTemplate.free();
+    job.free();
+    opts.free();
+    template.free();
+  });
+
+  it("stores a RANGE_EXPR effective value in canonical form", () => {
+    // Template Schemas §3.2.2: RANGE_EXPR values are equal when they have the
+    // same canonical form, so `1-9:2` and `1,3,5,7,9`, which denote the same
+    // integers, are both stored as `1-9:2`.
+    const steps = envParamsJobSteps({
+      jobEnvironments: [
+        {
+          name: "E",
+          envParameterDefinitions: [{ name: "R", type: "RANGE_EXPR", default: "1-3" }],
+          variables: { V: "{{Env.Param.R}}" },
+        },
+      ],
+      steps: [
+        {
+          name: "Run",
+          dependencies: [{ environment: "E", parameters: { R: "1-9:2" } }],
+          script: { actions: { onRun: { command: "x" } } },
+        },
+        {
+          name: "Odd",
+          dependencies: [{ environment: "E", parameters: { R: "1,3,5,7,9" } }],
+          script: { actions: { onRun: { command: "x" } } },
+        },
+      ],
+    });
+    const values = steps.map((s) => Object.fromEntries(s.environmentParameters[0].values[0]).value);
+    expect(values).toEqual(["1-9:2", "1-9:2"]);
+  });
+
+  it("a Step that declines a BY_DEFAULT Job Environment lists the ones it enters", () => {
+    // Template Schemas §3.2 item 3.2: a disabled entry declines a BY_DEFAULT
+    // Environment, so the Step's Sessions do not enter it. A Step without
+    // an entry enters every Job Environment, so it lists none.
+    const steps = envParamsJobSteps({
+      jobEnvironments: [{ name: "Lic", variables: { V: "x" } }],
+      steps: [
+        {
+          name: "Declines",
+          dependencies: [{ environment: "Lic", enableIf: false }],
+          script: { actions: { onRun: { command: "x" } } },
+        },
+        {
+          name: "Plain",
+          script: { actions: { onRun: { command: "x" } } },
+        },
+      ],
+    });
+    const [declines, plain] = steps;
+    expect(declines.entered).toEqual([]);
+    expect(plain.entered).toEqual(["Lic"]);
+  });
+
+  it("a Step enters only the first Job Environment of an exclusiveGroup", () => {
+    // Template Schemas §4 item 7: B is superseded by A, which disables it
+    // for the Step, so its values are not checked and the Step's Sessions
+    // do not enter it. It still applies to the Step, so the Step supplies
+    // its parameter without a default (§3.2 constraint 7).
+    const steps = envParamsJobSteps({
+      jobEnvironments: [
+        { name: "A", exclusiveGroup: "G", variables: { V: "a" } },
+        {
+          name: "B",
+          exclusiveGroup: "G",
+          envParameterDefinitions: [{ name: "P", type: "INT", minValue: 5 }],
+          variables: { V: "b" },
+        },
+      ],
+      steps: [
+        {
+          name: "S",
+          dependencies: [{ environment: "B", parameters: { P: 1 } }],
+          script: { actions: { onRun: { command: "x" } } },
+        },
+      ],
+    });
+    const [step] = steps;
+    expect(step.entered).toEqual(["A"]);
+    expect("environmentParameters" in step).toBe(false);
+  });
+
+  it("carries ENV_PARAMS effective values on each Step", () => {
+    const steps = envParamsJobSteps({
+      jobEnvironments: [
+        {
+          name: "E",
+          envParameterDefinitions: [{ name: "N", type: "INT", default: 1 }],
+          variables: { V: "{{Env.Param.N}}" },
+        },
+      ],
+      steps: [
+        {
+          name: "S",
+          dependencies: [
+            { environment: "E", parameters: { N: "2" } },
+            { environment: "Absent", required: false },
+          ],
+          script: { actions: { onRun: { command: "x" } } },
+        },
+      ],
+    });
+    const [step] = steps;
+    expect(step.environmentParameters).toHaveLength(1);
+    const [entry] = step.environmentParameters;
+    expect(entry.document).toEqual({ kind: "JobTemplate" });
+    expect(entry.environment).toBe("E");
+    // A symbol-table entry is a serde_json object, which serde-wasm-bindgen
+    // delivers as a Map, as it does for `resolvedSymTab`.
+    expect(entry.values.map((e) => Object.fromEntries(e))).toEqual([
+      { name: "N", type: "int", value: "2" },
+    ]);
+    // createJob resolves against no Environment Templates, so the
+    // optional external entry is dropped, and the Step enters every Job
+    // Environment.
+    expect(step.entered).toEqual(["E"]);
+    expect(step.environmentStatuses.optionalEntriesNotFound).toEqual([
+      { stepTemplateDependencyIndex: 1, environment: "Absent" },
+    ]);
+  });
+
+  it("uses ENV_PARAMS PATH values as given, with POSIX path operations", () => {
+    // Template Schemas §4.5 item 3: a PATH value need not
+    // be absolute, and Environment parameter format strings evaluate with
+    // POSIX semantics (Expression Language §1.2.1), whatever pathFormat is.
+    // allowUriPathValues stays false: it applies to Job Parameters only.
+    const doc = JSON.stringify({
+      ...ENV_PARAMS_HEAD,
+      jobEnvironments: [
+        {
+          name: "E",
+          envParameterDefinitions: [
+            { name: "Rel", type: "PATH", default: "tools\\bin" },
+            { name: "Joined", type: "PATH", default: "{{ path('C:/a') / 'b' }}" },
+            { name: "Mixed", type: "LIST[PATH]", default: ["/x", "C:y", "\\z"] },
+            { name: "Empty", type: "PATH", default: "" },
+            { name: "Uri", type: "PATH", default: "s3://b/k" },
+          ],
+          variables: { V: "{{Env.Param.Rel}}" },
+        },
+      ],
+      steps: [{ name: "S", script: { actions: { onRun: { command: "x" } } } }],
+    });
+    const template = mod.decodeJobTemplate(doc, mod.DocumentType.Json, undefined, [
+      "ENV_PARAMS",
+      "EXPR",
+    ]);
+    for (const [format, dir, cwd] of [
+      [mod.PathFormat.Posix, "/tmpl", "/cwd"],
+      [mod.PathFormat.Windows, "C:\\tmpl", "C:\\cwd"],
+    ]) {
+      const opts = new mod.PathParameterOptions(dir, cwd);
+      opts.pathFormat = format;
+      const job = mod.createJob(template, {}, opts);
+      const [entry] = job.toJSON().steps[0].environmentParameters;
+      expect(entry.values.map((e) => Object.fromEntries(e))).toEqual([
+        { name: "Empty", type: "path", value: "" },
+        { name: "Joined", type: "path", value: "C:/a/b" },
+        { name: "Mixed", type: "list[path]", value: ["/x", "C:y", "\\z"] },
+        { name: "Rel", type: "path", value: "tools\\bin" },
+        { name: "Uri", type: "path", value: "s3://b/k" },
+      ]);
+      job.free();
+      opts.free();
+    }
+    template.free();
+  });
+
+  it("decodes ENV_PARAMS activation, hostRequirements, enableIf, but not ALWAYS disabled", () => {
+    const doc = JSON.stringify(ENV_PARAMS_JOB);
+    const template = mod.decodeJobTemplate(doc, mod.DocumentType.Json);
+    expect(template.stepCount).toBe(2);
+    template.free();
+    // ENV_PARAMS is in the default supported extensions; without it the
+    // template is rejected.
+    expect(mod.getSupportedExtensions()).toContain("ENV_PARAMS");
+    expect(() =>
+      mod.decodeJobTemplate(doc, mod.DocumentType.Json, undefined, [
+        "EXPR",
+        "FEATURE_BUNDLE_1",
+      ]),
+    ).toThrow(
+      "Model validation error: 1 validation error for JobTemplate\n" +
+        "extensions:\n\tUnsupported extension names: ENV_PARAMS",
+    );
+    // Template Schemas §4 item 4: ALWAYS, BY_DEFAULT, and ON_REQUEST.
+    for (const value of ["ALWAYS", "BY_DEFAULT", "ON_REQUEST"]) {
+      const doc = structuredClone(ENV_PARAMS_JOB);
+      doc.jobEnvironments[0].activation = value;
+      mod.decodeJobTemplate(JSON.stringify(doc)).free();
+    }
+    // §4 item 4, §3.2.2 item 6: an ALWAYS Environment cannot be disabled.
+    const alwaysOff = structuredClone(ENV_PARAMS_JOB);
+    alwaysOff.jobEnvironments[0].activation = "ALWAYS";
+    alwaysOff.jobEnvironments[0].enableIf = false;
+    expect(() => mod.decodeJobTemplate(JSON.stringify(alwaysOff))).toThrow(
+      "Model validation error: 1 validation error for JobTemplate\n" +
+        "jobEnvironments[0] -> enableIf:\n\tEnvironment 'Always' has activation ALWAYS, so it " +
+        "cannot be disabled, but its enableIf is false for every Step (Template Schemas §4 " +
+        "item 4).",
+    );
+  });
+
+  it("rejects ENV_PARAMS without EXPR and the field names before the ENV_PARAMS renames", () => {
+    // Template Schemas §1.1 item 3 (§1.2 item 3 for an Environment
+    // Template): a document that lists ENV_PARAMS must also list EXPR.
+    const job = JSON.stringify({
+      specificationVersion: "jobtemplate-2023-09",
+      extensions: ["ENV_PARAMS"],
+      name: "J",
+      steps: [{ name: "S", script: { actions: { onRun: { command: "x" } } } }],
+    });
+    expect(() => mod.decodeJobTemplate(job, mod.DocumentType.Json)).toThrow(
+      "Model validation error: 1 validation error for JobTemplate\n" +
+        "extensions:\n\tENV_PARAMS requires EXPR; both must be listed in the template's " +
+        "`extensions` (Template Schemas §1.1 item 3).",
+    );
+    const env = JSON.stringify({
+      specificationVersion: "environment-2023-09",
+      extensions: ["ENV_PARAMS"],
+      environment: { name: "E", variables: { V: "v" } },
+    });
+    expect(() => mod.decodeEnvironmentTemplate(env, mod.DocumentType.Json)).toThrow(
+      "Model validation error: 1 validation error for EnvironmentTemplate\n" +
+        "extensions:\n\tENV_PARAMS requires EXPR; both must be listed in the template's " +
+        "`extensions` (Template Schemas §1.2 item 3).",
+    );
+    for (const [field, value] of [
+      ["runScope", "ALL"],
+      ["parameterDefinitions", [{ name: "N", type: "INT", default: 1 }]],
+    ]) {
+      const doc = structuredClone(ENV_PARAMS_JOB);
+      doc.jobEnvironments[0][field] = value;
+      expect(() => mod.decodeJobTemplate(JSON.stringify(doc))).toThrow(
+        `Validation error: 'jobtemplate-2023-09' failed checks: jobEnvironments[0] -> ${field}: ` +
+          `unknown field \`${field}\`, ` +
+          "expected one of `name`, `description`, `envParameterDefinitions`, `activation`, " +
+          "`hostRequirements`, `enableIf`, `exclusiveGroup`, `script`, `variables`",
+      );
+    }
+    // The value is case-sensitive, and ALL and ONLY_REQUESTED are unknown.
+    for (const value of ["ALL", "ONLY_REQUESTED", "always", "by_default"]) {
+      const doc = structuredClone(ENV_PARAMS_JOB);
+      doc.jobEnvironments[0].activation = value;
+      expect(() => mod.decodeJobTemplate(JSON.stringify(doc))).toThrow(
+        "Validation error: 'jobtemplate-2023-09' failed checks: jobEnvironments[0] -> activation: " +
+          `unknown variant \`${value}\`, ` +
+          "expected one of `ALWAYS`, `BY_DEFAULT`, `ON_REQUEST`",
+      );
+    }
+  });
+
+  it("decodes enableIf as an expression field of type bool", () => {
+    // A JSON boolean is a scalar used as written; a string is one
+    // expression, never a scalar, so "false" is evaluated at job creation.
+    for (const [enableIf, entersGpu] of [
+      [false, false],
+      ["false", false],
+      ["'Gpu' in Job.EnvNames", true],
+    ]) {
+      const doc = structuredClone(ENV_PARAMS_JOB);
+      doc.steps[0].dependencies[0].enableIf = enableIf;
+      const template = mod.decodeJobTemplate(JSON.stringify(doc));
+      const opts = new mod.PathParameterOptions("/tmpl", "/cwd");
+      const job = mod.createJob(template, {}, opts);
+      expect(job.enteredJobEnvironments(0).map((e) => e.environment)).toEqual(
+        entersGpu ? ["Always", "Gpu"] : ["Always"],
+      );
+      job.free();
+      opts.free();
+      template.free();
+    }
+    // Template Schemas §7.6: no {{ }}, no conversion to bool, no null.
+    for (const [enableIf, message] of [
+      [
+        "{{ true }}",
+        "\tInvalid expression: Set literals are not supported. An expression field takes an " +
+          "expression without '{{ }}' (Template Schemas §7.6).\n  {{ true }}\n  ^~~~~~~~~~",
+      ],
+      [
+        "Job.Name",
+        "\thas type string, which does not fit type bool; an expression field converts no " +
+          "type except int to float (Template Schemas §7.6).",
+      ],
+      [
+        1,
+        "\tthe integer scalar 1 does not fit type bool: an expression field of type bool " +
+          "takes a boolean scalar or a string holding one expression (Template Schemas §7.6).",
+      ],
+      [
+        null,
+        "\tmust not be null: an expression field of type bool takes a boolean scalar or a " +
+          "string holding one expression (Template Schemas §7.6).",
+      ],
+    ]) {
+      const doc = structuredClone(ENV_PARAMS_JOB);
+      doc.steps[0].dependencies[0].enableIf = enableIf;
+      expect(() => mod.decodeJobTemplate(JSON.stringify(doc))).toThrow(
+        "Model validation error: 1 validation error for JobTemplate\n" +
+          "steps[0] -> dependencies[0] -> enableIf:\n" +
+          message,
+      );
+    }
+  });
+
+  it("applies an Environment's own enableIf per Step", () => {
+    // Template Schemas §4 item 6: an expression field of type bool on the
+    // Environment, decided per Step with its effective values. Gpu becomes
+    // BY_DEFAULT, enabled only for a Count other than its default 1.
+    const doc = structuredClone(ENV_PARAMS_JOB);
+    delete doc.jobEnvironments[1].activation;
+    doc.jobEnvironments[1].enableIf = "Env.Param.Count != 1";
+    const template = mod.decodeJobTemplate(JSON.stringify(doc));
+    const opts = new mod.PathParameterOptions("/tmpl", "/cwd");
+    const job = mod.createJob(template, {}, opts);
+    const [, other] = job.toJSON().steps;
+    // Requester supplies Count 2 and enters both; Other takes the default,
+    // for which Gpu is disabled: it enters Always only, has no values for
+    // Gpu, and none of its host requirements.
+    expect(job.enteredJobEnvironments(0).map((r) => r.environment)).toEqual(["Always", "Gpu"]);
+    expect(job.enteredJobEnvironments(1).map((r) => r.environment)).toEqual(["Always"]);
+    job.free();
+    expect("environmentParameters" in other).toBe(false);
+    expect(other.hostRequirements.amounts).toEqual([
+      { name: "amount.worker.gpu", max: 4 },
+    ]);
+    opts.free();
+    template.free();
+    // The §7.6 rules apply to it, with its path.
+    doc.jobEnvironments[1].enableIf = 1;
+    expect(() => mod.decodeJobTemplate(JSON.stringify(doc))).toThrow(
+      "Model validation error: 1 validation error for JobTemplate\n" +
+        "jobEnvironments[1] -> enableIf:\n" +
+        "\tthe integer scalar 1 does not fit type bool: an expression field of type bool " +
+        "takes a boolean scalar or a string holding one expression (Template Schemas §7.6).",
+    );
+  });
+
+  it("gives each Step its Environment set and combined host requirements", () => {
+    const template = mod.decodeJobTemplate(JSON.stringify(ENV_PARAMS_JOB));
+    const opts = new mod.PathParameterOptions("/tmpl", "/cwd");
+    const job = mod.createJob(template, {}, opts);
+    const json = job.toJSON();
+    const [requester, other] = json.steps;
+    // Requester enters both Job Environments; Other does not request the
+    // ON_REQUEST one.
+    expect(job.enteredJobEnvironments(0).map((r) => r.environment)).toEqual(["Always", "Gpu"]);
+    expect(job.enteredJobEnvironments(1)).toEqual([
+      { document: { kind: "JobTemplate" }, environment: "Always" },
+    ]);
+    job.free();
+    // Combined host requirements (Template Schemas §3.3.3): the Step's own
+    // max with the Environment's min, resolved with the Step's value.
+    expect(requester.hostRequirements).toEqual({
+      amounts: [{ name: "amount.worker.gpu", min: 2, max: 4 }],
+      attributes: undefined,
+    });
+    // Other does not enter Gpu, so it keeps its own requirements.
+    expect(other.hostRequirements).toEqual({
+      amounts: [{ name: "amount.worker.gpu", min: undefined, max: 4 }],
+      attributes: undefined,
+    });
+    // Job.EnvNames lists every Job Environment, whatever its activation.
+    const envNames = requester.resolvedSymTab
+      .map((e) => Object.fromEntries(e))
+      .find((e) => e.name === "Job.EnvNames");
+    expect(envNames).toEqual({
+      name: "Job.EnvNames",
+      type: "list[string]",
+      value: ["Always", "Gpu"],
+    });
+    opts.free();
+    template.free();
+  });
+
+  it("rejects conflicting combined host requirements", () => {
+    const doc = structuredClone(ENV_PARAMS_JOB);
+    doc.steps[0].hostRequirements.amounts[0].max = 1;
+    const template = mod.decodeJobTemplate(JSON.stringify(doc));
+    const opts = new mod.PathParameterOptions("/tmpl", "/cwd");
+    expect(() => mod.createJob(template, {}, opts)).toThrow(
+      "Model validation error: 1 validation error for JobTemplate\n" +
+        "steps[0]:\n" +
+        "\tStep 'Requester': no host can satisfy the combined host requirements for " +
+        "amount 'amount.worker.gpu': jobEnvironments[1] -> " +
+        "hostRequirements (Environment 'Gpu') requires min 2, and " +
+        "steps[0] -> hostRequirements requires max 1. Template Schemas §3.3.3.",
+    );
     opts.free();
     template.free();
   });
@@ -689,6 +1193,34 @@ describe("StepDependencyGraph", () => {
     job.free();
     opts.free();
     template.free();
+  });
+
+  it("orders a step: entry (ENV_PARAMS) as a dependsOn entry", () => {
+    const doc = JSON.parse(MULTI_STEP);
+    doc.extensions = ["ENV_PARAMS", "EXPR"];
+    doc.steps[0].dependencies = [{ step: "Render" }];
+    const template = mod.decodeJobTemplate(JSON.stringify(doc));
+    const opts = new mod.PathParameterOptions("/tmpl", "/cwd");
+    const job = mod.createJob(template, {}, opts);
+    // The Job has no `step` key: the entry is a `dependsOn` there.
+    expect(job.toJSON().steps[0].dependencies).toEqual([{ dependsOn: "Render" }]);
+    const graph = new mod.StepDependencyGraph(job);
+    const order = graph.topologicalOrder();
+    expect(order.indexOf("Render")).toBeLessThan(order.indexOf("Composite"));
+    graph.free();
+    job.free();
+    opts.free();
+    template.free();
+  });
+
+  it("rejects a step: entry without ENV_PARAMS", () => {
+    const doc = JSON.parse(MULTI_STEP);
+    doc.steps[0].dependencies = [{ step: "Render" }];
+    expect(() => mod.decodeJobTemplate(JSON.stringify(doc))).toThrow(
+      "Model validation error: 1 validation error for JobTemplate\n" +
+        "steps[0] -> dependencies[0]:\n" +
+        "\tthe 'step' form of a dependency requires the ENV_PARAMS extension.",
+    );
   });
 });
 
@@ -905,6 +1437,34 @@ describe("decodeJobTemplate CallerLimits enforcement (F4)", () => {
     expect(() =>
       mod.decodeJobTemplate(MINIMAL_TEMPLATE, undefined, { maxStepCount: 1 })
     ).toThrow(/[Ss]tep/);
+  });
+
+  it("applies maxStepEnvironmentEntries to a Step's environment: entries", () => {
+    const doc = JSON.stringify({
+      specificationVersion: "jobtemplate-2023-09",
+      extensions: ["EXPR", "ENV_PARAMS"],
+      name: "T",
+      steps: [
+        {
+          name: "S1",
+          dependencies: [
+            { environment: "A", required: false },
+            { environment: "B", required: false },
+          ],
+          script: { actions: { onRun: { command: "x" } } },
+        },
+      ],
+    });
+    expect(() =>
+      mod.decodeJobTemplate(doc, undefined, { maxStepEnvironmentEntries: 1 })
+    ).toThrow(
+      "steps[0] -> dependencies:\n\texceeds caller limit of 1 'environment' entries (2 entries)."
+    );
+    const t = mod.decodeJobTemplate(doc, undefined, {
+      maxStepEnvironmentEntries: 2,
+    });
+    expect(t.name).toBe("T");
+    t.free();
   });
 
   it("accepts template when no caller limits are passed (default)", () => {
@@ -1176,12 +1736,13 @@ describe("SymbolTable dotted-key surface (F6)", () => {
 describe("getSupportedExtensions (F8)", () => {
   it("returns the full default allowlist", () => {
     const exts = mod.getSupportedExtensions();
-    expect(exts.length).toBe(5);
+    expect(exts.length).toBe(6);
     expect(exts).toContain("TASK_CHUNKING");
     expect(exts).toContain("REDACTED_ENV_VARS");
     expect(exts).toContain("FEATURE_BUNDLE_1");
     expect(exts).toContain("EXPR");
     expect(exts).toContain("WRAP_ACTIONS");
+    expect(exts).toContain("ENV_PARAMS");
   });
 });
 

@@ -284,6 +284,13 @@ pub(super) struct FsCtx<'a> {
     /// one Step. `None` at template validation, where it is
     /// `unresolved[string]`.
     pub(super) step_name: Option<String>,
+    /// Whether the fields `check_environment_templates` leaves to job
+    /// creation, whose errors it drops, go unchecked: every `enableIf`,
+    /// `hostRequirements` and `parameterSpace`, an `environment:` entry's
+    /// `parameters`, and an Environment's `envParameterDefinitions`
+    /// (`create_job::environment_templates::left_to_job_creation`). `false`
+    /// at template validation, which checks every field.
+    pub(super) job_creation_fields_skipped: bool,
 }
 
 impl<'a> FsCtx<'a> {
@@ -321,6 +328,7 @@ impl<'a> FsCtx<'a> {
             },
             env_names: None,
             step_name: None,
+            job_creation_fields_skipped: false,
         }
     }
 

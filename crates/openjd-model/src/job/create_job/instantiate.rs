@@ -709,7 +709,7 @@ fn filter_symtab_for_step(
 /// For PATH/LIST[PATH] params, `Param.X` is excluded from the template-scope symtab
 /// (host-context only). When a format string references `Param.X` and it's missing from
 /// `full`, include `RawParam.X` so the session can construct `Param.X` with path mapping.
-fn include_raw_param_fallbacks(
+pub(super) fn include_raw_param_fallbacks(
     symbols: &std::collections::HashSet<String>,
     full: &SymbolTable,
     filtered: &mut SymbolTable,
@@ -897,10 +897,12 @@ fn filter_symtab_for_environment(env: &job::Environment, full: &SymbolTable) -> 
     filtered
 }
 
-/// Whether a format string or `let` binding of `env` that job creation
-/// carries forward reads the symbol `name`.
-pub(super) fn reads_symbol(env: &template::Environment, name: &str) -> bool {
-    collect_env_accessed_symbols(&convert_environment(env)).contains(name)
+/// The symbols the format strings and `let` bindings of `env` that job
+/// creation carries forward read ([`collect_env_accessed_symbols`]).
+pub(super) fn carried_forward_symbols(
+    env: &template::Environment,
+) -> std::collections::HashSet<String> {
+    collect_env_accessed_symbols(&convert_environment(env))
 }
 
 /// Collect all symbol names accessed by an environment's worker-resolved

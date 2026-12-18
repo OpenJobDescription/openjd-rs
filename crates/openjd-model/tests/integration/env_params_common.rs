@@ -34,16 +34,6 @@ pub const ALLOW: &[&str] = &[
     "TASK_CHUNKING",
 ];
 
-/// The caller limits the tests decode with: the defaults, and
-/// `accept_unreleased_env_params`, without which decoding rejects
-/// `ENV_PARAMS`.
-pub fn limits() -> CallerLimits {
-    CallerLimits {
-        accept_unreleased_env_params: true,
-        ..CallerLimits::default()
-    }
-}
-
 /// Parse YAML as `openjd check` does (strict booleans, so a key such as `N` stays a string).
 pub fn yaml(s: &str) -> serde_json::Value {
     document_string_to_object(s, DocumentType::Yaml, &CallerLimits::default()).unwrap()
@@ -51,13 +41,13 @@ pub fn yaml(s: &str) -> serde_json::Value {
 
 /// Decode a Job Template that must be valid.
 pub fn job_ok(s: &str) -> JobTemplate {
-    decode_job_template(yaml(s), Some(ALLOW), &limits())
+    decode_job_template(yaml(s), Some(ALLOW), &CallerLimits::default())
         .unwrap_or_else(|e| panic!("expected a valid Job Template, got:\n{e}"))
 }
 
 /// Decode an Environment Template that must be valid.
 pub fn env_ok(s: &str) -> EnvironmentTemplate {
-    decode_environment_template(yaml(s), Some(ALLOW), &limits())
+    decode_environment_template(yaml(s), Some(ALLOW), &CallerLimits::default())
         .unwrap_or_else(|e| panic!("expected a valid Environment Template, got:\n{e}"))
 }
 
@@ -124,14 +114,14 @@ pub fn job_err(s: &str, expected: &[&str]) {
 
 /// [`job_err`] with an explicit extension allowlist.
 pub fn job_err_with(s: &str, allow: &[&str], expected: &[&str]) {
-    let err = decode_job_template(yaml(s), Some(allow), &limits())
+    let err = decode_job_template(yaml(s), Some(allow), &CallerLimits::default())
         .expect_err("expected a validation error");
     assert_errors(&err.to_string(), "JobTemplate", expected);
 }
 
 /// Decode an Environment Template that must fail with exactly `expected` errors.
 pub fn env_err(s: &str, expected: &[&str]) {
-    let err = decode_environment_template(yaml(s), Some(ALLOW), &limits())
+    let err = decode_environment_template(yaml(s), Some(ALLOW), &CallerLimits::default())
         .expect_err("expected a validation error");
     assert_errors(&err.to_string(), "EnvironmentTemplate", expected);
 }
@@ -795,6 +785,26 @@ pub fn create_attached_err(
     expected: &[&str],
 ) {
     attached(jt_src, env_srcs, params).create_err(expected);
+}
+
+/// `check_environment_templates` on `jt_src` with `env_srcs` attached, in
+/// order, under the Job Template's own context: its warnings as text, or
+/// its error.
+pub fn check_attached(jt_src: &str, env_srcs: &[&str]) -> Result<Vec<String>, ModelError> {
+    let s = attached(jt_src, env_srcs, &[]);
+    check_environment_templates(&s.jt, &s.attachments(), &template_ctx(&s.jt))
+        .map(|w| w.iter().map(ToString::to_string).collect())
+}
+
+/// [`check_attached`] fails, and job creation with no Job Parameter values
+/// fails with the same text, for `Submission`: exactly `expected`.
+pub fn check_attached_err_same_as_create(jt_src: &str, env_srcs: &[&str], expected: &[&str]) {
+    let checked = check_attached(jt_src, env_srcs).expect_err("expected check to fail");
+    assert_errors(&checked.to_string(), "Submission", expected);
+    let created = attached(jt_src, env_srcs, &[])
+        .create()
+        .expect_err("expected job creation to fail");
+    assert_eq!(checked.to_string(), created.to_string());
 }
 
 /// The document of attachment `index`, unlabelled.

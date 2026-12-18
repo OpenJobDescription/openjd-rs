@@ -1958,3 +1958,32 @@ fn a_failing_value_reads_alike_at_both_stages() {
         )],
     );
 }
+
+/// Every job-creation evaluation has POSIX semantics, a Step's
+/// `hostRequirements` expressions included: `a\b` is one POSIX path name,
+/// so its `parts` has one element in the `anyOf` expression form and in a
+/// capability name (a Windows reading would give 2).
+#[test]
+fn host_requirement_expressions_evaluate_with_posix_semantics() {
+    let job = create_ok(
+        &jt(
+            r#"parameterDefinitions: [{name: S, type: STRING, default: 'a\b'}]
+steps:
+- name: A
+  hostRequirements:
+    attributes:
+    - {name: "attr.custom.n{{ len(path(Param.S).parts) }}", anyOf: "{{ ['n' + string(len(path(Param.S).parts))] }}"}
+  script: {actions: {onRun: {command: x}}}
+"#,
+        ),
+        &[],
+    );
+    let attrs = job.steps[0]
+        .host_requirements
+        .as_ref()
+        .and_then(|h| h.attributes.clone())
+        .unwrap();
+    assert_eq!(attrs.len(), 1);
+    assert_eq!(attrs[0].name, "attr.custom.n1");
+    assert_eq!(attrs[0].any_of, Some(vec!["n1".to_string()]));
+}

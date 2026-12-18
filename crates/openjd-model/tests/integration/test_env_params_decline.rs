@@ -13,9 +13,10 @@
 use openjd_model::job::Document;
 
 use crate::env_params_common::{
-    at, job_err, missing_entry, missing_parameters_message, not_allowed, table, two_wrap_layers,
-    undeclared, wrap_env, wrap_job, wrap_layers_for_steps, Created, Expect, Stages,
-    ValidationThenCreation, HEAD, RUN, WRAP_HEAD,
+    at, check_attached, check_attached_err_same_as_create, create_attached_ok, job_err, job_ok,
+    missing_entry, missing_parameters_message, not_allowed, table, two_wrap_layers, undeclared,
+    wrap_env, wrap_job, wrap_layers_for_steps, Created, Expect, Stages, ValidationThenCreation,
+    HEAD, RUN, WRAP_HEAD,
 };
 
 /// The rest of a Job Template with one Job Environment `Lic` of
@@ -386,4 +387,48 @@ fn a_declined_environments_enable_if_is_not_evaluated() {
            list of length 1. Evaluated for Step 'A'.",
         ],
     );
+}
+
+/// An attachment that lists `WRAP_ACTIONS` but not `ENV_PARAMS` behaves as
+/// `ALWAYS` (Template Schemas §4 item 4), so with the Job Environment W1
+/// every Step has two layers, whatever its entry for the attachment says.
+/// `check_environment_templates` knows it even for an entry whose
+/// `enableIf` is an expression, which job creation also rejects. With
+/// `ENV_PARAMS` listed, the attachment is `BY_DEFAULT` and an entry whose
+/// `enableIf` is `false` declines it.
+#[test]
+fn an_attached_wrapper_from_a_document_without_env_params_is_a_layer_whatever_the_entry_says() {
+    let attached = "specificationVersion: environment-2023-09\nextensions: [WRAP_ACTIONS, \
+                    EXPR]\nenvironment:\n  name: Docker\n  script:\n    actions:\n      \
+                    onWrapEnvEnter: {command: x}\n      onWrapTaskRun: {command: x}\n      \
+                    onWrapEnvExit: {command: x}\n";
+    let src = |entry: &str| {
+        wrap_job(
+            &[wrap_env("W1", "activation: BY_DEFAULT")],
+            &format!("- name: A\n{entry}  {RUN}\n"),
+        )
+    };
+    let two = two_wrap_layers(
+        "JobTemplate -> steps[0]",
+        &["'Docker' (EnvironmentTemplate[0])", "'W1'"],
+    );
+    for entry in [
+        "",
+        "  dependencies: [{environment: Docker, enableIf: false}]\n",
+        "  dependencies: [{environment: Docker, required: false, enableIf: false}]\n",
+        "  dependencies: [{environment: Docker, enableIf: \"Job.Name == 'J'\"}]\n",
+        "  dependencies: [{environment: Docker, enableIf: \"Job.Name == 'K'\"}]\n",
+        "  dependencies: [{environment: Docker}]\n",
+    ] {
+        let src = src(entry);
+        job_ok(&src);
+        check_attached_err_same_as_create(&src, &[attached], &[&two]);
+    }
+    let listed = attached.replace("[WRAP_ACTIONS, ", "[ENV_PARAMS, WRAP_ACTIONS, ");
+    let declined = src("  dependencies: [{environment: Docker, enableIf: false}]\n");
+    assert_eq!(
+        check_attached(&declined, &[&listed]).unwrap(),
+        Vec::<String>::new()
+    );
+    create_attached_ok(&declined, &[&listed], &[]);
 }

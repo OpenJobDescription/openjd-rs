@@ -1162,6 +1162,15 @@ fn reads_only_bound(hr: &template::HostRequirements, symtab: &SymbolTable) -> bo
 /// field past the maximum keeps only its count error and its items'
 /// evaluation errors. Each error has `note` added. The result is
 /// discarded.
+///
+/// The check is made first with only the entries of the TEMPLATE scope that
+/// `hr` reads ([`super::in_entries_read`]), and again with the whole scope
+/// only when that reports an error, so on success its cost does not grow
+/// with the number of Job Parameters. The parts of the check that discard
+/// an evaluation's error evaluate the format strings pass 8 has just
+/// evaluated in the same table, so a symbol the copy lacks is pass 8's
+/// undefined-variable error first, and the whole scope's errors are the
+/// ones reported.
 #[allow(clippy::too_many_arguments)]
 fn check_partially_resolved(
     sub: &super::Submission<'_>,
@@ -1173,8 +1182,39 @@ fn check_partially_resolved(
     note: &str,
     errors: &mut ValidationErrors,
 ) {
+    let scope = sub.template_scope(source, reads_env_names(hr));
+    let checked = super::in_entries_read(&accessed_symbols(hr), scope, |scope| {
+        let mut found = ValidationErrors::default();
+        check_partially_resolved_in(
+            scope, sub, source, hr, values, unresolved, hr_path, note, &mut found,
+        );
+        if found.is_empty() {
+            Ok(())
+        } else {
+            Err(found)
+        }
+    });
+    if let Err(found) = checked {
+        errors.errors.extend(found.errors);
+    }
+}
+
+/// [`check_partially_resolved`] with `scope` as the Environment's TEMPLATE
+/// scope.
+#[allow(clippy::too_many_arguments)]
+fn check_partially_resolved_in(
+    scope: &SymbolTable,
+    sub: &super::Submission<'_>,
+    source: &super::Candidate<'_>,
+    hr: &template::HostRequirements,
+    values: Option<&job::EnvironmentParameterValues>,
+    unresolved: &[(&str, crate::types::JobParameterType)],
+    hr_path: &[PathElement],
+    note: &str,
+    errors: &mut ValidationErrors,
+) {
     use crate::template::validate_v2023_09::format_strings as tvfs;
-    let mut symtab = match environment_symtab(sub, source, hr, values) {
+    let mut symtab = match environment_symtab_in(scope, source, values) {
         Ok(symtab) => symtab,
         Err(e) => {
             errors.add(hr_path, with_note(&e.to_string(), note));
@@ -1415,19 +1455,24 @@ fn resolve_for_group(
         &source.environment.name,
         resolved_for_steps_note(steps),
     );
-    let resolved = environment_symtab(sub, source, hr, values)
-        .map_err(|e| site.err(&site.path, Failure::Resolution(e)))
-        .and_then(|symtab| {
-            resolve_host_requirements(hr, &symtab, &source.ctx, &site, sub.budgets, true)
-        })
-        .map_err(|e| match e {
-            ModelError::ModelValidation(ve) => ve,
-            // Every error exit of `resolve_host_requirements` and its
-            // callees goes through `Site::err` or `Site::finish` (as does
-            // `environment_symtab`'s, above), and for an Environment's site
-            // both give a `ModelValidation`. A new exit must too.
-            other => unreachable!("an Environment's site gave {other:?}"),
-        })?;
+    // Resolved first with only the entries of the scope it reads
+    // (`super::in_entries_read`); every error of the resolution is returned.
+    let scope = sub.template_scope(source, reads_env_names(hr));
+    let resolved = super::in_entries_read(&accessed_symbols(hr), scope, |scope| {
+        environment_symtab_in(scope, source, values)
+            .map_err(|e| site.err(&site.path, Failure::Resolution(e)))
+            .and_then(|symtab| {
+                resolve_host_requirements(hr, &symtab, &source.ctx, &site, sub.budgets, true)
+            })
+    })
+    .map_err(|e| match e {
+        ModelError::ModelValidation(ve) => ve,
+        // Every error exit of `resolve_host_requirements` and its
+        // callees goes through `Site::err` or `Site::finish` (as does
+        // `environment_symtab_in`'s, above), and for an Environment's site
+        // both give a `ModelValidation`. A new exit must too.
+        other => unreachable!("an Environment's site gave {other:?}"),
+    })?;
     let environment = Some(job::EnvironmentRef {
         document: source.document.clone(),
         environment: source.environment.name.clone(),
@@ -1465,22 +1510,21 @@ fn step_source(step_path: &[PathElement], requirements: job::HostRequirements) -
 }
 
 /// The scope of Environment `source`'s `hostRequirements` for a Step with
-/// effective values `values` (§7.3.2): its TEMPLATE scope
+/// effective values `values` (§7.3.2): `scope`, its TEMPLATE scope
 /// ([`Submission::template_scope`](super::Submission::template_scope),
 /// without `Job.EnvNames` when the requirements do not read it, so the
 /// cost of copying the table does not grow with the number of
-/// Environments) and the Environment's `Env.RawParam.*` of any type (a path as its
-/// unmapped string) and `Env.Param.*` of types other than PATH and
-/// LIST[PATH]. Template validation has rejected every other reference, so
+/// Environments, or only the entries of it they read), and the
+/// Environment's `Env.RawParam.*` of any type (a path as its unmapped
+/// string) and `Env.Param.*` of types other than PATH and LIST[PATH]. Template validation has rejected every other reference, so
 /// binding more of the Job Parameters than the document's non-PATH ones
 /// changes nothing.
-fn environment_symtab(
-    sub: &super::Submission<'_>,
+fn environment_symtab_in(
+    scope: &SymbolTable,
     source: &super::Candidate<'_>,
-    hr: &template::HostRequirements,
     values: Option<&job::EnvironmentParameterValues>,
 ) -> Result<SymbolTable, ModelError> {
-    let mut symtab = sub.template_scope(source, reads_env_names(hr)).clone();
+    let mut symtab = scope.clone();
     let Some(values) = values else {
         return Ok(symtab);
     };
@@ -1510,19 +1554,27 @@ fn environment_symtab(
 
 /// Whether a format string of `hr` reads `Job.EnvNames`.
 fn reads_env_names(hr: &template::HostRequirements) -> bool {
-    let reads = |fs: &openjd_expr::FormatString| fs.accessed_symbols().contains("Job.EnvNames");
-    let values_read = |v: &Option<template::AttributeValues>| match v {
-        None => false,
-        Some(template::AttributeValues::List(items)) => items.iter().any(reads),
-        Some(template::AttributeValues::Expression(fs)) => reads(fs),
-    };
-    hr.amounts.iter().flatten().any(|a| {
-        reads(&a.name) || a.min.as_ref().is_some_and(reads) || a.max.as_ref().is_some_and(reads)
-    }) || hr
-        .attributes
-        .iter()
-        .flatten()
-        .any(|a| reads(&a.name) || values_read(&a.any_of) || values_read(&a.all_of))
+    accessed_symbols(hr).contains("Job.EnvNames")
+}
+
+/// The symbols the format strings of `hr` read.
+fn accessed_symbols(hr: &template::HostRequirements) -> std::collections::HashSet<String> {
+    let mut symbols = std::collections::HashSet::new();
+    let mut read = |fs: &openjd_expr::FormatString| symbols.extend(fs.accessed_symbols());
+    for a in hr.amounts.iter().flatten() {
+        read(&a.name);
+        a.min.iter().chain(&a.max).for_each(&mut read);
+    }
+    for a in hr.attributes.iter().flatten() {
+        read(&a.name);
+        for values in a.any_of.iter().chain(&a.all_of) {
+            match values {
+                template::AttributeValues::List(items) => items.iter().for_each(&mut read),
+                template::AttributeValues::Expression(fs) => read(fs),
+            }
+        }
+    }
+    symbols
 }
 
 /// The note an error resolved for the Steps `names` carries: `Resolved for

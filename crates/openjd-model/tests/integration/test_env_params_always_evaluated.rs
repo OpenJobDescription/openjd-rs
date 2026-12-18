@@ -24,7 +24,7 @@ use openjd_model::job::HostRequirements;
 use openjd_model::CallerLimits;
 
 use crate::env_params_common::{
-    assert_errors, assert_message, at, create, create_err, create_ok, job_err, job_ok, limits,
+    assert_errors, assert_message, at, create, create_err, create_ok, job_err, job_ok,
     missing_parameters_message, Submission, HEAD, RUN, STEP,
 };
 
@@ -306,7 +306,7 @@ fn budget(operations: Option<usize>, memory: Option<usize>) -> CallerLimits {
     CallerLimits {
         max_eval_operations: operations,
         max_eval_memory_bytes: memory,
-        ..limits()
+        ..CallerLimits::default()
     }
 }
 

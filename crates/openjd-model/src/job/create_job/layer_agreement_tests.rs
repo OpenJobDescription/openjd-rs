@@ -23,14 +23,10 @@ use crate::types::{CallerLimits, JobParameterInputValues};
 
 const ALLOW: &[&str] = &["ENV_PARAMS", "EXPR", "WRAP_ACTIONS", "FEATURE_BUNDLE_1"];
 
-/// `src` decoded and validated with `ENV_PARAMS` accepted, as `openjd
-/// check` decodes it with the opt-in; `None` when template validation
-/// rejects it.
+/// `src` decoded and validated with `ENV_PARAMS` in the allowlist, as
+/// `openjd check` decodes it; `None` when template validation rejects it.
 fn decode(src: &str) -> Option<JobTemplate> {
-    let limits = CallerLimits {
-        accept_unreleased_env_params: true,
-        ..CallerLimits::default()
-    };
+    let limits = CallerLimits::default();
     let value =
         crate::template::parse::document_string_to_object(src, crate::DocumentType::Yaml, &limits)
             .ok()?;

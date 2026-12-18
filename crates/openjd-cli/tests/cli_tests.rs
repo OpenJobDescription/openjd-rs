@@ -975,8 +975,9 @@ mod run_with_env {
     }
 
     /// `run` and `summary` preprocess the Job Parameters with each
-    /// `--environment` template attached, so a conflict between two of them
-    /// names each by its document, as job creation does.
+    /// `--environment` template attached and labelled with its path, so a
+    /// conflict between two of them names each by its path, as job creation
+    /// does.
     #[test]
     fn test_a_parameter_conflict_between_environments_names_each_document() {
         use std::io::Write;
@@ -999,14 +1000,16 @@ mod run_with_env {
             a.path().to_str().unwrap(),
             b.path().to_str().unwrap(),
         );
-        let expected = "Compatibility error: Parameter 'N' has conflicting types: 'INT' in \
-                        EnvironmentTemplate[0] and 'STRING' in EnvironmentTemplate[1]";
+        let expected = format!(
+            "Compatibility error: Parameter 'N' has conflicting types: 'INT' in {a} and 'STRING' \
+             in {b}"
+        );
         for command in ["run", "summary"] {
             let (code, _, stderr) = run_cli(&[
                 command, template, "-p", "J=j", "-p", "N=1", "--env", a, "--env", b,
             ]);
             assert_ne!(code, 0, "{command}: stderr: {stderr}");
-            assert!(stderr.contains(expected), "{command}: stderr: {stderr}");
+            assert!(stderr.contains(&expected), "{command}: stderr: {stderr}");
         }
     }
 
@@ -4674,10 +4677,10 @@ mod wrap_actions {
     }
 
     /// RFC 0008 review finding F8: the single-layer rule must hold across
-    /// separately-supplied environment templates. The model validator can
-    /// only see one template at a time, so the session rejects the second
-    /// wrap-defining environment at enter time, before running anything
-    /// under it.
+    /// separately-supplied environment templates. Template validation sees
+    /// one template at a time, so job creation rejects the second
+    /// wrap-defining environment over each Step's Environment set, before
+    /// any Session starts.
     #[test]
     fn test_run_two_wrap_env_templates_rejected() {
         let tdir = templates_dir();
@@ -4787,6 +4790,49 @@ steps:
         );
     }
 
+    /// `summary` and `run` create the Job with `common::submission_context`,
+    /// which carries the CLI's caller limits: an argument that only the Job
+    /// Parameter values make too long is rejected at job creation.
+    #[test]
+    fn summary_and_run_apply_the_cli_caller_limits_at_job_creation() {
+        let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+        write!(
+            f,
+            r#"specificationVersion: "jobtemplate-2023-09"
+extensions: [EXPR]
+name: test
+parameterDefinitions: [{{name: N, type: INT, default: 1}}]
+steps:
+  - name: s1
+    script:
+      actions:
+        onRun:
+          command: echo
+          args: ["{{{{ 'A' * Param.N }}}}"]
+"#
+        )
+        .unwrap();
+        let path = f.path().to_str().unwrap();
+        let (code, _stdout, stderr) = run_cli(&["summary", path, "-p", "N=40000"]);
+        assert_ne!(code, 0, "over-cap arg must fail summary");
+        let expected = format!(
+            "steps[0] -> script -> actions -> onRun -> args[0]:\n\tresolves to at least 40000 characters, exceeding the maximum of {DEFAULT_MAX_ARG_LEN}."
+        );
+        assert!(
+            stderr.contains(&expected),
+            "expected {expected:?} in stderr:\n{stderr}"
+        );
+        let (code, _stdout, stderr) = run_cli(&["summary", path, "-p", "N=4"]);
+        assert_eq!(code, 0, "{stderr}");
+        let (code, stdout, stderr) = run_cli(&["run", path, "-p", "N=40000"]);
+        assert_ne!(code, 0, "over-cap arg must fail run");
+        assert!(
+            stderr.contains(&expected),
+            "expected {expected:?} in stderr:\n{stderr}\nstdout:\n{stdout}"
+        );
+        assert!(!stdout.contains("Session start"), "{stdout}");
+    }
+
     #[test]
     fn check_accepts_arg_under_default_cap() {
         let f = template_with_arg("{{ 'A' * 1000 }}");
@@ -4862,58 +4908,6 @@ steps:
                 "stdout: {stdout}\nstderr: {stderr}"
             );
         }
-    }
-}
-
-// ============================================================
-// The ENV_PARAMS gate
-// ============================================================
-
-/// ENV_PARAMS (RFC 0010) is not supported yet. openjd-model accepts it only
-/// for a caller that sets `CallerLimits::accept_unreleased_env_params`,
-/// which the CLI never does, and its default allowlist,
-/// `ModelExtension::ALL`, does not name it. So `openjd check` rejects a
-/// Job Template or an Environment Template that lists it, with exactly the
-/// output of a CLI that does not know the name.
-mod env_params_gate {
-    use super::*;
-
-    #[test]
-    fn check_rejects_a_template_that_lists_env_params() {
-        for (file, model) in [
-            ("job.yaml", "JobTemplate"),
-            ("environment.yaml", "EnvironmentTemplate"),
-        ] {
-            let template = templates_dir().join("env_params_gate").join(file);
-            let (code, stdout, stderr) = run_cli(&["check", template.to_str().unwrap()]);
-            assert_eq!(code, 1, "{file}: stdout: {stdout}\nstderr: {stderr}");
-            assert_eq!(stdout, "", "{file}");
-            assert_eq!(
-                stderr,
-                format!(
-                    "ERROR: Model validation error: 1 validation error for {model}\n\
-                     extensions:\n\tUnsupported extension names: ENV_PARAMS\n"
-                ),
-                "{file}"
-            );
-        }
-    }
-
-    #[test]
-    fn check_rejects_env_params_in_extensions() {
-        let template = templates_dir().join("env_params_gate").join("job.yaml");
-        let (code, stdout, stderr) = run_cli(&[
-            "check",
-            template.to_str().unwrap(),
-            "--extensions",
-            "ENV_PARAMS,EXPR",
-        ]);
-        assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
-        assert_eq!(stdout, "");
-        assert_eq!(
-            stderr,
-            "ERROR: Unsupported Open Job Description extension(s): ENV_PARAMS\n"
-        );
     }
 }
 
@@ -5366,3 +5360,7 @@ steps:
         }
     }
 }
+
+/// `ENV_PARAMS` end to end; see the module.
+#[path = "cli_tests/env_params.rs"]
+mod env_params;

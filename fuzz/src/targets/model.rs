@@ -274,17 +274,45 @@ pub fn pipeline(
         Err(e) => oracle!(false, "create_job succeeded once then failed: {e}"),
     }
 
-    // `create_job` over a Job Template the targets decode: no document of
-    // the Job lists ENV_PARAMS, so it has no `environment:` entries and no
-    // Environment parameters, every Step enters every Environment of the
-    // Job, and job creation records no statuses and discards no host
-    // requirements.
+    // Nothing is attached here, so job creation names no Environment's
+    // document, and records statuses exactly for a Job Template that lists
+    // ENV_PARAMS. Without ENV_PARAMS the Job has no `environment:` entries
+    // and no Environment parameters, every Step enters every Environment
+    // of the Job, and job creation discards no host requirements.
+    oracle!(
+        job.job_environment_documents.is_none(),
+        "a Job with nothing attached names its Environments' documents"
+    );
+    let lists_env_params = template.profile().has_extension(ModelExtension::EnvParams);
     for step in &job.steps {
         oracle!(
-            step.environment_statuses.is_none(),
-            "step {:?} without ENV_PARAMS has environment statuses",
+            step.environment_statuses.is_some() == lists_env_params,
+            "step {:?}: environment statuses present is not the template listing ENV_PARAMS",
             step.name
         );
+        // The statuses are the one record of what a Step enters, and the
+        // list and the per-Environment answer read them alike.
+        let entered = job.entered_job_environments(step);
+        for r in &entered {
+            oracle!(
+                step.enters_job_environment(&r.document, &r.environment),
+                "step {:?} lists {:?} but does not enter it",
+                step.name,
+                r.environment
+            );
+        }
+        for v in step.environment_parameters.iter().flatten() {
+            oracle!(
+                step.environment_parameters_for(&v.document, &v.environment)
+                    .is_some_and(|found| found.values_equal(v)),
+                "step {:?}: environment_parameters_for does not find its values for {:?}",
+                step.name,
+                v.environment
+            );
+        }
+        if lists_env_params {
+            continue;
+        }
         oracle!(
             step.discarded_host_requirements.is_empty(),
             "step {:?} without ENV_PARAMS discards host requirements",
@@ -300,8 +328,7 @@ pub fn pipeline(
             "steps without ENV_PARAMS have different Environment parameter values"
         );
         oracle!(
-            job.entered_job_environments(step).len()
-                == job.job_environments.as_ref().map_or(0, Vec::len),
+            entered.len() == job.job_environments.as_ref().map_or(0, Vec::len),
             "step {:?} without ENV_PARAMS leaves out an Environment of the Job",
             step.name
         );
@@ -408,8 +435,11 @@ fn display_is_serde<T: std::fmt::Display + serde::Serialize>(x: &T, what: &str) 
 
 /// The document name every attachment gets when labelled, by its index. It
 /// contains no `EnvironmentTemplate[`, so a message can be renamed back.
+/// The label of attachment `i`: as many bytes as its positional name
+/// `EnvironmentTemplate[i]`, so a message's name list, which is capped in
+/// bytes, lists as many names with labels as without.
 fn attachment_label(i: usize) -> String {
-    format!("attached-{i}")
+    format!("attached-environment-{i}")
 }
 
 /// The submission with `env_templates` attached, in order: `values` came
@@ -1144,6 +1174,10 @@ fn run_time_resolution(
 }
 
 fn decode_any(value: serde_json::Value, u: &mut Unstructured<'_>) {
+    if value.get("template").is_some() {
+        decode_submission(&value, u);
+        return;
+    }
     let exts = all_extensions();
     let supported: Option<&[&str]> = match upto(u, 2) {
         0 => Some(&exts),
@@ -1177,6 +1211,51 @@ fn decode_any(value: serde_json::Value, u: &mut Unstructured<'_>) {
             }
         }
     }
+}
+
+/// A submission written as the specification's conformance tests write
+/// one: a Job Template under `template`, the Environment Templates attached
+/// to it, in order, under `environments`, and Job Parameter values under
+/// `parameters`, each given as the CLI's `Name=Value` gives it (a string, or
+/// the JSON text of any other value). Runs the full pipeline when every
+/// document decodes. (The template decoders reject a field they do not
+/// know, `template` among them, so no input that decodes as a template
+/// takes this path.)
+fn decode_submission(value: &serde_json::Value, u: &mut Unstructured<'_>) {
+    let exts = all_extensions();
+    let lim = limits();
+    let Some(Ok(template)) = value
+        .get("template")
+        .map(|t| decode_job_template(t.clone(), Some(&exts), &lim))
+    else {
+        return;
+    };
+    let mut envs = Vec::new();
+    for e in value
+        .get("environments")
+        .and_then(|e| e.as_array())
+        .into_iter()
+        .flatten()
+    {
+        match decode_environment_template(e.clone(), Some(&exts), &lim) {
+            Ok(t) => envs.push(t),
+            Err(_) => return,
+        }
+    }
+    let mut input = JobParameterInputValues::new();
+    for (name, v) in value
+        .get("parameters")
+        .and_then(|p| p.as_object())
+        .into_iter()
+        .flatten()
+    {
+        let text = match v {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        input.insert(name.clone(), ExprValue::String(text));
+    }
+    pipeline(&template, &envs, &input, u, &value.to_string());
 }
 
 /// `document_string_to_object` (YAML and JSON) + `decode_template` +
@@ -1248,7 +1327,6 @@ pub fn env_gen(data: &[u8]) {
         ctx.revision() == own.revision()
             && ModelExtension::ALL
                 .iter()
-                .chain([&ModelExtension::EnvParams])
                 .all(|e| ctx.has_extension(*e) == own.has_extension(*e)),
         "EnvironmentTemplate::default_validation_context differs from its profile"
     );

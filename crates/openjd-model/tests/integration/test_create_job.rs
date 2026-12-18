@@ -3889,12 +3889,7 @@ fn range_expr_job_template(exts: &[&str], def: &str) -> openjd_model::template::
         "steps": [{{"name": "step", "script": {{"actions": {{"onRun": {{"command": "do thing"}}}}}}}}]
     }}"#
     ));
-    decode_job_template(
-        v,
-        Some(WITH_ENV_PARAMS),
-        &crate::env_params_common::limits(),
-    )
-    .unwrap()
+    decode_job_template(v, Some(WITH_ENV_PARAMS), &CallerLimits::default()).unwrap()
 }
 
 /// An Environment Template listing `exts` with the one parameter
@@ -3911,12 +3906,7 @@ fn range_expr_env_template(
         "environment": {{"name": "env", "script": {{"actions": {{"onEnter": {{"command": "bar"}}}}}}}}
     }}"#
     ));
-    decode_environment_template(
-        v,
-        Some(WITH_ENV_PARAMS),
-        &crate::env_params_common::limits(),
-    )
-    .unwrap()
+    decode_environment_template(v, Some(WITH_ENV_PARAMS), &CallerLimits::default()).unwrap()
 }
 
 /// The path options the RANGE_EXPR length tests preprocess with.

@@ -419,7 +419,12 @@ requirements](#step-8-combined-host-requirements)).
    checks (item 5), its own `enableIf` and its `hostRequirements` are given it only when the
    field reads it, so the checks of Environments that do not read it cost the
    same however many Environments the Job has. Each Environment that reads it is checked
-   with, and keeps in its `resolved_symtab`, the whole list.
+   with, and keeps in its `resolved_symtab`, the whole list. Each of those three, including a
+   `hostRequirements` check with values `unresolved` (a superseded Environment's, or the one
+   made for the Job when no Step resolves them), is first evaluated with only the entries of the
+   table that it reads, and again with the whole table when that fails, whose result is the one
+   used, so the cost of one that succeeds does not grow with the number of Job Parameters
+   either; one that fails costs a copy of the whole table.
 4. Carry forward session/task-scope fields as FormatString (plus action
    `timeout`/`notifyPeriodInSeconds`, which validate in template scope but
    resolve on the worker). A SimpleAction step (§8) is desugared here via
@@ -1286,9 +1291,11 @@ confusables and `Default_Ignorable_Code_Point` fillers such as U+3164 HANGUL FIL
 The printability rule is openjd-expr's, the one `repr_py` escapes by, on the Unicode version its
 tables are pinned to (16.0.0). `DecodeValidation` is the form of the pipeline's other
 caller-argument errors, such as `preprocess_job_parameters`' template directory.
-`check_environment_templates`, `preprocess_job_parameters` and `merge_job_parameter_definitions`
-take the same attachments and check their labels first with this rule, so a label fails the same
-way at every stage.
+`AttachedEnvironmentTemplate::is_valid_label` applies the rules that need no other attachment, so a
+caller that labels documents with text it does not control, as openjd-cli labels each
+`--environment` file with its path, can check a label first. `check_environment_templates`,
+`preprocess_job_parameters` and `merge_job_parameter_definitions` take the same attachments and
+check their labels first with this rule, so a label fails the same way at every stage.
 
 **The Environments of the Job.** Each attachment's `environment` is an Environment of the Job,
 before the `jobEnvironments` entries (§1.1 item 7), so the Job's `job_environments` list the attached ones
@@ -1407,9 +1414,11 @@ takes what template validation knows of it (§7.6 rule 5), with the list known. 
   Template with `Job.EnvNames` known and every other value as template validation has it, so a
   value the list makes invalid (an action `timeout` of `{{ len(Job.EnvNames) - 3 }}` with one
   attachment) is the error job creation gives, at its path starting with its document: the
-  attachments' first, then the `jobEnvironments` entries', then the Steps'. The other fields pass
-  8 checks (`enableIf`, `hostRequirements`, an entry's `parameters`, `parameterSpace`, and an
-  Environment parameter's `default`, checked as at job creation) are evaluated
+  attachments' first, then the `jobEnvironments` entries', then the Steps'. Each field is
+  evaluated once in that re-run: the `jobEnvironments` entries in a pass over the whole Job
+  Template, each Step in a pass over a template of that Step alone. The other fields pass 8
+  checks (`enableIf`, `hostRequirements`, an entry's `parameters`, `parameterSpace`, and an
+  Environment parameter's `default`, checked as at job creation) are left out of it and evaluated
   in their own steps below, as job creation evaluates them;
 - each Step, before step 2: its known scope. A `let` binding that reads only what is known and
   fails is the error job creation gives (the carried-forward checks above report it), and, as at
@@ -1452,7 +1461,11 @@ takes what template validation knows of it (§7.6 rule 5), with the list known. 
   `Job.EnvNames` and the Environment's own `Env.*` values; and so is a stopped Step's Step
   Environment's, where it reads nothing but what the Step's known scope binds, its `let` bindings
   unresolved as at job creation. Where that is not certain, job creation's message would be the
-  per-Step one, so nothing is reported;
+  per-Step one, so nothing is reported. An unreachable attachment's parameters without a
+  `default` ([Unreachable attachments](#attached-environment-templates)) are reported where it
+  applies to a Step that is not stopped, which does not depend on its own `enableIf` (§3.2
+  constraint 7): where step 4 alone certainly enters it, it applies, even where step 6 leaves it
+  `NotKnown`;
 - step 7: the value checks are reported for each Environment certainly `Entered`, and the
   single-layer rule counts the Environments and Step Environments certainly entered, with the
   layer function template validation and job creation share (`wrap_layers_of_documents`), so this
@@ -1511,8 +1524,12 @@ false', so it has no effect (Template Schemas §3.2.1 item 2).", the entries job
 (§3.2.1 items 3 to 5, as at job creation).
 
 `known_environment_statuses` returns the same pass's statuses, per Step, index for index, and
-reports nothing, not even a label's error. Every Environment a stopped Step considers, and each of
-its Step Environments, is `NotKnown`, since the Step has no fixed set; an `ON_REQUEST` Environment
+reports nothing, not even a label's error. It leaves out the checks that only report errors and
+that no status depends on: the re-run of pass 8, a Step's own `hostRequirements` and
+`parameterSpace`, and the checks made once every Step is decided. It still finds a Step's errors
+of §7.4.1 steps 2–4, which stop it, and checks the Environments' definitions as it reads them,
+discarding their errors. Every
+Environment a stopped Step considers, and each of its Step Environments, is `NotKnown`, since the Step has no fixed set; an `ON_REQUEST` Environment
 is listed for a Step that may request it, and `optional_entries_not_found` lists the entries known
 to name nothing. Where it gives a status other than `NotKnown`, a Job created from the same
 documents gives the Step that status. With no attachments it describes a Job with none. A

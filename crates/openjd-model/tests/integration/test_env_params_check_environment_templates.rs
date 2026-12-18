@@ -717,6 +717,106 @@ fn unreachable_attachments() {
     );
 }
 
+/// §3.2 constraint 7 for an attachment no enabled entry can reach (§3.2.1
+/// items 3 and 4, and an attachment to a Job Template that does not list
+/// `ENV_PARAMS`, §3.2 item 3), with a parameter without a `default`: it applies to every
+/// Step that does not decline it whatever its own `enableIf`, so `check`
+/// rejects the submission with job creation's error whether that
+/// `enableIf` is absent, a literal, or an expression `check` cannot
+/// evaluate, and for each `activation` that applies without an entry.
+#[test]
+fn an_unreachable_attachment_is_held_to_constraint_7_whatever_its_enable_if() {
+    let own_a = format!("{HEAD}jobEnvironments:\n- {{name: A, variables: {{V: v}}}}\n{STEP}");
+    let plain = format!("{HEAD}{STEP}");
+    let item_4 = "has the same name as a jobEnvironments entry of the Job Template, so no \
+                  'environment:' dependency can reach it (Template Schemas §3.2.1 item 4)";
+    let item_3 = "is defined by 2 attached Environment Templates (EnvironmentTemplate[0], \
+                  EnvironmentTemplate[1]), so no enabled 'environment:' dependency can reach it \
+                  (Template Schemas §3.2.1 item 3)";
+    let unreachable = |doc: usize, why: &str, how: &str| {
+        format!(
+            "EnvironmentTemplate[{doc}] -> environment -> envParameterDefinitions:\n\t\
+             Environment 'A' {why}, and it has parameters without a default that no Step can \
+             supply: N. {how}, and the submission is rejected (§3.2.1)."
+        )
+    };
+    let by_default = "Its activation is BY_DEFAULT, so it applies to every Step whatever its \
+                      enableIf and exclusiveGroup (§3.2 constraint 7)";
+    let declinable = "Its activation is BY_DEFAULT, so it applies to every Step that does not \
+                      decline it with a disabled entry, whatever its enableIf and exclusiveGroup \
+                      (§3.2 constraint 7), and at least one Step does not decline it";
+    let always = "Its activation is ALWAYS, so every Session enters it";
+    let no_env_params = "is attached to a Job Template that does not list ENV_PARAMS, so no \
+                         'environment:' dependency can reach it (Template Schemas §3.2 item 3)";
+    let expr_only =
+        format!("specificationVersion: jobtemplate-2023-09\nextensions: [EXPR]\nname: J\n{STEP}");
+    let no_extensions = format!("{PLAIN_HEAD}{STEP}");
+    let needs_n_if = |activation: &str, enable_if: &str| {
+        attached_env(
+            "A",
+            activation,
+            &format!(
+                "  enableIf: {enable_if}\n  envParameterDefinitions: [{{name: N, type: INT}}]\n  \
+                 variables: {{V: v}}\n"
+            ),
+        )
+    };
+    let mut rows = Vec::new();
+    // An expression that reads the Job's name, which `check` does not know,
+    // and one that reads the missing N, which job creation does not
+    // evaluate. An `ALWAYS` Environment's `enableIf` known to be `false` is
+    // a template validation error (§4 item 4).
+    for enable_if in [
+        "false",
+        "true",
+        "\"Job.Name == 'J'\"",
+        "\"Env.Param.N > 0\"",
+    ] {
+        let activations: &[(&str, &str)] = if enable_if == "false" {
+            &[("BY_DEFAULT", by_default)]
+        } else {
+            &[("BY_DEFAULT", by_default), ("ALWAYS", always)]
+        };
+        for &(activation, how) in activations {
+            let a = needs_n_if(activation, enable_if);
+            rows.push((
+                format!("named like a jobEnvironments entry, {activation}, enableIf {enable_if}"),
+                case(
+                    &own_a,
+                    &[&a],
+                    Gives::Same(vec![unreachable(0, item_4, how)]),
+                ),
+            ));
+            for (template, jt) in [("EXPR only", &expr_only), ("no extensions", &no_extensions)] {
+                rows.push((
+                    format!("a Job Template with {template}, {activation}, enableIf {enable_if}"),
+                    case(
+                        jt,
+                        &[&a],
+                        Gives::Same(vec![unreachable(0, no_env_params, how)]),
+                    ),
+                ));
+            }
+        }
+        let a = needs_n_if("BY_DEFAULT", enable_if);
+        rows.push((
+            format!("two attachments of one name, enableIf {enable_if}"),
+            case(
+                &plain,
+                &[&a, &plain_attached("A")],
+                Gives::Same(vec![unreachable(0, item_3, declinable)]),
+            ),
+        ));
+    }
+    let names: Vec<String> = rows.iter().map(|(n, _)| n.clone()).collect();
+    let rows: Vec<(&str, Case)> = names
+        .iter()
+        .map(String::as_str)
+        .zip(rows.into_iter().map(|(_, c)| c))
+        .collect();
+    table(&rows, gives);
+}
+
 /// The single-layer rule (RFC 0008) and the combined host requirements
 /// (§3.3.3) at `check`, the third caller of the layer check template
 /// validation and job creation share: a clash that exists only with the
