@@ -309,6 +309,7 @@ pub fn pipeline(
                 step.name,
                 v.environment
             );
+            check_environment_parameter_table(step, v);
         }
         if lists_env_params {
             continue;
@@ -780,6 +781,55 @@ fn surface(template: &JobTemplate, job: &Job, ctx: &openjd_model::ValidationCont
 /// (`bind_environment_parameter`): its raw value is the value, a path's or
 /// a list of paths' as its unmapped strings; without a path mapping a path
 /// type has no `Env.Param`, and with the identity mapping it is the value.
+/// A Step's values for one Environment, written into the table a Session
+/// enters it with, are its `Env.RawParam.*` entries, one per value, and its
+/// `Env.Param.*` entries, one per value other than a PATH or LIST[PATH], and
+/// every entry names an Environment parameter symbol.
+fn check_environment_parameter_table(
+    step: &openjd_model::job::Step,
+    values: &openjd_model::job::EnvironmentParameterValues,
+) {
+    let table = values.symbol_table(None).unwrap_or_else(|e| {
+        panic!(
+            "ORACLE VIOLATION: step {:?}: symbol_table refuses create_job's values for {:?}: {e}",
+            step.name, values.environment
+        )
+    });
+    let names: Vec<&str> = table
+        .as_value()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.get("name").and_then(serde_json::Value::as_str))
+        .collect();
+    let count = |prefix: &str| names.iter().filter(|n| n.starts_with(prefix)).count();
+    let entries = values.values.as_value().as_array().map_or(0, Vec::len);
+    let paths = values
+        .values
+        .as_value()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            matches!(
+                e.get("type").and_then(serde_json::Value::as_str),
+                Some("path" | "list[path]")
+            )
+        })
+        .count();
+    oracle!(
+        names
+            .iter()
+            .all(|n| openjd_model::job::is_environment_parameter_symbol(n))
+            && count("Env.RawParam.") == entries
+            && count("Env.Param.") == entries - paths,
+        "step {:?}: symbol_table for {:?} gives {:?}",
+        step.name,
+        values.environment,
+        names
+    );
+}
+
 fn bind_job_parameters_as_environment_parameters(values: &JobParameterValues) {
     use openjd_model::job::bind_environment_parameter;
     for (name, v) in values {

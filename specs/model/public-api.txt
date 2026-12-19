@@ -600,6 +600,7 @@ pub openjd_model::job::EnvironmentParameterValues::document: openjd_model::job::
 pub openjd_model::job::EnvironmentParameterValues::environment: alloc::string::String
 pub openjd_model::job::EnvironmentParameterValues::values: openjd_expr::symbol_table::SerializedSymbolTable
 impl openjd_model::job::EnvironmentParameterValues
+pub fn openjd_model::job::EnvironmentParameterValues::symbol_table(&self, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>) -> core::result::Result<openjd_expr::symbol_table::SerializedSymbolTable, openjd_expr::symbol_table::SerializedSymbolTableError>
 pub fn openjd_model::job::EnvironmentParameterValues::values_equal(&self, &openjd_model::job::EnvironmentParameterValues) -> bool
 impl core::clone::Clone for openjd_model::job::EnvironmentParameterValues
 pub fn openjd_model::job::EnvironmentParameterValues::clone(&self) -> openjd_model::job::EnvironmentParameterValues
@@ -893,6 +894,7 @@ pub fn openjd_model::job::SupersedingEnvironment::serialize<__S>(&self, __S) -> 
 impl<'de> serde_core::de::Deserialize<'de> for openjd_model::job::SupersedingEnvironment
 pub fn openjd_model::job::SupersedingEnvironment::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub fn openjd_model::job::bind_environment_parameter<E>(&mut openjd_expr::symbol_table::SymbolTable, &str, &openjd_expr::value::ExprValue, core::option::Option<openjd_model::job::MapPath<'_, E>>, impl core::ops::function::Fn(alloc::string::String) -> E) -> core::result::Result<(), E>
+pub fn openjd_model::job::is_environment_parameter_symbol(&str) -> bool
 pub type openjd_model::job::MapPath<'a, E> = &'a mut dyn core::ops::function::FnMut(&str) -> core::result::Result<openjd_expr::value::ExprValue, E>
 pub mod openjd_model::step_dependency_graph
 pub struct openjd_model::step_dependency_graph::StepDependencyEdge

@@ -146,14 +146,14 @@ pub enum SessionError {
     )]
     SessionCanceled,
 
-    /// `ENV_PARAMS`: the Environment parameter values passed to
+    /// `ENV_PARAMS`: the Environment parameter values in the table passed
+    /// to
     /// [`Session::enter_environment`](crate::session::Session::enter_environment)
     /// or
-    /// [`Session::enter_environment_with_output`](crate::session::Session::enter_environment_with_output)
-    /// cannot be bound for the Environment being entered: they name another
-    /// Environment, or their symbol table is not one parameter per bare
-    /// name in transport form, each of an Environment parameter type
-    /// (Template Schemas §4.5). Raised before any state for the Environment
+    /// [`Session::enter_environment_with_output`](crate::session::Session::enter_environment_with_output),
+    /// its `Env.RawParam.*` and `Env.Param.*` entries, cannot be bound for
+    /// the Environment being entered (Template Schemas §4.5); the
+    /// `enter_environment` documentation lists the reasons. Raised before any state for the Environment
     /// is recorded, so the Session stays `Ready`. `reason` quotes each name,
     /// type, value or error text it repeats from the values whole when it
     /// has at most 100 characters, and otherwise as its first and last 50

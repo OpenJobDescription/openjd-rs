@@ -159,15 +159,16 @@ can't undo, `clear_ending_only()` refuses and leaves the session `ReadyEnding`; 
 
 ### InvalidEnvironmentParameters
 
-Returned by `enter_environment` and `enter_environment_with_output` (ENV_PARAMS) when
-their `parameters` name another Environment, or their table is not one transport entry per bare parameter name:
-the table is not a JSON array or has more than `MAX_SYMBOL_TABLE_ENTRIES` entries, or an
-entry has no string `name`, a name that does not match `[A-Za-z_][A-Za-z0-9_]*` or repeats,
-no string `type`, one that is not an expression type, or one that is not the type of an
-Environment parameter (a Job Parameter type available with `EXPR`), no `value`, or a value that does not decode
-with its type (a `path` that is not a string, a `list[path]` that is not a list of
-strings). `environment` is the name of the Environment being entered, and `reason` names
-the entry or parameter at fault. `reason` quotes each name, type, value or error text it
+Returned by `enter_environment` and `enter_environment_with_output` (ENV_PARAMS) when the
+`Env.RawParam.*` / `Env.Param.*` entries of the table they enter with cannot be bound, for
+one of the reasons [session.md](session.md#enter-with-environment-parameter-values-env_params)
+lists: an entry that does not read or more than `MAX_SYMBOL_TABLE_ENTRIES` of them, a name
+that does not end in a parameter name (`[A-Za-z_][A-Za-z0-9_]*`) or repeats, an `Env.Param`
+of type `path` or `list[path]`, an `Env.Param` with no `Env.RawParam` or of another type, a
+type that is not an Environment parameter's (a Job Parameter type available with `EXPR`),
+an `Env.RawParam` alone that is not a `string` or `list[string]`, or a value that does not
+decode. `environment` is the name of the Environment being entered, and `reason` names the
+symbol at fault. `reason` quotes each name, type, value or error text it
 repeats from the values whole when it has at most 100 characters, and otherwise as its first
 and last 50 characters with `...` between, so a long input does not make a long message;
 the `Runtime` error for a path value over `MAX_PATH_LEN` quotes the parameter name the
@@ -198,7 +199,7 @@ one of two kinds:
 - **A rejection**, from the up-front checks: `InvalidState`, `DuplicateEnvironment`,
   `MultipleWrapEnvironments`, `UnknownEnvironment`, `LifoViolation`, `run_subprocess`'s
   `Runtime` argument checks, and, from `enter_environment` and
-  `enter_environment_with_output` given `parameters` (ENV_PARAMS),
+  `enter_environment_with_output` given Environment parameter entries (ENV_PARAMS),
   `InvalidEnvironmentParameters` and `Runtime` for a PATH value over the path mapping
   limit. It changes nothing: the state, the entered environments and
   the last action's status are as they were, and no callback fires.

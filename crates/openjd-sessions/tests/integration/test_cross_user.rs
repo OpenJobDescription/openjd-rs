@@ -727,9 +727,7 @@ async fn test_cross_user_external_token_cancels_on_enter() {
     };
 
     let started = std::time::Instant::now();
-    let _ = session
-        .enter_environment(&env, None, None, None, None)
-        .await;
+    let _ = session.enter_environment(&env, None, None, None).await;
     let elapsed = started.elapsed();
 
     assert_eq!(
@@ -1153,7 +1151,7 @@ async fn test_cross_user_cancel_before_run_on_enter_and_on_exit() {
     let delivered = cancel_before_run_once(&mut session, None);
     let started = std::time::Instant::now();
     let _ = session
-        .enter_environment(&env(true), None, None, None, None)
+        .enter_environment(&env(true), None, None, None)
         .await;
     let elapsed = started.elapsed();
     assert!(delivered.load(std::sync::atomic::Ordering::SeqCst));
@@ -1172,7 +1170,7 @@ async fn test_cross_user_cancel_before_run_on_enter_and_on_exit() {
     // onExit: enter with no onEnter, then cancel the exit before its Run.
     let mut session = make_session(require_target_user());
     let id = session
-        .enter_environment(&env(false), None, None, None, None)
+        .enter_environment(&env(false), None, None, None)
         .await
         .unwrap();
     let delivered = cancel_before_run_once(&mut session, None);
@@ -1286,7 +1284,7 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
     let delivered = cancel_before_run_once(&mut session, None);
     let started = std::time::Instant::now();
     let _ = session
-        .enter_environment(&env(true), None, None, None, None)
+        .enter_environment(&env(true), None, None, None)
         .await;
     assert!(delivered.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(
@@ -1299,7 +1297,7 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
     let mut session = make_session(require_target_user());
     session.fail_cancel_pipe_dup_for_test();
     let id = session
-        .enter_environment(&env(false), None, None, None, None)
+        .enter_environment(&env(false), None, None, None)
         .await
         .unwrap();
     let delivered = cancel_before_run_once(&mut session, None);
@@ -1458,7 +1456,7 @@ async fn test_cross_user_failed_helper_subprocess_makes_session_ending_only() {
         resolved_symtab: None,
     };
     let id = session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap();
 

@@ -158,6 +158,17 @@ parameter, keyed by the bare parameter name, with the parameter's own expression
 path-map. A PATH value is the unmapped string, of any form, as resolved (§4.5 item 3); a
 RANGE_EXPR value is its canonical form; a FLOAT keeps the text it was written with. A Session
 binds each value as `Env.Param.<name>` (path-mapped) and `Env.RawParam.<name>` (unmapped).
+The values reach a Session in the table it enters the Environment with:
+`EnvironmentParameterValues::symbol_table(base)` writes them onto `base`, normally the
+Environment's own `resolved_symtab`, by the rule the table follows for Job Parameters:
+`Env.RawParam.<name>` for every value, and `Env.Param.<name>` for every value that is not a PATH
+or LIST[PATH]. A PATH value is a `string` and a LIST[PATH] value a `list[string]` under
+`Env.RawParam` only, so every entry is a correct symbol as it stands, and the Session adds the
+path-mapped `Env.Param.<name>` (see
+[session.md](../sessions/session.md#enter-with-environment-parameter-values-env_params)).
+`job::is_environment_parameter_symbol` names the two prefixes. Job creation does not store these
+tables: a Step's values and an Environment's own table are both on the Job, and the caller
+combines them for the Environment it enters.
 
 The Environments of the Job a Step's Sessions enter (the attached ones, then the `jobEnvironments`
 entries; the methods below name them Job Environments) are those that apply to the Step by their

@@ -67,6 +67,7 @@ Currently implements `2023-09` with extensions:
 - `EXPR` (RFC 0005)
 - `WRAP_ACTIONS` (RFC 0008)
 - `ENV_PARAMS` (RFC 0010):
-  the `parameters` argument of `Session::enter_environment` and
-  `Session::enter_environment_with_output` binds `Env.Param.*` / `Env.RawParam.*`
+  the `Env.RawParam.*` / `Env.Param.*` entries of the table given to
+  `Session::enter_environment` and `Session::enter_environment_with_output` bind
+  `Env.Param.*` (path-mapped for PATH and `LIST[PATH]`) / `Env.RawParam.*`
   (see [session.md](session.md#enter-with-environment-parameter-values-env_params))

@@ -21,14 +21,15 @@ A typical caller (e.g. the Deadline Cloud worker agent) flow is:
 1. Build a [`SessionConfig`] with the job parameters, path-mapping rules, and
    (optionally) a cross-user [`SessionUser`].
 2. `Session::with_config(config)?` to create the session.
-3. For each job/step environment, `session.enter_environment(env, resolved_symtab, parameters, …).await?`.
+3. For each job/step environment, `session.enter_environment(env, resolved_symtab, …).await?`.
    With `ENV_PARAMS`, enter only the Job Environments the Step enters
    (`job::Job::entered_job_environments`, in that order; for a Job from `create_job`, the
    `job_environments` entries for which `job::Step::enters_job_environment` holds, in Job
-   order), pass each one's own `resolved_symtab`, which carries
-   `Job.Name` and `Job.EnvNames` with `EXPR`, and pass as `parameters`
-   `job::Step::environment_parameters_for` for it, which is `None` for an Environment
-   that declares no parameters.
+   order). For one that declares parameters, `job::Step::environment_parameters_for` gives
+   the Step's values, and pass as `resolved_symtab` their
+   `EnvironmentParameterValues::symbol_table` on the Environment's own `resolved_symtab`
+   (which carries `Job.Name` and `Job.EnvNames` with `EXPR`); for one that declares none,
+   the Environment's own `resolved_symtab` or `None`.
 4. For each task, `session.run_task(script, task_params, resolved_symtab, …).await?`.
 5. For each environment in reverse LIFO order, `session.exit_environment(id, …).await?`.
 6. `session.cleanup()` when done.
@@ -150,15 +151,6 @@ impl Session {
     pub fn files_directory(&self) -> &Path;
     pub fn environments_entered(&self) -> &[EnvironmentIdentifier];
     pub fn job_parameter_values(&self) -> &JobParameterValues;
-    /// ENV_PARAMS: the Environment parameter values the entered
-    /// Environment `identifier` was entered with, or `None` (not
-    /// entered, or entered without values). A scheduler compares them with
-    /// a Step's `environment_parameters` (via
-    /// `EnvironmentParameterValues::values_equal`) to decide whether this
-    /// Session may run the Step's Tasks (How Jobs Are Run, Environment
-    /// Parameters; Template Schemas §3.2.2 defines equality).
-    pub fn environment_parameters(&self, identifier: &str)
-        -> Option<&EnvironmentParameterValues>;
     pub fn path_mapping_rules(&self) -> &[PathMappingRule];
 
     /// Latest action status — `None` before the first action runs.
@@ -193,29 +185,27 @@ impl Session {
     /// If both are supplied, the argument wins. With neither, the
     /// session builds the table from its job parameter values.
     ///
-    /// `parameters` (ENV_PARAMS) is the Environment's effective
-    /// parameter values (`openjd_model::job::EnvironmentParameterValues`,
-    /// the entry of `Step::environment_parameters` whose `(document,
-    /// environment)` names this Environment), or `None`, which binds
-    /// no Environment parameter symbols.
-    ///
-    /// Each entry of `parameters.values` is bound as `Env.Param.<name>`
-    /// (PATH and each LIST[PATH] element path-mapped with the session's
-    /// rules, as a `path`) and `Env.RawParam.<name>` (unmapped; a
-    /// `string` / `list[string]` for PATH / LIST[PATH]) for this
-    /// Environment's `variables`, script `let`, `onEnter`, `onExit`,
-    /// embedded files, and its own wrap hooks, and nothing else. The
-    /// session stores the values until `exit_environment`, which reuses
-    /// them. Values are not checked against the parameter definitions.
+    /// ENV_PARAMS: the Environment's effective parameter values travel
+    /// in the table as `Env.RawParam.<name>` for every value and
+    /// `Env.Param.<name>` for every value that is not a PATH or
+    /// LIST[PATH] (`openjd_model::job::EnvironmentParameterValues::symbol_table`
+    /// writes them). The session takes them out of the table and binds
+    /// `Env.RawParam.<name>` as sent, `Env.Param.<name>` as sent when it
+    /// is sent, and otherwise `Env.Param.<name>` as the PATH string (or
+    /// each LIST[PATH] string) path-mapped with the session's rules, as
+    /// a `path` (`list[path]`), for this Environment's `variables`,
+    /// script `let`, `onEnter`, `onExit`, embedded files, and its own
+    /// wrap hooks, and nothing else. The session stores them until
+    /// `exit_environment`, which reuses them. Values are not checked
+    /// against the parameter definitions.
     ///
     /// Fails with `SessionError::InvalidEnvironmentParameters`, before
-    /// any state is recorded, when `parameters.environment != env.name`
-    /// or the table is not one entry per bare parameter name of an
-    /// Environment parameter type, and with `SessionError::Runtime`,
-    /// also before any state is recorded, when a PATH value or a
-    /// LIST[PATH] element is longer than path mapping's `MAX_PATH_LEN`
-    /// (quoting a long parameter name as `InvalidEnvironmentParameters`
-    /// quotes it).
+    /// any state is recorded, when those entries cannot be bound (among
+    /// them an `Env.Param.<name>` of type `path` or `list[path]`; see
+    /// session.md), and with `SessionError::Runtime`, also before any
+    /// state is recorded, when a PATH value or a LIST[PATH] element is
+    /// longer than path mapping's `MAX_PATH_LEN` (quoting a long
+    /// parameter name as `InvalidEnvironmentParameters` quotes it).
     ///
     /// `os_env_vars` supplements the session-level env var map for
     /// this action only.
@@ -223,12 +213,11 @@ impl Session {
         &mut self,
         env: &Environment,
         resolved_symtab: Option<&SerializedSymbolTable>,
-        parameters: Option<&EnvironmentParameterValues>,
         identifier: Option<&str>,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<String, SessionError>;
 
-    /// Same arguments, including `parameters`, but also returns the
+    /// Same arguments, but also returns the
     /// stdout captured from the onEnter script: empty without an
     /// onEnter, and unless `SessionConfig.debug_collect_stdout` is true.
     /// Use when the caller needs to inspect or log the full output
@@ -237,7 +226,6 @@ impl Session {
         &mut self,
         env: &Environment,
         resolved_symtab: Option<&SerializedSymbolTable>,
-        parameters: Option<&EnvironmentParameterValues>,
         identifier: Option<&str>,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<(String, String), SessionError>;
@@ -265,8 +253,9 @@ impl Session {
     /// only `clear_ending_only` does that.
     ///
     /// ENV_PARAMS: the `onExit` binds the `Env.Param.*` /
-    /// `Env.RawParam.*` values the environment was entered with; the
-    /// session drops them once the environment is exited.
+    /// `Env.RawParam.*` values the environment was entered with, and
+    /// ignores those entries of `resolved_symtab`; the session drops them
+    /// once the environment is exited.
     pub async fn exit_environment(
         &mut self,
         identifier: &EnvironmentIdentifier,
@@ -1219,9 +1208,9 @@ pub enum SessionError {
     SessionCanceled,
 
     /// ENV_PARAMS: `enter_environment` or `enter_environment_with_output`
-    /// was given values for another Environment, or a table that is not one entry per
-    /// bare parameter name in transport form, each of an Environment
-    /// parameter type. Raised before any state is recorded; the session
+    /// was given a table whose `Env.RawParam.*` / `Env.Param.*` entries
+    /// cannot be bound (session.md lists the reasons). Raised before any
+    /// state is recorded; the session
     /// stays Ready. `reason` quotes each name, type, value or
     /// error text it repeats from the values whole when it has at most 100
     /// characters, and otherwise as its first and last 50 characters with

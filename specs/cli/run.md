@@ -383,8 +383,12 @@ fails.
 ### Environment parameter values
 
 Each Job Environment is entered through `Session::enter_environment` with the Step's
-values for it as its `parameters`. An Environment that declares no parameters, and every Step
-Environment, is entered with none. After the `Entering Environment` banner the values are
+values for it in the table it enters with: `EnvironmentParameterValues::symbol_table` on the
+Environment's own `resolved_symtab`, which adds them as `Env.RawParam.*` and, for values other
+than PATH and LIST[PATH], `Env.Param.*`. An Environment that declares no parameters, and every
+Step Environment, is entered with its table unchanged. A table that `symbol_table` refuses, which
+only a malformed Job can hold, fails the enter with `ERROR: Environment setup failed: <error>`
+before the Session is called. After the `Entering Environment` banner the values are
 printed before path mapping, in parameter-name order (not declaration order), in the display
 form `Param.*` values use (`ExprValue::to_display_string`):
 
