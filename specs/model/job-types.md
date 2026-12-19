@@ -154,8 +154,8 @@ do: `JobTemplate`, the label, or `EnvironmentTemplate[i]`.
 `EnvironmentParameterValues` for each Environment of the Job its Sessions enter that declares
 `envParameterDefinitions`, in the order a Session enters them. `values` has one entry per
 parameter, keyed by the bare parameter name, with the parameter's own expression type in `type`
-(`path` for PATH, `list[path]` for LIST[PATH], `int`, ...), so a Session knows which values to
-path-map. A PATH value is the unmapped string, of any form, as resolved (§4.5 item 3); a
+(`path` for PATH, `list[path]` for LIST[PATH], `int`, ...), so `environment_symbol_table` knows
+which values a Session must path-map. A PATH value is the unmapped string, of any form, as resolved (§4.5 item 3); a
 RANGE_EXPR value is its canonical form; a FLOAT keeps the text it was written with. A Session
 binds each value as `Env.Param.<name>` (path-mapped) and `Env.RawParam.<name>` (unmapped).
 The values reach a Session in the table it enters the Environment with:

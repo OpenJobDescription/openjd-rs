@@ -455,13 +455,15 @@ impl std::fmt::Display for Document {
 /// `values` is a symbol table in transport form with one entry per
 /// parameter of the Environment, keyed by the bare parameter name. Each
 /// entry's `type` is the parameter's own expression type (`path` for PATH,
-/// `list[path]` for `LIST[PATH]`, `int` for INT, ...), so a Session can tell
-/// which values to path-map. PATH values are unmapped strings of any form,
+/// `list[path]` for `LIST[PATH]`, `int` for INT, ...), so
+/// [`environment_symbol_table`](Self::environment_symbol_table) can tell
+/// which values a Session must path-map. PATH values are unmapped strings of any form,
 /// used as given (§4.5 item 3). A FLOAT value keeps the text it was
 /// written with, which is the text a Session renders, so `3.10` and `3.1`
 /// are different values (§3.2.2). A RANGE_EXPR value is its
 /// canonical form, so two values that denote the same integers have one
-/// transport form (§3.2.2); a Session parses it. A Session binds them as
+/// transport form (§3.2.2); a Session parses it. A Session receives them in
+/// the table `environment_symbol_table` writes, and binds them as
 /// `Env.Param.<name>` (path-mapped) and `Env.RawParam.<name>` (unmapped).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

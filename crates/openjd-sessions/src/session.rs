@@ -1498,8 +1498,13 @@ impl Session {
     /// string path-mapped with its rules, a `path` in the host format; a
     /// `LIST[PATH]` value is a `list[string]` under `Env.RawParam` only, and
     /// becomes a `list[path]` mapped element by element. This is the rule
-    /// the Session applies to `Param.*` for PATH Job Parameters. A value
-    /// with both names is bound as given under each. These symbols are
+    /// the Session applies to `Param.*` for PATH Job Parameters, with one
+    /// difference: the Session knows a Job Parameter's type, but not an
+    /// Environment parameter's, so the table's shape tells it which values
+    /// to map. A value with both names is bound as given under each, so a
+    /// caller that builds the table itself must send a PATH or `LIST[PATH]`
+    /// value under `Env.RawParam` only: one sent under both names as a
+    /// `string` is bound without path mapping, and the Session cannot tell. These symbols are
     /// bound for this Environment's `variables`, its script `let`
     /// bindings, `onEnter`, `onExit`, embedded files, and (when it defines
     /// RFC 0008 wrap hooks) its wrap hooks, and for nothing else: not for
@@ -3113,50 +3118,73 @@ impl Session {
                 ),
             }
         };
-        // `entries` refuses a table over the cap before anything is copied;
-        // its entries are read below, from the sorted copy.
-        let _unread = table.entries().map_err(|e| invalid(reason(e)))?;
+        // The table is an array of named entries within the cap
+        // ([`split_environment_parameter_symbols`] takes no other), so the
+        // copy is bounded.
         let mut sorted = table.as_value().as_array().cloned().unwrap_or_default();
         sorted.sort_by_cached_key(parameter_key);
         let sorted =
             openjd_expr::SerializedSymbolTable::from_value(serde_json::Value::Array(sorted));
-        // Each parameter's `Env.RawParam` and `Env.Param` entries, or the
-        // first error reading them. A parameter's errors are reported
-        // only when its turn comes in the loop after this one, so a read
-        // error of a later parameter never comes before a check of an
-        // earlier one.
+        // Each parameter's `Env.RawParam` and `Env.Param` entries, or its
+        // first error, checked in a fixed order so that which error is
+        // reported never depends on the table's order: a name that is not
+        // an identifier, then a repeated symbol (`Env.RawParam` first), then
+        // an entry that does not read (`Env.RawParam` first; with no
+        // repeats each name has at most one). A parameter's error is reported when its turn
+        // comes in the loop after this one, so it never comes before a check
+        // of an earlier parameter.
         type Entries<'t> = [Option<SerializedSymbolTableEntry<'t>>; 2];
-        let mut parameters: Vec<(String, Result<Entries<'_>, SessionError>)> = Vec::new();
         let raw_entries = sorted.as_value().as_array().map_or(&[][..], Vec::as_slice);
-        for (raw_entry, entry) in raw_entries
-            .iter()
-            .zip(sorted.entries().map_err(|e| invalid(reason(e)))?)
-        {
-            let (name, slot) = parameter_key(raw_entry);
-            if parameters.last().is_none_or(|(last, _)| *last != name) {
-                parameters.push((name.clone(), Ok(Entries::default())));
-            }
-            let (_, group) = parameters.last_mut().expect("pushed above");
-            let Ok(slots) = group else {
-                continue;
+        let mut read: Vec<_> = sorted
+            .entries()
+            .map_err(|e| invalid(reason(e)))?
+            .map(Some)
+            .collect();
+        let mut parameters: Vec<(String, Result<Entries<'_>, SessionError>)> = Vec::new();
+        let mut start = 0;
+        while start < raw_entries.len() {
+            let (name, _) = parameter_key(&raw_entries[start]);
+            let end = start
+                + raw_entries[start..]
+                    .iter()
+                    .take_while(|e| parameter_key(e).0 == name)
+                    .count();
+            let group = &raw_entries[start..end];
+            let symbol = |e: &serde_json::Value| {
+                shortened(
+                    e.get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default(),
+                )
+                .into_owned()
             };
-            let read = entry.map_err(|e| invalid(reason(e))).and_then(|entry| {
-                let quoted = shortened(entry.name);
-                if !openjd_model::template::is_identifier(&name) {
-                    Err(invalid(format!(
-                        "'{quoted}' does not end in a parameter name; a parameter name is a \
-                         letter or '_' followed by letters, digits, or '_'."
-                    )))
-                } else if slots[usize::from(slot)].is_some() {
-                    Err(invalid(format!("'{quoted}' appears more than once.")))
-                } else {
-                    Ok(entry)
-                }
+            let repeated = [0, 1].into_iter().find_map(|slot| {
+                let mut of_slot = group.iter().filter(|e| parameter_key(e).1 == slot);
+                of_slot.nth(1).map(symbol)
             });
-            match read {
-                Ok(entry) => slots[usize::from(slot)] = Some(entry),
-                Err(e) => *group = Err(e),
-            }
+            let checked = if !openjd_model::template::is_identifier(&name) {
+                Err(invalid(format!(
+                    "'{}' does not end in a parameter name; a parameter name is a letter or '_' \
+                     followed by letters, digits, or '_'.",
+                    symbol(&group[0])
+                )))
+            } else if let Some(quoted) = repeated {
+                Err(invalid(format!("'{quoted}' appears more than once.")))
+            } else {
+                let mut slots = Entries::default();
+                read[start..end]
+                    .iter_mut()
+                    .zip(group)
+                    .try_for_each(|(entry, raw)| {
+                        let entry = entry.take().expect("each entry is read once");
+                        slots[usize::from(parameter_key(raw).1)] =
+                            Some(entry.map_err(|e| invalid(reason(e)))?);
+                        Ok(())
+                    })
+                    .map(|()| slots)
+            };
+            parameters.push((name, checked));
+            start = end;
         }
         let is_path = |ty: &ExprType| {
             *ty == ExprType::PATH || ty.list_element_type() == Some(&ExprType::PATH)
@@ -3868,9 +3896,9 @@ fn with_layer<'a>(base: &'a SymbolTable, layer: Option<&SymbolTable>) -> Cow<'a,
 /// `ENV_PARAMS`: `table` without its Environment parameter symbols
 /// (`Env.Param.*` and `Env.RawParam.*` entries, by
 /// [`is_environment_parameter_symbol`](openjd_model::job::is_environment_parameter_symbol)),
-/// and those entries, or `None` when it has none. `table` itself is
-/// returned, with `None`, when it has none, including when it is not a
-/// JSON array or an entry has no string `name`, and when it has more than
+/// and those entries. `table` itself is returned, with `None`, when it has
+/// no such entries, and also when it is not a JSON array, has an entry
+/// with no string `name`, or has more than
 /// [`MAX_SYMBOL_TABLE_ENTRIES`](openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
 /// entries in all: those are left for the Session's deserialization of
 /// the table to report, as for a table with no Environment parameters, so
@@ -3890,7 +3918,16 @@ fn split_environment_parameter_symbols(
     let Some(entries) = table.as_value().as_array() else {
         return (Cow::Borrowed(table), None);
     };
-    if entries.len() > openjd_expr::MAX_SYMBOL_TABLE_ENTRIES || !entries.iter().any(is_parameter) {
+    let named = |entry: &serde_json::Value| {
+        entry
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+    };
+    if entries.len() > openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+        || !entries.iter().all(named)
+        || !entries.iter().any(is_parameter)
+    {
         return (Cow::Borrowed(table), None);
     }
     let (parameters, rest): (Vec<_>, Vec<_>) = entries.iter().cloned().partition(is_parameter);

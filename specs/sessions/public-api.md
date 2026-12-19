@@ -197,7 +197,10 @@ impl Session {
     /// script `let`, `onEnter`, `onExit`, embedded files, and its own
     /// wrap hooks, and nothing else. The session stores them until
     /// `exit_environment`, which reuses them. Values are not checked
-    /// against the parameter definitions.
+    /// against the parameter definitions. The session knows no
+    /// Environment parameter's type, so a caller that builds the table
+    /// itself must send a PATH or LIST[PATH] value under `Env.RawParam`
+    /// only: under both names it is bound unmapped, undetected.
     ///
     /// Fails with `SessionError::InvalidEnvironmentParameters`, before
     /// any state is recorded, when those entries cannot be bound (among

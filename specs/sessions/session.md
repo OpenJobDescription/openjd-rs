@@ -427,6 +427,12 @@ entry of the Step's `environment_parameters` for this Environment
 Environment can share a Job Environment's name) onto the Environment's own table. Every
 entry is then a correct symbol as sent: an expression evaluated against the table gets the
 right value. The Session does not know the document; the caller picks the Step's entry.
+Unlike `Param.X`, which the Session maps from its own Job Parameter types whatever the table
+holds, the Session knows no Environment parameter's type: the table's shape tells it which
+values to map. A caller that builds the table without `environment_symbol_table` must
+therefore send a PATH or `LIST[PATH]` value under `Env.RawParam` only. One sent under both
+names as a `string` or `list[string]` reads as a STRING value and is bound without path
+mapping; the Session cannot detect it.
 A table with no `Env.RawParam.*` or `Env.Param.*` entries binds no Environment parameter
 symbols, and the call behaves as it does for an Environment that declares no parameters.
 Job creation has resolved each value and checked it against its definition, so the Session
@@ -437,31 +443,34 @@ item 3).
 Before any state for the Environment is recorded, the Session takes the table's
 Environment parameter entries (named `Env.RawParam.<...>` or `Env.Param.<...>`,
 `job::is_environment_parameter_symbol`) out of it, reads them through
-`SerializedSymbolTable::entries` (openjd-expr), and checks them, parameter by parameter in
-byte-wise name order. It returns `SessionError::InvalidEnvironmentParameters` and stays
-`Ready` (see [error-handling.md](error-handling.md#invalidenvironmentparameters)) when:
+`SerializedSymbolTable::entries` (openjd-expr), and checks them one parameter at a time, in
+byte-wise name order, every check of one before any of the next. It returns
+`SessionError::InvalidEnvironmentParameters` and stays `Ready` (see
+[error-handling.md](error-handling.md#invalidenvironmentparameters)) at the first of these
+that holds, so the error does not depend on the order of the table's entries:
 
-1. an entry does not read (no string `type`, a `type` that does not parse, no `value`);
-2. a name does not end in a parameter name (`[A-Za-z_][A-Za-z0-9_]*`, the `<Identifier>`
-   pattern with no length limit), or a symbol appears twice;
-3. an `Env.Param.<name>` has type `path` or `list[path]`. Such a value comes from a host that
+1. the name does not end in a parameter name (`[A-Za-z_][A-Za-z0-9_]*`, the `<Identifier>`
+   pattern with no length limit);
+2. a symbol appears twice (`Env.RawParam.<name>` checked first);
+3. an entry does not read: no string `type`, a `type` that does not parse, or no `value`
+   (`Env.RawParam.<name>` first);
+4. an `Env.Param.<name>` has type `path` or `list[path]`. Such a value comes from a host that
    cannot know this Session's path mapping, so binding it would skip the mapping; it is
    rejected rather than ignored, so that a producer sending one learns of it at once;
-4. an `Env.Param.<name>` has no `Env.RawParam.<name>`, or the two have different types;
-5. the `Env.RawParam.<name>` type is not the type of an Environment parameter (§4.5: any Job
+5. an `Env.Param.<name>` has no `Env.RawParam.<name>`;
+6. the `Env.RawParam.<name>` type is not the type of an Environment parameter (§4.5: any Job
    Parameter type available with `EXPR`), or is `path` or `list[path]`;
-6. an `Env.RawParam.<name>` alone is not a `string` or `list[string]`, which a PATH or
-   `LIST[PATH]` value is; or
-7. a value does not decode with its type, or a PATH value is not a JSON string, or a
-   `LIST[PATH]` value not a JSON list of strings.
+7. the two names have different types, or a value does not decode with its type;
+8. an `Env.RawParam.<name>` alone is not a `string` or `list[string]`, which a PATH or
+   `LIST[PATH]` value is, or its value is not a JSON string or a JSON list of strings.
 
 A PATH value whose string, or a `LIST[PATH]` element whose string, is longer than
 `MAX_PATH_LEN` is refused by path mapping with `SessionError::Runtime`, also before any
 state is recorded. The rest of the table is the Environment's table, as for an Environment
 without parameters. A table that is not a JSON array, has an entry with no string `name`, or
-has more than `MAX_SYMBOL_TABLE_ENTRIES` entries in all is not split: it fails as any such
-table does, when the symbol table is built (a failed action, step 4 of
-[Enter](#enter)), so the cap holds for the whole table.
+has more than `MAX_SYMBOL_TABLE_ENTRIES` entries in all is not split, and its Environment
+parameter entries are not checked: it fails as any such table does, when the symbol table is
+built (a failed action, step 4 of [Enter](#enter)), so the cap holds for the whole table.
 
 The Session binds the Environment parameter symbols with
 `openjd_model::job::bind_environment_parameter` for a PATH or `LIST[PATH]` value, as the

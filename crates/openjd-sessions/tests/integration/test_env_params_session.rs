@@ -1993,12 +1993,13 @@ async fn an_invalid_set_of_environment_parameter_entries_is_rejected_with_its_re
             json!([{"name": "Env.RawParam.T", "type": "string"}]),
             "'Env.RawParam.T' has no 'value'.".into(),
         ),
-        // An entry's `type` and `value` are read before its name is checked
-        // (`SerializedSymbolTable::entries`).
+        // A parameter's name is checked before its entries are read.
         (
             "no type, under a dotted name",
             json!([{"name": "Env.RawParam.A.B", "type": 7, "value": "a"}]),
-            "'Env.RawParam.A.B' has no string 'type'.".into(),
+            "'Env.RawParam.A.B' does not end in a parameter name; a parameter name is a letter or \
+             '_' followed by letters, digits, or '_'."
+                .into(),
         ),
         // A type that parses but is no Environment parameter type is
         // rejected, not bound without path mapping.
@@ -2103,6 +2104,89 @@ async fn the_first_invalid_parameter_in_name_order_is_reported() {
                 );
             }
         }
+    }
+}
+
+/// Within one parameter, which fault is reported does not depend on the
+/// table's order either: a name that is not an identifier, then a repeat,
+/// then an entry that does not read, `Env.RawParam` before `Env.Param`.
+/// Each row is a set of entries for one parameter, entered in every order.
+#[tokio::test]
+async fn one_parameters_fault_does_not_depend_on_the_table_order() {
+    use serde_json::json;
+    let rows: Vec<(&str, Vec<serde_json::Value>, &str)> = vec![
+        (
+            "a name that is not an identifier, before a missing type",
+            vec![
+                json!({"name": "Env.RawParam.A-", "value": "v"}),
+                json!({"name": "Env.RawParam.A-", "type": "string", "value": "v"}),
+            ],
+            "'Env.RawParam.A-' does not end in a parameter name; a parameter name is a letter or \
+             '_' followed by letters, digits, or '_'.",
+        ),
+        (
+            "a repeat, before a missing type",
+            vec![
+                json!({"name": "Env.RawParam.A", "value": "v"}),
+                json!({"name": "Env.RawParam.A", "type": "string", "value": "v"}),
+            ],
+            "'Env.RawParam.A' appears more than once.",
+        ),
+        (
+            "Env.RawParam's read error before Env.Param's",
+            vec![
+                json!({"name": "Env.Param.A", "value": "v"}),
+                json!({"name": "Env.RawParam.A", "type": "string"}),
+            ],
+            "'Env.RawParam.A' has no 'value'.",
+        ),
+    ];
+    for (case, entries, expected) in rows {
+        let reversed: Vec<_> = entries.iter().rev().cloned().collect();
+        for (order, table) in [("as listed", entries.clone()), ("reversed", reversed)] {
+            assert_eq!(
+                enter_err(serde_json::Value::Array(table)).await,
+                format!("{INVALID}{expected}"),
+                "{case}, {order}"
+            );
+        }
+    }
+}
+
+/// A table with an entry that has no string `name` is not split, as for a
+/// table without Environment parameters: it fails when the symbol table is
+/// built, after the Environment is recorded, whatever its Environment
+/// parameter entries hold.
+#[tokio::test]
+async fn a_table_with_a_nameless_entry_is_not_split() {
+    use serde_json::json;
+    for (case, param) in [
+        (
+            "a valid entry",
+            json!({"name": "Env.RawParam.P", "type": "string", "value": "/a"}),
+        ),
+        (
+            "an invalid entry",
+            json!({"name": "Env.Param.P", "type": "path", "value": "/a"}),
+        ),
+    ] {
+        let (_tmp, mut session) = bare_session();
+        let e = env("E", on_enter(echo("x")));
+        let table = SerializedSymbolTable::from_value(json!([
+            {"type": "string", "value": "x"},
+            param
+        ]));
+        let err = session
+            .enter_environment(&e, Some(&table), Some("e"), None)
+            .await
+            .expect_err(case);
+        assert_eq!(
+            err.to_string(),
+            "Failed to deserialize resolved_symtab: SerializedSymbolTable: missing 'name' field",
+            "{case}"
+        );
+        assert_eq!(session.state(), SessionState::ReadyEnding, "{case}");
+        assert_eq!(session.environments_entered(), ["e"], "{case}");
     }
 }
 
