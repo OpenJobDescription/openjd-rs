@@ -2143,6 +2143,36 @@ async fn the_entry_cap_counts_the_whole_table() {
     assert_eq!(session.state(), SessionState::ReadyEnding);
 }
 
+/// A table at the entry cap, its Environment parameter entries included,
+/// is split and bound as any other: a PATH value sent raw gets its
+/// `Env.Param`, which only the split adds.
+#[tokio::test]
+async fn a_table_at_the_entry_cap_is_bound() {
+    use serde_json::json;
+    let max = openjd_expr::MAX_SYMBOL_TABLE_ENTRIES;
+    let mut entries: Vec<serde_json::Value> = (0..max - 1)
+        .map(|i| json!({"name": format!("Job.V{i}"), "type": "string", "value": "v"}))
+        .collect();
+    entries.push(json!({"name": "Env.RawParam.Dir", "type": "string", "value": "/src/d"}));
+    let (_tmp, session) = bare_session();
+    let mut session = session
+        .with_path_mapping(vec![rule("/src", "/dst")])
+        .unwrap();
+    let e = env("E", on_enter(echo("dir={{Env.Param.Dir}}")));
+    let (_, out) = session
+        .enter_environment_with_output(
+            &e,
+            Some(&SerializedSymbolTable::from_value(
+                serde_json::Value::Array(entries),
+            )),
+            Some("e"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "dir=/dst/d");
+}
+
 /// A PATH value, or a LIST[PATH] element, longer than the path mapping
 /// limit is rejected with `Runtime` before any state is recorded: the
 /// session stays `Ready`, nothing is entered, and no action status is set.

@@ -1570,6 +1570,20 @@ mod tests {
                 .unwrap_err(),
             E::TooManyEntries(openjd_expr::MAX_SYMBOL_TABLE_ENTRIES + 1)
         );
+        // A `base` at the cap is kept whole.
+        let at_cap = super::SerializedSymbolTable::from_value(serde_json::Value::Array(vec![
+            json!({"name": "Job.Name", "type": "string", "value": "J"});
+            openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+        ]));
+        assert_eq!(
+            values(json!([]))
+                .environment_symbol_table(Some(&at_cap))
+                .unwrap()
+                .as_value()
+                .as_array()
+                .map(Vec::len),
+            Some(openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
+        );
         let dropped = json!({"name": "Env.Param.X", "type": "string", "value": "x"});
         let mostly_dropped =
             super::SerializedSymbolTable::from_value(serde_json::Value::Array(vec![
