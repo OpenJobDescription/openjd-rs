@@ -63,7 +63,7 @@ async fn variables(
 /// The table `env` is entered with for `values`: the table a caller
 /// passes, or the Environment's own when it passes none, with the values
 /// added as `Env.RawParam.*` / `Env.Param.*`
-/// ([`EnvironmentParameterValues::symbol_table`]). Without values, the
+/// ([`EnvironmentParameterValues::environment_symbol_table`]). Without values, the
 /// table the caller passes.
 pub(crate) fn entry_table(
     env: &Environment,
@@ -74,7 +74,7 @@ pub(crate) fn entry_table(
         None => symtab.cloned(),
         Some(values) => Some(
             values
-                .symbol_table(symtab.or(env.resolved_symtab.as_ref()))
+                .environment_symbol_table(symtab.or(env.resolved_symtab.as_ref()))
                 .unwrap(),
         ),
     }
@@ -323,14 +323,56 @@ fn values_in_the_table_are_bound_by_their_transport_form() {
             vars,
             rules.clone(),
         ));
-        match expected {
-            Ok(pairs) => {
-                let got = got.unwrap();
-                for (k, v) in pairs {
-                    assert_eq!(&got[*k], v, "{k}");
-                }
-            }
-            Err(message) => assert_eq!(got.expect_err("rejected").to_string(), *message),
-        }
+        check(got, expected);
     });
+    // A rule whose source is a Windows path maps a Windows-form value on
+    // every host.
+    let windows_rules = vec![PathMappingRule {
+        source_path_format: PathFormat::Windows,
+        source_path: r"D:\src".to_string(),
+        destination_path: if cfg!(windows) { r"C:\dst" } else { "/dst" }.to_string(),
+    }];
+    let windows_rows: Vec<(&str, Row)> = vec![(
+        "a Windows-form PATH and LIST[PATH] sent raw are mapped by a Windows-source rule",
+        (
+            json!([
+                {"name": "Env.RawParam.P", "type": "string", "value": r"D:\src\a"},
+                {"name": "Env.RawParam.L", "type": "list[string]", "value": [r"D:\src\b", r"E:\o"]},
+            ]),
+            vec![
+                ("P", "{{ Env.Param.P }}"),
+                ("L0", "{{ Env.Param.L[0] }}"),
+                ("RAW", "{{ Env.RawParam.L[1] }}"),
+            ],
+            Ok(vec![
+                ("P", mapped.to_string()),
+                ("L0", mapped_b.to_string()),
+                ("RAW", r"E:\o".to_string()),
+            ]),
+        ),
+    )];
+    table(&windows_rows, |(values_table, vars, expected)| {
+        let got = block_on(variables_for_table(
+            values_table.clone(),
+            vars,
+            windows_rules.clone(),
+        ));
+        check(got, expected);
+    });
+}
+
+/// Compare `got` with a row's expected variables or error.
+fn check(
+    got: Result<HashMap<String, String>, SessionError>,
+    expected: &Result<Vec<(&'static str, String)>, &'static str>,
+) {
+    match expected {
+        Ok(pairs) => {
+            let got = got.unwrap();
+            for (k, v) in pairs {
+                assert_eq!(&got[*k], v, "{k}");
+            }
+        }
+        Err(message) => assert_eq!(got.expect_err("rejected").to_string(), *message),
+    }
 }

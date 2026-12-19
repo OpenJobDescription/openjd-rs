@@ -159,7 +159,7 @@ path-map. A PATH value is the unmapped string, of any form, as resolved (§4.5 i
 RANGE_EXPR value is its canonical form; a FLOAT keeps the text it was written with. A Session
 binds each value as `Env.Param.<name>` (path-mapped) and `Env.RawParam.<name>` (unmapped).
 The values reach a Session in the table it enters the Environment with:
-`EnvironmentParameterValues::symbol_table(base)` writes them onto `base`, normally the
+`EnvironmentParameterValues::environment_symbol_table(base)` writes them onto `base`, normally the
 Environment's own `resolved_symtab`, by the rule the table follows for Job Parameters:
 `Env.RawParam.<name>` for every value, and `Env.Param.<name>` for every value that is not a PATH
 or LIST[PATH]. A PATH value is a `string` and a LIST[PATH] value a `list[string]` under

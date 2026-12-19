@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 //! `ENV_PARAMS` in the Session runtime: entering an Environment with its
-//! effective parameter values (the `parameters` argument of
-//! `Session::enter_environment` and `Session::enter_environment_with_output`)
+//! effective parameter values (the `Env.RawParam.*` / `Env.Param.*` entries
+//! of the table given to `Session::enter_environment` and
+//! `Session::enter_environment_with_output`, as
+//! `EnvironmentParameterValues::environment_symbol_table` writes them)
 //! binds `Env.Param.*` (path-mapped) and `Env.RawParam.*` (unmapped) for that
 //! Environment's own `variables`, `let` bindings, actions, embedded files,
 //! and wrap hooks, and for nothing else (Template Schemas §3.2.2, §4.5,
@@ -863,6 +865,90 @@ async fn on_exit_ignores_the_environment_parameter_symbols_of_the_exit_table() {
         .await
         .unwrap();
     assert_eq!(out.trim(), "exit entered entered J");
+}
+
+/// An exit-time table cannot add an Environment parameter symbol the
+/// Environment was not entered with: a stored value would hide one of the
+/// same name, so this uses a name that was never entered.
+#[tokio::test]
+async fn on_exit_does_not_bind_an_environment_parameter_symbol_of_the_exit_table() {
+    for (case, entered, hint) in [
+        ("entered with values", true, " Did you mean: Env.Param.Tag"),
+        ("entered without values", false, ""),
+    ] {
+        let (_tmp, mut session) = bare_session();
+        let e = env(
+            "E",
+            actions(
+                None,
+                None,
+                None,
+                None,
+                Some(echo("exit {{Env.Param.Other}}")),
+            ),
+        );
+        let values = string_values("E", "Tag", "t");
+        let table = entered.then(|| entry_table(&e, None, Some(&values)).unwrap());
+        session
+            .enter_environment(&e, table.as_ref(), Some("e"), None)
+            .await
+            .unwrap();
+        let exit_table = SerializedSymbolTable::from_value(serde_json::json!([
+            {"name": "Env.RawParam.Other", "type": "string", "value": "injected"},
+            {"name": "Env.Param.Other", "type": "string", "value": "injected"},
+        ]));
+        let err = session
+            .exit_environment(&"e".to_string(), Some(&exit_table), false, None)
+            .await
+            .expect_err(case);
+        assert_eq!(
+            format_error(err),
+            format!(
+                "argument: Undefined variable: 'Env.Param.Other'.{hint}\n  Env.Param.Other\n  \
+                 ~~~~~~~~~~^~~~~"
+            ),
+            "{case}"
+        );
+    }
+}
+
+/// The stored values go with the exited Environment: an Environment entered
+/// again under the same identifier without values binds none, in its
+/// `onEnter` or its `onExit`.
+#[tokio::test]
+async fn an_identifier_entered_again_without_values_binds_none() {
+    let (_tmp, mut session) = bare_session();
+    let e = env(
+        "E",
+        actions(None, None, None, None, Some(echo("exit {{Env.Param.Tag}}"))),
+    );
+    let values = string_values("E", "Tag", "t");
+    session
+        .enter_environment(
+            &e,
+            entry_table(&e, None, Some(&values)).as_ref(),
+            Some("e"),
+            None,
+        )
+        .await
+        .unwrap();
+    let out = session
+        .exit_environment(&"e".to_string(), None, true, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "exit t");
+    session
+        .enter_environment(&e, None, Some("e"), None)
+        .await
+        .unwrap();
+    let err = session
+        .exit_environment(&"e".to_string(), None, false, None)
+        .await
+        .expect_err("no values are stored for the second entry");
+    assert_eq!(
+        format_error(err),
+        "argument: Undefined variable: 'Env.Param.Tag'.\n  Env.Param.Tag\n  ~~~~~~~~~~^~~"
+    );
 }
 
 /// An Environment entered with no Environment parameter symbols in its
@@ -1784,7 +1870,7 @@ async fn every_quoted_input_keeps_its_first_and_last_50_characters() {
 /// its own reason, before any state is recorded (see [`enter_err`]). An
 /// `Env.Param.<name>` of type `path` or `list[path]` is one of them: such a
 /// value comes from a host that does not know this Session's path mapping,
-/// so binding it would skip the mapping (`EnvironmentParameterValues::symbol_table`
+/// so binding it would skip the mapping (`EnvironmentParameterValues::environment_symbol_table`
 /// never writes one).
 #[tokio::test]
 async fn an_invalid_set_of_environment_parameter_entries_is_rejected_with_its_reason() {
@@ -1932,8 +2018,7 @@ async fn an_invalid_set_of_environment_parameter_entries_is_rejected_with_its_re
         (
             "nulltype",
             both("D", "nulltype", json!(null)),
-            "'Env.RawParam.D': type 'nulltype' is not the type of an Environment parameter."
-                .into(),
+            "'Env.RawParam.D': type 'nulltype' is not the type of an Environment parameter.".into(),
         ),
         (
             "a long type",
@@ -1947,19 +2032,6 @@ async fn an_invalid_set_of_environment_parameter_entries_is_rejected_with_its_re
                  exceeded).",
                 "list[".repeat(10),
                 "]".repeat(50)
-            ),
-        ),
-        (
-            "too many entries",
-            serde_json::Value::Array(
-                (0..=openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
-                    .map(|i| json!({"name": format!("Env.RawParam.T{i}"), "type": "string", "value": "a"}))
-                    .collect(),
-            ),
-            format!(
-                "the table has {} Environment parameter entries, more than the limit of {}.",
-                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES + 1,
-                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
             ),
         ),
     ];
@@ -1984,18 +2056,91 @@ async fn an_invalid_set_of_environment_parameter_entries_is_rejected_with_its_re
 }
 
 /// When several parameters are invalid, the rejection names the first in
-/// byte-wise name order, whatever order the table lists them in.
+/// byte-wise name order, whatever order the table lists them in and
+/// whichever check each fails: an entry that does not read, a repeat, or
+/// a check of the parameter as a whole. Each row is a parameter `A` with
+/// one fault and a parameter `B` with another; `A`'s is reported for both
+/// orders of the table.
 #[tokio::test]
 async fn the_first_invalid_parameter_in_name_order_is_reported() {
     use serde_json::json;
-    let b = json!({"name": "Env.Param.B", "type": "string", "value": "b"});
-    let a = json!({"name": "Env.Param.A", "type": "string", "value": "a"});
-    for table in [json!([b, a]), json!([a, b])] {
-        assert_eq!(
-            enter_err(table).await,
-            format!("{INVALID}'Env.Param.A' has no 'Env.RawParam.A'.")
-        );
+    let no_raw =
+        |n: &str| vec![json!({"name": format!("Env.Param.{n}"), "type": "string", "value": "v"})];
+    let no_type = |n: &str| vec![json!({"name": format!("Env.RawParam.{n}"), "value": "v"})];
+    let repeated = |n: &str| {
+        let e = json!({"name": format!("Env.RawParam.{n}"), "type": "string", "value": "v"});
+        vec![e.clone(), e]
+    };
+    type Fault = fn(&str) -> Vec<serde_json::Value>;
+    let faults: [(&str, Fault, String); 3] = [
+        (
+            "no Env.RawParam",
+            no_raw,
+            "'Env.Param.A' has no 'Env.RawParam.A'.".into(),
+        ),
+        (
+            "no type",
+            no_type,
+            "'Env.RawParam.A' has no string 'type'.".into(),
+        ),
+        (
+            "a repeat",
+            repeated,
+            "'Env.RawParam.A' appears more than once.".into(),
+        ),
+    ];
+    for (a_case, a_fault, expected) in &faults {
+        for (b_case, b_fault, _) in &faults {
+            let (a, b) = (a_fault("A"), b_fault("B"));
+            for (order, table) in [
+                ("B first", [b.clone(), a.clone()].concat()),
+                ("A first", [a.clone(), b.clone()].concat()),
+            ] {
+                assert_eq!(
+                    enter_err(serde_json::Value::Array(table)).await,
+                    format!("{INVALID}{expected}"),
+                    "A: {a_case}, B: {b_case}, {order}"
+                );
+            }
+        }
     }
+}
+
+/// The entry cap holds for the whole table an Environment is entered with,
+/// its Environment parameter entries included: one entry over it fails as
+/// a table over the cap fails without them (an action that fails before
+/// it starts, as for any table that does not deserialize), and nothing is
+/// bound.
+#[tokio::test]
+async fn the_entry_cap_counts_the_whole_table() {
+    use serde_json::json;
+    let max = openjd_expr::MAX_SYMBOL_TABLE_ENTRIES;
+    let mut entries: Vec<serde_json::Value> = (0..max)
+        .map(|i| json!({"name": format!("Job.V{i}"), "type": "string", "value": "v"}))
+        .collect();
+    entries.push(json!({"name": "Env.RawParam.Tag", "type": "string", "value": "t"}));
+    let (_tmp, mut session) = bare_session();
+    let e = env("E", on_enter(echo("x")));
+    let err = session
+        .enter_environment(
+            &e,
+            Some(&SerializedSymbolTable::from_value(
+                serde_json::Value::Array(entries),
+            )),
+            Some("e"),
+            None,
+        )
+        .await
+        .expect_err("the table is over the cap");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Failed to deserialize resolved_symtab: SerializedSymbolTable: too many entries \
+             ({}); maximum is {max}",
+            max + 1
+        )
+    );
+    assert_eq!(session.state(), SessionState::ReadyEnding);
 }
 
 /// A PATH value, or a LIST[PATH] element, longer than the path mapping

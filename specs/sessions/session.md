@@ -421,7 +421,7 @@ Session adds the mapped `Param.X`, see [Symbol Table Construction](#symbol-table
 | `LIST[PATH]` | the unmapped strings, as a `list[string]` | none | each element mapped, as a `list[path]` |
 | any other | the value, with the parameter's type | the same entry | the entry as sent |
 
-`job::EnvironmentParameterValues::symbol_table` (openjd-model) writes these entries from the
+`job::EnvironmentParameterValues::environment_symbol_table` (openjd-model) writes these entries from the
 entry of the Step's `environment_parameters` for this Environment
 (`job::Step::environment_parameters_for`, keyed by document and name, since an attached
 Environment can share a Job Environment's name) onto the Environment's own table. Every
@@ -441,8 +441,7 @@ Environment parameter entries (named `Env.RawParam.<...>` or `Env.Param.<...>`,
 byte-wise name order. It returns `SessionError::InvalidEnvironmentParameters` and stays
 `Ready` (see [error-handling.md](error-handling.md#invalidenvironmentparameters)) when:
 
-1. an entry does not read (no string `type`, a `type` that does not parse, no `value`), or
-   there are more than `MAX_SYMBOL_TABLE_ENTRIES` of them;
+1. an entry does not read (no string `type`, a `type` that does not parse, no `value`);
 2. a name does not end in a parameter name (`[A-Za-z_][A-Za-z0-9_]*`, the `<Identifier>`
    pattern with no length limit), or a symbol appears twice;
 3. an `Env.Param.<name>` has type `path` or `list[path]`. Such a value comes from a host that
@@ -459,7 +458,10 @@ byte-wise name order. It returns `SessionError::InvalidEnvironmentParameters` an
 A PATH value whose string, or a `LIST[PATH]` element whose string, is longer than
 `MAX_PATH_LEN` is refused by path mapping with `SessionError::Runtime`, also before any
 state is recorded. The rest of the table is the Environment's table, as for an Environment
-without parameters.
+without parameters. A table that is not a JSON array, has an entry with no string `name`, or
+has more than `MAX_SYMBOL_TABLE_ENTRIES` entries in all is not split: it fails as any such
+table does, when the symbol table is built (a failed action, step 4 of
+[Enter](#enter)), so the cap holds for the whole table.
 
 The Session binds the Environment parameter symbols with
 `openjd_model::job::bind_environment_parameter` for a PATH or `LIST[PATH]` value, as the
@@ -986,7 +988,6 @@ pub async fn enter_environment_with_output(
     &mut self,
     env: &Environment,
     resolved_symtab: Option<&SerializedSymbolTable>,
-    parameters: Option<&EnvironmentParameterValues>,
     identifier: Option<&str>,
     os_env_vars: Option<&HashMap<String, String>>,
 ) -> Result<(String, String), SessionError>
@@ -994,8 +995,9 @@ pub async fn enter_environment_with_output(
 
 Variant of `enter_environment` that returns both the environment identifier and the
 captured stdout from the `onEnter` script as `(identifier, stdout)`. It takes the same
-arguments, including the Environment parameter values (ENV_PARAMS), so whether a caller
-passes values and whether it gets the stdout back are independent choices. The regular
+arguments, and reads the Environment parameter values (ENV_PARAMS) from the table the same
+way, so whether a caller passes values and whether it gets the stdout back are independent
+choices. The regular
 `enter_environment` wraps this and discards the stdout.
 
 The CLI's `run` command and the worker agent use the regular `enter_environment`; the

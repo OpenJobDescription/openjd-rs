@@ -28,7 +28,7 @@
 //! the concept modeled here.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
@@ -1490,7 +1490,7 @@ impl Session {
     /// §3.2.2) travel in the table as transport entries:
     /// `Env.RawParam.<name>` for every value, and `Env.Param.<name>` for
     /// every value that is not a PATH or `LIST[PATH]`, as
-    /// [`EnvironmentParameterValues::symbol_table`](openjd_model::job::EnvironmentParameterValues::symbol_table)
+    /// [`EnvironmentParameterValues::environment_symbol_table`](openjd_model::job::EnvironmentParameterValues::environment_symbol_table)
     /// writes them from a Step's
     /// [`environment_parameters_for`](openjd_model::job::Step::environment_parameters_for)
     /// entry for this Environment. A PATH value is a `string` under
@@ -3044,8 +3044,10 @@ impl Session {
     /// Each transport entry is `{name, type, value}`, named
     /// `Env.RawParam.<name>` or `Env.Param.<name>` with `<name>` a parameter
     /// name, and each is decoded on its own so an error names its symbol.
-    /// The parameters are read in byte-wise name order, so that when
-    /// several are invalid the error names the same one every time. Each
+    /// The parameters are checked one at a time in byte-wise name order,
+    /// every check of one (reading its entries included) before any of the
+    /// next, so that when several are invalid the error names the same one
+    /// whatever order the table lists them in. Each
     /// name, type, value or error text from the caller that a message
     /// quotes keeps at most its first and last 50 characters
     /// ([`shortened`]).
@@ -3089,47 +3091,80 @@ impl Session {
                 shortened(&reason)
             ),
             E::NoValue(name) => format!("'{}' has no 'value'.", shortened(&name)),
-            E::TooManyEntries(n) => format!(
-                "the table has {n} Environment parameter entries, more than the limit of {}.",
-                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
-            ),
             // `split_environment_parameter_symbols` takes only named
-            // entries out of an array.
+            // entries out of an array within the cap.
             other => other.to_string(),
         };
-        // Each parameter's `Env.RawParam` and `Env.Param` entries.
-        type Entries<'t> = [Option<SerializedSymbolTableEntry<'t>>; 2];
-        let mut parameters: BTreeMap<&str, Entries<'_>> = BTreeMap::new();
-        for entry in table.entries().map_err(|e| invalid(reason(e)))? {
-            let entry = entry.map_err(|e| invalid(reason(e)))?;
-            let quoted = shortened(entry.name);
-            // The table holds only `Env.RawParam.*` and `Env.Param.*`
-            // entries ([`split_environment_parameter_symbols`]).
-            let (slot, name) = match entry.name.strip_prefix("Env.RawParam.") {
-                Some(name) => (0, name),
+        // The entries, ordered by parameter name and then `Env.RawParam`
+        // before `Env.Param` (a stable sort, so a repeat keeps its place), so
+        // that every check, a read error included, goes parameter by
+        // parameter in name order. Each name is a string
+        // ([`split_environment_parameter_symbols`] takes only those).
+        let parameter_key = |entry: &serde_json::Value| -> (String, u8) {
+            let name = entry
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            match name.strip_prefix("Env.RawParam.") {
+                Some(name) => (name.to_string(), 0),
                 None => (
+                    name.strip_prefix("Env.Param.").unwrap_or(name).to_string(),
                     1,
-                    entry.name.strip_prefix("Env.Param.").unwrap_or(entry.name),
                 ),
-            };
-            if !openjd_model::template::is_identifier(name) {
-                return Err(invalid(format!(
-                    "'{quoted}' does not end in a parameter name; a parameter name is a letter \
-                     or '_' followed by letters, digits, or '_'."
-                )));
             }
-            if parameters.entry(name).or_default()[slot]
-                .replace(entry)
-                .is_some()
-            {
-                return Err(invalid(format!("'{quoted}' appears more than once.")));
+        };
+        // `entries` refuses a table over the cap before anything is copied;
+        // its entries are read below, from the sorted copy.
+        let _unread = table.entries().map_err(|e| invalid(reason(e)))?;
+        let mut sorted = table.as_value().as_array().cloned().unwrap_or_default();
+        sorted.sort_by_cached_key(parameter_key);
+        let sorted =
+            openjd_expr::SerializedSymbolTable::from_value(serde_json::Value::Array(sorted));
+        // Each parameter's `Env.RawParam` and `Env.Param` entries, or the
+        // first error reading them. A parameter's errors are reported
+        // only when its turn comes in the loop after this one, so a read
+        // error of a later parameter never comes before a check of an
+        // earlier one.
+        type Entries<'t> = [Option<SerializedSymbolTableEntry<'t>>; 2];
+        let mut parameters: Vec<(String, Result<Entries<'_>, SessionError>)> = Vec::new();
+        let raw_entries = sorted.as_value().as_array().map_or(&[][..], Vec::as_slice);
+        for (raw_entry, entry) in raw_entries
+            .iter()
+            .zip(sorted.entries().map_err(|e| invalid(reason(e)))?)
+        {
+            let (name, slot) = parameter_key(raw_entry);
+            if parameters.last().is_none_or(|(last, _)| *last != name) {
+                parameters.push((name.clone(), Ok(Entries::default())));
+            }
+            let (_, group) = parameters.last_mut().expect("pushed above");
+            let Ok(slots) = group else {
+                continue;
+            };
+            let read = entry.map_err(|e| invalid(reason(e))).and_then(|entry| {
+                let quoted = shortened(entry.name);
+                if !openjd_model::template::is_identifier(&name) {
+                    Err(invalid(format!(
+                        "'{quoted}' does not end in a parameter name; a parameter name is a \
+                         letter or '_' followed by letters, digits, or '_'."
+                    )))
+                } else if slots[usize::from(slot)].is_some() {
+                    Err(invalid(format!("'{quoted}' appears more than once.")))
+                } else {
+                    Ok(entry)
+                }
+            });
+            match read {
+                Ok(entry) => slots[usize::from(slot)] = Some(entry),
+                Err(e) => *group = Err(e),
             }
         }
         let is_path = |ty: &ExprType| {
             *ty == ExprType::PATH || ty.list_element_type() == Some(&ExprType::PATH)
         };
         let mut layer = SymbolTable::new();
-        for (name, [raw, mapped]) in parameters {
+        for (name, group) in parameters {
+            let [raw, mapped] = group?;
+            let name = name.as_str();
             let quote = |prefix: &str| shortened(&format!("Env.{prefix}.{name}")).into_owned();
             let (raw_key, param_key) = (quote("RawParam"), quote("Param"));
             // A conversion error can quote the whole value, so it is shortened too.
@@ -3834,10 +3869,12 @@ fn with_layer<'a>(base: &'a SymbolTable, layer: Option<&SymbolTable>) -> Cow<'a,
 /// (`Env.Param.*` and `Env.RawParam.*` entries, by
 /// [`is_environment_parameter_symbol`](openjd_model::job::is_environment_parameter_symbol)),
 /// and those entries, or `None` when it has none. `table` itself is
-/// returned when it has none, including when it is not a JSON array or an
-/// entry has no string `name`: those are left for the Session's
-/// deserialization of the rest to report, as for a table with no
-/// Environment parameters.
+/// returned, with `None`, when it has none, including when it is not a
+/// JSON array or an entry has no string `name`, and when it has more than
+/// [`MAX_SYMBOL_TABLE_ENTRIES`](openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
+/// entries in all: those are left for the Session's deserialization of
+/// the table to report, as for a table with no Environment parameters, so
+/// the cap holds for the whole table and nothing is copied first.
 fn split_environment_parameter_symbols(
     table: &openjd_expr::SerializedSymbolTable,
 ) -> (
@@ -3853,7 +3890,7 @@ fn split_environment_parameter_symbols(
     let Some(entries) = table.as_value().as_array() else {
         return (Cow::Borrowed(table), None);
     };
-    if !entries.iter().any(is_parameter) {
+    if entries.len() > openjd_expr::MAX_SYMBOL_TABLE_ENTRIES || !entries.iter().any(is_parameter) {
         return (Cow::Borrowed(table), None);
     }
     let (parameters, rest): (Vec<_>, Vec<_>) = entries.iter().cloned().partition(is_parameter);

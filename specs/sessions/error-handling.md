@@ -162,7 +162,7 @@ can't undo, `clear_ending_only()` refuses and leaves the session `ReadyEnding`; 
 Returned by `enter_environment` and `enter_environment_with_output` (ENV_PARAMS) when the
 `Env.RawParam.*` / `Env.Param.*` entries of the table they enter with cannot be bound, for
 one of the reasons [session.md](session.md#enter-with-environment-parameter-values-env_params)
-lists: an entry that does not read or more than `MAX_SYMBOL_TABLE_ENTRIES` of them, a name
+lists: an entry that does not read, a name
 that does not end in a parameter name (`[A-Za-z_][A-Za-z0-9_]*`) or repeats, an `Env.Param`
 of type `path` or `list[path]`, an `Env.Param` with no `Env.RawParam` or of another type, a
 type that is not an Environment parameter's (a Job Parameter type available with `EXPR`),

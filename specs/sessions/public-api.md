@@ -27,7 +27,7 @@ A typical caller (e.g. the Deadline Cloud worker agent) flow is:
    `job_environments` entries for which `job::Step::enters_job_environment` holds, in Job
    order). For one that declares parameters, `job::Step::environment_parameters_for` gives
    the Step's values, and pass as `resolved_symtab` their
-   `EnvironmentParameterValues::symbol_table` on the Environment's own `resolved_symtab`
+   `EnvironmentParameterValues::environment_symbol_table` on the Environment's own `resolved_symtab`
    (which carries `Job.Name` and `Job.EnvNames` with `EXPR`); for one that declares none,
    the Environment's own `resolved_symtab` or `None`.
 4. For each task, `session.run_task(script, task_params, resolved_symtab, …).await?`.
@@ -188,7 +188,7 @@ impl Session {
     /// ENV_PARAMS: the Environment's effective parameter values travel
     /// in the table as `Env.RawParam.<name>` for every value and
     /// `Env.Param.<name>` for every value that is not a PATH or
-    /// LIST[PATH] (`openjd_model::job::EnvironmentParameterValues::symbol_table`
+    /// LIST[PATH] (`openjd_model::job::EnvironmentParameterValues::environment_symbol_table`
     /// writes them). The session takes them out of the table and binds
     /// `Env.RawParam.<name>` as sent, `Env.Param.<name>` as sent when it
     /// is sent, and otherwise `Env.Param.<name>` as the PATH string (or

@@ -200,7 +200,7 @@ impl RunContext {
     /// Environment, which declares none. The values are printed after the
     /// banner, as given (before path mapping), and travel to the Session in
     /// the table it enters with
-    /// ([`EnvironmentParameterValues::symbol_table`]).
+    /// ([`EnvironmentParameterValues::environment_symbol_table`]).
     async fn enter_environment(
         &mut self,
         env: &Environment,
@@ -217,11 +217,14 @@ impl RunContext {
                 for (name, ty, value) in crate::common::environment_parameter_entries(values) {
                     println!("{}\t{name}({ty}) = {value}", self.timestamp());
                 }
-                match values.symbol_table(symtab.as_ref()) {
+                match values.environment_symbol_table(symtab.as_ref()) {
                     Ok(table) => Some(table),
                     Err(e) => {
-                        // A Job from `create_job` always has tables; only a
-                        // malformed one reaches this.
+                        // `run` gets its Job only from `create_job`, whose
+                        // values always give a table (the fuzz crate's model
+                        // target checks this on every Job it creates), so
+                        // this is not reached; it fails the run rather than
+                        // enter without the values.
                         eprintln!("ERROR: Environment setup failed: {e}");
                         self.session_failed = true;
                         return;

@@ -875,19 +875,23 @@ impl job::EnvironmentParameterValues {
     /// §3.2.2 equality of `values`, ignoring `document` and `environment`.
     #[must_use] pub fn values_equal(&self, other: &job::EnvironmentParameterValues) -> bool;
     /// The table a Session enters the Environment with (§4.5): `base`
-    /// (normally the Environment's `resolved_symtab`) without its
+    /// (normally the Environment's `resolved_symtab`, whose other symbols
+    /// `None` loses, since the table given to a Session replaces the
+    /// Environment's own) without its
     /// `Env.Param.*` / `Env.RawParam.*` entries, plus `Env.RawParam.<name>`
     /// for every value and `Env.Param.<name>` for every value that is not
     /// a PATH or LIST[PATH], in name order. A PATH value is a `string` and
     /// a LIST[PATH] value a `list[string]`, under `Env.RawParam` only; the
     /// Session binds their `Env.Param`, path-mapped. Errors when `values`
     /// does not read (`SerializedSymbolTable::entries`), `base` is not an
-    /// array, or the result has more than `MAX_SYMBOL_TABLE_ENTRIES` entries.
-    pub fn symbol_table(&self, base: Option<&SerializedSymbolTable>)
+    /// array, or the result has more than `MAX_SYMBOL_TABLE_ENTRIES` entries
+    /// (charged before anything is copied). Writes, in transport form,
+    /// what `bind_environment_parameter` binds with no `map_path`.
+    pub fn environment_symbol_table(&self, base: Option<&SerializedSymbolTable>)
         -> Result<SerializedSymbolTable, SerializedSymbolTableError>;
 }
 /// Whether `name` starts `Env.Param.` or `Env.RawParam.`: the names
-/// `symbol_table` writes and a Session takes an Environment's values from.
+/// `environment_symbol_table` writes and a Session takes an Environment's values from.
 #[must_use] pub fn job::is_environment_parameter_symbol(name: &str) -> bool;
 
 /// Bind one Environment parameter's value as `Env.RawParam.<name>` and

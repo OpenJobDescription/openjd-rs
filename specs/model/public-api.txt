@@ -600,7 +600,7 @@ pub openjd_model::job::EnvironmentParameterValues::document: openjd_model::job::
 pub openjd_model::job::EnvironmentParameterValues::environment: alloc::string::String
 pub openjd_model::job::EnvironmentParameterValues::values: openjd_expr::symbol_table::SerializedSymbolTable
 impl openjd_model::job::EnvironmentParameterValues
-pub fn openjd_model::job::EnvironmentParameterValues::symbol_table(&self, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>) -> core::result::Result<openjd_expr::symbol_table::SerializedSymbolTable, openjd_expr::symbol_table::SerializedSymbolTableError>
+pub fn openjd_model::job::EnvironmentParameterValues::environment_symbol_table(&self, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>) -> core::result::Result<openjd_expr::symbol_table::SerializedSymbolTable, openjd_expr::symbol_table::SerializedSymbolTableError>
 pub fn openjd_model::job::EnvironmentParameterValues::values_equal(&self, &openjd_model::job::EnvironmentParameterValues) -> bool
 impl core::clone::Clone for openjd_model::job::EnvironmentParameterValues
 pub fn openjd_model::job::EnvironmentParameterValues::clone(&self) -> openjd_model::job::EnvironmentParameterValues

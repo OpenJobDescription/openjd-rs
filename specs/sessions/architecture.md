@@ -123,7 +123,8 @@ SessionConfig ──► Session::with_config()
                  enter_environment() / enter_environment_with_output()
                       │
                       ├── (ENV_PARAMS) take the table's Env.RawParam.* / Env.Param.* out,
-                      │       bind them (Env.Param.* path-mapped for PATH); stored until exit
+                      │       bind them (Env.Param.* path-mapped for PATH and LIST[PATH]);
+                      │       stored until exit
                       ├── evaluate_env_vars() ──► cumulative env var map
                       ├── EnvironmentScriptRunner::enter()
                       │       ├── EmbeddedFiles::allocate_file_paths()
