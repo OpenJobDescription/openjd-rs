@@ -171,8 +171,9 @@ decode. `environment` is the name of the Environment being entered, and `reason`
 symbol at fault. `reason` quotes each name, type, value or error text it
 repeats from the values whole when it has at most 100 characters, and otherwise as its first
 and last 50 characters with `...` between, so a long input does not make a long message;
-the `Runtime` error for a path value over `MAX_PATH_LEN` quotes the parameter name the
-same way. The check runs before any state for the Environment is
+the `Runtime` error for a path value over `MAX_PATH_LEN` names the value `Env.Param.<name>`
+with the parameter name alone cut the same way (`reason` cuts the whole symbol, so the two
+keep different lengths of a long name). The check runs before any state for the Environment is
 recorded, so it is a rejection and the session stays `Ready`. It is a distinct variant,
 not `Runtime`, because it reports a caller error in the values rather than a failure of the
 session.

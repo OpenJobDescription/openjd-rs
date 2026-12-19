@@ -1481,8 +1481,9 @@ impl Session {
     /// script `let` bindings and actions resolve against the argument when it
     /// is given, and against `env.resolved_symtab` otherwise; with neither, the
     /// session builds the table from its job parameter values. If both are
-    /// supplied, the argument wins. The table used is folded onto the stored
-    /// environment, so readers that run after this call returns, such as
+    /// supplied, the argument replaces the Environment's own table; the two
+    /// are not merged. The table used replaces the stored environment's, so
+    /// readers that run after this call returns, such as
     /// [`exit_environment`](Self::exit_environment) and the RFC 0008 wrap
     /// hooks, see the same table either way.
     ///
@@ -1624,8 +1625,8 @@ impl Session {
 
         // A caller may supply an environment's resolved symbol table either on
         // `Environment::resolved_symtab` or through the `resolved_symtab`
-        // argument; the argument wins on conflict, as the more specific input
-        // for this particular entry. ENV_PARAMS: the table's `Env.Param.*` /
+        // argument; the argument, the more specific input for this entry,
+        // replaces the Environment's own table. ENV_PARAMS: the table's `Env.Param.*` /
         // `Env.RawParam.*` entries are this Environment's own parameter
         // values. They are split off, so the rest is the table every action
         // of the Environment, and a wrap hook that wraps one, starts from,
@@ -1651,9 +1652,9 @@ impl Session {
         };
         // The table must survive for the lifetime of the environment,
         // because RFC 0008 wrap hooks read the wrap environment's own scope off
-        // the *stored* `Environment` long after this call returns. Fold it,
-        // without its Environment parameter symbols, onto our own copy so
-        // there is exactly one place to read from.
+        // the *stored* `Environment` long after this call returns. Store it,
+        // without its Environment parameter symbols, in place of our own
+        // copy's table, so there is exactly one place to read from.
         let mut stored_env = env.clone();
         stored_env.resolved_symtab = base_symtab;
         self.environments.insert(identifier.clone(), stored_env);
@@ -3140,7 +3141,7 @@ impl Session {
         // of an earlier parameter.
         type Entries<'t> = [Option<SerializedSymbolTableEntry<'t>>; 2];
         let raw_entries = sorted.as_value().as_array().map_or(&[][..], Vec::as_slice);
-        let mut read: Vec<_> = sorted
+        let mut read_entries: Vec<_> = sorted
             .entries()
             .map_err(|e| invalid(reason(e)))?
             .map(Some)
@@ -3177,7 +3178,7 @@ impl Session {
                 Err(invalid(format!("'{quoted}' appears more than once.")))
             } else {
                 let mut slots = Entries::default();
-                read[start..end]
+                read_entries[start..end]
                     .iter_mut()
                     .zip(group)
                     .try_for_each(|(entry, raw)| {
@@ -3196,21 +3197,21 @@ impl Session {
         };
         let mut layer = SymbolTable::new();
         for (name, group) in parameters {
-            let [raw, mapped] = group?;
+            let [raw, param_entry] = group?;
             let name = name.as_str();
             let quote = |prefix: &str| shortened(&format!("Env.{prefix}.{name}")).into_owned();
-            let (raw_key, param_key) = (quote("RawParam"), quote("Param"));
+            let (raw_quoted, param_quoted) = (quote("RawParam"), quote("Param"));
             // A conversion error can quote the whole value, so it is shortened too.
             let in_symbol = |key: &str, e: String| invalid(format!("'{key}': {}", shortened(&e)));
-            if let Some(ty) = mapped.as_ref().map(|m| &m.ty).filter(|ty| is_path(ty)) {
+            if let Some(ty) = param_entry.as_ref().map(|m| &m.ty).filter(|ty| is_path(ty)) {
                 return Err(invalid(format!(
-                    "'{param_key}' has type '{}'; a PATH or LIST[PATH] value is sent only as \
-                     '{raw_key}', a string or a list[string], and the Session path-maps it.",
+                    "'{param_quoted}' has type '{}'; a PATH or LIST[PATH] value is sent only as \
+                     '{raw_quoted}', a string or a list[string], and the Session path-maps it.",
                     shortened(&ty.to_string())
                 )));
             }
             let Some(raw) = raw else {
-                return Err(invalid(format!("'{param_key}' has no '{raw_key}'.")));
+                return Err(invalid(format!("'{param_quoted}' has no '{raw_quoted}'.")));
             };
             // Only the type of an Environment parameter, which is any Job
             // Parameter type available with EXPR (Template Schemas §4.5),
@@ -3220,27 +3221,27 @@ impl Session {
                 .is_some_and(|t| t.expr_type() == raw.ty)
             {
                 return Err(invalid(format!(
-                    "'{raw_key}': type '{}' is not the type of an Environment parameter.",
+                    "'{raw_quoted}': type '{}' is not the type of an Environment parameter.",
                     shortened(&raw.ty.to_string())
                 )));
             }
             if is_path(&raw.ty) {
                 return Err(invalid(format!(
-                    "'{raw_key}' has type '{}'; a PATH value is sent as a string and a LIST[PATH] \
+                    "'{raw_quoted}' has type '{}'; a PATH value is sent as a string and a LIST[PATH] \
                      value as a list[string].",
                     shortened(&raw.ty.to_string())
                 )));
             }
-            if let Some(mapped) = mapped {
-                if mapped.ty != raw.ty {
+            if let Some(param_entry) = param_entry {
+                if param_entry.ty != raw.ty {
                     return Err(invalid(format!(
-                        "'{param_key}' has type '{}' and '{raw_key}' type '{}'; they must be the \
+                        "'{param_quoted}' has type '{}' and '{raw_quoted}' type '{}'; they must be the \
                          same.",
-                        shortened(&mapped.ty.to_string()),
+                        shortened(&param_entry.ty.to_string()),
                         shortened(&raw.ty.to_string())
                     )));
                 }
-                for (key, entry) in [(&raw_key, &raw), (&param_key, &mapped)] {
+                for (key, entry) in [(&raw_quoted, &raw), (&param_quoted, &param_entry)] {
                     let value = entry
                         .decode(host)
                         .map_err(|e| in_symbol(key, format!("{e}.")))?;
@@ -3262,7 +3263,10 @@ impl Session {
                 |s: &str| ExprValue::new_path(s, openjd_expr::path_mapping::PathFormat::Posix);
             let value = if raw.ty == ExprType::STRING {
                 unmapped(raw.value.as_str().ok_or_else(|| {
-                    in_symbol(&raw_key, "a PATH value must be a JSON string.".to_string())
+                    in_symbol(
+                        &raw_quoted,
+                        "a PATH value must be a JSON string.".to_string(),
+                    )
                 })?)
             } else if raw.ty.list_element_type() == Some(&ExprType::STRING) {
                 let elements = raw
@@ -3271,24 +3275,24 @@ impl Session {
                     .and_then(|a| a.iter().map(|v| v.as_str().map(unmapped)).collect())
                     .ok_or_else(|| {
                         in_symbol(
-                            &raw_key,
+                            &raw_quoted,
                             "a LIST[PATH] value must be a JSON list of strings.".to_string(),
                         )
                     })?;
                 ExprValue::make_list(elements, ExprType::PATH)
-                    .map_err(|e| in_symbol(&raw_key, e.to_string()))?
+                    .map_err(|e| in_symbol(&raw_quoted, e.to_string()))?
             } else {
                 return Err(invalid(format!(
-                    "'{raw_key}' has type '{}' and there is no '{param_key}'; only a PATH value (a \
+                    "'{raw_quoted}' has type '{}' and there is no '{param_quoted}'; only a PATH value (a \
                      string) or a LIST[PATH] value (a list[string]) is sent without its \
                      Env.Param name.",
                     shortened(&raw.ty.to_string())
                 )));
             };
             // The path-length error quotes the key with its name shortened.
-            let mapping_key = format!("Env.Param.{}", shortened(name));
+            let mapping_quoted = format!("Env.Param.{}", shortened(name));
             let mut map = |raw: &str| {
-                self.apply_path_mapping_to_string(&mapping_key, raw)
+                self.apply_path_mapping_to_string(&mapping_quoted, raw)
                     .map(|m| ExprValue::new_path(m, host))
             };
             openjd_model::job::bind_environment_parameter(

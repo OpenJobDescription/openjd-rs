@@ -179,10 +179,11 @@ impl Session {
     /// only the symbols this environment references. Passing it here is
     /// equivalent to setting `Environment::resolved_symtab`: the
     /// environment resolves against the argument when it is given and
-    /// against `env.resolved_symtab` otherwise, and the table used is
-    /// folded onto the stored environment, so later readers
+    /// against `env.resolved_symtab` otherwise, and the table used
+    /// replaces the stored environment's, so later readers
     /// (`exit_environment`, the RFC 0008 wrap hooks) see it either way.
-    /// If both are supplied, the argument wins. With neither, the
+    /// If both are supplied, the argument replaces the Environment's own
+    /// table; the two are not merged. With neither, the
     /// session builds the table from its job parameter values.
     ///
     /// ENV_PARAMS: the Environment's effective parameter values travel
@@ -209,8 +210,10 @@ impl Session {
     /// them an `Env.Param.<name>` of type `path` or `list[path]`; see
     /// session.md), and with `SessionError::Runtime`, also before any
     /// state is recorded, when a PATH value or a LIST[PATH] element is
-    /// longer than path mapping's `MAX_PATH_LEN` (quoting a long
-    /// parameter name as `InvalidEnvironmentParameters` quotes it).
+    /// longer than path mapping's `MAX_PATH_LEN` (naming it as
+    /// `Env.Param.<name>` with a long name, not the whole symbol, cut to
+    /// its first and last 50 characters; `InvalidEnvironmentParameters`
+    /// cuts the whole symbol).
     ///
     /// `os_env_vars` supplements the session-level env var map for
     /// this action only.

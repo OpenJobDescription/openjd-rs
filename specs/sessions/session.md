@@ -357,8 +357,8 @@ and does the same, and also returns the `onEnter` stdout:
    symbol table either way, and the two are equivalent: this call and the readers that
    run after it returns — `exit_environment` when it is given no table, and the RFC 0008
    wrap hooks, which resolve a wrap environment's own scope off the stored
-   `Environment` — use the same table whichever route was used. When a caller supplies both, the argument wins, being the
-   more specific input for this entry. An Environment of the Job from `create_job` carries its
+   `Environment` — use the same table whichever route was used. When a caller supplies both, the argument replaces the
+   Environment's own table, being the more specific input for this entry; the two are not merged. An Environment of the Job from `create_job` carries its
    own table, so it needs no argument unless it has Environment parameter values. The
    stored table has no Environment parameter entries; they are stored with the environment
    on their own (ENV_PARAMS).
