@@ -263,6 +263,45 @@ fn three_environment_job(dir: &tempfile::TempDir, seats_on_enter: &str) -> Strin
     )
 }
 
+/// An Environment with parameter values is entered with its own table as
+/// well: its actions read `Job.Name`, a Job Parameter and an attached
+/// Environment's own `Param.*` next to its `Env.Param.*`. Each row is a
+/// Job Environment or an attached Environment Template.
+#[test]
+fn an_environment_with_values_keeps_the_rest_of_its_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = write_file(
+        &dir,
+        "job.yaml",
+        &jt(&format!(
+            "parameterDefinitions: [{{name: Seats, type: INT, default: 4}}]\n\
+             jobEnvironments:\n\
+             - name: Own\n  envParameterDefinitions: [{{name: Count, type: INT, default: 2}}]\n  \
+             script: {{actions: {{onEnter: {{command: python, args: [\"-c\", \
+             \"import sys; print('OWN ' + ' '.join(sys.argv[1:]))\", \"{{{{Job.Name}}}}\", \
+             \"{{{{Param.Seats}}}}\", \"{{{{Env.Param.Count}}}}\"]}}}}}}\n\
+             steps:\n- name: S\n  script: {{actions: {{onRun: {ta}}}}}\n",
+            ta = py_print("TASK S"),
+        )),
+    );
+    let attached = write_file(
+        &dir,
+        "attached.yaml",
+        &et(
+            "parameterDefinitions: [{name: Queue, type: STRING, default: q1}]\n\
+             environment:\n  name: Att\n  \
+             envParameterDefinitions: [{name: Mode, type: STRING, default: m}]\n  \
+             script: {actions: {onEnter: {command: python, args: [\"-c\", \
+             \"import sys; print('ATT ' + ' '.join(sys.argv[1:]))\", \"{{Param.Queue}}\", \
+             \"{{Env.Param.Mode}}\"]}}}\n",
+        ),
+    );
+    let (stdout, _) = run_ok(&["run", &job, "--environment", &attached]);
+    for expected in ["ATT q1 m", "OWN J 4 2", "TASK S"] {
+        assert_contains(&stdout, expected);
+    }
+}
+
 // ── openjd run with the RFC samples ──────────────────────────────────
 
 #[test]

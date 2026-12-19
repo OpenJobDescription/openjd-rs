@@ -1837,9 +1837,9 @@ async fn every_quoted_input_keeps_its_first_and_last_50_characters() {
             "a symbol of exactly 100 characters",
             json!([{"name": format!("Env.Param.A.{}", "b".repeat(88)), "type": "string", "value": "t"}]),
             format!(
-                "'Env.Param.A.{}' does not end in a parameter name; a parameter name is a letter \
+                "'Env.Param.A.{b}': 'A.{b}' is not a parameter name; a parameter name is a letter \
                  or '_' followed by letters, digits, or '_'.",
-                "b".repeat(88)
+                b = "b".repeat(88)
             ),
         ),
         (
@@ -1850,9 +1850,12 @@ async fn every_quoted_input_keeps_its_first_and_last_50_characters() {
                 "value": "t",
             }]),
             format!(
-                "'Env.Param.{}€...{}' does not end in a parameter name; a parameter name is a \
+                "'Env.Param.{}€...{}': '{}€x{}...{}' is not a parameter name; a parameter name is a \
                  letter or '_' followed by letters, digits, or '_'.",
                 "b".repeat(39),
+                "z".repeat(50),
+                "b".repeat(39),
+                "z".repeat(9),
                 "z".repeat(50)
             ),
         ),
@@ -1885,14 +1888,14 @@ async fn an_invalid_set_of_environment_parameter_entries_is_rejected_with_its_re
         (
             "a dotted parameter name",
             json!([{"name": "Env.RawParam.A.B", "type": "string", "value": "t"}]),
-            "'Env.RawParam.A.B' does not end in a parameter name; a parameter name is a letter or \
+            "'Env.RawParam.A.B': 'A.B' is not a parameter name; a parameter name is a letter or \
              '_' followed by letters, digits, or '_'."
                 .into(),
         ),
         (
             "an empty parameter name",
             json!([{"name": "Env.Param.", "type": "string", "value": "t"}]),
-            "'Env.Param.' does not end in a parameter name; a parameter name is a letter or '_' \
+            "'Env.Param.': '' is not a parameter name; a parameter name is a letter or '_' \
              followed by letters, digits, or '_'."
                 .into(),
         ),
@@ -1997,7 +2000,7 @@ async fn an_invalid_set_of_environment_parameter_entries_is_rejected_with_its_re
         (
             "no type, under a dotted name",
             json!([{"name": "Env.RawParam.A.B", "type": 7, "value": "a"}]),
-            "'Env.RawParam.A.B' does not end in a parameter name; a parameter name is a letter or \
+            "'Env.RawParam.A.B': 'A.B' is not a parameter name; a parameter name is a letter or \
              '_' followed by letters, digits, or '_'."
                 .into(),
         ),
@@ -2042,7 +2045,7 @@ async fn an_invalid_set_of_environment_parameter_entries_is_rejected_with_its_re
             "not an identifier",
             json!([{"name": format!("Env.Param.{name}"), "type": "string", "value": "t"}]),
             format!(
-                "'Env.Param.{name}' does not end in a parameter name; a parameter name is a \
+                "'Env.Param.{name}': '{name}' is not a parameter name; a parameter name is a \
                  letter or '_' followed by letters, digits, or '_'."
             ),
         ));
@@ -2121,8 +2124,8 @@ async fn one_parameters_fault_does_not_depend_on_the_table_order() {
                 json!({"name": "Env.RawParam.A-", "value": "v"}),
                 json!({"name": "Env.RawParam.A-", "type": "string", "value": "v"}),
             ],
-            "'Env.RawParam.A-' does not end in a parameter name; a parameter name is a letter or \
-             '_' followed by letters, digits, or '_'.",
+            "'Env.RawParam.A-': 'A-' is not a parameter name; a parameter name is a letter or '_' \
+             followed by letters, digits, or '_'.",
         ),
         (
             "a name that is not an identifier, quoting Env.RawParam's symbol",
@@ -2130,8 +2133,8 @@ async fn one_parameters_fault_does_not_depend_on_the_table_order() {
                 json!({"name": "Env.Param.A-", "type": "string", "value": "v"}),
                 json!({"name": "Env.RawParam.A-", "type": "string", "value": "v"}),
             ],
-            "'Env.RawParam.A-' does not end in a parameter name; a parameter name is a letter or \
-             '_' followed by letters, digits, or '_'.",
+            "'Env.RawParam.A-': 'A-' is not a parameter name; a parameter name is a letter or '_' \
+             followed by letters, digits, or '_'.",
         ),
         (
             "a repeat, before a missing type",

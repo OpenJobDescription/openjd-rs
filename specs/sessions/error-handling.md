@@ -163,7 +163,7 @@ Returned by `enter_environment` and `enter_environment_with_output` (ENV_PARAMS)
 `Env.RawParam.*` / `Env.Param.*` entries of the table they enter with cannot be bound, for
 one of the reasons [session.md](session.md#enter-with-environment-parameter-values-env_params)
 lists: an entry that does not read, a name
-that does not end in a parameter name (`[A-Za-z_][A-Za-z0-9_]*`) or repeats, an `Env.Param`
+whose text after the prefix is not a parameter name (`[A-Za-z_][A-Za-z0-9_]*`) or that repeats, an `Env.Param`
 of type `path` or `list[path]`, an `Env.Param` with no `Env.RawParam` or of another type, a
 type that is not an Environment parameter's (a Job Parameter type available with `EXPR`),
 an `Env.RawParam` alone that is not a `string` or `list[string]`, or a value that does not

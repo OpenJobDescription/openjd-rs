@@ -1528,7 +1528,8 @@ impl Session {
     /// 0008 single-layer rule. With Environment parameter symbols in the
     /// table, also [`SessionError::InvalidEnvironmentParameters`] when they
     /// cannot be bound, at the first of these for the first parameter in
-    /// name order: a name that does not end in a parameter name, a repeated
+    /// name order: a name whose text after the prefix is not a parameter
+    /// name, a repeated
     /// symbol, an entry that does not read (no string `type`, a `type` that
     /// does not parse, no `value`), an `Env.Param.<name>` of type `path` or
     /// `list[path]`, an `Env.Param.<name>` with no `Env.RawParam.<name>`, an
@@ -3040,6 +3041,8 @@ impl Session {
         let Some(table) = self.environment_parameter_tables.get(identifier) else {
             return Ok(None);
         };
+        // An Environment's entry here is made and removed with its entry in
+        // `environments`, at enter and exit.
         let name = self
             .environments
             .get(identifier)
@@ -3140,7 +3143,7 @@ impl Session {
         // comes in the loop after this one, so it never comes before a check
         // of an earlier parameter.
         type Entries<'t> = [Option<SerializedSymbolTableEntry<'t>>; 2];
-        let raw_entries = sorted.as_value().as_array().map_or(&[][..], Vec::as_slice);
+        let json_entries = sorted.as_value().as_array().map_or(&[][..], Vec::as_slice);
         let mut read_entries: Vec<_> = sorted
             .entries()
             .map_err(|e| invalid(reason(e)))?
@@ -3148,14 +3151,14 @@ impl Session {
             .collect();
         let mut parameters: Vec<(String, Result<Entries<'_>, SessionError>)> = Vec::new();
         let mut start = 0;
-        while start < raw_entries.len() {
-            let (name, _) = parameter_key(&raw_entries[start]);
+        while start < json_entries.len() {
+            let (name, _) = parameter_key(&json_entries[start]);
             let end = start
-                + raw_entries[start..]
+                + json_entries[start..]
                     .iter()
                     .take_while(|e| parameter_key(e).0 == name)
                     .count();
-            let group = &raw_entries[start..end];
+            let group = &json_entries[start..end];
             let symbol = |e: &serde_json::Value| {
                 shortened(
                     e.get("name")
@@ -3170,9 +3173,10 @@ impl Session {
             });
             let checked = if !openjd_model::template::is_identifier(&name) {
                 Err(invalid(format!(
-                    "'{}' does not end in a parameter name; a parameter name is a letter or '_' \
+                    "'{}': '{}' is not a parameter name; a parameter name is a letter or '_' \
                      followed by letters, digits, or '_'.",
-                    symbol(&group[0])
+                    symbol(&group[0]),
+                    shortened(&name)
                 )))
             } else if let Some(quoted) = repeated {
                 Err(invalid(format!("'{quoted}' appears more than once.")))
@@ -3181,9 +3185,9 @@ impl Session {
                 read_entries[start..end]
                     .iter_mut()
                     .zip(group)
-                    .try_for_each(|(entry, raw)| {
+                    .try_for_each(|(entry, json_entry)| {
                         let entry = entry.take().expect("each entry is read once");
-                        slots[usize::from(parameter_key(raw).1)] =
+                        slots[usize::from(parameter_key(json_entry).1)] =
                             Some(entry.map_err(|e| invalid(reason(e)))?);
                         Ok(())
                     })
@@ -3192,7 +3196,7 @@ impl Session {
             parameters.push((name, checked));
             start = end;
         }
-        let is_path = |ty: &ExprType| {
+        let is_path_or_path_list = |ty: &ExprType| {
             *ty == ExprType::PATH || ty.list_element_type() == Some(&ExprType::PATH)
         };
         let mut layer = SymbolTable::new();
@@ -3203,7 +3207,11 @@ impl Session {
             let (raw_quoted, param_quoted) = (quote("RawParam"), quote("Param"));
             // A conversion error can quote the whole value, so it is shortened too.
             let in_symbol = |key: &str, e: String| invalid(format!("'{key}': {}", shortened(&e)));
-            if let Some(ty) = param_entry.as_ref().map(|m| &m.ty).filter(|ty| is_path(ty)) {
+            if let Some(ty) = param_entry
+                .as_ref()
+                .map(|m| &m.ty)
+                .filter(|ty| is_path_or_path_list(ty))
+            {
                 return Err(invalid(format!(
                     "'{param_quoted}' has type '{}'; a PATH or LIST[PATH] value is sent only as \
                      '{raw_quoted}', a string or a list[string], and the Session path-maps it.",
@@ -3225,7 +3233,7 @@ impl Session {
                     shortened(&raw.ty.to_string())
                 )));
             }
-            if is_path(&raw.ty) {
+            if is_path_or_path_list(&raw.ty) {
                 return Err(invalid(format!(
                     "'{raw_quoted}' has type '{}'; a PATH value is sent as a string and a LIST[PATH] \
                      value as a list[string].",
@@ -3291,8 +3299,8 @@ impl Session {
             };
             // The path-length error quotes the key with its name shortened.
             let mapping_quoted = format!("Env.Param.{}", shortened(name));
-            let mut map = |raw: &str| {
-                self.apply_path_mapping_to_string(&mapping_quoted, raw)
+            let mut map = |unmapped: &str| {
+                self.apply_path_mapping_to_string(&mapping_quoted, unmapped)
                     .map(|m| ExprValue::new_path(m, host))
             };
             openjd_model::job::bind_environment_parameter(

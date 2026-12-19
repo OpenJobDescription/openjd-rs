@@ -387,7 +387,9 @@ values for it in the table it enters with: `EnvironmentParameterValues::environm
 Environment's own `resolved_symtab`, which adds them as `Env.RawParam.*` and, for values other
 than PATH and LIST[PATH], `Env.Param.*`. An Environment that declares no parameters, and every
 Step Environment, is entered with its table unchanged. `run` gets its Job only from `create_job`,
-whose values `environment_symbol_table` always accepts; were it to refuse them, the enter would fail
+whose values `environment_symbol_table` accepts: they are a JSON array of at most 50 entries per
+Environment (the `envParameterDefinitions` limit), and the fuzz crate's model target checks every
+Job it creates, on the Environment's own table. Were it to refuse them, the enter would fail
 with `ERROR: Environment setup failed: <error>` before the Session is called. After the `Entering Environment` banner the values are
 printed before path mapping, in parameter-name order (not declaration order), in the display
 form `Param.*` values use (`ExprValue::to_display_string`):

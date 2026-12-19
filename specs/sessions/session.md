@@ -451,7 +451,7 @@ byte-wise name order, every check of one before any of the next. It returns
 [error-handling.md](error-handling.md#invalidenvironmentparameters)) at the first of these
 that holds, so the error does not depend on the order of the table's entries:
 
-1. the name does not end in a parameter name (`[A-Za-z_][A-Za-z0-9_]*`, the `<Identifier>`
+1. the text after the prefix is not a parameter name (`[A-Za-z_][A-Za-z0-9_]*`, the `<Identifier>`
    pattern with no length limit);
 2. a symbol appears twice (`Env.RawParam.<name>` checked first);
 3. an entry does not read: no string `type`, a `type` that does not parse, or no `value`
