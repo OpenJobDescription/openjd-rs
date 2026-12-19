@@ -2133,6 +2133,16 @@ async fn one_parameters_fault_does_not_depend_on_the_table_order() {
             "'Env.RawParam.A' appears more than once.",
         ),
         (
+            "Env.RawParam's repeat before Env.Param's",
+            vec![
+                json!({"name": "Env.Param.A", "type": "string", "value": "v"}),
+                json!({"name": "Env.Param.A", "type": "string", "value": "v"}),
+                json!({"name": "Env.RawParam.A", "type": "string", "value": "v"}),
+                json!({"name": "Env.RawParam.A", "type": "string", "value": "v"}),
+            ],
+            "'Env.RawParam.A' appears more than once.",
+        ),
+        (
             "Env.RawParam's read error before Env.Param's",
             vec![
                 json!({"name": "Env.Param.A", "value": "v"}),
