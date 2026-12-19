@@ -376,3 +376,44 @@ fn check(
         Err(message) => assert_eq!(got.expect_err("rejected").to_string(), *message),
     }
 }
+
+/// The values may also travel on the Environment's own `resolved_symtab`,
+/// when the caller passes no table: they are taken out of it and bound the
+/// same way, a PATH value path-mapped, and only for the Environment's own
+/// scope.
+#[test]
+fn values_on_the_environments_own_table_are_bound() {
+    use openjd_sessions::path_mapping::{PathFormat, PathMappingRule};
+    let (destination, mapped) = if cfg!(windows) {
+        (r"C:\dst", r"C:\dst\a")
+    } else {
+        ("/dst", "/dst/a")
+    };
+    let mut env = env_with_variables(&[
+        ("MAPPED", "{{ Env.Param.P }}"),
+        ("RAW", "{{ Env.RawParam.P }}"),
+        ("JOB", "{{ Job.Name }}"),
+    ]);
+    env.resolved_symtab = Some(SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "Env.RawParam.P", "type": "string", "value": "/src/a"},
+        {"name": "Job.Name", "type": "string", "value": "J"},
+    ])));
+    let got = block_on(async {
+        let tmp = TempDir::new().unwrap();
+        let mut session = Session::new_for_test(tmp.path().to_path_buf())
+            .with_path_mapping(vec![PathMappingRule {
+                source_path_format: PathFormat::Posix,
+                source_path: "/src".to_string(),
+                destination_path: destination.to_string(),
+            }])
+            .unwrap();
+        session
+            .enter_environment(&env, None, None, None)
+            .await
+            .unwrap();
+        session.evaluate_env_vars(None)
+    });
+    assert_eq!(got["MAPPED"].as_deref(), Some(mapped));
+    assert_eq!(got["RAW"].as_deref(), Some("/src/a"));
+    assert_eq!(got["JOB"].as_deref(), Some("J"));
+}

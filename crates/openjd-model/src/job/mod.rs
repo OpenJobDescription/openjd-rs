@@ -527,7 +527,9 @@ impl EnvironmentParameterValues {
     /// ([`SerializedSymbolTable::entries`]), when `base` is not a JSON array
     /// (`NotAnArray`), or when the result would hold more than
     /// [`MAX_SYMBOL_TABLE_ENTRIES`](openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
-    /// entries (`TooManyEntries`), counted before anything is copied.
+    /// entries (`TooManyEntries`): the entries kept from `base` are counted
+    /// before any is copied, and each added entry as it is added, so the
+    /// count the error gives is the first one over the cap.
     pub fn environment_symbol_table(
         &self,
         base: Option<&SerializedSymbolTable>,

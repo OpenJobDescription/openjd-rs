@@ -1503,8 +1503,11 @@ impl Session {
     /// Environment parameter's, so the table's shape tells it which values
     /// to map. A value with both names is bound as given under each, so a
     /// caller that builds the table itself must send a PATH or `LIST[PATH]`
-    /// value under `Env.RawParam` only: one sent under both names as a
-    /// `string` is bound without path mapping, and the Session cannot tell. These symbols are
+    /// value under `Env.RawParam` only, and a STRING or `LIST[STRING]` value
+    /// under both names: a PATH sent under both names as a `string` is bound
+    /// without path mapping, and a STRING sent under `Env.RawParam` only is
+    /// path-mapped and bound as a `path`, and the Session cannot tell either
+    /// from a correct table. These symbols are
     /// bound for this Environment's `variables`, its script `let`
     /// bindings, `onEnter`, `onExit`, embedded files, and (when it defines
     /// RFC 0008 wrap hooks) its wrap hooks, and for nothing else: not for
@@ -1523,13 +1526,15 @@ impl Session {
     /// entered, or [`SessionError::MultipleWrapEnvironments`] under the RFC
     /// 0008 single-layer rule. With Environment parameter symbols in the
     /// table, also [`SessionError::InvalidEnvironmentParameters`] when they
-    /// cannot be bound (a name that is not `Env.RawParam.<name>` or
-    /// `Env.Param.<name>` of a parameter name, a repeated symbol, an
-    /// `Env.Param.<name>` with no `Env.RawParam.<name>`, an
-    /// `Env.Param.<name>` of type `path` or `list[path]`, two names whose
-    /// types differ, a type that is not an Environment parameter's, an
-    /// `Env.RawParam.<name>` alone whose type is not `string` or
-    /// `list[string]`, or a value that does not decode), and
+    /// cannot be bound, at the first of these for the first parameter in
+    /// name order: a name that does not end in a parameter name, a repeated
+    /// symbol, an entry that does not read (no string `type`, a `type` that
+    /// does not parse, no `value`), an `Env.Param.<name>` of type `path` or
+    /// `list[path]`, an `Env.Param.<name>` with no `Env.RawParam.<name>`, an
+    /// `Env.RawParam.<name>` whose type is not an Environment parameter's or
+    /// is `path` or `list[path]`, two names whose types differ, a value that
+    /// does not decode, or an `Env.RawParam.<name>` alone that is not a
+    /// `string` or `list[string]` of JSON strings; and
     /// [`SessionError::Runtime`] when a PATH value, or an element of a
     /// `LIST[PATH]` value, is longer than
     /// [`MAX_PATH_LEN`](openjd_expr::path_mapping::MAX_PATH_LEN) bytes, so

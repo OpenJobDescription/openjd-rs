@@ -2125,6 +2125,15 @@ async fn one_parameters_fault_does_not_depend_on_the_table_order() {
              '_' followed by letters, digits, or '_'.",
         ),
         (
+            "a name that is not an identifier, quoting Env.RawParam's symbol",
+            vec![
+                json!({"name": "Env.Param.A-", "type": "string", "value": "v"}),
+                json!({"name": "Env.RawParam.A-", "type": "string", "value": "v"}),
+            ],
+            "'Env.RawParam.A-' does not end in a parameter name; a parameter name is a letter or \
+             '_' followed by letters, digits, or '_'.",
+        ),
+        (
             "a repeat, before a missing type",
             vec![
                 json!({"name": "Env.RawParam.A", "value": "v"}),

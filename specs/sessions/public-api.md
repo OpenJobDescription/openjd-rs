@@ -200,7 +200,9 @@ impl Session {
     /// against the parameter definitions. The session knows no
     /// Environment parameter's type, so a caller that builds the table
     /// itself must send a PATH or LIST[PATH] value under `Env.RawParam`
-    /// only: under both names it is bound unmapped, undetected.
+    /// only (under both names it is bound unmapped) and a STRING or
+    /// LIST[STRING] value under both (under `Env.RawParam` only it is
+    /// path-mapped); neither mistake can be detected.
     ///
     /// Fails with `SessionError::InvalidEnvironmentParameters`, before
     /// any state is recorded, when those entries cannot be bound (among

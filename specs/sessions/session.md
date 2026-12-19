@@ -352,8 +352,8 @@ and does the same, and also returns the `onEnter` stdout:
    environment's `Env.Param.*` / `Env.RawParam.*` symbols (see below). A call
    that fails these is rejected and changes nothing (see
    [Failures before an action starts](#failures-before-an-action-starts))
-2. Stores the environment, folding the `resolved_symtab` argument onto the stored copy's
-   `Environment::resolved_symtab` field. A caller may supply an environment's resolved
+2. Stores the environment, with the `resolved_symtab` argument, when given, replacing the
+   stored copy's `Environment::resolved_symtab` field. A caller may supply an environment's resolved
    symbol table either way, and the two are equivalent: this call and the readers that
    run after it returns — `exit_environment` when it is given no table, and the RFC 0008
    wrap hooks, which resolve a wrap environment's own scope off the stored
@@ -430,9 +430,11 @@ right value. The Session does not know the document; the caller picks the Step's
 Unlike `Param.X`, which the Session maps from its own Job Parameter types whatever the table
 holds, the Session knows no Environment parameter's type: the table's shape tells it which
 values to map. A caller that builds the table without `environment_symbol_table` must
-therefore send a PATH or `LIST[PATH]` value under `Env.RawParam` only. One sent under both
-names as a `string` or `list[string]` reads as a STRING value and is bound without path
-mapping; the Session cannot detect it.
+therefore send a PATH or `LIST[PATH]` value under `Env.RawParam` only, and a STRING or
+`LIST[STRING]` value under both names. A PATH value sent under both names as a `string` or
+`list[string]` reads as a STRING value and is bound without path mapping, and a STRING value
+sent under `Env.RawParam` only reads as a PATH value and is path-mapped and bound as a
+`path`; the Session cannot detect either.
 A table with no `Env.RawParam.*` or `Env.Param.*` entries binds no Environment parameter
 symbols, and the call behaves as it does for an Environment that declares no parameters.
 Job creation has resolved each value and checked it against its definition, so the Session

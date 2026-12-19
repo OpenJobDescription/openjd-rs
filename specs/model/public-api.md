@@ -885,7 +885,8 @@ impl job::EnvironmentParameterValues {
     /// Session binds their `Env.Param`, path-mapped. Errors when `values`
     /// does not read (`SerializedSymbolTable::entries`), `base` is not an
     /// array, or the result has more than `MAX_SYMBOL_TABLE_ENTRIES` entries
-    /// (charged before anything is copied). Writes, in transport form,
+    /// (base's kept entries counted before any is copied, each added entry
+    /// as it is added). Writes, in transport form,
     /// what `bind_environment_parameter` binds with no `map_path`.
     pub fn environment_symbol_table(&self, base: Option<&SerializedSymbolTable>)
         -> Result<SerializedSymbolTable, SerializedSymbolTableError>;
