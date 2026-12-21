@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 //! `ENV_PARAMS` in the Session runtime: entering an Environment with its
-//! effective parameter values (the `parameters` argument of
-//! `Session::enter_environment` and `Session::enter_environment_with_output`)
+//! effective parameter values (the `Env.RawParam.*` / `Env.Param.*` entries
+//! of the symbol table given to `Session::enter_environment` and
+//! `Session::enter_environment_with_output`, as
+//! `EnvironmentParameterValues::environment_symbol_table` writes them)
 //! binds `Env.Param.*` (path-mapped) and `Env.RawParam.*` (unmapped) for that
 //! Environment's own `variables`, `let` bindings, actions, embedded files,
 //! and wrap hooks, and for nothing else (Template Schemas §3.2.2, §4.5,
@@ -35,7 +37,7 @@ use openjd_sessions::path_mapping::{PathFormat, PathMappingRule};
 use openjd_sessions::session::{Session, SessionState};
 use tempfile::TempDir;
 
-use crate::test_env_params_portable::{block_on, table};
+use crate::test_env_params_portable::{block_on, entry_table, table};
 
 // ────────────────────────────────────────────────────────────────────
 // Helpers
@@ -164,10 +166,9 @@ async fn run_step(sub: &Submitted, step_name: &str, rules: Vec<PathMappingRule>)
     {
         let values = step.environment_parameters_for(doc, &env.name);
         let (id, stdout) = session
-            .enter_environment_with_output(env, None, values, None, None)
+            .enter_environment_with_output(env, entry_table(env, None, values).as_ref(), None, None)
             .await
             .unwrap_or_else(|e| panic!("entering '{}' failed: {e}", env.name));
-        assert_eq!(session.environment_parameters(&id), values);
         out.push(stdout);
         ids.push(id);
     }
@@ -189,7 +190,6 @@ async fn run_step(sub: &Submitted, step_name: &str, rules: Vec<PathMappingRule>)
                 .await
                 .unwrap(),
         );
-        assert_eq!(session.environment_parameters(id), None);
     }
     out.iter()
         .flat_map(|s| s.lines())
@@ -391,7 +391,12 @@ async fn neither_a_task_nor_another_environment_sees_an_environments_values() {
     let a = env("A", on_enter(echo("A={{Env.Param.Tag}}")));
     let values = string_values("A", "Tag", "a");
     let (_, out) = session
-        .enter_environment_with_output(&a, None, Some(&values), None, None)
+        .enter_environment_with_output(
+            &a,
+            entry_table(&a, None, Some(&values)).as_ref(),
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "A=a");
@@ -405,7 +410,7 @@ async fn neither_a_task_nor_another_environment_sees_an_environments_values() {
 
     let b = env("B", on_enter(echo("{{Env.RawParam.Tag}}")));
     let err = session
-        .enter_environment(&b, None, None, None, None)
+        .enter_environment(&b, None, None, None)
         .await
         .expect_err("another Environment must not see A's Env.RawParam.*");
     assert_eq!(
@@ -423,29 +428,40 @@ async fn a_wrap_hook_does_not_see_the_wrapped_environments_values() {
         actions(None, Some(echo("hook {{Env.Param.Tag}}")), None, None, None),
     );
     session
-        .enter_environment(&wrap, None, None, None, None)
+        .enter_environment(&wrap, None, None, None)
         .await
         .unwrap();
     let inner = env("Inner", on_enter(echo("inner {{Env.Param.Tag}}")));
     let values = string_values("Inner", "Tag", "t");
     let err = session
-        .enter_environment(&inner, None, Some(&values), None, None)
+        .enter_environment(
+            &inner,
+            entry_table(&inner, None, Some(&values)).as_ref(),
+            None,
+            None,
+        )
         .await
         .expect_err("the hook must not see Inner's Env.Param.Tag");
     assert_eq!(format_error(err), TAG_UNDEFINED);
 }
 
-async fn enter_err(values: EnvironmentParameterValues) -> String {
+/// Enter `E` with `table`, a transport symbol table holding Environment
+/// parameter entries, and return the rejection's message.
+async fn enter_err(table: serde_json::Value) -> String {
     let (_tmp, mut session) = bare_session();
     let e = env("E", on_enter(echo("x")));
     let err = session
-        .enter_environment(&e, None, Some(&values), Some("e"), None)
+        .enter_environment(
+            &e,
+            Some(&SerializedSymbolTable::from_value(table)),
+            Some("e"),
+            None,
+        )
         .await
         .expect_err("expected the values to be rejected");
     // Rejected before any state is recorded.
     assert_eq!(session.state(), SessionState::Ready);
     assert!(session.environments_entered().is_empty());
-    assert_eq!(session.environment_parameters("e"), None);
     assert!(
         matches!(err, SessionError::InvalidEnvironmentParameters { .. }),
         "unexpected error {err:?}"
@@ -457,9 +473,7 @@ async fn enter_err(values: EnvironmentParameterValues) -> String {
 /// The identifier `e` is not recorded: entering `env` under it again
 /// without values succeeds.
 async fn assert_identifier_is_free(session: &mut Session, env: &Environment, case: &str) {
-    let again = session
-        .enter_environment(env, None, None, Some("e"), None)
-        .await;
+    let again = session.enter_environment(env, None, Some("e"), None).await;
     assert!(again.is_ok(), "{case}: re-entering under 'e': {again:?}");
 }
 
@@ -478,14 +492,19 @@ async fn the_task_and_exit_wrap_hooks_do_not_see_the_wrapped_environments_values
         ),
     );
     session
-        .enter_environment(&wrap, None, None, None, None)
+        .enter_environment(&wrap, None, None, None)
         .await
         .unwrap();
     let mut inner = env("Inner", on_enter(echo("inner {{Env.Param.Tag}}")));
     inner.script.as_mut().unwrap().actions.on_exit = Some(echo("inner-exit {{Env.Param.Tag}}"));
     let values = string_values("Inner", "Tag", "t");
     let (inner_id, out) = session
-        .enter_environment_with_output(&inner, None, Some(&values), None, None)
+        .enter_environment_with_output(
+            &inner,
+            entry_table(&inner, None, Some(&values)).as_ref(),
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "inner t");
@@ -532,11 +551,12 @@ fn actions(
 
 /// Enter a wrapping Environment `W` with `Mode=w` and the given hooks.
 async fn enter_wrapper(session: &mut Session, hooks: EnvironmentActions) {
+    let w = env("W", hooks);
+    let values = string_values("W", "Mode", "w");
     session
         .enter_environment(
-            &env("W", hooks),
-            None,
-            Some(&string_values("W", "Mode", "w")),
+            &w,
+            entry_table(&w, None, Some(&values)).as_ref(),
             None,
             None,
         )
@@ -614,7 +634,12 @@ async fn an_inner_environment_does_not_see_an_active_wrappers_values() {
         enter_wrapper(&mut session, hooks).await;
         let inner = env("Inner", on_enter(reads_mode.clone()));
         let err = session
-            .enter_environment(&inner, None, Some(&inner_values), None, None)
+            .enter_environment(
+                &inner,
+                entry_table(&inner, None, Some(&inner_values)).as_ref(),
+                None,
+                None,
+            )
             .await
             .expect_err("an inner onEnter must not see W's values");
         assert_eq!(err.to_string(), format!("{prefix}{MODE_UNDEFINED_TAG}"));
@@ -644,7 +669,12 @@ async fn an_inner_environment_does_not_see_an_active_wrappers_values() {
             actions(Some(echo("in")), None, None, None, Some(reads_mode.clone())),
         );
         let (id, _) = session
-            .enter_environment_with_output(&inner, None, Some(&inner_values), None, None)
+            .enter_environment_with_output(
+                &inner,
+                entry_table(&inner, None, Some(&inner_values)).as_ref(),
+                None,
+                None,
+            )
             .await
             .unwrap();
         let err = session
@@ -667,7 +697,12 @@ async fn an_inner_environment_does_not_see_an_active_wrappers_values() {
         fs("{{Env.Param.Mode}}"),
     )]));
     let err = session
-        .enter_environment(&inner, None, Some(&inner_values), None, None)
+        .enter_environment(
+            &inner,
+            entry_table(&inner, None, Some(&inner_values)).as_ref(),
+            None,
+            None,
+        )
         .await
         .expect_err("inner variables must not see W's values");
     assert_eq!(
@@ -723,10 +758,9 @@ async fn one_session_reenters_an_environment_with_each_steps_values() {
     for step in [first, second, first] {
         let values = step.environment_parameters_for(&sub.documents[0], &env.name);
         let (id, stdout) = session
-            .enter_environment_with_output(env, None, values, None, None)
+            .enter_environment_with_output(env, entry_table(env, None, values).as_ref(), None, None)
             .await
             .unwrap();
-        assert_eq!(session.environment_parameters(&id), values);
         out.push(stdout);
         let result = session
             .run_task(
@@ -746,7 +780,6 @@ async fn one_session_reenters_an_environment_with_each_steps_values() {
                 .await
                 .unwrap(),
         );
-        assert_eq!(session.environment_parameters(&id), None);
     }
     let lines: Vec<&str> = out.iter().flat_map(|s| s.lines()).map(str::trim).collect();
     assert_eq!(
@@ -778,17 +811,203 @@ async fn on_exit_reuses_the_values_stored_at_entry() {
     let values =
         step(&sub.job, "Override").environment_parameters_for(&Document::JobTemplate, "License");
     let (id, _) = session
-        .enter_environment_with_output(env, None, values, Some("lic"), None)
+        .enter_environment_with_output(
+            env,
+            entry_table(env, None, values).as_ref(),
+            Some("lic"),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(id, "lic");
-    assert_eq!(session.environment_parameters("lic"), values);
     let out = session
         .exit_environment(&id, None, false, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "exit count=9 server=other.example.com");
-    assert_eq!(session.environment_parameters("lic"), None);
+}
+
+/// The onExit binds the values the Environment was entered with, not the
+/// Environment parameter symbols of a symbol table `exit_environment` is given;
+/// the symbol table's other symbols are used.
+#[tokio::test]
+async fn on_exit_ignores_the_environment_parameter_symbols_of_the_exit_symbol_table() {
+    let (_tmp, mut session) = bare_session();
+    let e = env(
+        "E",
+        actions(
+            None,
+            None,
+            None,
+            None,
+            Some(echo(
+                "exit {{Env.Param.Tag}} {{Env.RawParam.Tag}} {{Job.Name}}",
+            )),
+        ),
+    );
+    let values = string_values("E", "Tag", "entered");
+    session
+        .enter_environment(
+            &e,
+            entry_table(&e, None, Some(&values)).as_ref(),
+            Some("e"),
+            None,
+        )
+        .await
+        .unwrap();
+    let exit_table = SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "Env.Param.Tag", "type": "string", "value": "other"},
+        {"name": "Env.RawParam.Tag", "type": "string", "value": "other"},
+        {"name": "Job.Name", "type": "string", "value": "J"},
+    ]));
+    let out = session
+        .exit_environment(&"e".to_string(), Some(&exit_table), false, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "exit entered entered J");
+}
+
+/// An exit-time symbol table cannot add an Environment parameter symbol the
+/// Environment was not entered with: a stored value would hide one of the
+/// same name, so this uses a name that was never entered.
+#[tokio::test]
+async fn on_exit_does_not_bind_an_environment_parameter_symbol_of_the_exit_symbol_table() {
+    for (case, entered, hint) in [
+        ("entered with values", true, " Did you mean: Env.Param.Tag"),
+        ("entered without values", false, ""),
+    ] {
+        let (_tmp, mut session) = bare_session();
+        let e = env(
+            "E",
+            actions(
+                None,
+                None,
+                None,
+                None,
+                Some(echo("exit {{Env.Param.Other}}")),
+            ),
+        );
+        let values = string_values("E", "Tag", "t");
+        let table = entered.then(|| entry_table(&e, None, Some(&values)).unwrap());
+        session
+            .enter_environment(&e, table.as_ref(), Some("e"), None)
+            .await
+            .unwrap();
+        let exit_table = SerializedSymbolTable::from_value(serde_json::json!([
+            {"name": "Env.RawParam.Other", "type": "string", "value": "injected"},
+            {"name": "Env.Param.Other", "type": "string", "value": "injected"},
+        ]));
+        let err = session
+            .exit_environment(&"e".to_string(), Some(&exit_table), false, None)
+            .await
+            .expect_err(case);
+        assert_eq!(
+            format_error(err),
+            format!(
+                "argument: Undefined variable: 'Env.Param.Other'.{hint}\n  Env.Param.Other\n  \
+                 ~~~~~~~~~~^~~~~"
+            ),
+            "{case}"
+        );
+    }
+}
+
+/// The stored values go with the exited Environment: an Environment entered
+/// again under the same identifier without values binds none, in its
+/// `onEnter` or its `onExit`.
+#[tokio::test]
+async fn an_identifier_entered_again_without_values_binds_none() {
+    let (_tmp, mut session) = bare_session();
+    let e = env(
+        "E",
+        actions(None, None, None, None, Some(echo("exit {{Env.Param.Tag}}"))),
+    );
+    let values = string_values("E", "Tag", "t");
+    session
+        .enter_environment(
+            &e,
+            entry_table(&e, None, Some(&values)).as_ref(),
+            Some("e"),
+            None,
+        )
+        .await
+        .unwrap();
+    let out = session
+        .exit_environment(&"e".to_string(), None, true, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "exit t");
+    session
+        .enter_environment(&e, None, Some("e"), None)
+        .await
+        .unwrap();
+    let err = session
+        .exit_environment(&"e".to_string(), None, false, None)
+        .await
+        .expect_err("no values are stored for the second entry");
+    assert_eq!(
+        format_error(err),
+        "argument: Undefined variable: 'Env.Param.Tag'.\n  Env.Param.Tag\n  ~~~~~~~~~~^~~"
+    );
+}
+
+/// An Environment entered with no Environment parameter symbols in its
+/// symbol table binds none, and does not drop those of another entered
+/// Environment: each keeps its own.
+#[tokio::test]
+async fn an_environment_with_no_parameters_binds_none_and_keeps_the_others_values() {
+    let (_tmp, mut session) = bare_session();
+    let a = env(
+        "A",
+        actions(None, None, None, None, Some(echo("A {{Env.Param.Tag}}"))),
+    );
+    let values = string_values("A", "Tag", "a");
+    session
+        .enter_environment(
+            &a,
+            entry_table(&a, None, Some(&values)).as_ref(),
+            Some("a"),
+            None,
+        )
+        .await
+        .unwrap();
+    let plain = env(
+        "Plain",
+        actions(None, None, None, None, Some(echo("plain {{Job.Name}}"))),
+    );
+    let job_table = SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "Job.Name", "type": "string", "value": "J"},
+    ]));
+    session
+        .enter_environment(&plain, Some(&job_table), Some("plain"), None)
+        .await
+        .unwrap();
+    let uses = env("Uses", on_enter(echo("{{Env.RawParam.Tag}}")));
+    let err = session
+        .enter_environment(&uses, Some(&job_table), None, None)
+        .await
+        .expect_err("no Environment parameter symbols are bound");
+    assert_eq!(
+        format_error(err),
+        "argument: Undefined variable: 'Env.RawParam.Tag'.\n  Env.RawParam.Tag\n  ~~~~~~~~~~~~~^~~"
+    );
+    session.clear_ending_only().unwrap();
+    // `Uses` failed its action and stays entered; exit it first.
+    let uses_id = session.environments_entered().last().unwrap().clone();
+    session
+        .exit_environment(&uses_id, None, true, None)
+        .await
+        .unwrap();
+    let out = session
+        .exit_environment(&"plain".to_string(), None, true, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "plain J");
+    let out = session
+        .exit_environment(&"a".to_string(), None, true, None)
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "A a");
 }
 
 /// A failed onEnter leaves the Environment entered (as before ENV_PARAMS),
@@ -808,26 +1027,30 @@ async fn after_a_failed_on_enter_the_on_exit_still_binds_the_values() {
     );
     let values = string_values("E", "Tag", "t");
     let err = session
-        .enter_environment(&e, None, Some(&values), Some("e"), None)
+        .enter_environment(
+            &e,
+            entry_table(&e, None, Some(&values)).as_ref(),
+            Some("e"),
+            None,
+        )
         .await
         .expect_err("onEnter fails");
     assert!(
         matches!(err, SessionError::EnvironmentScriptFailed { .. }),
         "unexpected error {err:?}"
     );
-    assert_eq!(session.environment_parameters("e"), Some(&values));
     let out = session
         .exit_environment(&"e".to_string(), None, false, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "exit t");
-    assert_eq!(session.environment_parameters("e"), None);
 }
 
-/// A resolved symbol table that does not deserialize fails the action
-/// after the Environment is recorded with its values, and its onExit binds
-/// them. The exit passes a table that deserializes: one with no table
-/// would resolve against the bad table stored at enter and fail too.
+/// A resolved symbol table whose other entries do not deserialize fails
+/// the action after the Environment is recorded with its values, and its
+/// onExit binds them. The exit passes a symbol table that deserializes: one with
+/// no symbol table would resolve against the bad symbol table stored at enter and fail
+/// too.
 #[tokio::test]
 async fn after_a_bad_symbol_table_the_on_exit_still_binds_the_values() {
     let (_tmp, mut session) = bare_session();
@@ -842,17 +1065,24 @@ async fn after_a_bad_symbol_table_the_on_exit_still_binds_the_values() {
         ),
     );
     let values = string_values("E", "Tag", "t");
-    let bad_symtab = SerializedSymbolTable::from_json_str("{}").unwrap();
+    let bad_symtab = SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "Param.N", "type": "int", "value": "x"}
+    ]));
     let err = session
-        .enter_environment(&e, Some(&bad_symtab), Some(&values), Some("e"), None)
+        .enter_environment(
+            &e,
+            entry_table(&e, Some(&bad_symtab), Some(&values)).as_ref(),
+            Some("e"),
+            None,
+        )
         .await
         .expect_err("the symbol table does not deserialize");
     assert_eq!(
         err.to_string(),
-        "Failed to deserialize resolved_symtab: SerializedSymbolTable: expected JSON array"
+        "Failed to deserialize resolved_symtab: SerializedSymbolTable: Cannot convert 'x' to \
+         int: invalid digit found in string"
     );
     assert_eq!(session.environments_entered(), ["e"]);
-    assert_eq!(session.environment_parameters("e"), Some(&values));
     let empty_symtab = SerializedSymbolTable::from_symtab(&openjd_expr::SymbolTable::new());
     let out = session
         .exit_environment(&"e".to_string(), Some(&empty_symtab), false, None)
@@ -874,14 +1104,18 @@ async fn stored_values_follow_the_environment_through_failures() {
     );
     let values = string_values("E", "Tag", "t");
     session
-        .enter_environment(&e, None, Some(&values), Some("e"), None)
+        .enter_environment(
+            &e,
+            entry_table(&e, None, Some(&values)).as_ref(),
+            Some("e"),
+            None,
+        )
         .await
         .unwrap();
     session
         .exit_environment(&"e".to_string(), None, true, None)
         .await
         .expect_err("onExit fails");
-    assert_eq!(session.environment_parameters("e"), None);
     assert!(session.environments_entered().is_empty());
 
     let (_tmp, mut session) = bare_session();
@@ -892,7 +1126,12 @@ async fn stored_values_follow_the_environment_through_failures() {
     )]));
     let values = string_values("V", "Tag", "t");
     let err = session
-        .enter_environment(&v, None, Some(&values), Some("v"), None)
+        .enter_environment(
+            &v,
+            entry_table(&v, None, Some(&values)).as_ref(),
+            Some("v"),
+            None,
+        )
         .await
         .expect_err("variables fail");
     assert_eq!(
@@ -906,7 +1145,6 @@ async fn stored_values_follow_the_environment_through_failures() {
         Some(ActionState::Failed)
     );
     assert_eq!(session.environments_entered(), ["v".to_string()]);
-    assert_eq!(session.environment_parameters("v"), Some(&values));
 }
 
 /// `enter_environment` and `enter_environment_with_output` with `None` for
@@ -915,21 +1153,19 @@ async fn stored_values_follow_the_environment_through_failures() {
 async fn entering_without_values_binds_no_env_param_symbols() {
     let (_tmp, mut session) = bare_session();
     let plain = env("Plain", on_enter(echo("plain")));
-    let id = session
-        .enter_environment(&plain, None, None, None, None)
+    session
+        .enter_environment(&plain, None, None, None)
         .await
         .unwrap();
-    assert_eq!(session.environment_parameters(&id), None);
-    let (id2, out) = session
-        .enter_environment_with_output(&plain, None, None, None, None)
+    let (_, out) = session
+        .enter_environment_with_output(&plain, None, None, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "plain");
-    assert_eq!(session.environment_parameters(&id2), None);
 
     let uses = env("Uses", on_enter(echo("{{Env.Param.X}}")));
     let err = session
-        .enter_environment(&uses, None, None, None, None)
+        .enter_environment(&uses, None, None, None)
         .await
         .expect_err("Env.Param.X is unbound without values");
     assert_eq!(
@@ -959,23 +1195,28 @@ async fn both_enter_functions_bind_the_values_and_only_with_output_returns_stdou
 
     let with_output = tagged("WithOutput");
     let with_output_values = string_values("WithOutput", "Tag", "o");
-    let (id, out) = session
-        .enter_environment_with_output(&with_output, None, Some(&with_output_values), None, None)
+    let (_, out) = session
+        .enter_environment_with_output(
+            &with_output,
+            entry_table(&with_output, None, Some(&with_output_values)).as_ref(),
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter o o");
-    assert_eq!(
-        session.environment_parameters(&id),
-        Some(&with_output_values)
-    );
 
     let plain = tagged("Plain");
     let plain_values = string_values("Plain", "Tag", "p");
-    let id = session
-        .enter_environment(&plain, None, Some(&plain_values), None, None)
+    session
+        .enter_environment(
+            &plain,
+            entry_table(&plain, None, Some(&plain_values)).as_ref(),
+            None,
+            None,
+        )
         .await
         .unwrap();
-    assert_eq!(session.environment_parameters(&id), Some(&plain_values));
 
     let vars = session.evaluate_env_vars(None);
     assert_eq!(vars["WithOutput_TAG"].as_deref(), Some("o"));
@@ -1096,7 +1337,12 @@ async fn path_mapping_uses_the_rules_current_at_each_use() {
         serde_json::json!([{"name": "D", "type": "path", "value": "/src/x"}]),
     );
     let (id, out) = session
-        .enter_environment_with_output(&e, None, Some(&values), None, None)
+        .enter_environment_with_output(
+            &e,
+            entry_table(&e, None, Some(&values)).as_ref(),
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter /src/x /src/x");
@@ -1181,8 +1427,12 @@ async fn a_path_value_is_mapped_or_bound_as_given() {
         let (_, out) = session
             .enter_environment_with_output(
                 &env("E", on_enter(echo(text))),
-                None,
-                Some(&values("E", table)),
+                entry_table(
+                    &env("E", on_enter(echo(text))),
+                    None,
+                    Some(&values("E", table)),
+                )
+                .as_ref(),
                 None,
                 None,
             )
@@ -1350,8 +1600,7 @@ async fn wrap_hooks_bind_the_wrappers_values_past_an_intermediate_environment() 
     session
         .enter_environment(
             &wrap,
-            None,
-            Some(&string_values("W", "Tag", "w")),
+            entry_table(&wrap, None, Some(&string_values("W", "Tag", "w"))).as_ref(),
             None,
             None,
         )
@@ -1359,7 +1608,12 @@ async fn wrap_hooks_bind_the_wrappers_values_past_an_intermediate_environment() 
         .unwrap();
     let a = env("A", on_enter(echo("a")));
     let (_, out) = session
-        .enter_environment_with_output(&a, None, Some(&string_values("A", "Tag", "a")), None, None)
+        .enter_environment_with_output(
+            &a,
+            entry_table(&a, None, Some(&string_values("A", "Tag", "a"))).as_ref(),
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter-hook w");
@@ -1368,7 +1622,7 @@ async fn wrap_hooks_bind_the_wrappers_values_past_an_intermediate_environment() 
         actions(Some(echo("b")), None, None, None, Some(echo("b-exit"))),
     );
     let (b_id, out) = session
-        .enter_environment_with_output(&b, None, None, None, None)
+        .enter_environment_with_output(&b, None, None, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter-hook w");
@@ -1392,8 +1646,7 @@ async fn a_wrap_environments_let_bindings_read_its_values_in_its_hooks() {
     session
         .enter_environment(
             &wrap,
-            None,
-            Some(&string_values("W", "Mode", "w")),
+            entry_table(&wrap, None, Some(&string_values("W", "Mode", "w"))).as_ref(),
             None,
             None,
         )
@@ -1401,7 +1654,7 @@ async fn a_wrap_environments_let_bindings_read_its_values_in_its_hooks() {
         .unwrap();
     let inner = env("Inner", on_enter(echo("inner")));
     let (_, out) = session
-        .enter_environment_with_output(&inner, None, None, None, None)
+        .enter_environment_with_output(&inner, None, None, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "hook w");
@@ -1431,7 +1684,7 @@ async fn a_wrapped_environments_let_and_embedded_files_read_its_values() {
         ),
     );
     session
-        .enter_environment(&wrap, None, None, None, None)
+        .enter_environment(&wrap, None, None, None)
         .await
         .unwrap();
     let mut inner = env(
@@ -1459,7 +1712,12 @@ async fn a_wrapped_environments_let_and_embedded_files_read_its_values() {
         serde_json::json!([{"name": "N", "type": "int", "value": "21"}]),
     );
     let (id, out) = session
-        .enter_environment_with_output(&inner, None, Some(&n), None, None)
+        .enter_environment_with_output(
+            &inner,
+            entry_table(&inner, None, Some(&n)).as_ref(),
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter file=21 let=42");
@@ -1482,8 +1740,7 @@ async fn names_with_underscores_and_digits_are_accepted() {
         let (_, out) = session
             .enter_environment_with_output(
                 &e,
-                None,
-                Some(&string_values("E", name, "u")),
+                entry_table(&e, None, Some(&string_values("E", name, "u"))).as_ref(),
                 None,
                 None,
             )
@@ -1493,7 +1750,7 @@ async fn names_with_underscores_and_digits_are_accepted() {
     }
 }
 
-/// Every name, type, value or error text from the values that a rejection
+/// Every name, type, value or error text from the symbol table that a rejection
 /// quotes keeps at most its first and last 50 characters, with `...`
 /// between, at each place a message quotes one, on character boundaries.
 #[tokio::test]
@@ -1509,6 +1766,8 @@ async fn every_quoted_input_keeps_its_first_and_last_50_characters() {
         format!("{head}...{tail}")
     }
     let long = "n".repeat(101);
+    let raw = format!("Env.RawParam.{long}");
+    let param = format!("Env.Param.{long}");
     let long_type = "x".repeat(101);
     // Parses, as a union whose display is 106 characters, and is no
     // Environment parameter type.
@@ -1517,66 +1776,52 @@ async fn every_quoted_input_keeps_its_first_and_last_50_characters() {
     let union_shown =
         "list[list[bool]] | list[list[float]] | list[list[path]] | list[list[string]] \
                        | list[range_expr] | nulltype";
-    let rows: Vec<(&str, EnvironmentParameterValues, String)> = vec![
-        (
-            "another Environment's name",
-            string_values(&"é".repeat(101), "Tag", "t"),
-            format!(
-                "the values are for Environment '{}'.",
-                cut(&"é".repeat(101))
-            ),
-        ),
+    let rows: Vec<(&str, serde_json::Value, String)> = vec![
         (
             "no type",
-            values("E", json!([{"name": long, "value": "a"}])),
-            format!("parameter '{}' has no string 'type'.", cut(&long)),
+            json!([{"name": raw, "value": "a"}]),
+            format!("'{}' has no string 'type'.", cut(&raw)),
         ),
         (
             "a type that does not parse",
-            values(
-                "E",
-                json!([{"name": long, "type": long_type, "value": "a"}]),
-            ),
+            json!([{"name": raw, "type": long_type, "value": "a"}]),
             format!(
-                "parameter '{}': type '{}' is not an expression type ({}).",
-                cut(&long),
+                "'{}': type '{}' is not an expression type ({}).",
+                cut(&raw),
                 cut(&long_type),
                 cut(&format!("Unknown type string: {long_type}"))
             ),
         ),
         (
             "no value",
-            values("E", json!([{"name": long, "type": "string"}])),
-            format!("parameter '{}' has no 'value'.", cut(&long)),
+            json!([{"name": raw, "type": "string"}]),
+            format!("'{}' has no 'value'.", cut(&raw)),
         ),
         (
             "a type that is no Environment parameter type",
-            values("E", json!([{"name": "T", "type": union, "value": []}])),
+            json!([{"name": "Env.RawParam.T", "type": union, "value": []}]),
             format!(
-                "parameter 'T': type '{}' is not the type of an Environment parameter.",
+                "'Env.RawParam.T': type '{}' is not the type of an Environment parameter.",
                 cut(union_shown)
             ),
         ),
         (
-            "a repeated name",
-            values(
-                "E",
-                json!([
-                    {"name": long, "type": "string", "value": "a"},
-                    {"name": long, "type": "string", "value": "b"},
-                ]),
-            ),
-            format!("parameter '{}' appears more than once.", cut(&long)),
+            "a repeated symbol",
+            json!([
+                {"name": raw, "type": "string", "value": "a"},
+                {"name": raw, "type": "string", "value": "b"},
+            ]),
+            format!("'{}' appears more than once.", cut(&raw)),
         ),
         (
             "a value that does not convert, by a long name",
-            values(
-                "E",
-                json!([{"name": long, "type": "int", "value": "9".repeat(200)}]),
-            ),
+            json!([
+                {"name": raw, "type": "int", "value": "9".repeat(200)},
+                {"name": param, "type": "int", "value": "9".repeat(200)},
+            ]),
             format!(
-                "parameter '{}': {}",
-                cut(&long),
+                "'{}': {}",
+                cut(&raw),
                 cut(&format!(
                     "Cannot convert '{}' to int: number too large to fit in target type.",
                     "9".repeat(200)
@@ -1584,212 +1829,454 @@ async fn every_quoted_input_keeps_its_first_and_last_50_characters() {
             ),
         ),
         (
-            "a type that is no Environment parameter type, by a long name",
-            values(
-                "E",
-                json!([{"name": long, "type": "nulltype", "value": null}]),
-            ),
-            format!(
-                "parameter '{}': type 'nulltype' is not the type of an Environment parameter.",
-                cut(&long)
-            ),
+            "an Env.Param with no Env.RawParam, by a long name",
+            json!([{"name": param, "type": "string", "value": "a"}]),
+            format!("'{}' has no '{}'.", cut(&param), cut(&raw)),
         ),
         (
-            "a name of exactly 100 characters",
-            string_values("E", &format!("A.{}", "b".repeat(98)), "t"),
+            "a symbol of exactly 100 characters",
+            json!([{"name": format!("Env.Param.A.{}", "b".repeat(88)), "type": "string", "value": "t"}]),
             format!(
-                "'A.{}' is not a parameter name; each entry must be keyed by the bare name.",
-                "b".repeat(98)
+                "'Env.Param.A.{b}': 'A.{b}' is not a parameter name; a parameter name is a letter \
+                 or '_' followed by letters, digits, or '_'.",
+                b = "b".repeat(88)
             ),
         ),
         (
             "cuts next to multi-byte characters",
-            string_values(
-                "E",
-                &format!("{}€x{}", "b".repeat(49), "z".repeat(100)),
-                "t",
-            ),
+            json!([{
+                "name": format!("Env.Param.{}€x{}", "b".repeat(39), "z".repeat(100)),
+                "type": "string",
+                "value": "t",
+            }]),
             format!(
-                "'{}€...{}' is not a parameter name; a name is a letter or '_' followed by \
-                 letters, digits, or '_'.",
-                "b".repeat(49),
+                "'Env.Param.{}€...{}': '{}€x{}...{}' is not a parameter name; a parameter name is a \
+                 letter or '_' followed by letters, digits, or '_'.",
+                "b".repeat(39),
+                "z".repeat(50),
+                "b".repeat(39),
+                "z".repeat(9),
                 "z".repeat(50)
             ),
         ),
     ];
-    for (case, values, expected) in rows {
+    for (case, table, expected) in rows {
         assert_eq!(
-            enter_err(values).await,
+            enter_err(table).await,
             format!("{INVALID}{expected}"),
             "{case}"
         );
     }
 }
 
-/// Each malformed values table is rejected with its own reason, before any
-/// state is recorded (see [`enter_err`]).
+/// Each malformed set of Environment parameter entries is rejected with
+/// its own reason, before any state is recorded (see [`enter_err`]). An
+/// `Env.Param.<name>` of type `path` or `list[path]` is one of them: such a
+/// value comes from a host that does not know this Session's path mapping,
+/// so binding it would skip the mapping (`EnvironmentParameterValues::environment_symbol_table`
+/// never writes one).
 #[tokio::test]
-async fn an_invalid_values_table_is_rejected_with_its_reason() {
+async fn an_invalid_set_of_environment_parameter_entries_is_rejected_with_its_reason() {
     use serde_json::json;
-    let mut rows: Vec<(EnvironmentParameterValues, String)> = vec![
+    let both = |name: &str, ty: &str, value: serde_json::Value| {
+        json!([
+            {"name": format!("Env.RawParam.{name}"), "type": ty, "value": value},
+            {"name": format!("Env.Param.{name}"), "type": ty, "value": value},
+        ])
+    };
+    let mut rows: Vec<(&str, serde_json::Value, String)> = vec![
         (
-            string_values("Other", "Tag", "t"),
-            "the values are for Environment 'Other'.".into(),
-        ),
-        (
-            string_values("E", "A.B", "t"),
-            "'A.B' is not a parameter name; each entry must be keyed by the bare name.".into(),
-        ),
-        (
-            values(
-                "E",
-                json!([
-                    {"name": "T", "type": "string", "value": "a"},
-                    {"name": "T", "type": "string", "value": "b"},
-                ]),
-            ),
-            "parameter 'T' appears more than once.".into(),
-        ),
-        (
-            values("E", json!([{"name": "N", "type": "int", "value": "x"}])),
-            "parameter 'N': Cannot convert 'x' to int: invalid digit found in string.".into(),
-        ),
-        (
-            values("E", json!([{"name": "D", "type": "path", "value": 7}])),
-            "parameter 'D': a path value must be a string.".into(),
-        ),
-        (
-            values(
-                "E",
-                json!([{"name": "D", "type": "list[path]", "value": ["/a", 7]}]),
-            ),
-            "parameter 'D': a list[path] value must be a list of strings.".into(),
-        ),
-        (
-            values("E", json!([{"name": "D", "type": "PATH", "value": "/a"}])),
-            "parameter 'D': type 'PATH' is not an expression type (Unknown type string: PATH)."
+            "a dotted parameter name",
+            json!([{"name": "Env.RawParam.A.B", "type": "string", "value": "t"}]),
+            "'Env.RawParam.A.B': 'A.B' is not a parameter name; a parameter name is a letter or \
+             '_' followed by letters, digits, or '_'."
                 .into(),
         ),
         (
-            values("E", json!([{"type": "string", "value": "a"}])),
-            "entry 0 has no string 'name'.".into(),
+            "an empty parameter name",
+            json!([{"name": "Env.Param.", "type": "string", "value": "t"}]),
+            "'Env.Param.': '' is not a parameter name; a parameter name is a letter or '_' \
+             followed by letters, digits, or '_'."
+                .into(),
         ),
         (
-            values(
-                "E",
-                json!([
-                    {"name": "A", "type": "string", "value": "a"},
-                    {"name": 5, "type": "string", "value": "a"},
-                ]),
-            ),
-            "entry 1 has no string 'name'.".into(),
+            "a repeated symbol",
+            json!([
+                {"name": "Env.RawParam.T", "type": "string", "value": "a"},
+                {"name": "Env.RawParam.T", "type": "string", "value": "b"},
+            ]),
+            "'Env.RawParam.T' appears more than once.".into(),
         ),
         (
-            values("E", json!({"D": "a"})),
-            "the values table is not a JSON array of entries.".into(),
+            "an Env.Param with no Env.RawParam",
+            json!([{"name": "Env.Param.T", "type": "string", "value": "a"}]),
+            "'Env.Param.T' has no 'Env.RawParam.T'.".into(),
         ),
         (
-            values("E", json!([{"name": "T", "value": "a"}])),
-            "parameter 'T' has no string 'type'.".into(),
+            "an Env.Param of type path",
+            json!([
+                {"name": "Env.RawParam.D", "type": "string", "value": "/a"},
+                {"name": "Env.Param.D", "type": "path", "value": "/a"},
+            ]),
+            "'Env.Param.D' has type 'path'; a PATH or LIST[PATH] value is sent only as \
+             'Env.RawParam.D', a string or a list[string], and the Session path-maps it."
+                .into(),
         ),
         (
-            values("E", json!([{"name": "T", "type": 7, "value": "a"}])),
-            "parameter 'T' has no string 'type'.".into(),
+            "an Env.Param of type path alone",
+            json!([{"name": "Env.Param.D", "type": "path", "value": "/a"}]),
+            "'Env.Param.D' has type 'path'; a PATH or LIST[PATH] value is sent only as \
+             'Env.RawParam.D', a string or a list[string], and the Session path-maps it."
+                .into(),
         ),
         (
-            values("E", json!([{"name": "T", "type": "string"}])),
-            "parameter 'T' has no 'value'.".into(),
-        ),
-        // An entry's `type` and `value` are read before its name is checked
-        // (`SerializedSymbolTable::entries`).
-        (
-            values("E", json!([{"name": "A.B", "type": 7, "value": "a"}])),
-            "parameter 'A.B' has no string 'type'.".into(),
+            "an Env.Param of type list[path]",
+            both("D", "list[path]", json!(["/a"])),
+            "'Env.Param.D' has type 'list[path]'; a PATH or LIST[PATH] value is sent only as \
+             'Env.RawParam.D', a string or a list[string], and the Session path-maps it."
+                .into(),
         ),
         (
-            values(
-                "E",
-                json!([
-                    {"name": "T", "type": "string", "value": "a"},
-                    {"name": "T", "type": "string"},
-                ]),
-            ),
-            "parameter 'T' has no 'value'.".into(),
+            "an Env.RawParam of type path",
+            json!([{"name": "Env.RawParam.D", "type": "path", "value": "/a"}]),
+            "'Env.RawParam.D' has type 'path'; a PATH value is sent as a string and a LIST[PATH] \
+             value as a list[string]."
+                .into(),
+        ),
+        (
+            "two names whose types differ",
+            json!([
+                {"name": "Env.RawParam.N", "type": "string", "value": "1"},
+                {"name": "Env.Param.N", "type": "int", "value": "1"},
+            ]),
+            "'Env.Param.N' has type 'int' and 'Env.RawParam.N' type 'string'; they must be the \
+             same."
+                .into(),
+        ),
+        (
+            "an Env.RawParam alone that is no PATH value",
+            json!([{"name": "Env.RawParam.N", "type": "int", "value": "1"}]),
+            "'Env.RawParam.N' has type 'int' and there is no 'Env.Param.N'; only a PATH value (a \
+             string) or a LIST[PATH] value (a list[string]) is sent without its Env.Param name."
+                .into(),
+        ),
+        (
+            "a value that does not decode",
+            both("N", "int", json!("x")),
+            "'Env.RawParam.N': Cannot convert 'x' to int: invalid digit found in string.".into(),
+        ),
+        (
+            "a PATH value that is not a string",
+            json!([{"name": "Env.RawParam.D", "type": "string", "value": 7}]),
+            "'Env.RawParam.D': a PATH value must be a JSON string.".into(),
+        ),
+        (
+            "a LIST[PATH] value with an element that is not a string",
+            json!([{"name": "Env.RawParam.D", "type": "list[string]", "value": ["/a", 7]}]),
+            "'Env.RawParam.D': a LIST[PATH] value must be a JSON list of strings.".into(),
+        ),
+        (
+            "a type that does not parse",
+            json!([{"name": "Env.RawParam.D", "type": "PATH", "value": "/a"}]),
+            "'Env.RawParam.D': type 'PATH' is not an expression type (Unknown type string: PATH)."
+                .into(),
+        ),
+        (
+            "no type",
+            json!([{"name": "Env.RawParam.T", "value": "a"}]),
+            "'Env.RawParam.T' has no string 'type'.".into(),
+        ),
+        (
+            "a type that is not a string",
+            json!([{"name": "Env.RawParam.T", "type": 7, "value": "a"}]),
+            "'Env.RawParam.T' has no string 'type'.".into(),
+        ),
+        (
+            "no value",
+            json!([{"name": "Env.RawParam.T", "type": "string"}]),
+            "'Env.RawParam.T' has no 'value'.".into(),
+        ),
+        // A parameter's name is checked before its entries are read.
+        (
+            "no type, under a dotted name",
+            json!([{"name": "Env.RawParam.A.B", "type": 7, "value": "a"}]),
+            "'Env.RawParam.A.B': 'A.B' is not a parameter name; a parameter name is a letter or \
+             '_' followed by letters, digits, or '_'."
+                .into(),
         ),
         // A type that parses but is no Environment parameter type is
         // rejected, not bound without path mapping.
         (
-            values(
-                "E",
-                json!([{"name": "D", "type": "list[list[path]]", "value": [["/a"]]}]),
-            ),
-            "parameter 'D': type 'list[list[path]]' is not the type of an Environment parameter."
+            "list[list[path]]",
+            both("D", "list[list[string]]", json!([["/a"]])),
+            "'Env.RawParam.D': type 'list[list[string]]' is not the type of an Environment \
+             parameter."
                 .into(),
         ),
         (
-            values(
-                "E",
-                json!([{"name": "D", "type": "list[nulltype]", "value": []}]),
-            ),
-            "parameter 'D': type 'list[nulltype]' is not the type of an Environment parameter."
+            "list[nulltype]",
+            both("D", "list[nulltype]", json!([])),
+            "'Env.RawParam.D': type 'list[nulltype]' is not the type of an Environment parameter."
                 .into(),
         ),
         (
-            values(
-                "E",
-                json!([{"name": "D", "type": "nulltype", "value": null}]),
-            ),
-            "parameter 'D': type 'nulltype' is not the type of an Environment parameter.".into(),
-        ),
-        // A long name or type is quoted by its first and last 50 characters.
-        (
-            string_values("E", &format!("A.{}", "b".repeat(200)), "t"),
-            format!(
-                "'A.{}...{}' is not a parameter name; each entry must be keyed by the bare name.",
-                "b".repeat(48),
-                "b".repeat(50)
-            ),
+            "nulltype",
+            both("D", "nulltype", json!(null)),
+            "'Env.RawParam.D': type 'nulltype' is not the type of an Environment parameter.".into(),
         ),
         (
-            values(
-                "E",
-                json!([{"name": "T", "type": format!("{}int{}", "list[".repeat(100), "]".repeat(100)), "value": []}]),
-            ),
+            "a long type",
+            json!([{
+                "name": "Env.RawParam.T",
+                "type": format!("{}int{}", "list[".repeat(100), "]".repeat(100)),
+                "value": [],
+            }]),
             format!(
-                "parameter 'T': type '{}...{}' is not an expression type (Type nesting depth \
+                "'Env.RawParam.T': type '{}...{}' is not an expression type (Type nesting depth \
                  exceeded).",
                 "list[".repeat(10),
                 "]".repeat(50)
             ),
         ),
-        (
-            values(
-                "E",
-                serde_json::Value::Array(vec![
-                    json!({"name": "T", "type": "string", "value": "a"});
-                    openjd_expr::MAX_SYMBOL_TABLE_ENTRIES + 1
-                ]),
-            ),
-            format!(
-                "the values table has {} entries, more than the limit of {}.",
-                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES + 1,
-                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
-            ),
-        ),
     ];
     // ASCII only, as the model's `<Identifier>` rule (Template Schemas §7.1).
-    for name in ["1A", "a-b", "ab-c", "a_b-", "", "aé", "éa"] {
+    for name in ["1A", "a-b", "ab-c", "a_b-", "aé", "éa"] {
         rows.push((
-            string_values("E", name, "t"),
+            "not an identifier",
+            json!([{"name": format!("Env.Param.{name}"), "type": "string", "value": "t"}]),
             format!(
-                "'{name}' is not a parameter name; a name is a letter or '_' followed by \
-                 letters, digits, or '_'."
+                "'Env.Param.{name}': '{name}' is not a parameter name; a parameter name is a \
+                 letter or '_' followed by letters, digits, or '_'."
             ),
         ));
     }
-    for (table, reason) in rows {
-        assert_eq!(enter_err(table).await, format!("{INVALID}{reason}"));
+    for (case, table, reason) in rows {
+        assert_eq!(
+            enter_err(table).await,
+            format!("{INVALID}{reason}"),
+            "{case}"
+        );
     }
+}
+
+/// When several parameters are invalid, the rejection names the first in
+/// byte-wise name order, whatever order the symbol table lists them in and
+/// whichever check each fails: an entry that does not read, a repeat, or
+/// a check of the parameter as a whole. Each row is a parameter `A` with
+/// one fault and a parameter `B` with another; `A`'s is reported for both
+/// orders of the symbol table.
+#[tokio::test]
+async fn the_first_invalid_parameter_in_name_order_is_reported() {
+    use serde_json::json;
+    let no_raw =
+        |n: &str| vec![json!({"name": format!("Env.Param.{n}"), "type": "string", "value": "v"})];
+    let no_type = |n: &str| vec![json!({"name": format!("Env.RawParam.{n}"), "value": "v"})];
+    let repeated = |n: &str| {
+        let e = json!({"name": format!("Env.RawParam.{n}"), "type": "string", "value": "v"});
+        vec![e.clone(), e]
+    };
+    type Fault = fn(&str) -> Vec<serde_json::Value>;
+    let faults: [(&str, Fault, String); 3] = [
+        (
+            "no Env.RawParam",
+            no_raw,
+            "'Env.Param.A' has no 'Env.RawParam.A'.".into(),
+        ),
+        (
+            "no type",
+            no_type,
+            "'Env.RawParam.A' has no string 'type'.".into(),
+        ),
+        (
+            "a repeat",
+            repeated,
+            "'Env.RawParam.A' appears more than once.".into(),
+        ),
+    ];
+    for (a_case, a_fault, expected) in &faults {
+        for (b_case, b_fault, _) in &faults {
+            let (a, b) = (a_fault("A"), b_fault("B"));
+            for (order, table) in [
+                ("B first", [b.clone(), a.clone()].concat()),
+                ("A first", [a.clone(), b.clone()].concat()),
+            ] {
+                assert_eq!(
+                    enter_err(serde_json::Value::Array(table)).await,
+                    format!("{INVALID}{expected}"),
+                    "A: {a_case}, B: {b_case}, {order}"
+                );
+            }
+        }
+    }
+}
+
+/// Within one parameter, which fault is reported does not depend on the
+/// symbol table's order either: a name that is not an identifier, then a repeat,
+/// then an entry that does not read, `Env.RawParam` before `Env.Param`.
+/// Each row is a set of entries for one parameter, entered in every order.
+#[tokio::test]
+async fn one_parameters_fault_does_not_depend_on_the_symbol_table_order() {
+    use serde_json::json;
+    let rows: Vec<(&str, Vec<serde_json::Value>, &str)> = vec![
+        (
+            "a name that is not an identifier, before a missing type",
+            vec![
+                json!({"name": "Env.RawParam.A-", "value": "v"}),
+                json!({"name": "Env.RawParam.A-", "type": "string", "value": "v"}),
+            ],
+            "'Env.RawParam.A-': 'A-' is not a parameter name; a parameter name is a letter or '_' \
+             followed by letters, digits, or '_'.",
+        ),
+        (
+            "a name that is not an identifier, quoting Env.RawParam's symbol",
+            vec![
+                json!({"name": "Env.Param.A-", "type": "string", "value": "v"}),
+                json!({"name": "Env.RawParam.A-", "type": "string", "value": "v"}),
+            ],
+            "'Env.RawParam.A-': 'A-' is not a parameter name; a parameter name is a letter or '_' \
+             followed by letters, digits, or '_'.",
+        ),
+        (
+            "a repeat, before a missing type",
+            vec![
+                json!({"name": "Env.RawParam.A", "value": "v"}),
+                json!({"name": "Env.RawParam.A", "type": "string", "value": "v"}),
+            ],
+            "'Env.RawParam.A' appears more than once.",
+        ),
+        (
+            "Env.RawParam's repeat before Env.Param's",
+            vec![
+                json!({"name": "Env.Param.A", "type": "string", "value": "v"}),
+                json!({"name": "Env.Param.A", "type": "string", "value": "v"}),
+                json!({"name": "Env.RawParam.A", "type": "string", "value": "v"}),
+                json!({"name": "Env.RawParam.A", "type": "string", "value": "v"}),
+            ],
+            "'Env.RawParam.A' appears more than once.",
+        ),
+        (
+            "Env.RawParam's read error before Env.Param's",
+            vec![
+                json!({"name": "Env.Param.A", "value": "v"}),
+                json!({"name": "Env.RawParam.A", "type": "string"}),
+            ],
+            "'Env.RawParam.A' has no 'value'.",
+        ),
+    ];
+    for (case, entries, expected) in rows {
+        let reversed: Vec<_> = entries.iter().rev().cloned().collect();
+        for (order, table) in [("as listed", entries.clone()), ("reversed", reversed)] {
+            assert_eq!(
+                enter_err(serde_json::Value::Array(table)).await,
+                format!("{INVALID}{expected}"),
+                "{case}, {order}"
+            );
+        }
+    }
+}
+
+/// A symbol table with an entry that has no string `name` is not split, as for a
+/// symbol table without Environment parameters: it fails when the symbol table is
+/// built, after the Environment is recorded, whatever its Environment
+/// parameter entries hold.
+#[tokio::test]
+async fn a_symbol_table_with_a_nameless_entry_is_not_split() {
+    use serde_json::json;
+    for (case, param) in [
+        (
+            "a valid entry",
+            json!({"name": "Env.RawParam.P", "type": "string", "value": "/a"}),
+        ),
+        (
+            "an invalid entry",
+            json!({"name": "Env.Param.P", "type": "path", "value": "/a"}),
+        ),
+    ] {
+        let (_tmp, mut session) = bare_session();
+        let e = env("E", on_enter(echo("x")));
+        let table = SerializedSymbolTable::from_value(json!([
+            {"type": "string", "value": "x"},
+            param
+        ]));
+        let err = session
+            .enter_environment(&e, Some(&table), Some("e"), None)
+            .await
+            .expect_err(case);
+        assert_eq!(
+            err.to_string(),
+            "Failed to deserialize resolved_symtab: SerializedSymbolTable: missing 'name' field",
+            "{case}"
+        );
+        assert_eq!(session.state(), SessionState::ReadyEnding, "{case}");
+        assert_eq!(session.environments_entered(), ["e"], "{case}");
+    }
+}
+
+/// The entry cap holds for the whole symbol table an Environment is entered with,
+/// its Environment parameter entries included: one entry over it fails as
+/// a symbol table over the cap fails without them (an action that fails before
+/// it starts, as for any symbol table that does not deserialize), and nothing is
+/// bound.
+#[tokio::test]
+async fn the_entry_cap_counts_the_whole_symbol_table() {
+    use serde_json::json;
+    let max = openjd_expr::MAX_SYMBOL_TABLE_ENTRIES;
+    let mut entries: Vec<serde_json::Value> = (0..max)
+        .map(|i| json!({"name": format!("Job.V{i}"), "type": "string", "value": "v"}))
+        .collect();
+    entries.push(json!({"name": "Env.RawParam.Tag", "type": "string", "value": "t"}));
+    let (_tmp, mut session) = bare_session();
+    let e = env("E", on_enter(echo("x")));
+    let err = session
+        .enter_environment(
+            &e,
+            Some(&SerializedSymbolTable::from_value(
+                serde_json::Value::Array(entries),
+            )),
+            Some("e"),
+            None,
+        )
+        .await
+        .expect_err("the symbol table is over the cap");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Failed to deserialize resolved_symtab: SerializedSymbolTable: too many entries \
+             ({}); maximum is {max}",
+            max + 1
+        )
+    );
+    assert_eq!(session.state(), SessionState::ReadyEnding);
+}
+
+/// A symbol table at the entry cap, its Environment parameter entries included,
+/// is split and bound as any other: a PATH value sent raw gets its
+/// `Env.Param`, which only the split adds.
+#[tokio::test]
+async fn a_symbol_table_at_the_entry_cap_is_bound() {
+    use serde_json::json;
+    let max = openjd_expr::MAX_SYMBOL_TABLE_ENTRIES;
+    let mut entries: Vec<serde_json::Value> = (0..max - 1)
+        .map(|i| json!({"name": format!("Job.V{i}"), "type": "string", "value": "v"}))
+        .collect();
+    entries.push(json!({"name": "Env.RawParam.Dir", "type": "string", "value": "/src/d"}));
+    let (_tmp, session) = bare_session();
+    let mut session = session
+        .with_path_mapping(vec![rule("/src", "/dst")])
+        .unwrap();
+    let e = env("E", on_enter(echo("dir={{Env.Param.Dir}}")));
+    let (_, out) = session
+        .enter_environment_with_output(
+            &e,
+            Some(&SerializedSymbolTable::from_value(
+                serde_json::Value::Array(entries),
+            )),
+            Some("e"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "dir=/dst/d");
 }
 
 /// A PATH value, or a LIST[PATH] element, longer than the path mapping
@@ -1813,7 +2300,12 @@ async fn a_path_value_over_the_path_mapping_limit_is_rejected() {
         let e = env("E", on_enter(echo("x")));
         let v = values("E", table);
         let err = session
-            .enter_environment(&e, None, Some(&v), Some("e"), None)
+            .enter_environment(
+                &e,
+                entry_table(&e, None, Some(&v)).as_ref(),
+                Some("e"),
+                None,
+            )
             .await
             .expect_err("expected the value to be rejected");
         assert_eq!(
@@ -1831,7 +2323,6 @@ async fn a_path_value_over_the_path_mapping_limit_is_rejected() {
         );
         assert_eq!(session.state(), SessionState::Ready, "{name}");
         assert!(session.environments_entered().is_empty(), "{name}");
-        assert_eq!(session.environment_parameters("e"), None, "{name}");
         assert!(session.action_status().is_none(), "{name}");
         assert_identifier_is_free(&mut session, &e, name).await;
     }
@@ -1850,7 +2341,12 @@ async fn the_path_length_error_shortens_a_long_name() {
         serde_json::json!([{"name": name, "type": "path", "value": format!("/{}", "p".repeat(max))}]),
     );
     let err = session
-        .enter_environment(&e, None, Some(&v), Some("e"), None)
+        .enter_environment(
+            &e,
+            entry_table(&e, None, Some(&v)).as_ref(),
+            Some("e"),
+            None,
+        )
         .await
         .expect_err("expected the value to be rejected");
     assert_eq!(
@@ -1867,18 +2363,24 @@ async fn the_path_length_error_shortens_a_long_name() {
 }
 
 /// A rejected call is rejected even if its other input would also fail
-/// (`specs/sessions/session.md`, "Failures before an action starts"): values
-/// for another Environment are rejected though the resolved symbol table
-/// does not deserialize, which would fail the action. Between two
-/// rejections, the implementation reports an identifier in use first.
+/// (`specs/sessions/session.md`, "Failures before an action starts"):
+/// Environment parameter entries that cannot be bound are rejected though
+/// the rest of the resolved symbol table does not deserialize, which would
+/// fail the action. Between two rejections, the implementation reports an
+/// identifier in use first.
 #[tokio::test]
 async fn a_rejection_comes_before_a_failed_action_and_a_duplicate_before_bad_values() {
     let (_tmp, mut session) = bare_session();
     let e = env("E", on_enter(echo("x")));
-    let bad_values = string_values("Other", "Tag", "t");
-    let bad_symtab = SerializedSymbolTable::from_json_str("{}").unwrap();
+    let bad_values = SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "Env.Param.Tag", "type": "string", "value": "t"}
+    ]));
+    let bad_symtab = SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "Env.Param.Tag", "type": "string", "value": "t"},
+        {"name": "Param.N", "type": "int", "value": "x"},
+    ]));
     let err = session
-        .enter_environment(&e, Some(&bad_symtab), Some(&bad_values), Some("e"), None)
+        .enter_environment(&e, Some(&bad_symtab), Some("e"), None)
         .await
         .expect_err("the values are rejected");
     assert!(
@@ -1889,11 +2391,11 @@ async fn a_rejection_comes_before_a_failed_action_and_a_duplicate_before_bad_val
     assert!(session.environments_entered().is_empty());
 
     session
-        .enter_environment(&e, None, None, Some("e"), None)
+        .enter_environment(&e, None, Some("e"), None)
         .await
         .unwrap();
     let err = session
-        .enter_environment(&e, None, Some(&bad_values), Some("e"), None)
+        .enter_environment(&e, Some(&bad_values), Some("e"), None)
         .await
         .expect_err("the identifier is in use");
     assert!(

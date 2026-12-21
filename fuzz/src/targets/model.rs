@@ -35,7 +35,7 @@ use crate::{known_issue, oracle};
 use arbitrary::Unstructured;
 use openjd_expr::{
     ExprValue, ExpressionError, FormatString, FormatStringOptions, FunctionLibrary, HostContext,
-    PathFormat, SymbolTable,
+    PathFormat, SerializedSymbolTable, SymbolTable,
 };
 use openjd_model::job::{Document, EnvironmentStatus, Job, Step};
 use openjd_model::template::{EnvironmentTemplate, JobTemplate};
@@ -309,6 +309,7 @@ pub fn pipeline(
                 step.name,
                 v.environment
             );
+            check_environment_parameter_table(&job, step, v);
         }
         if lists_env_params {
             continue;
@@ -774,6 +775,109 @@ fn surface(template: &JobTemplate, job: &Job, ctx: &openjd_model::ValidationCont
             );
         }
     }
+}
+
+/// A Step's values for one Environment, written into the symbol table a Session
+/// enters it with (`environment_symbol_table`), are exactly what
+/// `bind_environment_parameter` binds for each decoded value with no path
+/// mapping (`Env.RawParam.*` for every value, `Env.Param.*` for every value
+/// other than a PATH or LIST[PATH], with the same types and values), and
+/// every entry names an Environment parameter symbol. The two are the two
+/// homes of that rule, in transport and in decoded form.
+fn check_environment_parameter_table(
+    job: &Job,
+    step: &openjd_model::job::Step,
+    values: &openjd_model::job::EnvironmentParameterValues,
+) {
+    let table = values.environment_symbol_table(None).unwrap_or_else(|e| {
+        panic!(
+            "ORACLE VIOLATION: step {:?}: environment_symbol_table refuses create_job's values for {:?}: {e}",
+            step.name, values.environment
+        )
+    });
+    let names_are_symbols = table
+        .as_value()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.get("name").and_then(serde_json::Value::as_str))
+        .all(openjd_model::job::is_environment_parameter_symbol);
+    // A PATH value stays as written in the POSIX format, as a Session reads
+    // an unmapped one.
+    let posix = PathFormat::Posix;
+    let mut bound = SymbolTable::new();
+    for entry in values.values.entries().into_iter().flatten().flatten() {
+        let value = entry.decode(posix).unwrap_or_else(|e| {
+            panic!("ORACLE VIOLATION: create_job's value does not decode: {e}")
+        });
+        openjd_model::job::bind_environment_parameter(&mut bound, entry.name, &value, None, |e| e)
+            .unwrap_or_else(|e| panic!("ORACLE VIOLATION: binding failed: {e}"));
+    }
+    // The Session's caller writes the values onto the Environment's own
+    // symbol table, as `openjd run` does: every other entry of that symbol table is kept
+    // as it is, and the values are the same entries.
+    let own = job
+        .job_environments
+        .iter()
+        .flatten()
+        .enumerate()
+        .find(|(i, env)| {
+            env.name == values.environment
+                && job
+                    .job_environment_documents
+                    .as_ref()
+                    .and_then(|documents| documents.get(*i))
+                    .cloned()
+                    .unwrap_or_default()
+                    == values.document
+        })
+        .and_then(|(_, env)| env.resolved_symtab.as_ref());
+    let on_own = values.environment_symbol_table(own).unwrap_or_else(|e| {
+        panic!(
+            "ORACLE VIOLATION: step {:?}: environment_symbol_table refuses {:?}'s own symbol table: {e}",
+            step.name, values.environment
+        )
+    });
+    let split = |t: &SerializedSymbolTable, parameters: bool| -> Vec<serde_json::Value> {
+        t.as_value()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| {
+                e.get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(openjd_model::job::is_environment_parameter_symbol)
+                    == parameters
+            })
+            .cloned()
+            .collect()
+    };
+    let mut kept = own.map(|t| split(t, false)).unwrap_or_default();
+    kept.sort_by_cached_key(|e| {
+        e.get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    });
+    oracle!(
+        split(&on_own, true) == split(&table, true) && split(&on_own, false) == kept,
+        "step {:?}: environment_symbol_table on {:?}'s own symbol table gives {:?}",
+        step.name,
+        values.environment,
+        on_own
+    );
+    let decoded = table
+        .to_symtab(posix)
+        .map(|t| SerializedSymbolTable::from_symtab(&t));
+    oracle!(
+        names_are_symbols
+            && decoded.as_ref().ok() == Some(&SerializedSymbolTable::from_symtab(&bound)),
+        "step {:?}: environment_symbol_table for {:?} gives {:?}, bind_environment_parameter {:?}",
+        step.name,
+        values.environment,
+        decoded,
+        SerializedSymbolTable::from_symtab(&bound)
+    );
 }
 
 /// Each Job Parameter value bound as an Environment parameter of its name

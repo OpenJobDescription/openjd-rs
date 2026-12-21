@@ -194,11 +194,13 @@ impl RunContext {
         }
     }
 
-    /// Enter `env`. `job_environment` names the Job Environment it is and
-    /// carries its Environment parameter values (`ENV_PARAMS`), if it
-    /// declares parameters; it is `None` for a Step Environment, which
-    /// declares none. The values are printed after the banner, as given
-    /// (before path mapping).
+    /// Enter `env` with `symtab`. `job_environment` names the Job
+    /// Environment it is and carries its Environment parameter values
+    /// (`ENV_PARAMS`), if it declares parameters; it is `None` for a Step
+    /// Environment, which declares none. The values are printed after the
+    /// banner, as given (before path mapping), and travel to the Session in
+    /// the symbol table it enters with
+    /// ([`EnvironmentParameterValues::environment_symbol_table`]).
     async fn enter_environment(
         &mut self,
         env: &Environment,
@@ -208,15 +210,31 @@ impl RunContext {
     ) {
         let values = job_environment.as_ref().and_then(|j| j.values.as_ref());
         self.print_action_banner(&format!("Entering Environment: {name}"));
-        if let Some(values) = values {
-            println!("{}\tEnvironment parameter values:", self.timestamp());
-            for (name, ty, value) in crate::common::environment_parameter_entries(values) {
-                println!("{}\t{name}({ty}) = {value}", self.timestamp());
+        let symtab = match values {
+            None => symtab,
+            Some(values) => {
+                println!("{}\tEnvironment parameter values:", self.timestamp());
+                for (name, ty, value) in crate::common::environment_parameter_entries(values) {
+                    println!("{}\t{name}({ty}) = {value}", self.timestamp());
+                }
+                match values.environment_symbol_table(symtab.as_ref()) {
+                    Ok(table) => Some(table),
+                    Err(e) => {
+                        // `run` gets its Job only from `create_job`, whose
+                        // values always give a symbol table (the fuzz crate's model
+                        // target checks this on every Job it creates), so
+                        // this is not reached; it fails the run rather than
+                        // enter without the values.
+                        eprintln!("ERROR: Environment setup failed: {e}");
+                        self.session_failed = true;
+                        return;
+                    }
+                }
             }
-        }
+        };
         match self
             .session
-            .enter_environment(env, symtab.as_ref(), values, None, None)
+            .enter_environment(env, symtab.as_ref(), None, None)
             .await
         {
             Ok(identifier) => self.entered_envs.push(EnteredEnvironment {

@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use openjd_expr::function_library::FunctionLibrary;
 use openjd_expr::path_mapping::{PathMapper, PathMappingRule};
-use openjd_model::job::{Environment, EnvironmentParameterValues, StepScript};
+use openjd_model::job::{Environment, StepScript};
 use openjd_model::symbol_table::SymbolTable;
 use openjd_model::types::JobParameterValues;
 use tokio_util::sync::CancellationToken;
@@ -633,12 +633,15 @@ pub struct Session {
     /// files do not accumulate on disk; contents are re-written per invocation
     /// so each invocation starts from the authored content.
     wrap_env_file_records: HashMap<EnvironmentIdentifier, EmbeddedFiles>,
-    /// `ENV_PARAMS`: the Environment parameter values each entered
-    /// Environment was entered with, keyed by identifier. Kept until the
-    /// Environment is exited, so its `onEnter`, wrap hooks, and `onExit`
-    /// all bind the same `Env.Param.*` / `Env.RawParam.*` values (Template
-    /// Schemas §3.2.2). An Environment entered without values has no entry.
-    environment_parameters: HashMap<EnvironmentIdentifier, EnvironmentParameterValues>,
+    /// `ENV_PARAMS`: the `Env.Param.*` / `Env.RawParam.*` entries of the
+    /// symbol table each entered Environment was entered with, keyed by
+    /// identifier, as transport entries. Kept until the Environment is
+    /// exited, so its `onEnter`, wrap hooks, and `onExit` all bind the same
+    /// values (Template Schemas §3.2.2), each path-mapped with the rules
+    /// current at that use. An Environment entered with no such entries
+    /// has no entry.
+    environment_parameter_tables:
+        HashMap<EnvironmentIdentifier, openjd_expr::SerializedSymbolTable>,
     // Env var tracking
     env_vars: HashMap<String, String>,
     process_env: HashMap<String, String>,
@@ -690,7 +693,7 @@ impl Session {
             environments: HashMap::new(),
             environments_entered: Vec::new(),
             wrap_env_file_records: HashMap::new(),
-            environment_parameters: HashMap::new(),
+            environment_parameter_tables: HashMap::new(),
             env_vars: HashMap::new(),
             process_env: HashMap::new(),
             created_env_vars: HashMap::new(),
@@ -962,7 +965,7 @@ impl Session {
             environments: HashMap::new(),
             environments_entered: Vec::new(),
             wrap_env_file_records: HashMap::new(),
-            environment_parameters: HashMap::new(),
+            environment_parameter_tables: HashMap::new(),
             env_vars: HashMap::new(),
             process_env,
             created_env_vars: HashMap::new(),
@@ -1478,40 +1481,62 @@ impl Session {
     /// script `let` bindings and actions resolve against the argument when it
     /// is given, and against `env.resolved_symtab` otherwise; with neither, the
     /// session builds the table from its job parameter values. If both are
-    /// supplied, the argument wins. The table used is folded onto the stored
-    /// environment, so readers that run after this call returns, such as
+    /// supplied, the argument replaces the Environment's own symbol table; the two
+    /// are not merged. The symbol table used replaces the stored environment's, so
+    /// readers that run after this call returns, such as
     /// [`exit_environment`](Self::exit_environment) and the RFC 0008 wrap
     /// hooks, see the same table either way.
     ///
-    /// `parameters` is the Environment's parameter values (`ENV_PARAMS`,
-    /// Template Schemas §3.2.2): the entry of the Step's
-    /// [`environment_parameters`](openjd_model::job::Step::environment_parameters)
-    /// for this Environment, or `None` for an Environment that declares no
-    /// parameters, which binds no `Env.Param.*` or `Env.RawParam.*` symbols.
-    /// Its `environment` must equal `env.name`; its `document` is not checked,
-    /// since a `job::Environment` does not record its document, so the caller
-    /// picks the entry by `(document, environment)`. Each entry of its `values`
-    /// table is bound as `Env.Param.<name>` and `Env.RawParam.<name>` for
-    /// this Environment's `variables`, its script `let` bindings, `onEnter`,
-    /// `onExit`, embedded files, and (when it defines RFC 0008 wrap hooks)
-    /// its wrap hooks, and for nothing else: not for Tasks, other
-    /// Environments, or a wrap hook of another Environment that wraps this
-    /// one's actions. A PATH value, and each element of a `LIST[PATH]` value,
-    /// is path-mapped in `Env.Param.<name>` with the Session's rules and left
-    /// as given in `Env.RawParam.<name>`. Values are not checked against the
-    /// parameter definitions: job creation already did, and path mapping does
-    /// not re-check them (§4.5). The Session keeps the values until the
-    /// Environment is exited; read them back with
-    /// [`environment_parameters`](Self::environment_parameters).
+    /// `ENV_PARAMS`: the Environment's parameter values (Template Schemas
+    /// §3.2.2) travel in the symbol table as transport entries:
+    /// `Env.RawParam.<name>` for every value, and `Env.Param.<name>` for
+    /// every value that is not a PATH or `LIST[PATH]`, as
+    /// [`EnvironmentParameterValues::environment_symbol_table`](openjd_model::job::EnvironmentParameterValues::environment_symbol_table)
+    /// writes them from a Step's
+    /// [`environment_parameters_for`](openjd_model::job::Step::environment_parameters_for)
+    /// entry for this Environment. A PATH value is a `string` under
+    /// `Env.RawParam` only, and the Session binds `Env.Param.<name>` as that
+    /// string path-mapped with its rules, a `path` in the host format; a
+    /// `LIST[PATH]` value is a `list[string]` under `Env.RawParam` only, and
+    /// becomes a `list[path]` mapped element by element. This is the rule
+    /// the Session applies to `Param.*` for PATH Job Parameters, with one
+    /// difference: the Session knows a Job Parameter's type, but not an
+    /// Environment parameter's, so the symbol table's shape tells it which values
+    /// to map. A value with both names is bound as given under each, so a
+    /// caller that builds the symbol table itself must send a PATH or `LIST[PATH]`
+    /// value under `Env.RawParam` only, and a STRING or `LIST[STRING]` value
+    /// under both names: a PATH sent under both names as a `string` is bound
+    /// without path mapping, and a STRING sent under `Env.RawParam` only is
+    /// path-mapped and bound as a `path`, and the Session cannot tell either
+    /// from a correct symbol table. These symbols are
+    /// bound for this Environment's `variables`, its script `let`
+    /// bindings, `onEnter`, `onExit`, embedded files, and (when it defines
+    /// RFC 0008 wrap hooks) its wrap hooks, and for nothing else: not for
+    /// Tasks, other Environments, or a wrap hook of another Environment
+    /// that wraps this one's actions. Values are not checked against the
+    /// parameter definitions: job creation already did, and path mapping
+    /// does not re-check them (§4.5). The Session keeps them until the
+    /// Environment is exited, and its `onExit` binds them whatever symbol table
+    /// [`exit_environment`](Self::exit_environment) is given. A symbol table with
+    /// no such entries binds no `Env.Param.*` or `Env.RawParam.*` symbols.
     ///
     /// # Errors
     ///
     /// [`SessionError::InvalidState`] if the session isn't `Ready`,
     /// [`SessionError::DuplicateEnvironment`] if `identifier` is already
     /// entered, or [`SessionError::MultipleWrapEnvironments`] under the RFC
-    /// 0008 single-layer rule. With `parameters`, also
-    /// [`SessionError::InvalidEnvironmentParameters`] when they name another
-    /// Environment or their table cannot be bound, and
+    /// 0008 single-layer rule. With Environment parameter symbols in the
+    /// symbol table, also [`SessionError::InvalidEnvironmentParameters`] when they
+    /// cannot be bound, at the first of these for the first parameter in
+    /// name order: a name whose text after the prefix is not a parameter
+    /// name, a repeated
+    /// symbol, an entry that does not read (no string `type`, a `type` that
+    /// does not parse, no `value`), an `Env.Param.<name>` of type `path` or
+    /// `list[path]`, an `Env.Param.<name>` with no `Env.RawParam.<name>`, an
+    /// `Env.RawParam.<name>` whose type is not an Environment parameter's or
+    /// is `path` or `list[path]`, two names whose types differ, a value that
+    /// does not decode, or an `Env.RawParam.<name>` alone that is not a
+    /// `string` or `list[string]` of JSON strings; and
     /// [`SessionError::Runtime`] when a PATH value, or an element of a
     /// `LIST[PATH]` value, is longer than
     /// [`MAX_PATH_LEN`](openjd_expr::path_mapping::MAX_PATH_LEN) bytes, so
@@ -1535,18 +1560,11 @@ impl Session {
         &mut self,
         env: &Environment,
         resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
-        parameters: Option<&EnvironmentParameterValues>,
         identifier: Option<&str>,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<String, SessionError> {
         let (id, _stdout) = self
-            .enter_environment_with_output(
-                env,
-                resolved_symtab,
-                parameters,
-                identifier,
-                os_env_vars,
-            )
+            .enter_environment_with_output(env, resolved_symtab, identifier, os_env_vars)
             .await?;
         Ok(id)
     }
@@ -1557,11 +1575,11 @@ impl Session {
     /// [`SessionConfig::debug_collect_stdout`] is false, since the Session
     /// captures it only then.
     ///
-    /// `resolved_symtab`, `parameters`, `identifier` and `os_env_vars` are as
-    /// for [`enter_environment`](Self::enter_environment): `parameters` is
-    /// the Environment's parameter values (`ENV_PARAMS`, Template Schemas
-    /// §3.2.2), bound as `Env.Param.*` and `Env.RawParam.*` for this
-    /// Environment only, or `None` for an Environment that declares none.
+    /// `resolved_symtab`, `identifier` and `os_env_vars` are as for
+    /// [`enter_environment`](Self::enter_environment), including the
+    /// Environment parameter values (`ENV_PARAMS`, Template Schemas §3.2.2)
+    /// the symbol table carries as `Env.RawParam.*` and `Env.Param.*`, bound for
+    /// this Environment only.
     ///
     /// # Errors
     ///
@@ -1570,7 +1588,6 @@ impl Session {
         &mut self,
         env: &Environment,
         resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
-        parameters: Option<&EnvironmentParameterValues>,
         identifier: Option<&str>,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<(String, String), SessionError> {
@@ -1607,45 +1624,45 @@ impl Session {
             }
         }
 
-        // ENV_PARAMS: bind this Environment's own parameter values. Checked
+        // A caller may supply an environment's resolved symbol table either on
+        // `Environment::resolved_symtab` or through the `resolved_symtab`
+        // argument; the argument, the more specific input for this entry,
+        // replaces the Environment's own symbol table. ENV_PARAMS: the
+        // symbol table's `Env.Param.*` / `Env.RawParam.*` entries are this
+        // Environment's own parameter values. They are split off, so the rest
+        // is the symbol table every action of the Environment, and a wrap hook
+        // that wraps one, starts from,
+        // and bound only in the Environment's own scope. They are checked
         // here, before any state for the Environment is recorded, so a
         // rejected entry leaves the Session Ready with nothing to clean up.
-        let env_param_symbols = match parameters {
-            Some(p) => {
-                if p.environment != env.name {
-                    return Err(SessionError::InvalidEnvironmentParameters {
-                        environment: env.name.clone(),
-                        reason: format!(
-                            "the values are for Environment '{}'.",
-                            shortened(&p.environment)
-                        ),
-                    });
-                }
-                Some(self.environment_parameter_symbols(&env.name, p)?)
+        let (base_symtab, env_param_table) = match resolved_symtab.or(env.resolved_symtab.as_ref())
+        {
+            Some(table) => {
+                let (base, params) = split_environment_parameter_symbols(table);
+                (Some(base.into_owned()), params)
             }
-            None => None,
+            None => (None, None),
         };
+        let env_param_symbols = env_param_table
+            .as_ref()
+            .map(|table| self.environment_parameter_symbols(&env.name, table))
+            .transpose()?;
 
         let identifier = match identifier {
             Some(id) => id.to_string(),
             None => format!("{}:{}", self.session_id, uuid::Uuid::new_v4().simple()),
         };
-        // A caller may supply an environment's resolved symbol table either on
-        // `Environment::resolved_symtab` or through the `resolved_symtab`
-        // argument. Both must survive for the lifetime of the environment,
+        // The symbol table must survive for the lifetime of the environment,
         // because RFC 0008 wrap hooks read the wrap environment's own scope off
-        // the *stored* `Environment` long after this call returns. Fold the
-        // argument onto our own copy so there is exactly one place to read
-        // from. The argument wins on conflict: it is the more specific input
-        // for this particular entry.
+        // the *stored* `Environment` long after this call returns. Store it,
+        // without its Environment parameter symbols, in place of our own
+        // copy's symbol table, so there is exactly one place to read from.
         let mut stored_env = env.clone();
-        if let Some(st) = resolved_symtab {
-            stored_env.resolved_symtab = Some(st.clone());
-        }
+        stored_env.resolved_symtab = base_symtab;
         self.environments.insert(identifier.clone(), stored_env);
-        if let Some(p) = parameters {
-            self.environment_parameters
-                .insert(identifier.clone(), p.clone());
+        if let Some(table) = env_param_table {
+            self.environment_parameter_tables
+                .insert(identifier.clone(), table);
         }
         self.environments_entered.push(identifier.clone());
         self.created_env_vars
@@ -1964,7 +1981,10 @@ impl Session {
     ///
     /// The `onExit` resolves against `resolved_symtab` when it is given, and
     /// against the table the environment was entered with otherwise (see
-    /// [`enter_environment`](Self::enter_environment)).
+    /// [`enter_environment`](Self::enter_environment)). Either way it binds
+    /// the Environment parameter values (`ENV_PARAMS`) the environment was
+    /// entered with: any `Env.Param.*` or `Env.RawParam.*` entry of
+    /// `resolved_symtab` is ignored.
     ///
     /// # Errors
     ///
@@ -2025,7 +2045,9 @@ impl Session {
         }
 
         // ENV_PARAMS: the onExit binds the values the Environment was
-        // entered with (How Jobs Are Run, Environment Parameters), not anything the caller passes now.
+        // entered with (How Jobs Are Run, Environment Parameters), not anything the caller passes now:
+        // the exit-time symbol table's `Env.Param.*` / `Env.RawParam.*` entries are
+        // dropped below.
         // This rebuilds the symbols enter built from the same stored values.
         // It cannot fail here once enter succeeded: the only step that reads
         // more than the values is path mapping, which reads the current
@@ -2051,7 +2073,7 @@ impl Session {
             }
         })?;
         self.environments_entered.pop();
-        self.environment_parameters.remove(identifier);
+        self.environment_parameter_tables.remove(identifier);
 
         // Evict the wrap-env file cache unconditionally alongside other
         // environment teardown. This runs before the exit script so the
@@ -2075,7 +2097,10 @@ impl Session {
         // same way. Only when neither builds does the exit fail here, with
         // the exit-time error. The bad exit-time input is logged as a
         // warning after the banner; the action is the onExit's own.
-        let resolved_symtab = resolved_symtab.or(env.resolved_symtab.as_ref());
+        // The stored symbol table has no Environment parameter symbols (enter split
+        // them off), and the exit-time symbol table's are dropped the same way.
+        let exit_symtab = resolved_symtab.map(|t| split_environment_parameter_symbols(t).0);
+        let resolved_symtab = exit_symtab.as_deref().or(env.resolved_symtab.as_ref());
         let built = match self.build_symbol_table(None, resolved_symtab) {
             Ok(symtab) => Ok((symtab, None)),
             Err(e) if env.resolved_symtab.as_ref() != resolved_symtab => {
@@ -3006,59 +3031,62 @@ impl Session {
         &self.job_parameter_values
     }
 
-    /// The Environment parameter values (`ENV_PARAMS`) that the entered
-    /// Environment `identifier` was entered with: the `parameters` argument
-    /// of [`enter_environment`](Self::enter_environment) or
-    /// [`enter_environment_with_output`](Self::enter_environment_with_output).
-    ///
-    /// `None` when no such Environment is entered, or when it was entered
-    /// without values. A scheduler compares these with a Step's
-    /// [`environment_parameters`](openjd_model::job::Step::environment_parameters)
-    /// (using [`EnvironmentParameterValues::values_equal`]) to decide whether
-    /// this Session may run the Step's Tasks (How Jobs Are Run, Environment
-    /// Parameters; Template Schemas §3.2.2 defines equality).
-    pub fn environment_parameters(&self, identifier: &str) -> Option<&EnvironmentParameterValues> {
-        self.environment_parameters.get(identifier)
-    }
-
     /// The `Env.Param.*` / `Env.RawParam.*` symbols of the entered
     /// Environment `identifier`, from the values it was entered with, mapped
     /// with the Session's current path-mapping rules. `Ok(None)` when the
-    /// Environment was entered without values.
+    /// Environment was entered without values, or is not entered.
     fn stored_environment_parameter_symbols(
         &self,
         identifier: &EnvironmentIdentifier,
     ) -> Result<Option<SymbolTable>, SessionError> {
-        self.environment_parameters
+        let Some(table) = self.environment_parameter_tables.get(identifier) else {
+            return Ok(None);
+        };
+        // An Environment's entry here is made and removed with its entry in
+        // `environments`, at enter and exit.
+        let name = self
+            .environments
             .get(identifier)
-            .map(|p| self.environment_parameter_symbols(&p.environment, p))
-            .transpose()
+            .map_or("", |env| env.name.as_str());
+        self.environment_parameter_symbols(name, table).map(Some)
     }
 
-    /// Build the `Env.Param.<name>` and `Env.RawParam.<name>` symbols for
-    /// one Environment's parameter values (`ENV_PARAMS`, Template Schemas
-    /// §4.5).
+    /// Build the `Env.Param.<name>` and `Env.RawParam.<name>` symbols of
+    /// one Environment (`ENV_PARAMS`, Template Schemas §4.5) from the
+    /// Environment parameter entries of the symbol table it is entered with, as
+    /// [`split_environment_parameter_symbols`] takes them out.
     ///
-    /// Each transport entry is `{name, type, value}` with a bare parameter
-    /// name and the type of an Environment parameter, and each is decoded on
-    /// its own so an error names its parameter. Each name, type, value or
-    /// error text from the caller that a message quotes keeps at most its
-    /// first and last 50 characters ([`shortened`]). A `path` value is the unmapped string as the Job stores
-    /// it, of any form (Template Schemas §4.5 item 3): `Env.RawParam` gets
-    /// it unchanged as a `string`, and
-    /// `Env.Param` gets it path-mapped with the Session's rules as a `path`
-    /// in the host format, as `Param.*` does for a PATH Job Parameter. A
-    /// `list[path]` value is handled the same way element by element
-    /// (`list[string]` raw, `list[path]` mapped). Every other value decodes
-    /// with its type and is bound unchanged under both names. Nothing is
-    /// checked against the parameter definitions (§4.5: path mapping does
-    /// not re-check constraints).
+    /// Each transport entry is `{name, type, value}`, named
+    /// `Env.RawParam.<name>` or `Env.Param.<name>` with `<name>` a parameter
+    /// name, and each is decoded on its own so an error names its symbol.
+    /// The parameters are checked one at a time in byte-wise name order,
+    /// every check of one (reading its entries included) before any of the
+    /// next, so that when several are invalid the error names the same one
+    /// whatever order the symbol table lists them in. Each
+    /// name, type, value or error text from the caller that a message
+    /// quotes keeps at most its first and last 50 characters
+    /// ([`shortened`]).
+    ///
+    /// A parameter with both names is bound as given under each: the two
+    /// must have the same type, the type of an Environment parameter other
+    /// than PATH and `LIST[PATH]`. A parameter with `Env.RawParam.<name>`
+    /// alone is a PATH or `LIST[PATH]` value, the unmapped string as the Job
+    /// stores it, of any form (Template Schemas §4.5 item 3): a `string`
+    /// gets `Env.Param.<name>` path-mapped with the Session's rules as a
+    /// `path` in the host format, as `Param.*` does for a PATH Job
+    /// Parameter, and a `list[string]` a `list[path]` mapped element by
+    /// element, through [`bind_environment_parameter`](openjd_model::job::bind_environment_parameter).
+    /// An `Env.Param.<name>` of type `path` or `list[path]` is rejected: a
+    /// symbol table from a host that cannot know this Session's path mapping
+    /// would otherwise be bound without it. Nothing is checked against the
+    /// parameter definitions (§4.5: path mapping does not re-check
+    /// constraints).
     fn environment_parameter_symbols(
         &self,
         environment: &str,
-        params: &EnvironmentParameterValues,
+        table: &openjd_expr::SerializedSymbolTable,
     ) -> Result<SymbolTable, SessionError> {
-        use openjd_expr::{ExprType, ExprValue};
+        use openjd_expr::{ExprType, ExprValue, SerializedSymbolTableEntry};
         let host = openjd_expr::path_mapping::PathFormat::host();
         let invalid = |reason: String| SessionError::InvalidEnvironmentParameters {
             environment: environment.to_string(),
@@ -3066,94 +3094,214 @@ impl Session {
         };
         use openjd_expr::SerializedSymbolTableError as E;
         let reason = |e: E| match e {
-            E::NotAnArray => "the values table is not a JSON array of entries.".to_string(),
-            E::NoName(index) => format!("entry {index} has no string 'name'."),
-            E::NoType(name) => format!("parameter '{}' has no string 'type'.", shortened(&name)),
+            E::NoType(name) => format!("'{}' has no string 'type'.", shortened(&name)),
             E::BadType {
                 name,
                 type_str,
                 reason,
             } => format!(
-                "parameter '{}': type '{}' is not an expression type ({}).",
+                "'{}': type '{}' is not an expression type ({}).",
                 shortened(&name),
                 shortened(&type_str),
                 shortened(&reason)
             ),
-            E::NoValue(name) => format!("parameter '{}' has no 'value'.", shortened(&name)),
-            E::TooManyEntries(n) => format!(
-                "the values table has {n} entries, more than the limit of {}.",
-                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
-            ),
+            E::NoValue(name) => format!("'{}' has no 'value'.", shortened(&name)),
+            // `split_environment_parameter_symbols` takes only named
+            // entries out of an array within the cap.
             other => other.to_string(),
         };
-        let mut layer = SymbolTable::new();
-        let mut seen = HashSet::new();
-        for entry in params.values.entries().map_err(|e| invalid(reason(e)))? {
-            let entry = entry.map_err(|e| invalid(reason(e)))?;
-            let (name, ty, value) = (entry.name, &entry.ty, entry.value);
-            let quoted = shortened(name);
-            if !openjd_model::template::is_identifier(name) {
-                // A dotted name is most likely a full symbol such as
-                // `Env.Param.X`; say what the key should be.
-                return Err(invalid(if name.contains('.') {
-                    format!(
-                        "'{quoted}' is not a parameter name; each entry must be keyed by the bare name."
-                    )
-                } else {
-                    format!(
-                        "'{quoted}' is not a parameter name; a name is a letter or '_' followed by \
-                         letters, digits, or '_'."
-                    )
-                }));
+        // The entries, ordered by parameter name and then `Env.RawParam`
+        // before `Env.Param` (a stable sort, so a repeat keeps its place), so
+        // that every check, a read error included, goes parameter by
+        // parameter in name order. Each name is a string
+        // ([`split_environment_parameter_symbols`] takes only those).
+        let parameter_key = |entry: &serde_json::Value| -> (String, u8) {
+            let name = entry
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            match name.strip_prefix("Env.RawParam.") {
+                Some(name) => (name.to_string(), 0),
+                None => (
+                    name.strip_prefix("Env.Param.").unwrap_or(name).to_string(),
+                    1,
+                ),
             }
-            if !seen.insert(name) {
+        };
+        // The symbol table is an array of named entries within the cap
+        // ([`split_environment_parameter_symbols`] takes no other), so the
+        // copy is bounded.
+        let mut sorted = table.as_value().as_array().cloned().unwrap_or_default();
+        sorted.sort_by_cached_key(parameter_key);
+        let sorted =
+            openjd_expr::SerializedSymbolTable::from_value(serde_json::Value::Array(sorted));
+        // Each parameter's `Env.RawParam` and `Env.Param` entries, or its
+        // first error, checked in a fixed order so that which error is
+        // reported never depends on the symbol table's order: a name that is not
+        // an identifier, then a repeated symbol (`Env.RawParam` first), then
+        // an entry that does not read (`Env.RawParam` first; with no
+        // repeats each name has at most one). A parameter's error is reported when its turn
+        // comes in the loop after this one, so it never comes before a check
+        // of an earlier parameter.
+        type Entries<'t> = [Option<SerializedSymbolTableEntry<'t>>; 2];
+        let json_entries = sorted.as_value().as_array().map_or(&[][..], Vec::as_slice);
+        let mut read_entries: Vec<_> = sorted
+            .entries()
+            .map_err(|e| invalid(reason(e)))?
+            .map(Some)
+            .collect();
+        let mut parameters: Vec<(String, Result<Entries<'_>, SessionError>)> = Vec::new();
+        let mut start = 0;
+        while start < json_entries.len() {
+            let (name, _) = parameter_key(&json_entries[start]);
+            let end = start
+                + json_entries[start..]
+                    .iter()
+                    .take_while(|e| parameter_key(e).0 == name)
+                    .count();
+            let group = &json_entries[start..end];
+            let symbol = |e: &serde_json::Value| {
+                shortened(
+                    e.get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default(),
+                )
+                .into_owned()
+            };
+            let repeated = [0, 1].into_iter().find_map(|slot| {
+                let mut of_slot = group.iter().filter(|e| parameter_key(e).1 == slot);
+                of_slot.nth(1).map(symbol)
+            });
+            let checked = if !openjd_model::template::is_identifier(&name) {
+                Err(invalid(format!(
+                    "'{}': '{}' is not a parameter name; a parameter name is a letter or '_' \
+                     followed by letters, digits, or '_'.",
+                    symbol(&group[0]),
+                    shortened(&name)
+                )))
+            } else if let Some(quoted) = repeated {
+                Err(invalid(format!("'{quoted}' appears more than once.")))
+            } else {
+                let mut slots = Entries::default();
+                read_entries[start..end]
+                    .iter_mut()
+                    .zip(group)
+                    .try_for_each(|(entry, json_entry)| {
+                        let entry = entry.take().expect("each entry is read once");
+                        slots[usize::from(parameter_key(json_entry).1)] =
+                            Some(entry.map_err(|e| invalid(reason(e)))?);
+                        Ok(())
+                    })
+                    .map(|()| slots)
+            };
+            parameters.push((name, checked));
+            start = end;
+        }
+        let is_path_or_path_list = |ty: &ExprType| {
+            *ty == ExprType::PATH || ty.list_element_type() == Some(&ExprType::PATH)
+        };
+        let mut layer = SymbolTable::new();
+        for (name, group) in parameters {
+            let [raw, param_entry] = group?;
+            let name = name.as_str();
+            let quote = |prefix: &str| shortened(&format!("Env.{prefix}.{name}")).into_owned();
+            let (raw_quoted, param_quoted) = (quote("RawParam"), quote("Param"));
+            // A conversion error can quote the whole value, so it is shortened too.
+            let in_symbol = |key: &str, e: String| invalid(format!("'{key}': {}", shortened(&e)));
+            if let Some(ty) = param_entry
+                .as_ref()
+                .map(|m| &m.ty)
+                .filter(|ty| is_path_or_path_list(ty))
+            {
                 return Err(invalid(format!(
-                    "parameter '{quoted}' appears more than once."
+                    "'{param_quoted}' has type '{}'; a PATH or LIST[PATH] value is sent only as \
+                     '{raw_quoted}', a string or a list[string], and the Session path-maps it.",
+                    shortened(&ty.to_string())
                 )));
             }
-            // A conversion error can quote the whole value, so it is shortened too.
-            let in_parameter =
-                |e: String| invalid(format!("parameter '{quoted}': {}", shortened(&e)));
+            let Some(raw) = raw else {
+                return Err(invalid(format!("'{param_quoted}' has no '{raw_quoted}'.")));
+            };
             // Only the type of an Environment parameter, which is any Job
             // Parameter type available with EXPR (Template Schemas §4.5),
             // can come from job creation; any other expression type is
             // rejected rather than bound without path mapping.
-            if !openjd_model::JobParameterType::from_spec_str(&ty.to_string())
-                .is_some_and(|t| t.expr_type() == *ty)
+            if !openjd_model::JobParameterType::from_spec_str(&raw.ty.to_string())
+                .is_some_and(|t| t.expr_type() == raw.ty)
             {
                 return Err(invalid(format!(
-                    "parameter '{quoted}': type '{}' is not the type of an Environment parameter.",
-                    shortened(&ty.to_string())
+                    "'{raw_quoted}': type '{}' is not the type of an Environment parameter.",
+                    shortened(&raw.ty.to_string())
                 )));
             }
-            // A path value is the unmapped string as given: a POSIX `path`
-            // keeps its separators.
+            if is_path_or_path_list(&raw.ty) {
+                return Err(invalid(format!(
+                    "'{raw_quoted}' has type '{}'; a PATH value is sent as a string and a LIST[PATH] \
+                     value as a list[string].",
+                    shortened(&raw.ty.to_string())
+                )));
+            }
+            if let Some(param_entry) = param_entry {
+                if param_entry.ty != raw.ty {
+                    return Err(invalid(format!(
+                        "'{param_quoted}' has type '{}' and '{raw_quoted}' type '{}'; they must be the \
+                         same.",
+                        shortened(&param_entry.ty.to_string()),
+                        shortened(&raw.ty.to_string())
+                    )));
+                }
+                for (key, entry) in [(&raw_quoted, &raw), (&param_quoted, &param_entry)] {
+                    let value = entry
+                        .decode(host)
+                        .map_err(|e| in_symbol(key, format!("{e}.")))?;
+                    layer
+                        .set(entry.name, value)
+                        // It fails only on a key conflict, which the fresh
+                        // layer, the identifier names and the repeat check
+                        // rule out.
+                        .map_err(|e| {
+                            invalid(shortened(&format!("cannot bind '{key}': {e}")).into_owned())
+                        })?;
+                }
+                continue;
+            }
+            // `Env.RawParam` alone: the unmapped string of a PATH value, or
+            // of each element of a LIST[PATH] one. A POSIX `path` keeps its
+            // separators.
             let unmapped =
                 |s: &str| ExprValue::new_path(s, openjd_expr::path_mapping::PathFormat::Posix);
-            let value = if *ty == ExprType::PATH {
-                unmapped(
-                    value.as_str().ok_or_else(|| {
-                        in_parameter("a path value must be a string.".to_string())
-                    })?,
-                )
-            } else if ExprType::list(ExprType::PATH).is_ok_and(|t| *ty == t) {
-                let elements = value
+            let value = if raw.ty == ExprType::STRING {
+                unmapped(raw.value.as_str().ok_or_else(|| {
+                    in_symbol(
+                        &raw_quoted,
+                        "a PATH value must be a JSON string.".to_string(),
+                    )
+                })?)
+            } else if raw.ty.list_element_type() == Some(&ExprType::STRING) {
+                let elements = raw
+                    .value
                     .as_array()
                     .and_then(|a| a.iter().map(|v| v.as_str().map(unmapped)).collect())
                     .ok_or_else(|| {
-                        in_parameter("a list[path] value must be a list of strings.".to_string())
+                        in_symbol(
+                            &raw_quoted,
+                            "a LIST[PATH] value must be a JSON list of strings.".to_string(),
+                        )
                     })?;
                 ExprValue::make_list(elements, ExprType::PATH)
-                    .map_err(|e| in_parameter(e.to_string()))?
+                    .map_err(|e| in_symbol(&raw_quoted, e.to_string()))?
             } else {
-                entry
-                    .decode(host)
-                    .map_err(|e| in_parameter(format!("{e}.")))?
+                return Err(invalid(format!(
+                    "'{raw_quoted}' has type '{}' and there is no '{param_quoted}'; only a PATH value (a \
+                     string) or a LIST[PATH] value (a list[string]) is sent without its \
+                     Env.Param name.",
+                    shortened(&raw.ty.to_string())
+                )));
             };
-            // Only the path-length error quotes the key.
-            let key = format!("Env.Param.{quoted}");
-            let mut map = |raw: &str| {
-                self.apply_path_mapping_to_string(&key, raw)
+            // The path-length error quotes the key with its name shortened.
+            let mapping_quoted = format!("Env.Param.{}", shortened(name));
+            let mut map = |unmapped: &str| {
+                self.apply_path_mapping_to_string(&mapping_quoted, unmapped)
                     .map(|m| ExprValue::new_path(m, host))
             };
             openjd_model::job::bind_environment_parameter(
@@ -3761,6 +3909,49 @@ fn with_layer<'a>(base: &'a SymbolTable, layer: Option<&SymbolTable>) -> Cow<'a,
         }
         None => Cow::Borrowed(base),
     }
+}
+
+/// `ENV_PARAMS`: `table` without its Environment parameter symbols
+/// (`Env.Param.*` and `Env.RawParam.*` entries, by
+/// [`is_environment_parameter_symbol`](openjd_model::job::is_environment_parameter_symbol)),
+/// and those entries. `table` itself is returned, with `None`, when it has
+/// no such entries, and also when it is not a JSON array, has an entry
+/// with no string `name`, or has more than
+/// [`MAX_SYMBOL_TABLE_ENTRIES`](openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
+/// entries in all: those are left for the Session's deserialization of
+/// the symbol table to report, as for a symbol table with no Environment parameters, so
+/// the cap holds for the whole symbol table and nothing is copied first.
+fn split_environment_parameter_symbols(
+    table: &openjd_expr::SerializedSymbolTable,
+) -> (
+    Cow<'_, openjd_expr::SerializedSymbolTable>,
+    Option<openjd_expr::SerializedSymbolTable>,
+) {
+    let is_parameter = |entry: &serde_json::Value| {
+        entry
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(openjd_model::job::is_environment_parameter_symbol)
+    };
+    let Some(entries) = table.as_value().as_array() else {
+        return (Cow::Borrowed(table), None);
+    };
+    let named = |entry: &serde_json::Value| {
+        entry
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+    };
+    if entries.len() > openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+        || !entries.iter().all(named)
+        || !entries.iter().any(is_parameter)
+    {
+        return (Cow::Borrowed(table), None);
+    }
+    let (parameters, rest): (Vec<_>, Vec<_>) = entries.iter().cloned().partition(is_parameter);
+    let table =
+        |entries| openjd_expr::SerializedSymbolTable::from_value(serde_json::Value::Array(entries));
+    (Cow::Owned(table(rest)), Some(table(parameters)))
 }
 
 /// The wrap-hook context variable available in addition to

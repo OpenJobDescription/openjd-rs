@@ -273,7 +273,7 @@ async fn run_scenario(scenario_path: &Path) {
     if let Some(ref envs) = job.job_environments {
         for env in envs {
             match session
-                .enter_environment_with_output(env, env.resolved_symtab.as_ref(), None, None, None)
+                .enter_environment_with_output(env, env.resolved_symtab.as_ref(), None, None)
                 .await
             {
                 Ok((id, stdout)) => {
@@ -296,13 +296,7 @@ async fn run_scenario(scenario_path: &Path) {
         if let Some(ref envs) = step.step_environments {
             for env in envs {
                 match session
-                    .enter_environment_with_output(
-                        env,
-                        step.resolved_symtab.as_ref(),
-                        None,
-                        None,
-                        None,
-                    )
+                    .enter_environment_with_output(env, step.resolved_symtab.as_ref(), None, None)
                     .await
                 {
                     Ok((id, stdout)) => {

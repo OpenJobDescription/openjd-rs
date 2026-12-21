@@ -69,9 +69,7 @@ async fn test_env_enter_basic() {
         Some(make_action("sh", vec!["-c", "echo Hello"])),
         None,
     );
-    let result = session
-        .enter_environment(&env, None, None, None, None)
-        .await;
+    let result = session.enter_environment(&env, None, None, None).await;
     assert!(result.is_ok());
     assert!(!result.unwrap().is_empty());
 }
@@ -86,7 +84,7 @@ async fn test_env_exit_basic() {
         Some(make_action("sh", vec!["-c", "echo Goodbye"])),
     );
     let id = session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap();
     let result = session.exit_environment(&id, None, true, None).await;
@@ -105,9 +103,7 @@ async fn test_env_enter_no_action() {
         None,
         Some(make_action("sh", vec!["-c", "echo x"])),
     );
-    let result = session
-        .enter_environment(&env, None, None, None, None)
-        .await;
+    let result = session.enter_environment(&env, None, None, None).await;
     assert!(result.is_ok());
 }
 
@@ -121,7 +117,7 @@ async fn test_env_exit_no_action() {
         None,
     );
     let id = session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap();
     let result = session.exit_environment(&id, None, true, None).await;
@@ -142,7 +138,7 @@ async fn test_env_no_script() {
         resolved_symtab: None,
     };
     assert!(session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .is_ok());
     let id = session.environments_entered().last().unwrap().clone();
@@ -187,9 +183,7 @@ async fn test_env_with_embedded_files() {
         variables: None,
         resolved_symtab: None,
     };
-    let result = session
-        .enter_environment(&env, None, None, None, None)
-        .await;
+    let result = session.enter_environment(&env, None, None, None).await;
     assert!(result.is_ok());
 }
 
@@ -218,9 +212,7 @@ async fn test_env_with_variables() {
         variables: Some(vars),
         resolved_symtab: None,
     };
-    let result = session
-        .enter_environment(&env, None, None, None, None)
-        .await;
+    let result = session.enter_environment(&env, None, None, None).await;
     assert!(result.is_ok());
 }
 
@@ -240,7 +232,7 @@ async fn test_env_exit_removes_variables() {
         resolved_symtab: None,
     };
     session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap();
     let id = session.environments_entered().last().unwrap().clone();
@@ -302,7 +294,7 @@ async fn test_env_enter_fail() {
         None,
     );
     assert!(session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .is_err());
 }
@@ -319,7 +311,7 @@ async fn test_env_exit_fail() {
         Some(make_action("sh", vec!["-c", "exit 1"])),
     );
     let id = session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap();
     assert!(session
@@ -343,7 +335,7 @@ async fn test_env_sets_env_vars_via_stdout() {
         None,
     );
     session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap();
 
@@ -371,7 +363,7 @@ async fn test_env_unsets_env_vars_via_stdout() {
         None,
     );
     session
-        .enter_environment(&env1, None, None, None, None)
+        .enter_environment(&env1, None, None, None)
         .await
         .unwrap();
 
@@ -384,7 +376,7 @@ async fn test_env_unsets_env_vars_via_stdout() {
         None,
     );
     session
-        .enter_environment(&env2, None, None, None, None)
+        .enter_environment(&env2, None, None, None)
         .await
         .unwrap();
 
@@ -446,7 +438,7 @@ async fn test_redacted_env_via_stdout() {
         None,
     );
     session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap();
 
@@ -512,9 +504,7 @@ async fn test_env_with_resolved_variables() {
         variables: Some(vars),
         resolved_symtab: None,
     };
-    let result = session
-        .enter_environment(&env, None, None, None, None)
-        .await;
+    let result = session.enter_environment(&env, None, None, None).await;
     assert!(result.is_ok());
 }
 
@@ -554,7 +544,7 @@ async fn test_env_let_bindings_respect_lowered_memory_budget() {
         resolved_symtab: None,
     };
     let err = session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap_err();
     let msg = err.to_string();
@@ -599,9 +589,7 @@ async fn test_env_with_let_bindings_and_embedded_files() {
         variables: None,
         resolved_symtab: None,
     };
-    let result = session
-        .enter_environment(&env, None, None, None, None)
-        .await;
+    let result = session.enter_environment(&env, None, None, None).await;
     assert!(result.is_ok());
     // The configPath should resolve to the file path
     let config_path = files_dir.join("config.txt");
@@ -744,7 +732,7 @@ async fn test_job_env_without_argument_uses_its_own_resolved_symtab() {
     let mut session = session_with_job_parameters(&tmp, params);
 
     let (id, out) = session
-        .enter_environment_with_output(env, None, None, None, None)
+        .enter_environment_with_output(env, None, None, None)
         .await
         .unwrap();
     assert!(out.contains("ENTER:TJ-pv:pv:TJ-pv/pv:TJ-pv!"), "{out:?}");
@@ -779,7 +767,7 @@ async fn test_env_resolved_symtab_argument_wins_over_the_field() {
     let arg = job_name_symtab("ArgJob", "argp");
 
     let (id, out) = session
-        .enter_environment_with_output(env, Some(&arg), None, None, None)
+        .enter_environment_with_output(env, Some(&arg), None, None)
         .await
         .unwrap();
     assert!(
@@ -807,7 +795,7 @@ async fn test_exit_resolved_symtab_argument_wins_over_the_stored_table() {
     let mut session = session_with_job_parameters(&tmp, params);
 
     let id = session
-        .enter_environment(env, None, None, None, None)
+        .enter_environment(env, None, None, None)
         .await
         .unwrap();
     let out = session

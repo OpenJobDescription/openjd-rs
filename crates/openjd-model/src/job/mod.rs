@@ -455,13 +455,15 @@ impl std::fmt::Display for Document {
 /// `values` is a symbol table in transport form with one entry per
 /// parameter of the Environment, keyed by the bare parameter name. Each
 /// entry's `type` is the parameter's own expression type (`path` for PATH,
-/// `list[path]` for `LIST[PATH]`, `int` for INT, ...), so a Session can tell
-/// which values to path-map. PATH values are unmapped strings of any form,
+/// `list[path]` for `LIST[PATH]`, `int` for INT, ...), so
+/// [`environment_symbol_table`](Self::environment_symbol_table) can tell
+/// which values a Session must path-map. PATH values are unmapped strings of any form,
 /// used as given (§4.5 item 3). A FLOAT value keeps the text it was
 /// written with, which is the text a Session renders, so `3.10` and `3.1`
 /// are different values (§3.2.2). A RANGE_EXPR value is its
 /// canonical form, so two values that denote the same integers have one
-/// transport form (§3.2.2); a Session parses it. A Session binds them as
+/// transport form (§3.2.2); a Session parses it. A Session receives them in
+/// the symbol table `environment_symbol_table` writes, and binds them as
 /// `Env.Param.<name>` (path-mapped) and `Env.RawParam.<name>` (unmapped).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -488,13 +490,136 @@ impl EnvironmentParameterValues {
     pub(crate) fn equality_key(&self) -> String {
         equality_key(self.values.as_value())
     }
+
+    /// The symbol table a Session enters the Environment with for these
+    /// values (Template Schemas §4.5): `base` with `Env.RawParam.<name>`
+    /// added for every value, and `Env.Param.<name>` for every value whose
+    /// type is not `path` or `list[path]`, each with the entry's type and
+    /// value as stored. A PATH value is added as a `string` and a
+    /// `LIST[PATH]` value as a `list[string]`, under `Env.RawParam` only;
+    /// the Session that enters the Environment adds its `Env.Param.<name>`,
+    /// path-mapped with its rules, as it adds `Param.<name>` for a PATH Job
+    /// Parameter. For values `create_job` stored, every entry of the result
+    /// is then a correct symbol as it stands. These are the types and
+    /// values [`bind_environment_parameter`] binds with no `map_path`
+    /// (`Env.RawParam` of every value, `Env.Param` of the others), written
+    /// in transport form without decoding them; the fuzz crate's model
+    /// target checks that the two agree on every Job it creates.
+    ///
+    /// `base` is normally the Environment's own
+    /// [`resolved_symtab`](Environment::resolved_symtab), which carries the
+    /// other symbols its format strings read (`Job.Name`, an attached
+    /// Environment's `Param.*`, ...): a symbol table passed to
+    /// `Session::enter_environment` replaces the Environment's own, so with
+    /// `base` `None`, which gives the Environment parameter symbols alone,
+    /// those symbols are lost. Any `Env.Param.*` or `Env.RawParam.*` entry
+    /// of `base` is dropped, so the result carries exactly these values.
+    /// The result is in the canonical (name) order
+    /// [`SerializedSymbolTable::from_symtab`] writes. Values are not decoded
+    /// or checked: the Session that binds them does that, so a stored value
+    /// `create_job` would not write (a repeated name, a PATH that is not a
+    /// string) is copied as it is and the Session rejects it.
+    ///
+    /// # Errors
+    ///
+    /// A [`SerializedSymbolTableError`](openjd_expr::SerializedSymbolTableError)
+    /// when `values` does not read as a symbol table
+    /// ([`SerializedSymbolTable::entries`]), when `base` is not a JSON array
+    /// (`NotAnArray`), or when the result would hold more than
+    /// [`MAX_SYMBOL_TABLE_ENTRIES`](openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
+    /// entries (`TooManyEntries`): the entries kept from `base` are counted
+    /// before any is copied, and each added entry as it is added, so the
+    /// count the error gives is the first one over the cap.
+    pub fn environment_symbol_table(
+        &self,
+        base: Option<&SerializedSymbolTable>,
+    ) -> Result<SerializedSymbolTable, openjd_expr::SerializedSymbolTableError> {
+        use openjd_expr::{ExprType, SerializedSymbolTableError as E};
+        let kept = |entry: &&serde_json::Value| {
+            !entry
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(is_environment_parameter_symbol)
+        };
+        let base = match base {
+            None => &[][..],
+            Some(base) => base.as_value().as_array().ok_or(E::NotAnArray)?.as_slice(),
+        };
+        // The cap is charged on the entries of `base` before any is
+        // copied, and on each entry added as it is added.
+        let values = self.values.entries()?;
+        let kept_count = base.iter().filter(kept).count();
+        if kept_count > openjd_expr::MAX_SYMBOL_TABLE_ENTRIES {
+            return Err(E::TooManyEntries(kept_count));
+        }
+        let mut table: Vec<serde_json::Value> = base.iter().filter(kept).cloned().collect();
+        let push = |table: &mut Vec<serde_json::Value>, entry| {
+            table.push(entry);
+            if table.len() > openjd_expr::MAX_SYMBOL_TABLE_ENTRIES {
+                Err(E::TooManyEntries(table.len()))
+            } else {
+                Ok(())
+            }
+        };
+        for entry in values {
+            let entry = entry?;
+            let symbol = |prefix: &str, ty: String| {
+                serde_json::json!({
+                    "name": format!("Env.{prefix}.{}", entry.name),
+                    "type": ty,
+                    "value": entry.value,
+                })
+            };
+            // A PATH value's raw form is its string, and a LIST[PATH]
+            // value's a list of its strings.
+            let raw_only = if entry.ty == ExprType::PATH {
+                Some(ExprType::STRING.to_string())
+            } else if entry.ty.list_element_type() == Some(&ExprType::PATH) {
+                Some(format!("list[{}]", ExprType::STRING))
+            } else {
+                None
+            };
+            match raw_only {
+                Some(raw_type) => push(&mut table, symbol("RawParam", raw_type))?,
+                None => {
+                    push(&mut table, symbol("RawParam", entry.ty.to_string()))?;
+                    push(&mut table, symbol("Param", entry.ty.to_string()))?;
+                }
+            }
+        }
+        // A stable sort by name, which is the canonical order; an entry of
+        // `base` without a string name sorts first and keeps its place
+        // among such entries (the Session reports it when it reads the
+        // symbol table).
+        table.sort_by_cached_key(|entry| {
+            entry
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        });
+        Ok(SerializedSymbolTable::from_value(serde_json::Value::Array(
+            table,
+        )))
+    }
+}
+
+/// Whether `name` is an Environment parameter symbol, `Env.Param.<...>` or
+/// `Env.RawParam.<...>`: the names
+/// [`EnvironmentParameterValues::environment_symbol_table`] writes and a
+/// Session takes an Environment's parameter values from.
+#[must_use]
+pub fn is_environment_parameter_symbol(name: &str) -> bool {
+    name.starts_with("Env.Param.") || name.starts_with("Env.RawParam.")
 }
 
 /// Bind one Environment parameter's value as `Env.RawParam.<name>` and
 /// `Env.Param.<name>` (Template Schemas §4.5, §7.3.1). Job creation binds an
 /// Environment's own `enableIf` values with it, and a Session that binds a
 /// Step's effective values should use it too, so the two read the values
-/// alike. A `path` value, or a `list[path]` one, is the unmapped value of a
+/// alike. With no `map_path` it binds what
+/// [`EnvironmentParameterValues::environment_symbol_table`] writes in
+/// transport form. A `path` value, or a `list[path]` one, is the unmapped value of a
 /// PATH or LIST\[PATH\] parameter: its raw value is its string (a
 /// `list[string]`), and its `Env.Param` maps each path with `map_path`, which
 /// must return a `path` value, or is
@@ -1306,5 +1431,244 @@ mod tests {
         assert!(transport_tables_equal(&t("x"), &t("x")));
         assert!(!transport_tables_equal(&t("x"), &t("y")));
         assert!(!transport_tables_equal(&t("x"), &t("1.0")));
+    }
+
+    fn values(table: serde_json::Value) -> super::EnvironmentParameterValues {
+        super::EnvironmentParameterValues {
+            document: Document::JobTemplate,
+            environment: "E".to_string(),
+            values: super::SerializedSymbolTable::from_value(table),
+        }
+    }
+
+    /// `environment_symbol_table` writes `Env.RawParam` for every value and `Env.Param`
+    /// for every value that is not a PATH or LIST[PATH]; a PATH value is a
+    /// `string` and a LIST[PATH] value a `list[string]` under
+    /// `Env.RawParam` only. Values are copied as stored, and the result is
+    /// in name order.
+    #[test]
+    fn environment_symbol_table_writes_raw_param_for_every_value_and_param_for_all_but_paths() {
+        let v = values(json!([
+            {"name": "Dirs", "type": "list[path]", "value": ["/a", "b\\c"]},
+            {"name": "F", "type": "float", "value": "3.10"},
+            {"name": "N", "type": "int", "value": "1"},
+            {"name": "P", "type": "path", "value": "/p"},
+            {"name": "R", "type": "range_expr", "value": "1-3"},
+            {"name": "S", "type": "list[string]", "value": ["x"]},
+        ]));
+        assert_eq!(
+            v.environment_symbol_table(None).unwrap().as_value(),
+            &json!([
+                {"name": "Env.Param.F", "type": "float", "value": "3.10"},
+                {"name": "Env.Param.N", "type": "int", "value": "1"},
+                {"name": "Env.Param.R", "type": "range_expr", "value": "1-3"},
+                {"name": "Env.Param.S", "type": "list[string]", "value": ["x"]},
+                {"name": "Env.RawParam.Dirs", "type": "list[string]", "value": ["/a", "b\\c"]},
+                {"name": "Env.RawParam.F", "type": "float", "value": "3.10"},
+                {"name": "Env.RawParam.N", "type": "int", "value": "1"},
+                {"name": "Env.RawParam.P", "type": "string", "value": "/p"},
+                {"name": "Env.RawParam.R", "type": "range_expr", "value": "1-3"},
+                {"name": "Env.RawParam.S", "type": "list[string]", "value": ["x"]},
+            ])
+        );
+    }
+
+    /// `environment_symbol_table` keeps every entry of `base` but its Environment
+    /// parameter symbols, which it replaces, and sorts the result by name.
+    /// An Environment with no parameters adds nothing, so its symbol table is
+    /// `base` without those symbols.
+    #[test]
+    fn environment_symbol_table_replaces_the_environment_parameter_symbols_of_base() {
+        let base = super::SerializedSymbolTable::from_value(json!([
+            {"name": "Job.Name", "type": "string", "value": "J"},
+            {"name": "Env.Param.Old", "type": "string", "value": "o"},
+            {"name": "Env.RawParam.Old", "type": "string", "value": "o"},
+            {"name": "Env.ParamX", "type": "string", "value": "kept"},
+            {"name": "RawParam.P", "type": "string", "value": "/p"},
+        ]));
+        let v = values(json!([{"name": "T", "type": "string", "value": "t"}]));
+        assert_eq!(
+            v.environment_symbol_table(Some(&base)).unwrap().as_value(),
+            &json!([
+                {"name": "Env.Param.T", "type": "string", "value": "t"},
+                {"name": "Env.ParamX", "type": "string", "value": "kept"},
+                {"name": "Env.RawParam.T", "type": "string", "value": "t"},
+                {"name": "Job.Name", "type": "string", "value": "J"},
+                {"name": "RawParam.P", "type": "string", "value": "/p"},
+            ])
+        );
+        assert_eq!(
+            values(json!([]))
+                .environment_symbol_table(Some(&base))
+                .unwrap()
+                .as_value(),
+            &json!([
+                {"name": "Env.ParamX", "type": "string", "value": "kept"},
+                {"name": "Job.Name", "type": "string", "value": "J"},
+                {"name": "RawParam.P", "type": "string", "value": "/p"},
+            ])
+        );
+    }
+
+    /// `environment_symbol_table` refuses a values symbol table that does not read, a `base`
+    /// that is not an array, and a result over the entry limit.
+    #[test]
+    fn environment_symbol_table_errors() {
+        use openjd_expr::SerializedSymbolTableError as E;
+        assert_eq!(
+            values(json!({}))
+                .environment_symbol_table(None)
+                .unwrap_err(),
+            E::NotAnArray
+        );
+        assert_eq!(
+            values(json!([{"name": "T", "value": "t"}]))
+                .environment_symbol_table(None)
+                .unwrap_err(),
+            E::NoType("T".to_string())
+        );
+        let base = super::SerializedSymbolTable::from_value(json!({}));
+        assert_eq!(
+            values(json!([]))
+                .environment_symbol_table(Some(&base))
+                .unwrap_err(),
+            E::NotAnArray
+        );
+        // Half the limit of values gives one more than the limit of
+        // entries with one base entry; the limit itself fits.
+        let half = openjd_expr::MAX_SYMBOL_TABLE_ENTRIES / 2;
+        let many = |n: usize| {
+            values(serde_json::Value::Array(
+                (0..n)
+                    .map(|i| json!({"name": format!("T{i}"), "type": "string", "value": "t"}))
+                    .collect(),
+            ))
+        };
+        let one = super::SerializedSymbolTable::from_value(json!([
+            {"name": "Job.Name", "type": "string", "value": "J"}
+        ]));
+        assert_eq!(
+            many(half).environment_symbol_table(Some(&one)).unwrap_err(),
+            E::TooManyEntries(2 * half + 1)
+        );
+        assert_eq!(
+            many(half)
+                .environment_symbol_table(None)
+                .unwrap()
+                .as_value()
+                .as_array()
+                .map(Vec::len),
+            Some(2 * half)
+        );
+        // A `base` over the cap is refused on its count, whatever the
+        // values; its own Environment parameter entries do not count.
+        let entry = json!({"name": "Job.Name", "type": "string", "value": "J"});
+        let over = super::SerializedSymbolTable::from_value(serde_json::Value::Array(vec![
+            entry;
+            openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+                + 1
+        ]));
+        assert_eq!(
+            values(json!([]))
+                .environment_symbol_table(Some(&over))
+                .unwrap_err(),
+            E::TooManyEntries(openjd_expr::MAX_SYMBOL_TABLE_ENTRIES + 1)
+        );
+        // A `base` at the cap is kept whole.
+        let at_cap = super::SerializedSymbolTable::from_value(serde_json::Value::Array(vec![
+            json!({"name": "Job.Name", "type": "string", "value": "J"});
+            openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+        ]));
+        assert_eq!(
+            values(json!([]))
+                .environment_symbol_table(Some(&at_cap))
+                .unwrap()
+                .as_value()
+                .as_array()
+                .map(Vec::len),
+            Some(openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
+        );
+        let dropped = json!({"name": "Env.Param.X", "type": "string", "value": "x"});
+        let mostly_dropped =
+            super::SerializedSymbolTable::from_value(serde_json::Value::Array(vec![
+                dropped;
+                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+                    + 1
+            ]));
+        assert_eq!(
+            values(json!([]))
+                .environment_symbol_table(Some(&mostly_dropped))
+                .unwrap()
+                .as_value(),
+            &json!([])
+        );
+    }
+
+    /// `environment_symbol_table` writes, in transport form, exactly what
+    /// `bind_environment_parameter` binds with no `map_path` for the decoded
+    /// values, for a value of every Environment parameter type, empty lists
+    /// included: the two homes of the rule agree.
+    #[test]
+    fn environment_symbol_table_agrees_with_bind_environment_parameter() {
+        let v = values(json!([
+            {"name": "B", "type": "bool", "value": "true"},
+            {"name": "E", "type": "list[path]", "value": []},
+            {"name": "F", "type": "float", "value": "2.50"},
+            {"name": "I", "type": "int", "value": "-9223372036854775808"},
+            {"name": "LB", "type": "list[bool]", "value": ["false"]},
+            {"name": "LF", "type": "list[float]", "value": ["1e3"]},
+            {"name": "LI", "type": "list[int]", "value": ["1", "2"]},
+            {"name": "LL", "type": "list[list[int]]", "value": [["1"], []]},
+            {"name": "LP", "type": "list[path]", "value": ["/a/", "x\\y", "s3://b/k"]},
+            {"name": "LS", "type": "list[string]", "value": []},
+            {"name": "P", "type": "path", "value": "C:\\a\\b\\"},
+            {"name": "R", "type": "range_expr", "value": "1-3"},
+            {"name": "S", "type": "string", "value": " é "},
+        ]));
+        let mut bound = SymbolTable::new();
+        for entry in v.values.entries().unwrap() {
+            let entry = entry.unwrap();
+            let value = entry.decode(PathFormat::Posix).unwrap();
+            bind_environment_parameter(
+                &mut bound,
+                entry.name,
+                &value,
+                None::<super::MapPath<'_, String>>,
+                |e| e,
+            )
+            .unwrap();
+        }
+        let written = v.environment_symbol_table(None).unwrap();
+        assert_eq!(
+            super::SerializedSymbolTable::from_symtab(
+                &written.to_symtab(PathFormat::Posix).unwrap()
+            ),
+            super::SerializedSymbolTable::from_symtab(&bound)
+        );
+        assert_eq!(
+            written,
+            super::SerializedSymbolTable::from_symtab(&bound),
+            "already in transport form, in the same order"
+        );
+    }
+
+    #[test]
+    fn is_environment_parameter_symbol_matches_both_prefixes_only() {
+        for (name, expected) in [
+            ("Env.Param.X", true),
+            ("Env.RawParam.X", true),
+            ("Env.Param.", true),
+            ("Env.Param", false),
+            ("Env.ParamX", false),
+            ("Env.File.X", false),
+            ("Param.X", false),
+            ("RawParam.X", false),
+        ] {
+            assert_eq!(
+                super::is_environment_parameter_symbol(name),
+                expected,
+                "{name}"
+            );
+        }
     }
 }

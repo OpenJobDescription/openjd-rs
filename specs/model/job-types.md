@@ -154,10 +154,21 @@ do: `JobTemplate`, the label, or `EnvironmentTemplate[i]`.
 `EnvironmentParameterValues` for each Environment of the Job its Sessions enter that declares
 `envParameterDefinitions`, in the order a Session enters them. `values` has one entry per
 parameter, keyed by the bare parameter name, with the parameter's own expression type in `type`
-(`path` for PATH, `list[path]` for LIST[PATH], `int`, ...), so a Session knows which values to
-path-map. A PATH value is the unmapped string, of any form, as resolved (§4.5 item 3); a
+(`path` for PATH, `list[path]` for LIST[PATH], `int`, ...), so `environment_symbol_table` knows
+which values a Session must path-map. A PATH value is the unmapped string, of any form, as resolved (§4.5 item 3); a
 RANGE_EXPR value is its canonical form; a FLOAT keeps the text it was written with. A Session
 binds each value as `Env.Param.<name>` (path-mapped) and `Env.RawParam.<name>` (unmapped).
+The values reach a Session in the symbol table it enters the Environment with:
+`EnvironmentParameterValues::environment_symbol_table(base)` writes them onto `base`, normally the
+Environment's own `resolved_symtab`, by the rule the symbol table follows for Job Parameters:
+`Env.RawParam.<name>` for every value, and `Env.Param.<name>` for every value that is not a PATH
+or LIST[PATH]. A PATH value is a `string` and a LIST[PATH] value a `list[string]` under
+`Env.RawParam` only, so every entry is a correct symbol as it stands, and the Session adds the
+path-mapped `Env.Param.<name>` (see
+[session.md](../sessions/session.md#enter-with-environment-parameter-values-env_params)).
+`job::is_environment_parameter_symbol` names the two prefixes. Job creation does not store these
+symbol tables: a Step's values and an Environment's own symbol table are both on the Job, and the caller
+combines them for the Environment it enters.
 
 The Environments of the Job a Step's Sessions enter (the attached ones, then the `jobEnvironments`
 entries; the methods below name them Job Environments) are those that apply to the Step by their

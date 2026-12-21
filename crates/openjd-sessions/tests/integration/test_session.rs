@@ -508,9 +508,7 @@ async fn test_run_task_with_env_vars() {
     let mut vars = HashMap::new();
     vars.insert("TASK_VAR".into(), fs("task_value"));
     let env = env_with_vars("env1", vars);
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -600,10 +598,7 @@ async fn test_enter_environment_basic() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let env = env_with_enter("env1", "sh", vec!["-c", "echo entered"]);
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     assert!(!id.is_empty());
 }
 
@@ -630,10 +625,7 @@ async fn test_enter_environment_with_env_vars() {
         variables: Some(vars),
         resolved_symtab: None,
     };
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     assert!(!id.is_empty());
 }
 
@@ -647,13 +639,8 @@ async fn test_enter_two_environments() {
         vec!["-c", "echo 'openjd_env: FROM_ENV1=val1'"],
     );
     let env2 = env_with_enter("env2", "sh", vec!["-c", "echo FROM_ENV1=$FROM_ENV1"]);
-    s.enter_environment(&env1, None, None, None, None)
-        .await
-        .unwrap();
-    let id2 = s
-        .enter_environment(&env2, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env1, None, None, None).await.unwrap();
+    let id2 = s.enter_environment(&env2, None, None, None).await.unwrap();
     assert!(!id2.is_empty());
 }
 
@@ -662,10 +649,7 @@ async fn test_enter_environment_fail_run() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let env = env_with_enter("env1", "sh", vec!["-c", "exit 1"]);
-    assert!(s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .is_err());
+    assert!(s.enter_environment(&env, None, None, None).await.is_err());
 }
 
 #[tokio::test]
@@ -675,7 +659,7 @@ async fn test_enter_environment_command_not_found() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let env = env_with_enter("env1", "nonexistent-command-xyz", vec![]);
-    let result = s.enter_environment(&env, None, None, None, None).await;
+    let result = s.enter_environment(&env, None, None, None).await;
     assert!(result.is_err());
     assert_eq!(s.state(), SessionState::ReadyEnding);
     let status = s
@@ -720,10 +704,7 @@ async fn test_enter_no_action() {
         variables: None,
         resolved_symtab: None,
     };
-    assert!(s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .is_ok());
+    assert!(s.enter_environment(&env, None, None, None).await.is_ok());
 }
 
 #[tokio::test]
@@ -774,10 +755,7 @@ async fn test_enter_environment_with_resolved_variables() {
         variables: Some(vars),
         resolved_symtab: None,
     };
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     assert!(!id.is_empty());
 }
 
@@ -795,7 +773,7 @@ async fn test_enter_environment_env_var_value_over_2048_chars_rejected() {
     vars.insert("BIG".into(), fs("{{ 'A' * 2049 }}"));
     let env = env_with_vars("env1", vars);
     let err = s
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap_err();
     assert_eq!(
@@ -811,10 +789,7 @@ async fn test_enter_environment_env_var_value_at_2048_chars_accepted() {
     let mut vars = HashMap::new();
     vars.insert("BIG".into(), fs("{{ 'A' * 2048 }}"));
     let env = env_with_vars("env1", vars);
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     assert!(!id.is_empty());
 }
 
@@ -841,10 +816,7 @@ async fn test_exit_environment_basic() {
         variables: None,
         resolved_symtab: None,
     };
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     let out = s.exit_environment(&id, None, true, None).await.unwrap();
     assert!(out.contains("exited"));
 }
@@ -873,10 +845,7 @@ async fn test_exit_environment_with_env_vars() {
         resolved_symtab: None,
     };
     // Enter first to set vars
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     let out = s.exit_environment(&id, None, true, None).await.unwrap();
     assert!(out.contains("EXIT_VAR=exit_value"));
 }
@@ -888,10 +857,7 @@ async fn test_exit_environment_removes_variables() {
     let mut vars = HashMap::new();
     vars.insert("REMOVED_VAR".into(), fs("value"));
     let env = env_with_vars("env1", vars);
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     s.exit_environment(&id, None, true, None).await.unwrap();
 
     let r = s
@@ -928,10 +894,7 @@ async fn test_exit_environment_fail_run() {
         variables: None,
         resolved_symtab: None,
     };
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     assert!(s.exit_environment(&id, None, true, None).await.is_err());
 }
 
@@ -940,10 +903,7 @@ async fn test_run_task_after_env_exit() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let env = env_with_enter("env1", "sh", vec!["-c", "echo 'openjd_env: PERSIST=yes'"]);
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     s.exit_environment(&id, None, true, None).await.unwrap();
 
     // After exit, env vars set via openjd_env are removed along with the environment.
@@ -970,9 +930,7 @@ async fn test_direct_definition() {
     let mut vars = HashMap::new();
     vars.insert("DIRECT".into(), fs("direct_val"));
     let env = env_with_vars("env1", vars);
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -994,16 +952,12 @@ async fn test_redefinition_nested() {
     let mut vars1 = HashMap::new();
     vars1.insert("VAR".into(), fs("outer"));
     let env1 = env_with_vars("env1", vars1);
-    s.enter_environment(&env1, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env1, None, None, None).await.unwrap();
 
     let mut vars2 = HashMap::new();
     vars2.insert("VAR".into(), fs("inner"));
     let env2 = env_with_vars("env2", vars2);
-    s.enter_environment(&env2, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env2, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -1027,9 +981,7 @@ async fn test_def_via_stdout() {
         "sh",
         vec!["-c", "echo 'openjd_env: STDOUT_VAR=stdout_val'"],
     );
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -1070,9 +1022,7 @@ async fn test_def_via_stdout_overrides_direct() {
         variables: Some(vars),
         resolved_symtab: None,
     };
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -1092,18 +1042,14 @@ async fn test_undef_via_stdout() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let env1 = env_with_enter("env1", "sh", vec!["-c", "echo 'openjd_env: TO_UNDEF=val'"]);
-    s.enter_environment(&env1, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env1, None, None, None).await.unwrap();
 
     let env2 = env_with_enter(
         "env2",
         "sh",
         vec!["-c", "echo 'openjd_unset_env: TO_UNDEF'"],
     );
-    s.enter_environment(&env2, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env2, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -1134,9 +1080,7 @@ async fn test_def_via_redacted_env_stdout() {
         "sh",
         vec!["-c", "echo 'openjd_redacted_env: SECRET_KEY=secret_val'"],
     );
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -1177,9 +1121,7 @@ async fn test_def_via_multi_line_stdout() {
         "sh",
         vec!["-c", r#"printf '%s\n' 'openjd_env: "FOO=12\n34"'"#],
     );
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -1200,9 +1142,7 @@ async fn test_def_via_stdout_set_empty() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let env = env_with_enter("env1", "sh", vec!["-c", "echo 'openjd_env: FOO='"]);
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -1223,9 +1163,7 @@ async fn test_def_via_stdout_set_empty_json() {
     let tmp = TempDir::new().unwrap();
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let env = env_with_enter("env1", "sh", vec!["-c", r#"echo 'openjd_env: "FOO="'"#]);
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -1250,9 +1188,7 @@ async fn test_def_via_redacted_env_json_stdout() {
         "sh",
         vec!["-c", "echo 'openjd_redacted_env: API_KEY=abc123def456'"],
     );
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     // Without extension, the env var should NOT be set
     let r = s
@@ -1289,9 +1225,7 @@ async fn test_def_via_redacted_env_with_extension() {
         "sh",
         vec!["-c", "echo 'openjd_redacted_env: PASSWORD=secret123'"],
     );
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -1336,9 +1270,7 @@ async fn test_def_via_redacted_env_with_variables() {
         variables: Some(vars),
         resolved_symtab: None,
     };
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     // Without extension, the redacted env should NOT override the direct variable
     let r = s
@@ -1373,9 +1305,7 @@ async fn test_multiple_different_redacted_env_vars() {
     let env = env_with_enter("env1", "sh", vec!["-c",
         "echo 'openjd_redacted_env: PASSWORD=secret123'; echo 'openjd_redacted_env: PASSWORD2=mysecret123'"
     ]);
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     let r = s
         .run_task(
@@ -1462,9 +1392,7 @@ async fn test_run_subprocess_ignores_entered_environments() {
     let mut vars = HashMap::new();
     vars.insert("FOO".into(), fs("bar"));
     let env = env_with_vars("env1", vars);
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     // run_subprocess with use_session_env_vars=false should NOT see FOO
     let r = s
@@ -1614,14 +1542,8 @@ async fn test_exit_environment_lifo_order() {
     let mut s = Session::new_for_test(tmp.path().to_path_buf());
     let env1 = env_with_vars("env1", HashMap::new());
     let env2 = env_with_vars("env2", HashMap::new());
-    let id1 = s
-        .enter_environment(&env1, None, None, None, None)
-        .await
-        .unwrap();
-    let id2 = s
-        .enter_environment(&env2, None, None, None, None)
-        .await
-        .unwrap();
+    let id1 = s.enter_environment(&env1, None, None, None).await.unwrap();
+    let id2 = s.enter_environment(&env2, None, None, None).await.unwrap();
 
     // Must exit env2 first (LIFO)
     let err = s
@@ -1657,18 +1579,12 @@ async fn test_redefinition_exit() {
     let mut vars1 = HashMap::new();
     vars1.insert("VAR".into(), fs("outer"));
     let env1 = env_with_vars("env1", vars1);
-    let _id1 = s
-        .enter_environment(&env1, None, None, None, None)
-        .await
-        .unwrap();
+    let _id1 = s.enter_environment(&env1, None, None, None).await.unwrap();
 
     let mut vars2 = HashMap::new();
     vars2.insert("VAR".into(), fs("inner"));
     let env2 = env_with_vars("env2", vars2);
-    let id2 = s
-        .enter_environment(&env2, None, None, None, None)
-        .await
-        .unwrap();
+    let id2 = s.enter_environment(&env2, None, None, None).await.unwrap();
 
     // Exit inner env — outer value should be restored
     s.exit_environment(&id2, None, true, None).await.unwrap();
@@ -1827,9 +1743,7 @@ async fn test_env_enter_callback_receives_progress_before_completion() {
         vec!["-c", "echo 'openjd_progress: 50.0'; sleep 2"],
     );
     let t0 = std::time::Instant::now();
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
     let total = t0.elapsed();
 
     let ts = ts.lock().unwrap();
@@ -1873,7 +1787,7 @@ async fn test_enter_environment_with_per_action_os_env_vars() {
     let env = env_with_enter("env1", "sh", vec!["-c", "echo ACTION_VAR=$ACTION_VAR"]);
     let extra = HashMap::from([("ACTION_VAR".to_string(), "from_action".to_string())]);
     let (_, stdout) = s
-        .enter_environment_with_output(&env, None, None, None, Some(&extra))
+        .enter_environment_with_output(&env, None, None, Some(&extra))
         .await
         .unwrap();
     assert!(stdout.contains("ACTION_VAR=from_action"));
@@ -1900,10 +1814,7 @@ async fn test_exit_environment_with_per_action_os_env_vars() {
         variables: None,
         resolved_symtab: None,
     };
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     let extra = HashMap::from([("EXIT_VAR".to_string(), "from_exit".to_string())]);
     let stdout = s
         .exit_environment(&id, None, true, Some(&extra))
@@ -1920,9 +1831,7 @@ async fn test_per_action_os_env_vars_override_session_env() {
     let mut vars = HashMap::new();
     vars.insert("MY_VAR".into(), fs("session_value"));
     let env = env_with_vars("env1", vars);
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
 
     // Per-action os_env_vars should be overridden by environment-defined vars
     // (matching Python's layering: process_env < per-action < environment-defined)
@@ -2108,7 +2017,7 @@ async fn invalid_state_error_carries_enum_values() {
     s.cleanup();
     let env = env_with_enter("env1", "echo", vec!["hi"]);
     let err = s
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap_err();
     match err {
@@ -2155,7 +2064,7 @@ async fn invalid_state_error_display_format() {
     s.cleanup();
     let env = env_with_enter("env1", "echo", vec!["hi"]);
     let err = s
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap_err();
     let msg = err.to_string();
@@ -2332,10 +2241,7 @@ async fn test_enter_timeout_mid_line_openjd_env_sets_the_partial_value() {
         "1",
     ));
     actions.on_exit = Some(action("sh", vec!["-c", "echo FOO=${FOO:-unset}"]));
-    assert!(s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .is_err());
+    assert!(s.enter_environment(&env, None, None, None).await.is_err());
     let id = s.environments_entered().last().unwrap().clone();
     let out = s.exit_environment(&id, None, true, None).await.unwrap();
     assert_eq!(out, "FOO=trunc\n");
@@ -2368,7 +2274,7 @@ async fn test_enter_environment_action_timeout_enforced() {
         resolved_symtab: None,
     };
     let start = std::time::Instant::now();
-    let result = s.enter_environment(&env, None, None, None, None).await;
+    let result = s.enter_environment(&env, None, None, None).await;
     let elapsed = start.elapsed();
     // onEnter failure returns an error
     assert!(
@@ -2409,10 +2315,7 @@ async fn test_exit_environment_action_timeout_enforced() {
         variables: None,
         resolved_symtab: None,
     };
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     let start = std::time::Instant::now();
     let result = s.exit_environment(&id, None, true, None).await;
     let elapsed = start.elapsed();
@@ -2479,9 +2382,7 @@ async fn test_callback_enter_env_with_script() {
     let log: Arc<Mutex<CbLog>> = Arc::new(Mutex::new(Vec::new()));
     let mut s = Session::with_config(cb_test_config(&tmp, "cb-enter-script", log.clone())).unwrap();
     let env = env_with_enter("e", "sh", vec!["-c", "echo hello"]);
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
     let log = log.lock().unwrap();
     assert!(
         !log.is_empty(),
@@ -2501,9 +2402,7 @@ async fn test_callback_enter_env_no_script_with_vars() {
     let mut vars = HashMap::new();
     vars.insert("FOO".into(), FormatString::new("bar").unwrap());
     let env = env_with_vars("e", vars);
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
     let log = log.lock().unwrap();
     assert!(
         !log.is_empty(),
@@ -2524,9 +2423,7 @@ async fn test_callback_enter_env_no_script_no_vars() {
         variables: None,
         resolved_symtab: None,
     };
-    s.enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    s.enter_environment(&env, None, None, None).await.unwrap();
     let log = log.lock().unwrap();
     assert!(
         !log.is_empty(),
@@ -2557,7 +2454,7 @@ async fn test_callback_exit_env_with_script() {
         variables: None,
         resolved_symtab: None,
     };
-    s.enter_environment(&env, None, None, Some("eid"), None)
+    s.enter_environment(&env, None, Some("eid"), None)
         .await
         .unwrap();
     log.lock().unwrap().clear(); // clear enter callbacks
@@ -2585,7 +2482,7 @@ async fn test_callback_exit_env_no_script() {
         variables: None,
         resolved_symtab: None,
     };
-    s.enter_environment(&env, None, None, Some("eid"), None)
+    s.enter_environment(&env, None, Some("eid"), None)
         .await
         .unwrap();
     log.lock().unwrap().clear();
@@ -2670,7 +2567,7 @@ async fn test_callback_enter_env_command_not_found() {
     let log: Arc<Mutex<CbLog>> = Arc::new(Mutex::new(Vec::new()));
     let mut s = Session::with_config(cb_test_config(&tmp, "cb-env-notfound", log.clone())).unwrap();
     let env = env_with_enter("e", "nonexistent-cmd-xyz", vec![]);
-    let r = s.enter_environment(&env, None, None, None, None).await;
+    let r = s.enter_environment(&env, None, None, None).await;
     assert!(r.is_err());
     let log = log.lock().unwrap();
     assert!(
@@ -2720,7 +2617,7 @@ async fn test_callback_progress_not_leaked_between_actions() {
 
     // First action sets progress to 50%
     let env = env_with_enter("e", "sh", vec!["-c", "echo 'openjd_progress: 50.0'"]);
-    s.enter_environment(&env, None, None, Some("eid"), None)
+    s.enter_environment(&env, None, Some("eid"), None)
         .await
         .unwrap();
 
@@ -2772,10 +2669,7 @@ async fn test_exit_environment_failure_still_pops_for_lifo() {
 
     // Enter two environments
     let env1 = env_with_enter("env1", "sh", vec!["-c", "echo enter1"]);
-    let id1 = s
-        .enter_environment(&env1, None, None, None, None)
-        .await
-        .unwrap();
+    let id1 = s.enter_environment(&env1, None, None, None).await.unwrap();
 
     let env2 = Environment {
         name: "env2".into(),
@@ -2794,10 +2688,7 @@ async fn test_exit_environment_failure_still_pops_for_lifo() {
         variables: None,
         resolved_symtab: None,
     };
-    let id2 = s
-        .enter_environment(&env2, None, None, None, None)
-        .await
-        .unwrap();
+    let id2 = s.enter_environment(&env2, None, None, None).await.unwrap();
 
     // Exit env2 — the onExit script fails
     let result = s.exit_environment(&id2, None, true, None).await;
@@ -3593,10 +3484,7 @@ async fn test_redacted_env_sets_var_with_extension() {
         variables: None,
         resolved_symtab: None,
     };
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     let out = s.exit_environment(&id, None, true, None).await.unwrap();
     // SECRET should be set because REDACTED_ENV_VARS extension is enabled
     assert!(
@@ -3636,10 +3524,7 @@ async fn test_redacted_env_does_not_set_var_without_extension() {
         variables: None,
         resolved_symtab: None,
     };
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     let out = s.exit_environment(&id, None, true, None).await.unwrap();
     assert!(
         out.contains("SECRET=unset"),
@@ -3673,10 +3558,7 @@ async fn test_redactions_disabled_with_no_profile() {
         variables: None,
         resolved_symtab: None,
     };
-    let id = s
-        .enter_environment(&env, None, None, None, None)
-        .await
-        .unwrap();
+    let id = s.enter_environment(&env, None, None, None).await.unwrap();
     let out = s.exit_environment(&id, None, true, None).await.unwrap();
     assert!(
         out.contains("SECRET=unset"),
@@ -4141,7 +4023,7 @@ mod cancel_escalation {
         env: &Environment,
     ) -> serde_json::Value {
         arm(s, None);
-        let _ = s.enter_environment(env, None, None, None, None).await;
+        let _ = s.enter_environment(env, None, None, None).await;
         let msgs = read_cancel_messages(path);
         assert_eq!(msgs.len(), 1, "{msgs:?}");
         msgs[0].clone()
@@ -4182,10 +4064,7 @@ mod cancel_escalation {
             let tmp = TempDir::new().unwrap();
             let (mut s, path) = session_and_pipe(&tmp);
             let e = env("E", None, None, Some(sleep_action(cancelation)));
-            let id = s
-                .enter_environment(&e, None, None, None, None)
-                .await
-                .unwrap();
+            let id = s.enter_environment(&e, None, None, None).await.unwrap();
             arm(&s, None);
             let _ = s.exit_environment(&id, None, true, None).await;
             let msgs = read_cancel_messages(&path);
@@ -4223,9 +4102,7 @@ mod cancel_escalation {
                 Some(sleep_action(wrap_cancel)),
                 None,
             );
-            s.enter_environment(&outer, None, None, None, None)
-                .await
-                .unwrap();
+            s.enter_environment(&outer, None, None, None).await.unwrap();
             let inner = env("Inner", Some(sleep_action(inner_cancel)), None, None);
             let msg = env_enter_cancel_command(&mut s, &path, &inner).await;
             assert_command(&msg, expected);
@@ -4262,14 +4139,9 @@ mod cancel_escalation {
                 Some(sleep_action(wrap_cancel)),
                 None,
             );
-            s.enter_environment(&outer, None, None, None, None)
-                .await
-                .unwrap();
+            s.enter_environment(&outer, None, None, None).await.unwrap();
             let inner = env("Inner", None, None, Some(sleep_action(inner_cancel)));
-            let id = s
-                .enter_environment(&inner, None, None, None, None)
-                .await
-                .unwrap();
+            let id = s.enter_environment(&inner, None, None, None).await.unwrap();
             arm(&s, None);
             let _ = s.exit_environment(&id, None, true, None).await;
             let msgs = read_cancel_messages(&path);
@@ -4293,9 +4165,7 @@ mod cancel_escalation {
                 None,
                 None,
             );
-            s.enter_environment(&outer, None, None, None, None)
-                .await
-                .unwrap();
+            s.enter_environment(&outer, None, None, None).await.unwrap();
             let script = StepScript {
                 let_bindings: None,
                 actions: StepActions {
@@ -4777,14 +4647,8 @@ async fn test_cancel_handle_reusable_across_actions() {
         variables: None,
         resolved_symtab: None,
     };
-    let id1 = s
-        .enter_environment(&e1, None, None, None, None)
-        .await
-        .unwrap();
-    let id2 = s
-        .enter_environment(&e2, None, None, None, None)
-        .await
-        .unwrap();
+    let id1 = s.enter_environment(&e1, None, None, None).await.unwrap();
+    let id2 = s.enter_environment(&e2, None, None, None).await.unwrap();
 
     // Action 1: cancel a running task via the handle.
     let h = s.cancel_handle();
@@ -4871,7 +4735,7 @@ async fn test_wrap_seed_failure_reports_failed_action() {
         variables: None,
         resolved_symtab: None,
     };
-    s.enter_environment(&wrap_env, None, None, None, None)
+    s.enter_environment(&wrap_env, None, None, None)
         .await
         .unwrap();
 
@@ -4900,7 +4764,7 @@ async fn test_wrap_seed_failure_reports_failed_action() {
         resolved_symtab: None,
     };
 
-    let result = s.enter_environment(&inner, None, None, None, None).await;
+    let result = s.enter_environment(&inner, None, None, None).await;
     assert!(result.is_err(), "setup failure must surface as an error");
 
     // The session must NOT be wedged in Running, and the failure must be

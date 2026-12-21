@@ -18,7 +18,6 @@
 "openjd_sessions::Session::with_config" = "creates the session working directory and spawns the cross-user helper; covered by tests/test_session.rs"
 "openjd_sessions::Session::enter_environment" = "runs an onEnter subprocess; covered by session integration tests"
 "openjd_sessions::Session::enter_environment_with_output" = "runs an onEnter subprocess; covered by session integration tests"
-"openjd_sessions::Session::environment_parameters" = "reads back the parameters enter_environment stored; covered by session integration tests"
 "openjd_sessions::Session::exit_environment" = "runs an onExit subprocess; covered by session integration tests"
 "openjd_sessions::Session::run_task" = "runs an onRun subprocess; covered by session integration tests"
 "openjd_sessions::Session::run_subprocess" = "spawns a process; covered by session integration tests"
