@@ -2070,7 +2070,7 @@ async fn test_cross_user_large_request_on_enter_and_on_exit() {
     let mut session = make_session(require_target_user());
 
     let id = session
-        .enter_environment(&env(None, Some(action("EXIT"))), None, None, None, None)
+        .enter_environment(&env(None, Some(action("EXIT"))), None, None, None)
         .await
         .unwrap();
     let on_exit = session
@@ -2081,7 +2081,6 @@ async fn test_cross_user_large_request_on_enter_and_on_exit() {
     let on_enter = session
         .enter_environment_with_output(
             &env(Some(action("ENTER")), None),
-            None,
             None,
             None,
             Some(&big_env),
@@ -2146,7 +2145,7 @@ async fn test_cross_user_request_over_the_limit_fails_to_start() {
     };
     let mut session = make_session(require_target_user());
     let id = session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap();
 
