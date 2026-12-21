@@ -66,7 +66,6 @@ fn test_resolved_symtab_serialize_with_let_bindings() {
     let job = create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
 
     let step = &job.steps[0];
-    assert!(step.resolved_symtab.is_some());
 
     // Serialize to JSON and verify the resolvedSymTab format
     let json = serde_json::to_value(step).unwrap();
@@ -142,7 +141,7 @@ fn test_resolved_symtab_round_trip() {
     let job = create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
 
     let step = &job.steps[0];
-    let original_symtab = step.resolved_symtab.as_ref().unwrap();
+    let original_symtab = &step.resolved_symtab;
 
     // Serialize step to JSON, then deserialize the resolvedSymTab portion
     let json = serde_json::to_value(step).unwrap();
@@ -319,8 +318,6 @@ fn test_script_let_apply_path_mapping_not_in_resolved_symtab() {
 
     let symtab = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     // Script-level let bindings are type-checked but not stored in resolved_symtab
@@ -398,8 +395,6 @@ fn test_step_resolved_symtab_excludes_unreferenced_symbols() {
 
     let st = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
 
@@ -486,8 +481,6 @@ fn test_job_env_resolved_symtab_excludes_unreferenced_symbols() {
     let env = &job.job_environments.as_ref().unwrap()[0];
     let env_st = env
         .resolved_symtab
-        .as_ref()
-        .expect("job env should have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
 
@@ -507,8 +500,6 @@ fn test_job_env_resolved_symtab_excludes_unreferenced_symbols() {
     // Check the step's resolved_symtab has the opposite
     let step_st = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
 
@@ -572,8 +563,6 @@ fn test_job_env_resolved_symtab_includes_embedded_file_refs() {
     let env = &job.job_environments.as_ref().unwrap()[0];
     let env_st = env
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
 
@@ -639,8 +628,6 @@ fn test_job_env_resolved_symtab_includes_raw_param_for_path() {
     let env = &job.job_environments.as_ref().unwrap()[0];
     let env_st = env
         .resolved_symtab
-        .as_ref()
-        .expect("env should have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
 
@@ -678,8 +665,6 @@ fn first_step_resolved_symtab(template: &str) -> openjd_model::SymbolTable {
     let job = create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
     job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .expect("step should have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap()
 }
@@ -838,8 +823,6 @@ fn test_env_variables_refs_in_resolved_symtab() {
 
     let step_st = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     assert_eq!(
@@ -855,8 +838,6 @@ fn test_env_variables_refs_in_resolved_symtab() {
 
     let env_st = job.job_environments.as_ref().unwrap()[0]
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     assert_eq!(

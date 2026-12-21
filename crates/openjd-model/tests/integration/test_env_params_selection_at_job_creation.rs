@@ -95,7 +95,7 @@ steps:
 }
 
 fn env_names_of(job: &Job, step: usize, binding: &str) -> serde_json::Value {
-    let table = job.steps[step].resolved_symtab.as_ref().unwrap().as_value();
+    let table = job.steps[step].resolved_symtab.as_value();
     table
         .as_array()
         .unwrap()
@@ -583,8 +583,6 @@ fn job_env_names_is_frozen_for_environment_scripts() {
     let env_symtab = |job: &Job, i: usize| -> Vec<String> {
         job.job_environments.as_ref().unwrap()[i]
             .resolved_symtab
-            .as_ref()
-            .unwrap()
             .as_value()
             .as_array()
             .unwrap()

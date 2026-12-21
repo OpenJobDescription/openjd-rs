@@ -35,7 +35,7 @@ fn make_env(name: &str, on_enter: Option<Action>, on_exit: Option<Action>) -> En
             embedded_files: None,
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     }
 }
 
@@ -69,7 +69,9 @@ async fn test_env_enter_basic() {
         Some(make_action("sh", vec!["-c", "echo Hello"])),
         None,
     );
-    let result = session.enter_environment(&env, None, None, None).await;
+    let result = session
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await;
     assert!(result.is_ok());
     assert!(!result.unwrap().is_empty());
 }
@@ -84,7 +86,7 @@ async fn test_env_exit_basic() {
         Some(make_action("sh", vec!["-c", "echo Goodbye"])),
     );
     let id = session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
     let result = session.exit_environment(&id, None, true, None).await;
@@ -103,7 +105,9 @@ async fn test_env_enter_no_action() {
         None,
         Some(make_action("sh", vec!["-c", "echo x"])),
     );
-    let result = session.enter_environment(&env, None, None, None).await;
+    let result = session
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await;
     assert!(result.is_ok());
 }
 
@@ -117,7 +121,7 @@ async fn test_env_exit_no_action() {
         None,
     );
     let id = session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
     let result = session.exit_environment(&id, None, true, None).await;
@@ -135,10 +139,10 @@ async fn test_env_no_script() {
         description: None,
         script: None,
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
     assert!(session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .is_ok());
     let id = session.environments_entered().last().unwrap().clone();
@@ -181,9 +185,11 @@ async fn test_env_with_embedded_files() {
             }]),
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
-    let result = session.enter_environment(&env, None, None, None).await;
+    let result = session
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await;
     assert!(result.is_ok());
 }
 
@@ -210,9 +216,11 @@ async fn test_env_with_variables() {
             embedded_files: None,
         }),
         variables: Some(vars),
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
-    let result = session.enter_environment(&env, None, None, None).await;
+    let result = session
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await;
     assert!(result.is_ok());
 }
 
@@ -229,10 +237,10 @@ async fn test_env_exit_removes_variables() {
         description: None,
         script: None,
         variables: Some(vars),
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
     let id = session.environments_entered().last().unwrap().clone();
@@ -243,7 +251,13 @@ async fn test_env_exit_removes_variables() {
 
     let script = make_step_script("sh", vec!["-c", "echo MY_VAR=${MY_VAR:-unset}"]);
     let result = session
-        .run_task("test_step", &script, None, None, None)
+        .run_task(
+            "test_step",
+            &script,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert!(result.stdout.contains("MY_VAR=unset"));
@@ -257,7 +271,13 @@ async fn test_step_run_basic() {
     let mut session = Session::new_for_test(tmp.path().to_path_buf());
     let script = make_step_script("sh", vec!["-c", "echo Hello from step"]);
     let result = session
-        .run_task("test_step", &script, None, None, None)
+        .run_task(
+            "test_step",
+            &script,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await;
     assert!(result.is_ok());
     let r = result.unwrap();
@@ -273,7 +293,13 @@ async fn test_step_run_failing() {
     let mut session = Session::new_for_test(tmp.path().to_path_buf());
     let script = make_step_script("sh", vec!["-c", "exit 1"]);
     let result = session
-        .run_task("test_step", &script, None, None, None)
+        .run_task(
+            "test_step",
+            &script,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await;
     assert!(result.is_ok());
     let r = result.unwrap();
@@ -294,7 +320,7 @@ async fn test_env_enter_fail() {
         None,
     );
     assert!(session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .is_err());
 }
@@ -311,7 +337,7 @@ async fn test_env_exit_fail() {
         Some(make_action("sh", vec!["-c", "exit 1"])),
     );
     let id = session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
     assert!(session
@@ -335,13 +361,19 @@ async fn test_env_sets_env_vars_via_stdout() {
         None,
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let script = make_step_script("sh", vec!["-c", "echo DYNAMIC_VAR=$DYNAMIC_VAR"]);
     let result = session
-        .run_task("test_step", &script, None, None, None)
+        .run_task(
+            "test_step",
+            &script,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert!(result.stdout.contains("DYNAMIC_VAR=dynamic_value"));
@@ -363,7 +395,7 @@ async fn test_env_unsets_env_vars_via_stdout() {
         None,
     );
     session
-        .enter_environment(&env1, None, None, None)
+        .enter_environment(&env1, &env1.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -376,13 +408,19 @@ async fn test_env_unsets_env_vars_via_stdout() {
         None,
     );
     session
-        .enter_environment(&env2, None, None, None)
+        .enter_environment(&env2, &env2.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let script = make_step_script("sh", vec!["-c", "echo TO_UNSET=${TO_UNSET:-unset}"]);
     let result = session
-        .run_task("test_step", &script, None, None, None)
+        .run_task(
+            "test_step",
+            &script,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert!(result.stdout.contains("TO_UNSET=unset"));
@@ -398,7 +436,13 @@ async fn test_session_state_ready_after_success() {
 
     let script = make_step_script("echo", vec!["ok"]);
     session
-        .run_task("test_step", &script, None, None, None)
+        .run_task(
+            "test_step",
+            &script,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(session.state(), SessionState::Ready);
@@ -410,7 +454,13 @@ async fn test_session_state_ended_after_failure() {
     let mut session = Session::new_for_test(tmp.path().to_path_buf());
     let script = make_step_script("sh", vec!["-c", "exit 1"]);
     session
-        .run_task("test_step", &script, None, None, None)
+        .run_task(
+            "test_step",
+            &script,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(session.state(), SessionState::ReadyEnding);
@@ -438,13 +488,19 @@ async fn test_redacted_env_via_stdout() {
         None,
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let script = make_step_script("sh", vec!["-c", "echo SECRET=$SECRET"]);
     let result = session
-        .run_task("test_step", &script, None, None, None)
+        .run_task(
+            "test_step",
+            &script,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert!(result.stdout.contains("SECRET=********"));
@@ -502,9 +558,13 @@ async fn test_env_with_resolved_variables() {
             embedded_files: None,
         }),
         variables: Some(vars),
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::job_parameter_symbol_table(
+            session.job_parameter_values(),
+        ),
     };
-    let result = session.enter_environment(&env, None, None, None).await;
+    let result = session
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await;
     assert!(result.is_ok());
 }
 
@@ -541,10 +601,10 @@ async fn test_env_let_bindings_respect_lowered_memory_budget() {
             embedded_files: None,
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
     let err = session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap_err();
     let msg = err.to_string();
@@ -587,9 +647,11 @@ async fn test_env_with_let_bindings_and_embedded_files() {
             }]),
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
-    let result = session.enter_environment(&env, None, None, None).await;
+    let result = session
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await;
     assert!(result.is_ok());
     // The configPath should resolve to the file path
     let config_path = files_dir.join("config.txt");
@@ -628,7 +690,13 @@ async fn test_step_with_let_bindings_and_embedded_files() {
         }]),
     };
     let result = session
-        .run_task("test_step", &script, None, None, None)
+        .run_task(
+            "test_step",
+            &script,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await;
     assert!(result.is_ok());
     let data_path = files_dir.join("data.txt");
@@ -721,18 +789,18 @@ fn job_name_symtab(job_name: &str, p: &str) -> openjd_expr::SerializedSymbolTabl
 }
 
 /// A Job Environment from `create_job` carries its own `resolved_symtab`.
-/// Entered and exited with no `resolved_symtab` argument, its `variables`,
-/// `onEnter` and `onExit` resolve against that table, which has `Job.Name`.
+/// Entered with its own `resolved_symtab` and exited with no symbol table
+/// argument, its `variables`, `onEnter` and `onExit` resolve against that
+/// symbol table, which has `Job.Name`.
 #[tokio::test]
-async fn test_job_env_without_argument_uses_its_own_resolved_symtab() {
+async fn test_job_env_entered_with_its_own_resolved_symtab() {
     let (job, params) = job_with_job_environment();
     let env = &job.job_environments.as_ref().unwrap()[0];
-    assert!(env.resolved_symtab.is_some());
     let tmp = TempDir::new().unwrap();
     let mut session = session_with_job_parameters(&tmp, params);
 
     let (id, out) = session
-        .enter_environment_with_output(env, None, None, None)
+        .enter_environment_with_output(env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
     assert!(out.contains("ENTER:TJ-pv:pv:TJ-pv/pv:TJ-pv!"), "{out:?}");
@@ -754,20 +822,19 @@ async fn test_job_env_without_argument_uses_its_own_resolved_symtab() {
     assert_eq!(session.state(), SessionState::Ready);
 }
 
-/// When the environment has its own `resolved_symtab` and the caller also
-/// passes one to `enter_environment`, the argument wins, for the enter and
-/// for an exit that passes no table.
+/// `enter_environment` uses the symbol table it is given, not the
+/// Environment's own `resolved_symtab`, for the enter and for an exit that
+/// passes no symbol table.
 #[tokio::test]
-async fn test_env_resolved_symtab_argument_wins_over_the_field() {
+async fn test_enter_environment_uses_its_symbol_table_argument_not_the_field() {
     let (job, params) = job_with_job_environment();
     let env = &job.job_environments.as_ref().unwrap()[0];
-    assert!(env.resolved_symtab.is_some());
     let tmp = TempDir::new().unwrap();
     let mut session = session_with_job_parameters(&tmp, params);
     let arg = job_name_symtab("ArgJob", "argp");
 
     let (id, out) = session
-        .enter_environment_with_output(env, Some(&arg), None, None)
+        .enter_environment_with_output(env, &arg, None, None)
         .await
         .unwrap();
     assert!(
@@ -795,7 +862,7 @@ async fn test_exit_resolved_symtab_argument_wins_over_the_stored_table() {
     let mut session = session_with_job_parameters(&tmp, params);
 
     let id = session
-        .enter_environment(env, None, None, None)
+        .enter_environment(env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
     let out = session

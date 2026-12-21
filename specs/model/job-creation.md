@@ -1547,11 +1547,13 @@ against the operation or memory budget, which job creation, with the value concr
 pub fn convert_environment(env: &template::Environment) -> job::Environment
 ```
 
-Converts a template environment to a resolved `job::Environment`. Takes 1 argument and is
-infallible. Environment variables and script fields remain as FormatString (session-scope).
+Converts a template environment to a resolved `job::Environment` with an empty
+`resolved_symtab`. Takes 1 argument and is infallible. Environment variables and script fields
+remain as FormatString (session-scope).
 
 A separate `convert_environment_with_symtab` function accepts an optional `&SymbolTable`
-to filter the symbol table to only symbols referenced by the environment's format strings.
+and sets `resolved_symtab` to the symbols of it that the environment's format strings
+reference, or to an empty symbol table for `None`.
 
 ### evaluate_let_bindings
 

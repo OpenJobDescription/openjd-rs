@@ -944,8 +944,6 @@ fn an_attached_environment_keeps_the_symbols_it_references() {
         let job = create_attached_ok(jt, &[e], &[]);
         job.job_environments.as_ref().unwrap()[0]
             .resolved_symtab
-            .as_ref()
-            .unwrap()
             .as_value()
             .as_array()
             .unwrap()
@@ -1364,12 +1362,7 @@ fn combined_job_environments_are_attachments_then_the_jobs_own() {
         "- name: S\n  let: [\"names = Job.EnvNames\"]\n",
     );
     let job = create_attached_ok(&jt, &[CONDA], &[]);
-    let symtab = job.steps[0]
-        .resolved_symtab
-        .as_ref()
-        .unwrap()
-        .as_value()
-        .to_string();
+    let symtab = job.steps[0].resolved_symtab.as_value().to_string();
     assert!(symtab.contains(r#"["Conda","Own1","Own2"]"#), "{symtab}");
 }
 
@@ -1495,8 +1488,9 @@ fn many_attachments_and_steps_bind_job_env_names_only_where_read() {
     assert_eq!(environments.len(), n + 1);
     let keeps_names = |e: &openjd_model::job::Environment| {
         e.resolved_symtab
-            .as_ref()
-            .is_some_and(|t| t.as_value().to_string().contains("Job.EnvNames"))
+            .as_value()
+            .to_string()
+            .contains("Job.EnvNames")
     };
     assert!(environments[..n].iter().all(|e| !keeps_names(e)));
     assert!(keeps_names(&environments[n]));

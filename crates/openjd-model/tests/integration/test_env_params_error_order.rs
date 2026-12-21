@@ -792,7 +792,7 @@ fn the_caller_limits_are_checked_only_when_there_is_no_other_error() {
              {{command: x}}}}}}\n"
         )
     };
-    let se_size = "Model validation error: 1 validation error for Template\nTemplate: Environment 'SE' size (107 bytes) exceeds caller limit of 20 bytes.";
+    let se_size = "Model validation error: 1 validation error for Template\nTemplate: Environment 'SE' size (127 bytes) exceeds caller limit of 20 bytes.";
     table(
         &[
             (

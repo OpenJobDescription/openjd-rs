@@ -27,7 +27,7 @@ fn env_with_variables(vars: &[(&str, &str)]) -> Environment {
                 .map(|(k, v)| (k.to_string(), FormatString::new(v).unwrap()))
                 .collect(),
         ),
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     }
 }
 
@@ -46,12 +46,7 @@ async fn variables(
     };
     let env = env_with_variables(vars);
     session
-        .enter_environment(
-            &env,
-            entry_table(&env, None, Some(&values)).as_ref(),
-            None,
-            None,
-        )
+        .enter_environment(&env, &entry_table(&env, None, Some(&values)), None, None)
         .await?;
     let all = session.evaluate_env_vars(None);
     Ok(vars
@@ -69,14 +64,11 @@ pub(crate) fn entry_table(
     env: &Environment,
     symtab: Option<&SerializedSymbolTable>,
     values: Option<&EnvironmentParameterValues>,
-) -> Option<SerializedSymbolTable> {
+) -> SerializedSymbolTable {
+    let symtab = symtab.unwrap_or(&env.resolved_symtab);
     match values {
-        None => symtab.cloned(),
-        Some(values) => Some(
-            values
-                .environment_symbol_table(symtab.or(env.resolved_symtab.as_ref()))
-                .unwrap(),
-        ),
+        None => symtab.clone(),
+        Some(values) => values.environment_symbol_table(symtab).unwrap(),
     }
 }
 
@@ -198,7 +190,7 @@ async fn variables_for_table(
     session
         .enter_environment(
             &env_with_variables(vars),
-            Some(&SerializedSymbolTable::from_value(table)),
+            &SerializedSymbolTable::from_value(table),
             None,
             None,
         )
@@ -378,9 +370,9 @@ fn check(
 }
 
 /// The values may also travel on the Environment's own `resolved_symtab`,
-/// when the caller passes no symbol table: they are taken out of it and bound the
-/// same way, a PATH value path-mapped, and only for the Environment's own
-/// scope.
+/// when the caller enters it with that symbol table: they are taken out of
+/// it and bound the same way, a PATH value path-mapped, and only for the
+/// Environment's own scope.
 #[test]
 fn values_on_the_environments_own_symbol_table_are_bound() {
     use openjd_sessions::path_mapping::{PathFormat, PathMappingRule};
@@ -394,10 +386,10 @@ fn values_on_the_environments_own_symbol_table_are_bound() {
         ("RAW", "{{ Env.RawParam.P }}"),
         ("JOB", "{{ Job.Name }}"),
     ]);
-    env.resolved_symtab = Some(SerializedSymbolTable::from_value(serde_json::json!([
+    env.resolved_symtab = SerializedSymbolTable::from_value(serde_json::json!([
         {"name": "Env.RawParam.P", "type": "string", "value": "/src/a"},
         {"name": "Job.Name", "type": "string", "value": "J"},
-    ])));
+    ]));
     let got = block_on(async {
         let tmp = TempDir::new().unwrap();
         let mut session = Session::new_for_test(tmp.path().to_path_buf())
@@ -408,7 +400,7 @@ fn values_on_the_environments_own_symbol_table_are_bound() {
             }])
             .unwrap();
         session
-            .enter_environment(&env, None, None, None)
+            .enter_environment(&env, &env.resolved_symtab, None, None)
             .await
             .unwrap();
         session.evaluate_env_vars(None)
@@ -416,4 +408,60 @@ fn values_on_the_environments_own_symbol_table_are_bound() {
     assert_eq!(got["MAPPED"].as_deref(), Some(mapped));
     assert_eq!(got["RAW"].as_deref(), Some("/src/a"));
     assert_eq!(got["JOB"].as_deref(), Some("J"));
+}
+
+/// A hand-built Environment whose Session has an INT Job Parameter, entered
+/// with values, resolves `Param.*`, `RawParam.*` and its values when it is
+/// given its full symbol table: the Job Parameter symbols job creation
+/// writes, with the values added by `environment_symbol_table`. Given the
+/// values alone, `RawParam.Seats` (the first variable in name order) is
+/// undefined, because the Session builds no
+/// Job Parameter symbol but the mapped `Param.*` of a PATH or `LIST[PATH]`.
+#[test]
+fn a_hand_built_environment_with_job_parameters_and_values_takes_its_full_symbol_table() {
+    use openjd_model::types::{JobParameterType, JobParameterValue};
+    let params = HashMap::from([(
+        "Seats".to_string(),
+        JobParameterValue {
+            param_type: JobParameterType::Int,
+            value: openjd_expr::ExprValue::Int(3),
+        },
+    )]);
+    let values = EnvironmentParameterValues {
+        document: Document::JobTemplate,
+        environment: "E".to_string(),
+        values: SerializedSymbolTable::from_value(serde_json::json!([
+            {"name": "Tag", "type": "string", "value": "t"},
+        ])),
+    };
+    let env = env_with_variables(&[
+        ("SEATS", "{{ Param.Seats + 1 }}"),
+        ("RAW", "{{ RawParam.Seats }}"),
+        ("TAG", "{{ Env.Param.Tag }}"),
+    ]);
+    let full = values
+        .environment_symbol_table(&crate::symbol_tables::job_parameter_symbol_table(&params))
+        .unwrap();
+    let values_alone = values
+        .environment_symbol_table(&crate::symbol_tables::empty_symbol_table())
+        .unwrap();
+    let enter = |table: SerializedSymbolTable| {
+        block_on(async {
+            let tmp = TempDir::new().unwrap();
+            let mut session = Session::new_for_test(tmp.path().to_path_buf());
+            session.set_job_parameter_values_for_test(params.clone());
+            session
+                .enter_environment(&env, &table, None, None)
+                .await
+                .map(|_| session.evaluate_env_vars(None))
+        })
+    };
+    let got = enter(full).unwrap();
+    assert_eq!(got["SEATS"].as_deref(), Some("4"));
+    assert_eq!(got["RAW"].as_deref(), Some("3"));
+    assert_eq!(got["TAG"].as_deref(), Some("t"));
+    assert_eq!(
+        enter(values_alone).unwrap_err().to_string(),
+        "Failed to resolve env var 'RAW': Undefined variable: 'RawParam.Seats'.\n  RawParam.Seats\n  ~~~~~~~~~^~~~~"
+    );
 }

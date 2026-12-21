@@ -346,7 +346,7 @@ The keys of each Environment in a Step's `stepEnvironments` and a Job's `jobEnvi
 | `description` | `string \| undefined` |
 | `script` | `EnvironmentScript \| undefined` |
 | `variables` | `Map<string, string> \| undefined` |
-| `resolvedSymTab` | `Map[] \| undefined`: as for `Step`, set for an Environment of the Job |
+| `resolvedSymTab` | `Map[]`: as for `Step` |
 
 #### `Action`
 

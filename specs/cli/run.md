@@ -270,14 +270,15 @@ exits them once after the last.
 
 Job creation gives each Job Environment, attached or the Job Template's own, a
 `resolved_symtab` holding the TEMPLATE-scope values it was resolved with (see
-[job-creation.md](../model/job-creation.md#the-result)). The CLI passes that table when it
-enters or exits the Environment (the Session would also use it when given none, see
-[session.md § Enter](../sessions/session.md#enter) step 2), so its `onEnter`, `onExit`, and `variables` see `Job.Name`
+[job-creation.md](../model/job-creation.md#the-result)). The CLI passes that symbol table when it
+enters or exits the Environment (the Session takes an Environment's full symbol table and builds
+no job-scope symbol itself, see [session.md § Enter](../sessions/session.md#enter)), so its
+`onEnter`, `onExit`, and `variables` see `Job.Name`
 and `Job.EnvNames` (with `EXPR`), and the session's RFC 0008 wrap-hook dispatch merges it into hook scope,
 so a wrap hook sees an Environment Template's own `Param.*`/`RawParam.*` values.
 
-Step environments receive the step's `resolved_symtab` for format string and `let`
-resolution.
+A Step Environment is entered with its own `resolved_symtab`, which job creation writes from
+its Step's scope, and each Task runs with the Step's `resolved_symtab`.
 
 **Single-wrap-layer check (RFC 0008).** Job creation applies the single-layer rule to every
 Step's Environment set and rejects the Job if more than one environment in a set defines a

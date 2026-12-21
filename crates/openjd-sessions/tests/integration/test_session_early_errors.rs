@@ -76,7 +76,7 @@ fn env(name: &str, on_enter: Option<Action>, on_exit: Option<Action>) -> Environ
             embedded_files: None,
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     }
 }
 
@@ -202,7 +202,13 @@ fn assert_failed_action_seq<T: std::fmt::Debug>(
 /// brings it back so that `run_task` runs again.
 async fn assert_refused_until_cleared(s: &mut Session) {
     match s
-        .run_task("t", &step("echo refused"), None, None, None)
+        .run_task(
+            "t",
+            &step("echo refused"),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
     {
         Err(SessionError::InvalidState { expected, current }) => {
@@ -214,7 +220,13 @@ async fn assert_refused_until_cleared(s: &mut Session) {
     s.clear_ending_only().unwrap();
     assert_eq!(s.state(), SessionState::Ready);
     let r = s
-        .run_task("t", &step("echo again"), None, None, None)
+        .run_task(
+            "t",
+            &step("echo again"),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Success);
@@ -235,7 +247,9 @@ async fn check_enter_failure(
     exit_symtab: Option<&SerializedSymbolTable>,
     expected: &str,
 ) {
-    let result = s.enter_environment(e, symtab, Some("env-1"), None).await;
+    let result = s
+        .enter_environment(e, symtab.unwrap_or(&e.resolved_symtab), Some("env-1"), None)
+        .await;
     // Building the symbol table or resolving variables fails before the
     // action is reported Running, so the only callback is Failed.
     assert_failed_action_seq(s, seen, result, expected, Some(&[ActionState::Failed]));
@@ -259,17 +273,33 @@ async fn check_job_parameter_failure(s: &mut Session, seen: &Seen, expected: &st
         Some(action("echo entered")),
         Some(action("echo exited")),
     );
-    let result = s.enter_environment(&e, None, Some("env-1"), None).await;
+    let result = s
+        .enter_environment(&e, &e.resolved_symtab, Some("env-1"), None)
+        .await;
     assert_failed_action(s, seen, result, expected);
     assert_eq!(s.environments_entered(), ["env-1".to_string()]);
     assert!(matches!(
-        s.run_task("t", &step("echo refused"), None, None, None)
-            .await,
+        s.run_task(
+            "t",
+            &step("echo refused"),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None
+        )
+        .await,
         Err(SessionError::InvalidState { .. })
     ));
 
     s.clear_ending_only().unwrap();
-    let result = s.run_task("t", &step("echo ran"), None, None, None).await;
+    let result = s
+        .run_task(
+            "t",
+            &step("echo ran"),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
+        .await;
     assert_failed_action(s, seen, result, expected);
 
     let result = s
@@ -317,21 +347,6 @@ async fn enter_without_on_enter_with_undeserializable_resolved_symtab_fails_the_
     .await;
 }
 
-/// A job parameter value that can't be coerced to its declared type fails
-/// while building the symbol table. (Python doesn't coerce, so it reports
-/// no error for this input.)
-#[tokio::test]
-async fn enter_with_uncoercible_job_parameter_fails_the_action() {
-    let root = TempDir::new().unwrap();
-    let (mut s, seen) = session(&root, job_param("N", JobParameterType::Int, "abc"));
-    check_job_parameter_failure(
-        &mut s,
-        &seen,
-        "Failed to coerce parameter 'RawParam.N': Cannot convert 'abc' to int: invalid digit found in string",
-    )
-    .await;
-}
-
 /// A PATH job parameter longer than the path mapping limit fails while
 /// building the symbol table.
 #[tokio::test]
@@ -358,7 +373,7 @@ async fn enter_with_unresolvable_variable_fails_the_action() {
         &[("V", "{{Param.Missing}}")],
     );
     let err = s
-        .enter_environment(&e, None, Some("env-1"), None)
+        .enter_environment(&e, &e.resolved_symtab, Some("env-1"), None)
         .await
         .unwrap_err();
     // The format-string message itself belongs to openjd-expr; pin the
@@ -379,11 +394,12 @@ async fn enter_with_nul_in_variable_fails_the_action() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, job_param("S", JobParameterType::String, "a\0b"));
     let e = env_with_variables("Env", Some(action("echo exited")), &[("V", "{{Param.S}}")]);
+    let symtab = crate::symbol_tables::job_parameter_symbol_table(s.job_parameter_values());
     check_enter_failure(
         &mut s,
         &seen,
         &e,
-        None,
+        Some(&symtab),
         None,
         "Failed to resolve env var 'V': resolved value contains a NUL byte, which cannot \
          be represented in a process environment.",
@@ -439,7 +455,7 @@ async fn enter_with_several_bad_variables_reports_the_sorted_first() {
         ],
     );
     let err = s
-        .enter_environment(&e, None, Some("env-1"), None)
+        .enter_environment(&e, &e.resolved_symtab, Some("env-1"), None)
         .await
         .unwrap_err();
     assert!(
@@ -472,7 +488,7 @@ async fn enter_with_one_bad_variable_sets_none_of_them() {
         )),
         &vars,
     );
-    s.enter_environment(&e, None, Some("env-1"), None)
+    s.enter_environment(&e, &e.resolved_symtab, Some("env-1"), None)
         .await
         .unwrap_err();
     assert_eq!(s.state(), SessionState::ReadyEnding);
@@ -558,7 +574,12 @@ async fn exit_with_undeserializable_resolved_symtab_still_runs_on_exit() {
         let marker = root.path().join("on-enter-started-this");
         let (mut s, seen) = session(&root, JobParameterValues::new());
         let id = s
-            .enter_environment(&marker_env("Env", &marker), None, None, None)
+            .enter_environment(
+                &marker_env("Env", &marker),
+                &(marker_env("Env", &marker)).resolved_symtab,
+                None,
+                None,
+            )
             .await
             .unwrap();
         assert!(marker.exists(), "onEnter must create the marker");
@@ -597,12 +618,14 @@ async fn exit_fallback_uses_the_table_the_environment_was_entered_with() {
         let (mut s, _seen) = session(&root, JobParameterValues::new());
         let mut e = greeting_env("GreetEnv");
         let id = if via_argument {
-            s.enter_environment(&e, Some(&greeting_symtab("from-enter")), None, None)
+            s.enter_environment(&e, &greeting_symtab("from-enter"), None, None)
                 .await
                 .unwrap()
         } else {
-            e.resolved_symtab = Some(greeting_symtab("from-enter"));
-            s.enter_environment(&e, None, None, None).await.unwrap()
+            e.resolved_symtab = greeting_symtab("from-enter");
+            s.enter_environment(&e, &e.resolved_symtab, None, None)
+                .await
+                .unwrap()
         };
         let out = s
             .exit_environment(&id, Some(&bad_symtab()), true, None)
@@ -622,7 +645,12 @@ async fn exit_without_on_exit_falls_back_and_succeeds() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
     let id = s
-        .enter_environment(&env("Plain", None, None), None, None, None)
+        .enter_environment(
+            &env("Plain", None, None),
+            &(env("Plain", None, None)).resolved_symtab,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let before = seen.lock().unwrap().len();
@@ -636,19 +664,18 @@ async fn exit_without_on_exit_falls_back_and_succeeds() {
     assert_fallback_warning_logged("Plain", BAD_SYMTAB_MESSAGE);
 }
 
-/// An exit with no table uses the table the environment was entered with,
-/// so it doesn't build one from the job parameter values. Here an INT value
-/// that can't be coerced would fail that build; the exit runs its onExit
-/// with the enter-time table and logs no fallback warning.
+/// An exit with no symbol table uses the one the environment was entered
+/// with: the exit runs its onExit with the enter-time symbol table and logs
+/// no fallback warning.
 #[tokio::test]
 async fn exit_without_a_table_uses_the_enter_time_table() {
     testing_logger::setup();
     let root = TempDir::new().unwrap();
-    let (mut s, _seen) = session(&root, job_param("N", JobParameterType::Int, "abc"));
+    let (mut s, _seen) = session(&root, JobParameterValues::new());
     let id = s
         .enter_environment(
             &greeting_env("GreetEnv"),
-            Some(&greeting_symtab("from-enter")),
+            &greeting_symtab("from-enter"),
             None,
             None,
         )
@@ -671,7 +698,7 @@ async fn exit_without_a_table_uses_the_enter_time_table() {
 /// its exit has no usable enter-time table to fall back to.
 fn env_with_bad_stored_table(e: Environment) -> Environment {
     Environment {
-        resolved_symtab: Some(bad_symtab()),
+        resolved_symtab: bad_symtab(),
         ..e
     }
 }
@@ -679,8 +706,9 @@ fn env_with_bad_stored_table(e: Environment) -> Environment {
 /// Enter `e`, which has a bad stored table, as `id`: the enter fails the
 /// action on that table, and the environment stays entered.
 async fn enter_with_bad_stored_table(s: &mut Session, seen: &Seen, e: Environment, id: &str) {
+    let e = env_with_bad_stored_table(e);
     let result = s
-        .enter_environment(&env_with_bad_stored_table(e), None, Some(id), None)
+        .enter_environment(&e, &e.resolved_symtab, Some(id), None)
         .await;
     assert_failed_action(s, seen, result, BAD_SYMTAB_MESSAGE);
     assert_eq!(
@@ -763,7 +791,7 @@ async fn exit_pre_start_failure_resets_status_and_logs_banner() {
             "t",
             &step("echo openjd_progress: 50.0; echo openjd_status: halfway; exit 0"),
             None,
-            None,
+            &crate::symbol_tables::empty_symbol_table(),
             None,
         )
         .await
@@ -803,7 +831,7 @@ async fn exit_failure_leaves_the_outer_environment_exitable() {
     let outer = s
         .enter_environment(
             &env("Outer", None, Some(action("echo outer-exited"))),
-            None,
+            &(env("Outer", None, Some(action("echo outer-exited")))).resolved_symtab,
             None,
             None,
         )
@@ -828,7 +856,7 @@ async fn run_task_with_undeserializable_resolved_symtab_fails_the_action() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
     let result = s
-        .run_task("t", &step("echo ran"), None, Some(&bad_symtab()), None)
+        .run_task("t", &step("echo ran"), None, &bad_symtab(), None)
         .await;
     // run_task reports Running before it builds the symbol table.
     assert_failed_action_seq(
@@ -855,7 +883,13 @@ async fn run_task_with_uncoercible_task_parameter_fails_the_action() {
     .into_iter()
     .collect();
     let result = s
-        .run_task("t", &step("echo ran"), Some(&params), None, None)
+        .run_task(
+            "t",
+            &step("echo ran"),
+            Some(&params),
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await;
     assert_failed_action(
         &s,
@@ -902,18 +936,18 @@ fn assert_unchanged(s: &Session, seen: &Seen, before: &Snapshot) {
 async fn enter_rejections_change_nothing() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
-    s.enter_environment(&wrap_env("Wrap"), None, Some("env-1"), None)
-        .await
-        .unwrap();
+    s.enter_environment(
+        &wrap_env("Wrap"),
+        &(wrap_env("Wrap")).resolved_symtab,
+        Some("env-1"),
+        None,
+    )
+    .await
+    .unwrap();
     let before = snapshot(&s, &seen);
 
     match s
-        .enter_environment(
-            &env("Dup", None, None),
-            Some(&bad_symtab()),
-            Some("env-1"),
-            None,
-        )
+        .enter_environment(&env("Dup", None, None), &bad_symtab(), Some("env-1"), None)
         .await
     {
         Err(SessionError::DuplicateEnvironment { id }) => assert_eq!(id, "env-1"),
@@ -922,7 +956,7 @@ async fn enter_rejections_change_nothing() {
     assert_unchanged(&s, &seen, &before);
 
     match s
-        .enter_environment(&wrap_env("Wrap2"), Some(&bad_symtab()), None, None)
+        .enter_environment(&wrap_env("Wrap2"), &bad_symtab(), None, None)
         .await
     {
         Err(SessionError::MultipleWrapEnvironments { existing, entering }) => {
@@ -941,12 +975,22 @@ async fn enter_rejections_change_nothing() {
 async fn enter_duplicate_identifier_is_checked_before_wrap_layer() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
-    s.enter_environment(&wrap_env("Wrap"), None, Some("env-1"), None)
-        .await
-        .unwrap();
+    s.enter_environment(
+        &wrap_env("Wrap"),
+        &(wrap_env("Wrap")).resolved_symtab,
+        Some("env-1"),
+        None,
+    )
+    .await
+    .unwrap();
     let before = snapshot(&s, &seen);
     match s
-        .enter_environment(&wrap_env("Wrap"), None, Some("env-1"), None)
+        .enter_environment(
+            &wrap_env("Wrap"),
+            &(wrap_env("Wrap")).resolved_symtab,
+            Some("env-1"),
+            None,
+        )
         .await
     {
         Err(SessionError::DuplicateEnvironment { id }) => assert_eq!(id, "env-1"),
@@ -960,11 +1004,21 @@ async fn exit_rejections_change_nothing() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
     let outer = s
-        .enter_environment(&env("Outer", None, None), None, None, None)
+        .enter_environment(
+            &env("Outer", None, None),
+            &(env("Outer", None, None)).resolved_symtab,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let _inner = s
-        .enter_environment(&env("Inner", None, None), None, None, None)
+        .enter_environment(
+            &env("Inner", None, None),
+            &(env("Inner", None, None)).resolved_symtab,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let before = snapshot(&s, &seen);
@@ -994,7 +1048,13 @@ async fn wrong_state_rejections_change_nothing() {
     let root = TempDir::new().unwrap();
     let (mut s, seen) = session(&root, JobParameterValues::new());
     let r = s
-        .run_task("t", &step("exit 1"), None, None, None)
+        .run_task(
+            "t",
+            &step("exit 1"),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(r.state, ActionState::Failed);
@@ -1003,13 +1063,13 @@ async fn wrong_state_rejections_change_nothing() {
 
     let bad = bad_symtab();
     assert!(matches!(
-        s.enter_environment(&env("E", None, None), Some(&bad), None, None)
+        s.enter_environment(&env("E", None, None), &bad, None, None)
             .await,
         Err(SessionError::InvalidState { .. })
     ));
     assert_unchanged(&s, &seen, &before);
     assert!(matches!(
-        s.run_task("t", &step("echo"), None, Some(&bad), None).await,
+        s.run_task("t", &step("echo"), None, &bad, None).await,
         Err(SessionError::InvalidState { .. })
     ));
     assert_unchanged(&s, &seen, &before);
@@ -1065,7 +1125,7 @@ async fn enter_pre_start_failure_logs_the_banner() {
     let (mut s, _seen) = session(&root, JobParameterValues::new());
     s.enter_environment(
         &env("MyEnv", None, Some(action("echo exited"))),
-        Some(&bad_symtab()),
+        &bad_symtab(),
         Some("env-1"),
         None,
     )
@@ -1122,7 +1182,12 @@ async fn enter_path_mapping_write_failure_reports_running_then_failed() {
                 Some(action("echo entered")),
                 Some(action("echo exited")),
             ),
-            None,
+            &(env(
+                "Env",
+                Some(action("echo entered")),
+                Some(action("echo exited")),
+            ))
+            .resolved_symtab,
             Some("env-1"),
             None,
         )
@@ -1157,7 +1222,12 @@ async fn exit_path_mapping_write_failure_reports_running_then_failed() {
     let marker = root.path().join("on-enter-started-this");
     let (mut s, seen) = session(&root, JobParameterValues::new());
     let id = s
-        .enter_environment(&marker_env("Env", &marker), None, None, None)
+        .enter_environment(
+            &marker_env("Env", &marker),
+            &(marker_env("Env", &marker)).resolved_symtab,
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert!(marker.exists());

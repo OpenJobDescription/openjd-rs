@@ -228,7 +228,7 @@ fn environment_variables_order_insensitive_eq_and_hash() {
         description: None,
         script: None,
         variables: Some(vars),
-        resolved_symtab: None,
+        resolved_symtab: openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([])),
     };
     let a = env(vars_ab);
     let b = env(vars_ba);
@@ -243,7 +243,7 @@ fn environment_no_variables_distinct_from_empty() {
         description: None,
         script: None,
         variables: vars,
-        resolved_symtab: None,
+        resolved_symtab: openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([])),
     };
     let none = env(None);
     let empty = env(Some(HashMap::new()));

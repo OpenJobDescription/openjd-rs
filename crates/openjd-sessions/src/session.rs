@@ -131,6 +131,10 @@ pub type SessionCallbackType = Box<dyn Fn(&str, &ActionStatus) + Send + Sync>;
 )]
 pub struct SessionConfig {
     pub session_id: String,
+    /// The Job's Job Parameter values. The Session reads only its PATH and
+    /// `LIST[PATH]` values, to bind their path-mapped `Param.<name>`, which
+    /// job creation leaves out of the symbol tables it writes; every other
+    /// job-scope symbol comes from the symbol table each action is given.
     pub job_parameter_values: JobParameterValues,
     /// Path mapping rules for the session, in the order given. Between
     /// rules for the same location, the one given last wins.
@@ -1476,19 +1480,27 @@ impl Session {
     /// to also get the stdout of the `onEnter` script, which the Session
     /// captures when [`SessionConfig::debug_collect_stdout`] is true.
     ///
-    /// `resolved_symtab` is optional, and supplying it here is equivalent to
-    /// setting [`Environment::resolved_symtab`]. The environment's `variables`,
-    /// script `let` bindings and actions resolve against the argument when it
-    /// is given, and against `env.resolved_symtab` otherwise; with neither, the
-    /// session builds the table from its job parameter values. If both are
-    /// supplied, the argument replaces the Environment's own symbol table; the two
-    /// are not merged. The symbol table used replaces the stored environment's, so
-    /// readers that run after this call returns, such as
+    /// `resolved_symtab` is the Environment's full symbol table: every symbol
+    /// its `variables`, script `let` bindings and actions read, as job
+    /// creation writes it for each Environment
+    /// ([`Environment::resolved_symtab`]), with its parameter values added
+    /// when it has them (see below). The Session builds no job-scope symbol
+    /// from its own Job Parameter values: it adds only the path-mapped
+    /// `Param.<name>` of each PATH and `LIST[PATH]` Job Parameter, which job
+    /// creation leaves out, and `Session.*`. A symbol the Environment reads
+    /// that the symbol table lacks is undefined, and resolving it fails the
+    /// action. `env.resolved_symtab` is not read: the argument replaces it on
+    /// the Session's stored copy of the Environment, so readers that run
+    /// after this call returns, such as
     /// [`exit_environment`](Self::exit_environment) and the RFC 0008 wrap
-    /// hooks, see the same table either way.
+    /// hooks, see the same symbol table. For an Environment of a Job from
+    /// `create_job`, pass `env.resolved_symtab`, or, when the Step has values
+    /// for the Environment, the symbol table
+    /// [`EnvironmentParameterValues::environment_symbol_table`](openjd_model::job::EnvironmentParameterValues::environment_symbol_table)
+    /// writes on it.
     ///
     /// `ENV_PARAMS`: the Environment's parameter values (Template Schemas
-    /// §3.2.2) travel in the symbol table as transport entries:
+    /// §3.2.2) travel in that symbol table as transport entries:
     /// `Env.RawParam.<name>` for every value, and `Env.Param.<name>` for
     /// every value that is not a PATH or `LIST[PATH]`, as
     /// [`EnvironmentParameterValues::environment_symbol_table`](openjd_model::job::EnvironmentParameterValues::environment_symbol_table)
@@ -1518,7 +1530,11 @@ impl Session {
     /// does not re-check them (§4.5). The Session keeps them until the
     /// Environment is exited, and its `onExit` binds them whatever symbol table
     /// [`exit_environment`](Self::exit_environment) is given. A symbol table with
-    /// no such entries binds no `Env.Param.*` or `Env.RawParam.*` symbols.
+    /// no such entries binds no `Env.Param.*` or `Env.RawParam.*` symbols. The
+    /// Session does not report them back: a caller that keeps a Session
+    /// between Steps records the values it entered each Environment with, to
+    /// check that a later Step's values equal them
+    /// ([`EnvironmentParameterValues::values_equal`](openjd_model::job::EnvironmentParameterValues::values_equal)).
     ///
     /// # Errors
     ///
@@ -1559,7 +1575,7 @@ impl Session {
     pub async fn enter_environment(
         &mut self,
         env: &Environment,
-        resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
+        resolved_symtab: &openjd_expr::SerializedSymbolTable,
         identifier: Option<&str>,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<String, SessionError> {
@@ -1575,7 +1591,8 @@ impl Session {
     /// [`SessionConfig::debug_collect_stdout`] is false, since the Session
     /// captures it only then.
     ///
-    /// `resolved_symtab`, `identifier` and `os_env_vars` are as for
+    /// `resolved_symtab`, the Environment's full symbol table, `identifier`
+    /// and `os_env_vars` are as for
     /// [`enter_environment`](Self::enter_environment), including the
     /// Environment parameter values (`ENV_PARAMS`, Template Schemas §3.2.2)
     /// the symbol table carries as `Env.RawParam.*` and `Env.Param.*`, bound for
@@ -1587,7 +1604,7 @@ impl Session {
     pub async fn enter_environment_with_output(
         &mut self,
         env: &Environment,
-        resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
+        resolved_symtab: &openjd_expr::SerializedSymbolTable,
         identifier: Option<&str>,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<(String, String), SessionError> {
@@ -1624,10 +1641,8 @@ impl Session {
             }
         }
 
-        // A caller may supply an environment's resolved symbol table either on
-        // `Environment::resolved_symtab` or through the `resolved_symtab`
-        // argument; the argument, the more specific input for this entry,
-        // replaces the Environment's own symbol table. ENV_PARAMS: the
+        // The `resolved_symtab` argument is the Environment's full symbol
+        // table, and replaces the Environment's own. ENV_PARAMS: the
         // symbol table's `Env.Param.*` / `Env.RawParam.*` entries are this
         // Environment's own parameter values. They are split off, so the rest
         // is the symbol table every action of the Environment, and a wrap hook
@@ -1635,14 +1650,8 @@ impl Session {
         // and bound only in the Environment's own scope. They are checked
         // here, before any state for the Environment is recorded, so a
         // rejected entry leaves the Session Ready with nothing to clean up.
-        let (base_symtab, env_param_table) = match resolved_symtab.or(env.resolved_symtab.as_ref())
-        {
-            Some(table) => {
-                let (base, params) = split_environment_parameter_symbols(table);
-                (Some(base.into_owned()), params)
-            }
-            None => (None, None),
-        };
+        let (base_symtab, env_param_table) = split_environment_parameter_symbols(resolved_symtab);
+        let base_symtab = base_symtab.into_owned();
         let env_param_symbols = env_param_table
             .as_ref()
             .map(|table| self.environment_parameter_symbols(&env.name, table))
@@ -1673,16 +1682,13 @@ impl Session {
         // caller learns of it from the error and the action status, and
         // exits the environment as usual.
         let banner = format!("Entering Environment: {}", env.name);
-        // The stored copy's table is the argument when one was given, and
-        // the environment's own `resolved_symtab` otherwise.
-        let stored_symtab = self
-            .environments
-            .get(&identifier)
-            .and_then(|stored| stored.resolved_symtab.as_ref());
-        let symtab = match self.build_symbol_table(None, stored_symtab) {
-            Ok(symtab) => symtab,
-            Err(e) => return Err(self.fail_action_before_start(&banner, e)),
-        };
+        // The stored copy's symbol table is the argument without its
+        // Environment parameter symbols.
+        let symtab =
+            match self.build_symbol_table(None, &self.environments[&identifier].resolved_symtab) {
+                Ok(symtab) => symtab,
+                Err(e) => return Err(self.fail_action_before_start(&banner, e)),
+            };
         // Set static variables. All of them resolve before any is set, so a
         // failure sets none of them, as in the Python runtime. They resolve
         // in the Environment's own scope, with its Env.Param.*.
@@ -1980,7 +1986,7 @@ impl Session {
     /// [`clear_ending_only`](Self::clear_ending_only).
     ///
     /// The `onExit` resolves against `resolved_symtab` when it is given, and
-    /// against the table the environment was entered with otherwise (see
+    /// against the symbol table the environment was entered with otherwise (see
     /// [`enter_environment`](Self::enter_environment)). Either way it binds
     /// the Environment parameter values (`ENV_PARAMS`) the environment was
     /// entered with: any `Env.Param.*` or `Env.RawParam.*` entry of
@@ -2100,11 +2106,11 @@ impl Session {
         // The stored symbol table has no Environment parameter symbols (enter split
         // them off), and the exit-time symbol table's are dropped the same way.
         let exit_symtab = resolved_symtab.map(|t| split_environment_parameter_symbols(t).0);
-        let resolved_symtab = exit_symtab.as_deref().or(env.resolved_symtab.as_ref());
+        let resolved_symtab = exit_symtab.as_deref().unwrap_or(&env.resolved_symtab);
         let built = match self.build_symbol_table(None, resolved_symtab) {
             Ok(symtab) => Ok((symtab, None)),
-            Err(e) if env.resolved_symtab.as_ref() != resolved_symtab => {
-                match self.build_symbol_table(None, env.resolved_symtab.as_ref()) {
+            Err(e) if &env.resolved_symtab != resolved_symtab => {
+                match self.build_symbol_table(None, &env.resolved_symtab) {
                     Ok(symtab) => Ok((symtab, Some(e))),
                     Err(_) => Err(e),
                 }
@@ -2332,6 +2338,17 @@ impl Session {
     /// surfaced as `WrappedStep.Name` to a wrapping environment's
     /// `onWrapTaskRun` hook (RFC 0008).
     ///
+    /// `resolved_symtab` is the Task's full symbol table, as job creation
+    /// writes it for each Step ([`Step::resolved_symtab`](openjd_model::job::Step::resolved_symtab)).
+    /// As for [`enter_environment`](Self::enter_environment), the Session
+    /// builds no job-scope symbol from its own Job Parameter values: it adds
+    /// the path-mapped `Param.<name>` of each PATH and `LIST[PATH]` Job
+    /// Parameter, `Session.*`, and `Task.Param.*` and `Task.RawParam.*` from
+    /// `task_parameter_values`. Its `Env.Param.*` and `Env.RawParam.*`
+    /// entries (`ENV_PARAMS`) are dropped, whatever their form, because an
+    /// Environment's parameter values are bound only in that Environment's
+    /// own scope, never a Task's.
+    ///
     /// # Errors
     ///
     /// [`SessionError::InvalidState`] if the session isn't `Ready`, which
@@ -2347,7 +2364,7 @@ impl Session {
         step_name: &str,
         script: &StepScript,
         task_parameter_values: Option<&openjd_model::types::TaskParameterSet>,
-        resolved_symtab: Option<&openjd_expr::SerializedSymbolTable>,
+        resolved_symtab: &openjd_expr::SerializedSymbolTable,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<ActionResult, SessionError> {
         if self.state() != SessionState::Ready {
@@ -2363,8 +2380,13 @@ impl Session {
 
         log_section_banner(&self.session_id, "Running Task");
 
+        // ENV_PARAMS: Environment parameter values are bound only in their
+        // Environment's own scope, never a Task's, so the Task's symbol
+        // table's `Env.Param.*` / `Env.RawParam.*` entries are dropped, as
+        // `exit_environment` drops them.
+        let (task_symtab, _) = split_environment_parameter_symbols(resolved_symtab);
         let symtab = self
-            .build_symbol_table(task_parameter_values, resolved_symtab)
+            .build_symbol_table(task_parameter_values, &task_symtab)
             .map_err(|e| self.fail_action_setup(e))?;
 
         let cancel_token = self.new_action_cancel_token();
@@ -3318,20 +3340,20 @@ impl Session {
         Ok(layer)
     }
 
-    /// Build a SymbolTable for running actions, mirroring Python's Session._symbol_table().
-    /// Populates job parameters (Param.* and RawParam.*), task parameters (Task.Param.* and Task.RawParam.*),
-    /// and Session.WorkingDirectory.
-    ///
-    /// If `base` is provided, clones it as the starting point (it already contains RawParam.*,
-    /// Param.* for parameters other than `PATH` and `LIST[PATH]`, Job.Name, Step.Name, and let
-    /// bindings), sets Param.* for the `PATH` and `LIST[PATH]` job parameters, path-mapped, from
-    /// self.job_parameter_values, and layers Session.WorkingDirectory and Task.* on top.
-    /// If `base` is None, builds from scratch using self.job_parameter_values.
+    /// Build the SymbolTable an action runs with from `base`, the full
+    /// symbol table its caller gives (normally from `create_job`: it
+    /// already contains RawParam.*, Param.* for parameters other than
+    /// `PATH` and `LIST[PATH]`, Job.Name, Step.Name and let bindings).
+    /// Sets Param.* for the `PATH` and `LIST[PATH]` job parameters,
+    /// path-mapped, from self.job_parameter_values, and layers
+    /// Session.WorkingDirectory and, from `task_parameter_values`,
+    /// Task.Param.* and Task.RawParam.* on top. It builds no other symbol:
+    /// a symbol the action reads that `base` lacks is undefined.
     /// `specs/sessions/public-api.md` lists the errors.
     pub fn build_symbol_table(
         &self,
         task_parameter_values: Option<&openjd_model::types::TaskParameterSet>,
-        base: Option<&openjd_expr::SerializedSymbolTable>,
+        base: &openjd_expr::SerializedSymbolTable,
     ) -> Result<SymbolTable, SessionError> {
         use openjd_model::types::TaskParameterType;
 
@@ -3341,85 +3363,39 @@ impl Session {
         // time.
         let mut job_params: Vec<_> = self.job_parameter_values.iter().collect();
         job_params.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        let mut symtab = if let Some(base) = base {
-            // Deserialize with host path format — this is the template→session boundary.
-            // Path values stored as Posix in template scope get normalized to host format.
-            let mut s = base
-                .to_symtab(openjd_expr::path_mapping::PathFormat::host())
-                .map_err(|e| {
-                    SessionError::Runtime(format!("Failed to deserialize resolved_symtab: {e}"))
-                })?;
-            // Re-apply path mapping to Param.* PATH values from the base symtab.
-            // The base (resolved_symtab from create_job) has unmapped paths; the session
-            // knows the worker's path mapping rules.
-            for &(name, param) in &job_params {
-                use openjd_model::types::JobParameterType;
-                match param.param_type {
-                    JobParameterType::Path => {
-                        let key = format!("Param.{name}");
-                        let raw = Self::path_param_text(&param.value, &key)?;
-                        let mapped = self.apply_path_mapping_to_string(&key, raw)?;
-                        s.set(
+        // Deserialize with host path format — this is the template→session boundary.
+        // Path values stored as Posix in template scope get normalized to host format.
+        let mut symtab = base.to_symtab(host_path_format).map_err(|e| {
+            SessionError::Runtime(format!("Failed to deserialize resolved_symtab: {e}"))
+        })?;
+        // Apply path mapping to Param.* PATH values. The base
+        // (resolved_symtab from create_job) has no Param.* for them, only
+        // the unmapped RawParam.*; the session knows the worker's path
+        // mapping rules.
+        for &(name, param) in &job_params {
+            use openjd_model::types::JobParameterType;
+            match param.param_type {
+                JobParameterType::Path => {
+                    let key = format!("Param.{name}");
+                    let raw = Self::path_param_text(&param.value, &key)?;
+                    let mapped = self.apply_path_mapping_to_string(&key, raw)?;
+                    symtab
+                        .set(
                             &key,
-                            openjd_expr::ExprValue::new_path(
-                                mapped,
-                                openjd_expr::path_mapping::PathFormat::host(),
-                            ),
+                            openjd_expr::ExprValue::new_path(mapped, host_path_format),
                         )
                         .map_err(|e| SessionError::Runtime(format!("Failed to set {key}: {e}")))?;
-                    }
-                    JobParameterType::ListPath => {
-                        let key = format!("Param.{name}");
-                        let mapped = self.map_list_path_param(&key, &param.value)?;
-                        s.set(&key, mapped).map_err(|e| {
-                            SessionError::Runtime(format!("Failed to set {key}: {e}"))
-                        })?;
-                    }
-                    _ => {}
                 }
+                JobParameterType::ListPath => {
+                    let key = format!("Param.{name}");
+                    let mapped = self.map_list_path_param(&key, &param.value)?;
+                    symtab
+                        .set(&key, mapped)
+                        .map_err(|e| SessionError::Runtime(format!("Failed to set {key}: {e}")))?;
+                }
+                _ => {}
             }
-            s
-        } else {
-            let mut s = SymbolTable::new();
-            for &(name, param) in &job_params {
-                use openjd_model::types::JobParameterType;
-                // RawParam.* — coerced to declared type so expressions like
-                // {{ RawParam.N + 1 }} work correctly with typed arithmetic.
-                let raw_key = format!("RawParam.{name}");
-                let raw_value = match param.param_type {
-                    JobParameterType::Path | JobParameterType::ListPath => param.value.clone(),
-                    _ => Self::coerce_param_value(
-                        &param.value,
-                        &param.param_type.expr_type(),
-                        host_path_format,
-                        &raw_key,
-                    )?,
-                };
-                s.set(&raw_key, raw_value)
-                    .map_err(|e| SessionError::Runtime(format!("Failed to set {raw_key}: {e}")))?;
-                let key = format!("Param.{name}");
-                let mapped_value = match param.param_type {
-                    JobParameterType::Path => {
-                        let raw = Self::path_param_text(&param.value, &key)?;
-                        let mapped = self.apply_path_mapping_to_string(&key, raw)?;
-                        openjd_expr::ExprValue::new_path(
-                            mapped,
-                            openjd_expr::path_mapping::PathFormat::host(),
-                        )
-                    }
-                    JobParameterType::ListPath => self.map_list_path_param(&key, &param.value)?,
-                    _ => Self::coerce_param_value(
-                        &param.value,
-                        &param.param_type.expr_type(),
-                        host_path_format,
-                        &key,
-                    )?,
-                };
-                s.set(&key, mapped_value)
-                    .map_err(|e| SessionError::Runtime(format!("Failed to set {key}: {e}")))?;
-            }
-            s
-        };
+        }
 
         symtab
             .set(
@@ -3874,7 +3850,7 @@ fn env_has_any_wrap_hook(env: &Environment) -> bool {
 /// other potentially large Environment fields.
 struct WrapEnvironmentScope {
     name: String,
-    resolved_symtab: Option<openjd_expr::SerializedSymbolTable>,
+    resolved_symtab: openjd_expr::SerializedSymbolTable,
     let_bindings: Option<Vec<String>>,
     /// `ENV_PARAMS`: the wrap environment's own `Env.Param.*` /
     /// `Env.RawParam.*`, built from the values it was entered with.
@@ -4014,16 +3990,17 @@ fn seed_wrapped_action_symbols(
     // `Param.*`). A deserialize failure is logged and skipped rather than
     // failing the action — resolution will surface later only if a missing
     // symbol is actually referenced.
-    if let Some(ser) = wrap_env.resolved_symtab.as_ref() {
-        match ser.to_symtab(openjd_expr::path_mapping::PathFormat::host()) {
-            Ok(st) => action_symtab.merge_from(&st),
-            Err(e) => {
-                log::warn!(
-                    target: "openjd.sessions",
-                    "wrap env resolved_symtab deserialize failed: {e}; \
-                     WrappedAction.* continues without it"
-                );
-            }
+    match wrap_env
+        .resolved_symtab
+        .to_symtab(openjd_expr::path_mapping::PathFormat::host())
+    {
+        Ok(st) => action_symtab.merge_from(&st),
+        Err(e) => {
+            log::warn!(
+                target: "openjd.sessions",
+                "wrap env resolved_symtab deserialize failed: {e}; \
+                 WrappedAction.* continues without it"
+            );
         }
     }
     // ENV_PARAMS: the wrap environment's own Env.Param.* / Env.RawParam.*,
@@ -4303,7 +4280,7 @@ mod wrap_actions_tests {
                 embedded_files: None,
             }),
             variables: None,
-            resolved_symtab: None,
+            resolved_symtab: openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([])),
         }
     }
 
@@ -4358,7 +4335,7 @@ mod wrap_actions_tests {
             description: None,
             script: None,
             variables: None,
-            resolved_symtab: None,
+            resolved_symtab: openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([])),
         };
         assert!(!env_has_any_wrap_hook(&env));
     }
@@ -4584,8 +4561,8 @@ mod typed_param_seeding_tests {
     use std::path::PathBuf;
 
     /// Helper: build a test Session with given job parameters and call
-    /// `build_symbol_table` (from-scratch branch, no base/resolved symtab).
-    fn build_symtab_from_scratch(
+    /// `build_symbol_table` with an empty base symbol table.
+    fn build_symtab_with_job_params(
         params: Vec<(&str, JobParameterType, ExprValue)>,
     ) -> Result<openjd_model::symbol_table::SymbolTable, SessionError> {
         let mut session = Session::new_for_test(PathBuf::from("/tmp/test"));
@@ -4600,7 +4577,10 @@ mod typed_param_seeding_tests {
             );
         }
         session.set_job_parameter_values_for_test(job_params);
-        session.build_symbol_table(None, None)
+        session.build_symbol_table(
+            None,
+            &openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([])),
+        )
     }
 
     /// Helper: build a test Session with job parameters and task parameters,
@@ -4632,7 +4612,10 @@ mod typed_param_seeding_tests {
                 },
             );
         }
-        session.build_symbol_table(Some(&tp), None)
+        session.build_symbol_table(
+            Some(&tp),
+            &openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([])),
+        )
     }
 
     /// Helper: evaluate a format-string expression against a symbol table.
@@ -4656,177 +4639,9 @@ mod typed_param_seeding_tests {
     // ── Job parameter matrix (12 types) ──
 
     #[test]
-    fn job_int_arithmetic() {
-        // INT "5" → {{ Param.N + 1 }} → 6
-        let symtab = build_symtab_from_scratch(vec![(
-            "N",
-            JobParameterType::Int,
-            ExprValue::String("5".into()),
-        )])
-        .unwrap();
-        let result = eval_expr(&symtab, "{{Param.N + 1}}").unwrap();
-        assert_eq!(result, ExprValue::Int(6));
-    }
-
-    #[test]
-    fn job_int_equality_comparison() {
-        // INT "5" → {{ 'y' if Param.N == 5 else 'n' }} → "y" (silent-branch bug)
-        let symtab = build_symtab_from_scratch(vec![(
-            "N",
-            JobParameterType::Int,
-            ExprValue::String("5".into()),
-        )])
-        .unwrap();
-        let result = eval_str(&symtab, "{{'y' if Param.N == 5 else 'n'}}").unwrap();
-        assert_eq!(result, "y");
-    }
-
-    #[test]
-    fn job_float_arithmetic() {
-        // FLOAT "2.5" → {{ Param.Scale * 2 }} → 5.0 (NOT "2.52.5")
-        let symtab = build_symtab_from_scratch(vec![(
-            "Scale",
-            JobParameterType::Float,
-            ExprValue::String("2.5".into()),
-        )])
-        .unwrap();
-        let result = eval_expr(&symtab, "{{Param.Scale * 2}}").unwrap();
-        // Result should be Float(5.0)
-        assert_eq!(
-            result,
-            ExprValue::Float(openjd_expr::value::Float64::new(5.0).unwrap())
-        );
-    }
-
-    #[test]
-    fn job_bool_negation() {
-        // BOOL "true" → {{ not Param.B }} → false
-        let symtab = build_symtab_from_scratch(vec![(
-            "B",
-            JobParameterType::Bool,
-            ExprValue::String("true".into()),
-        )])
-        .unwrap();
-        let result = eval_expr(&symtab, "{{not Param.B}}").unwrap();
-        assert_eq!(result, ExprValue::Bool(false));
-    }
-
-    #[test]
-    fn job_string_unchanged() {
-        // STRING "hello" → stays string
-        let symtab = build_symtab_from_scratch(vec![(
-            "S",
-            JobParameterType::String,
-            ExprValue::String("hello".into()),
-        )])
-        .unwrap();
-        let result = eval_expr(&symtab, "{{Param.S}}").unwrap();
-        assert_eq!(result, ExprValue::String("hello".into()));
-    }
-
-    #[test]
-    fn job_range_expr_coercion() {
-        // RANGE_EXPR "1-5" → coerces to RangeExpr type
-        let symtab = build_symtab_from_scratch(vec![(
-            "R",
-            JobParameterType::RangeExpr,
-            ExprValue::String("1-5".into()),
-        )])
-        .unwrap();
-        let val = symtab.get_value("Param.R").unwrap();
-        assert!(
-            matches!(val, ExprValue::RangeExpr(_)),
-            "expected RangeExpr, got {val:?}"
-        );
-    }
-
-    #[test]
-    fn job_list_string() {
-        // LIST[STRING] — stays as-is
-        let symtab = build_symtab_from_scratch(vec![(
-            "Tags",
-            JobParameterType::ListString,
-            ExprValue::ListString(vec!["a".into(), "b".into()], 2),
-        )])
-        .unwrap();
-        let result = eval_expr(&symtab, "{{Param.Tags[0]}}").unwrap();
-        assert_eq!(result, ExprValue::String("a".into()));
-    }
-
-    #[test]
-    fn job_list_int_element_arithmetic() {
-        // LIST[INT] ["1","2","3"] → {{ Param.Tiles[0] + 1 }} → 2
-        let symtab = build_symtab_from_scratch(vec![(
-            "Tiles",
-            JobParameterType::ListInt,
-            ExprValue::ListString(vec!["1".into(), "2".into(), "3".into()], 3),
-        )])
-        .unwrap();
-        let result = eval_expr(&symtab, "{{Param.Tiles[0] + 1}}").unwrap();
-        assert_eq!(result, ExprValue::Int(2));
-    }
-
-    #[test]
-    fn job_list_float_element() {
-        // LIST[FLOAT] ["1.5","2.5"] → elements are float
-        let symtab = build_symtab_from_scratch(vec![(
-            "Weights",
-            JobParameterType::ListFloat,
-            ExprValue::ListString(vec!["1.5".into(), "2.5".into()], 2),
-        )])
-        .unwrap();
-        let result = eval_expr(&symtab, "{{Param.Weights[0] + 1}}").unwrap();
-        assert_eq!(
-            result,
-            ExprValue::Float(openjd_expr::value::Float64::new(2.5).unwrap())
-        );
-    }
-
-    #[test]
-    fn job_list_bool_element() {
-        // LIST[BOOL] ["true","false"] → elements are bool
-        let symtab = build_symtab_from_scratch(vec![(
-            "Flags",
-            JobParameterType::ListBool,
-            ExprValue::ListString(vec!["true".into(), "false".into()], 2),
-        )])
-        .unwrap();
-        let result = eval_expr(&symtab, "{{not Param.Flags[0]}}").unwrap();
-        assert_eq!(result, ExprValue::Bool(false));
-    }
-
-    #[test]
-    fn job_list_list_int_nested() {
-        // LIST[LIST[INT]] — nested coercion (recursive)
-        // Input: a ListList containing ListString elements that should become ListInt
-        let inner1 = ExprValue::ListString(vec!["10".into(), "20".into()], 2);
-        let inner2 = ExprValue::ListString(vec!["30".into(), "40".into()], 2);
-        let outer = ExprValue::ListList(
-            vec![inner1, inner2],
-            ExprType::list(ExprType::STRING).unwrap(),
-            0,
-        );
-        let symtab =
-            build_symtab_from_scratch(vec![("Grid", JobParameterType::ListListInt, outer)])
-                .unwrap();
-        let val = symtab.get_value("Param.Grid").unwrap();
-        // After coercion, should be a ListList of ListInt elements
-        if let ExprValue::ListList(elements, _, _) = val {
-            assert_eq!(elements.len(), 2);
-            assert!(
-                matches!(&elements[0], ExprValue::ListInt(v) if v == &[10, 20]),
-                "expected ListInt([10, 20]), got {:?}",
-                elements[0]
-            );
-        } else {
-            panic!("expected ListList, got {val:?}");
-        }
-    }
-
-    #[test]
     fn job_path_unchanged() {
         // PATH "C:/projects" → path-mapping applied, value stays path form
-        let symtab = build_symtab_from_scratch(vec![(
+        let symtab = build_symtab_with_job_params(vec![(
             "P",
             JobParameterType::Path,
             ExprValue::String("C:/projects".into()),
@@ -4842,7 +4657,7 @@ mod typed_param_seeding_tests {
     #[test]
     fn job_list_path_unchanged() {
         // LIST[PATH] — path mapping applied, stays list-path form
-        let symtab = build_symtab_from_scratch(vec![(
+        let symtab = build_symtab_with_job_params(vec![(
             "Paths",
             JobParameterType::ListPath,
             ExprValue::ListString(vec!["/a".into(), "/b".into()], 2),
@@ -5023,19 +4838,6 @@ mod typed_param_seeding_tests {
 
     // ── RawParam contract ──
 
-    #[test]
-    fn job_raw_param_int_arithmetic() {
-        // Job INT "21" → {{ RawParam.N + 1 }} → 22
-        let symtab = build_symtab_from_scratch(vec![(
-            "N",
-            JobParameterType::Int,
-            ExprValue::String("21".into()),
-        )])
-        .unwrap();
-        let result = eval_expr(&symtab, "{{RawParam.N + 1}}").unwrap();
-        assert_eq!(result, ExprValue::Int(22));
-    }
-
     /// The session binds `Task.Param.<name>` and `Task.RawParam.<name>` to
     /// values of the types template validation checks them against,
     /// `TaskParameterType::expr_type` and `raw_expr_type`, for a value that
@@ -5133,35 +4935,13 @@ mod typed_param_seeding_tests {
     }
 
     #[test]
-    fn float_display_compatibility() {
-        // A FLOAT coerced value used in string interpolation should render the
-        // original string form (Float64::with_str preserves it).
-        let symtab = build_symtab_from_scratch(vec![(
-            "V",
-            JobParameterType::Float,
-            ExprValue::String("2.500".into()),
-        )])
-        .unwrap();
-        let result = eval_str(&symtab, "value={{Param.V}}").unwrap();
-        // Float64::with_str preserves the original display string "2.500"
-        assert_eq!(result, "value=2.500");
-    }
-
-    #[test]
     fn padded_numeric_values_ignore_white_space() {
-        // Seeding coerces an INT or FLOAT value given as a string, and that
-        // coercion ignores white space around the number (Expression Language
-        // §1.2.3, as for Template Schemas §7.5 numeric strings), for job and
-        // task parameters; a FLOAT keeps its text without the white space.
+        // Seeding coerces an INT or FLOAT task parameter value given as a
+        // string, and that coercion ignores white space around the number
+        // (Expression Language §1.2.3, as for Template Schemas §7.5 numeric
+        // strings); a FLOAT keeps its text without the white space.
         let symtab = build_symtab_with_task_params(
-            vec![
-                ("N", JobParameterType::Int, ExprValue::String(" 5 ".into())),
-                (
-                    "V",
-                    JobParameterType::Float,
-                    ExprValue::String("\t2.50\u{3000}".into()),
-                ),
-            ],
+            vec![],
             vec![
                 ("I", TaskParameterType::Int, ExprValue::String("7\n".into())),
                 (
@@ -5172,14 +4952,10 @@ mod typed_param_seeding_tests {
             ],
         )
         .unwrap();
-        let result = eval_str(
-            &symtab,
-            "{{RawParam.N}} {{Param.V}} {{Task.RawParam.I}} {{Task.Param.F}}",
-        )
-        .unwrap();
-        assert_eq!(result, "5 2.50 7 1.250");
+        let result = eval_str(&symtab, "{{Task.RawParam.I}} {{Task.Param.F}}").unwrap();
+        assert_eq!(result, "7 1.250");
         assert_eq!(
-            eval_expr(&symtab, "{{Param.N + Task.Param.I}}").unwrap(),
+            eval_expr(&symtab, "{{Task.Param.I + 5}}").unwrap(),
             ExprValue::Int(12)
         );
         // Other characters, and white space inside the number, are errors.
@@ -5188,74 +4964,20 @@ mod typed_param_seeding_tests {
             ("5\u{1c}", "invalid digit found in string"),
             ("5 0", "invalid digit found in string"),
         ] {
-            let msg = build_symtab_from_scratch(vec![(
-                "N",
-                JobParameterType::Int,
-                ExprValue::String(value.into()),
-            )])
+            let msg = build_symtab_with_task_params(
+                vec![],
+                vec![("N", TaskParameterType::Int, ExprValue::String(value.into()))],
+            )
             .expect_err("expected an error")
             .to_string();
             assert_eq!(
                 msg,
-                format!("Failed to coerce parameter 'RawParam.N': Cannot convert '{value}' to int: {reason}")
+                format!("Failed to coerce parameter 'Task.RawParam.N': Cannot convert '{value}' to int: {reason}")
             );
         }
     }
 
     // ── Bad values (must produce errors, not panics or silent passthrough) ──
-
-    #[test]
-    fn bad_int_value_errors() {
-        // INT "abc" → build_symbol_table returns Err
-        let result = build_symtab_from_scratch(vec![(
-            "N",
-            JobParameterType::Int,
-            ExprValue::String("abc".into()),
-        )]);
-        let msg = result
-            .expect_err("expected error for bad INT value, got Ok")
-            .to_string();
-        assert_eq!(
-            msg,
-            "Failed to coerce parameter 'RawParam.N': \
-             Cannot convert 'abc' to int: invalid digit found in string"
-        );
-    }
-
-    #[test]
-    fn bad_bool_value_errors() {
-        // BOOL "maybe" → build_symbol_table returns Err
-        let result = build_symtab_from_scratch(vec![(
-            "B",
-            JobParameterType::Bool,
-            ExprValue::String("maybe".into()),
-        )]);
-        let msg = result
-            .expect_err("expected error for bad BOOL value, got Ok")
-            .to_string();
-        assert_eq!(
-            msg,
-            "Failed to coerce parameter 'RawParam.B': Cannot convert 'maybe' to bool"
-        );
-    }
-
-    #[test]
-    fn bad_list_int_partial_errors() {
-        // LIST[INT] ["1","abc","3"] → whole-list Err (no partial coercion)
-        let result = build_symtab_from_scratch(vec![(
-            "Tiles",
-            JobParameterType::ListInt,
-            ExprValue::ListString(vec!["1".into(), "abc".into(), "3".into()], 3),
-        )]);
-        let msg = result
-            .expect_err("expected error for bad LIST[INT] element, got Ok")
-            .to_string();
-        assert_eq!(
-            msg,
-            "Failed to coerce parameter 'RawParam.Tiles': \
-             Cannot convert 'abc' to int: invalid digit found in string"
-        );
-    }
 
     // ── A PATH parameter whose value is neither a string nor a path ──
     //
@@ -5264,9 +4986,10 @@ mod typed_param_seeding_tests {
 
     #[test]
     fn path_job_param_with_a_non_path_value_errors() {
-        let msg = build_symtab_from_scratch(vec![("P", JobParameterType::Path, ExprValue::Int(5))])
-            .expect_err("expected an error")
-            .to_string();
+        let msg =
+            build_symtab_with_job_params(vec![("P", JobParameterType::Path, ExprValue::Int(5))])
+                .expect_err("expected an error")
+                .to_string();
         assert_eq!(
             msg,
             "Failed to coerce parameter 'Param.P': Cannot coerce int to path"
@@ -5287,7 +5010,7 @@ mod typed_param_seeding_tests {
         base.set("RawParam.P", ExprValue::Bool(true)).unwrap();
         let base = openjd_expr::SerializedSymbolTable::from_symtab(&base);
         let msg = session
-            .build_symbol_table(None, Some(&base))
+            .build_symbol_table(None, &base)
             .expect_err("expected an error")
             .to_string();
         assert_eq!(
@@ -5316,7 +5039,7 @@ mod typed_param_seeding_tests {
 
     #[test]
     fn path_job_param_with_an_unresolved_value_errors() {
-        let msg = build_symtab_from_scratch(vec![(
+        let msg = build_symtab_with_job_params(vec![(
             "P",
             JobParameterType::Path,
             ExprValue::Unresolved(ExprType::PATH),
@@ -5344,7 +5067,7 @@ mod typed_param_seeding_tests {
                  Cannot coerce unresolved[list[string]] to list[path]",
             ),
         ] {
-            let msg = build_symtab_from_scratch(vec![("X", ptype, value)])
+            let msg = build_symtab_with_job_params(vec![("X", ptype, value)])
                 .expect_err("expected an error")
                 .to_string();
             assert_eq!(msg, expected);
@@ -5353,7 +5076,7 @@ mod typed_param_seeding_tests {
 
     #[test]
     fn path_job_param_with_an_unresolved_non_path_value_errors_as_coerce_does() {
-        let msg = build_symtab_from_scratch(vec![(
+        let msg = build_symtab_with_job_params(vec![(
             "P",
             JobParameterType::Path,
             ExprValue::Unresolved(ExprType::INT),
@@ -5375,7 +5098,7 @@ mod typed_param_seeding_tests {
         ] {
             let params = || vec![("L", JobParameterType::ListPath, value.clone())];
             for symtab in [
-                build_symtab_from_scratch(params()).unwrap(),
+                build_symtab_with_job_params(params()).unwrap(),
                 build_symtab_with_base(params()).unwrap(),
             ] {
                 assert_eq!(
@@ -5396,7 +5119,7 @@ mod typed_param_seeding_tests {
 
     #[test]
     fn list_path_job_param_with_a_list_of_non_paths_errors() {
-        let msg = build_symtab_from_scratch(vec![(
+        let msg = build_symtab_with_job_params(vec![(
             "L",
             JobParameterType::ListPath,
             ExprValue::ListInt(vec![1]),
@@ -5429,7 +5152,7 @@ mod typed_param_seeding_tests {
         }
         session.set_job_parameter_values_for_test(job_params);
         let base = openjd_expr::SerializedSymbolTable::from_symtab(&base);
-        session.build_symbol_table(None, Some(&base))
+        session.build_symbol_table(None, &base)
     }
 
     #[test]
@@ -5437,8 +5160,8 @@ mod typed_param_seeding_tests {
         let value = ExprValue::Int(5);
         let expected = "Failed to coerce parameter 'Param.L': Cannot coerce int to list[path]";
         let params = || vec![("L", JobParameterType::ListPath, value.clone())];
-        let msg = build_symtab_from_scratch(params())
-            .expect_err("from scratch")
+        let msg = build_symtab_with_job_params(params())
+            .expect_err("with an empty base")
             .to_string();
         assert_eq!(msg, expected);
         let msg = build_symtab_with_base(params())
@@ -5457,7 +5180,7 @@ mod typed_param_seeding_tests {
             )]
         };
         for symtab in [
-            build_symtab_from_scratch(params()).unwrap(),
+            build_symtab_with_job_params(params()).unwrap(),
             build_symtab_with_base(params()).unwrap(),
         ] {
             assert_eq!(
@@ -5479,7 +5202,7 @@ mod typed_param_seeding_tests {
                 .into_iter()
                 .map(|n| (n, JobParameterType::Path, ExprValue::Int(1)))
                 .collect();
-            let msg = build_symtab_from_scratch(params)
+            let msg = build_symtab_with_job_params(params)
                 .expect_err("expected an error")
                 .to_string();
             assert_eq!(

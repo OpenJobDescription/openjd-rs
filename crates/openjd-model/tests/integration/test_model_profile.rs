@@ -90,8 +90,6 @@ fn latest_profile_populates_expr_symbols_in_symtab() {
     // With Expr enabled, resolved_symtab carries Job.Name and Step.Name
     let symtab = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .unwrap()
         .to_symtab(PathFormat::Posix)
         .unwrap();
     assert_eq!(

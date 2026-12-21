@@ -47,7 +47,7 @@ fn assert_unknown_field_error(err: &serde_json::Error, key: &str) {
 #[test]
 fn step_script_accepts_let_wire_key() {
     let step: Step = serde_json::from_str(
-        r#"{"name":"S","script":{"let":["greeting = 'hello'"],"actions":{"onRun":{"command":"echo hello"}}}}"#,
+        r#"{"name":"S","resolvedSymTab":[],"script":{"let":["greeting = 'hello'"],"actions":{"onRun":{"command":"echo hello"}}}}"#,
     )
     .expect("step with the `let` wire key must deserialize");
     assert_eq!(
@@ -59,7 +59,7 @@ fn step_script_accepts_let_wire_key() {
 #[test]
 fn step_script_accepts_legacy_letbindings_alias() {
     let step: Step = serde_json::from_str(
-        r#"{"name":"S","script":{"letBindings":["greeting = 'hello'"],"actions":{"onRun":{"command":"echo hello"}}}}"#,
+        r#"{"name":"S","resolvedSymTab":[],"script":{"letBindings":["greeting = 'hello'"],"actions":{"onRun":{"command":"echo hello"}}}}"#,
     )
     .expect("step with the legacy `letBindings` key must deserialize");
     assert_eq!(
@@ -89,7 +89,7 @@ fn step_script_serializes_let_key() {
 #[test]
 fn step_script_rejects_duplicate_let_keys() {
     let err = serde_json::from_str::<Step>(
-        r#"{"name":"S","script":{"let":["a = '1'"],"letBindings":["b = '2'"],"actions":{"onRun":{"command":"echo hello"}}}}"#,
+        r#"{"name":"S","resolvedSymTab":[],"script":{"let":["a = '1'"],"letBindings":["b = '2'"],"actions":{"onRun":{"command":"echo hello"}}}}"#,
     )
     .expect_err("supplying both `let` and `letBindings` must be a duplicate-field error");
     assert!(
@@ -101,7 +101,7 @@ fn step_script_rejects_duplicate_let_keys() {
 #[test]
 fn environment_script_in_step_environments_accepts_let() {
     let step: Step = serde_json::from_str(
-        r#"{"name":"S","script":{"actions":{"onRun":{"command":"echo hello"}}},"stepEnvironments":[{"name":"E","script":{"let":["x = '1'"],"actions":{"onEnter":{"command":"echo hello"}}}}]}"#,
+        r#"{"name":"S","resolvedSymTab":[],"script":{"actions":{"onRun":{"command":"echo hello"}}},"stepEnvironments":[{"name":"E","resolvedSymTab":[],"script":{"let":["x = '1'"],"actions":{"onEnter":{"command":"echo hello"}}}}]}"#,
     )
     .expect("step whose environment script uses the `let` wire key must deserialize");
     let env = &step
@@ -136,7 +136,7 @@ fn environment_script_serializes_let_key() {
 #[test]
 fn step_script_rejects_unknown_field() {
     let err = serde_json::from_str::<Step>(
-        r#"{"name":"S","script":{"letBindingz":[],"actions":{"onRun":{"command":"echo hello"}}}}"#,
+        r#"{"name":"S","resolvedSymTab":[],"script":{"letBindingz":[],"actions":{"onRun":{"command":"echo hello"}}}}"#,
     )
     .expect_err("an unknown script field must be rejected, not silently dropped");
     assert_unknown_field_error(&err, "letBindingz");
@@ -148,7 +148,7 @@ fn step_script_alias_works_with_deny_unknown_fields() {
     // aliases to be ignored; this pins that the legacy `letBindings` alias
     // still deserializes once unknown fields are rejected.
     let step: Step = serde_json::from_str(
-        r#"{"name":"S","script":{"letBindings":["greeting = 'hello'"],"actions":{"onRun":{"command":"echo hello"}}}}"#,
+        r#"{"name":"S","resolvedSymTab":[],"script":{"letBindings":["greeting = 'hello'"],"actions":{"onRun":{"command":"echo hello"}}}}"#,
     )
     .expect("the `letBindings` alias must still deserialize under deny_unknown_fields");
     assert_eq!(
@@ -160,8 +160,32 @@ fn step_script_alias_works_with_deny_unknown_fields() {
 #[test]
 fn environment_script_rejects_unknown_field() {
     let err = serde_json::from_str::<Step>(
-        r#"{"name":"S","script":{"actions":{"onRun":{"command":"echo hello"}}},"stepEnvironments":[{"name":"E","script":{"letBindingz":[],"actions":{"onEnter":{"command":"echo hello"}}}}]}"#,
+        r#"{"name":"S","resolvedSymTab":[],"script":{"actions":{"onRun":{"command":"echo hello"}}},"stepEnvironments":[{"name":"E","resolvedSymTab":[],"script":{"letBindingz":[],"actions":{"onEnter":{"command":"echo hello"}}}}]}"#,
     )
     .expect_err("an unknown environment-script field must be rejected");
     assert_unknown_field_error(&err, "letBindingz");
+}
+
+// ---------------------------------------------------------------------------
+// Group C — the symbol table is required
+// ---------------------------------------------------------------------------
+
+/// A Step, and an Environment, in a Job's JSON must carry `resolvedSymTab`:
+/// one without it does not deserialize, and the error names the field.
+#[test]
+fn step_and_environment_without_resolved_symtab_do_not_deserialize() {
+    let err = serde_json::from_str::<Step>(
+        r#"{"name":"S","script":{"actions":{"onRun":{"command":"echo hello"}}}}"#,
+    )
+    .expect_err("a Step with no resolvedSymTab must not deserialize");
+    assert_eq!(
+        err.to_string(),
+        "missing field `resolvedSymTab` at line 1 column 68"
+    );
+    let err = serde_json::from_str::<openjd_model::job::Environment>(r#"{"name":"E"}"#)
+        .expect_err("an Environment with no resolvedSymTab must not deserialize");
+    assert_eq!(
+        err.to_string(),
+        "missing field `resolvedSymTab` at line 1 column 12"
+    );
 }

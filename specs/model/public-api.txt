@@ -551,7 +551,7 @@ pub fn openjd_model::job::EmbeddedFile::deserialize<__D>(__D) -> core::result::R
 pub struct openjd_model::job::Environment
 pub openjd_model::job::Environment::description: core::option::Option<alloc::string::String>
 pub openjd_model::job::Environment::name: alloc::string::String
-pub openjd_model::job::Environment::resolved_symtab: core::option::Option<openjd_expr::symbol_table::SerializedSymbolTable>
+pub openjd_model::job::Environment::resolved_symtab: openjd_expr::symbol_table::SerializedSymbolTable
 pub openjd_model::job::Environment::script: core::option::Option<openjd_model::job::EnvironmentScript>
 pub openjd_model::job::Environment::variables: core::option::Option<std::collections::hash::map::HashMap<alloc::string::String, openjd_expr::format_string::FormatString>>
 impl core::clone::Clone for openjd_model::job::Environment
@@ -600,7 +600,7 @@ pub openjd_model::job::EnvironmentParameterValues::document: openjd_model::job::
 pub openjd_model::job::EnvironmentParameterValues::environment: alloc::string::String
 pub openjd_model::job::EnvironmentParameterValues::values: openjd_expr::symbol_table::SerializedSymbolTable
 impl openjd_model::job::EnvironmentParameterValues
-pub fn openjd_model::job::EnvironmentParameterValues::environment_symbol_table(&self, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>) -> core::result::Result<openjd_expr::symbol_table::SerializedSymbolTable, openjd_expr::symbol_table::SerializedSymbolTableError>
+pub fn openjd_model::job::EnvironmentParameterValues::environment_symbol_table(&self, &openjd_expr::symbol_table::SerializedSymbolTable) -> core::result::Result<openjd_expr::symbol_table::SerializedSymbolTable, openjd_expr::symbol_table::SerializedSymbolTableError>
 pub fn openjd_model::job::EnvironmentParameterValues::values_equal(&self, &openjd_model::job::EnvironmentParameterValues) -> bool
 impl core::clone::Clone for openjd_model::job::EnvironmentParameterValues
 pub fn openjd_model::job::EnvironmentParameterValues::clone(&self) -> openjd_model::job::EnvironmentParameterValues
@@ -748,7 +748,7 @@ pub openjd_model::job::Step::environment_statuses: core::option::Option<openjd_m
 pub openjd_model::job::Step::host_requirements: core::option::Option<openjd_model::job::HostRequirements>
 pub openjd_model::job::Step::name: alloc::string::String
 pub openjd_model::job::Step::parameter_space: core::option::Option<openjd_model::job::StepParameterSpace>
-pub openjd_model::job::Step::resolved_symtab: core::option::Option<openjd_expr::symbol_table::SerializedSymbolTable>
+pub openjd_model::job::Step::resolved_symtab: openjd_expr::symbol_table::SerializedSymbolTable
 pub openjd_model::job::Step::script: openjd_model::job::StepScript
 pub openjd_model::job::Step::step_environments: core::option::Option<alloc::vec::Vec<openjd_model::job::Environment>>
 impl openjd_model::job::Step

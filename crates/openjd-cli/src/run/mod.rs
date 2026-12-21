@@ -29,7 +29,6 @@ use params::*;
 use result::RunResult;
 
 type RunError = Box<dyn std::error::Error>;
-type EnvSymtab = Option<openjd_expr::SerializedSymbolTable>;
 
 struct PreparedRun {
     /// The Job combined with the attached Environment Templates: their
@@ -53,7 +52,7 @@ struct RunSelection {
 struct EnteredEnvironment {
     identifier: String,
     name: String,
-    symtab: EnvSymtab,
+    symtab: openjd_expr::SerializedSymbolTable,
     /// Which Job Environment this is, and the values it was entered with;
     /// `None` for a Step Environment.
     job_environment: Option<EnteredJobEnvironment>,
@@ -176,11 +175,11 @@ impl RunContext {
             if self.is_stopping() {
                 break;
             }
-            // The Environment's own frozen table carries the symbols job
+            // The Environment's own symbol table carries the symbols job
             // creation resolved for it (`Job.Name`, `Job.EnvNames`, and an
-            // attached Environment's own `Param.*`). The Session would use
-            // it when given none; it is passed, and kept for the exit, so
-            // the enter and the exit name the same table.
+            // attached Environment's own `Param.*`). The Session builds
+            // none of them, so it is passed, and kept for the exit, so
+            // the enter and the exit name the same symbol table.
             self.enter_environment(
                 target.env,
                 &target.env.name,
@@ -205,7 +204,7 @@ impl RunContext {
         &mut self,
         env: &Environment,
         name: &str,
-        symtab: EnvSymtab,
+        symtab: openjd_expr::SerializedSymbolTable,
         job_environment: Option<EnteredJobEnvironment>,
     ) {
         let values = job_environment.as_ref().and_then(|j| j.values.as_ref());
@@ -217,8 +216,8 @@ impl RunContext {
                 for (name, ty, value) in crate::common::environment_parameter_entries(values) {
                     println!("{}\t{name}({ty}) = {value}", self.timestamp());
                 }
-                match values.environment_symbol_table(symtab.as_ref()) {
-                    Ok(table) => Some(table),
+                match values.environment_symbol_table(&symtab) {
+                    Ok(table) => table,
                     Err(e) => {
                         // `run` gets its Job only from `create_job`, whose
                         // values always give a symbol table (the fuzz crate's model
@@ -234,7 +233,7 @@ impl RunContext {
         };
         match self
             .session
-            .enter_environment(env, symtab.as_ref(), None, None)
+            .enter_environment(env, &symtab, None, None)
             .await
         {
             Ok(identifier) => self.entered_envs.push(EnteredEnvironment {
@@ -279,7 +278,7 @@ impl RunContext {
             self.print_action_banner(&format!("Exiting Environment: {}", entered.name));
             if let Err(e) = self
                 .session
-                .exit_environment(&entered.identifier, entered.symtab.as_ref(), true, None)
+                .exit_environment(&entered.identifier, Some(&entered.symtab), true, None)
                 .await
             {
                 eprintln!("ERROR: Environment teardown failed: {e}");
@@ -300,7 +299,7 @@ impl RunContext {
                 &step.name,
                 &step.script,
                 task_values,
-                step.resolved_symtab.as_ref(),
+                &step.resolved_symtab,
                 None,
             )
             .await

@@ -562,7 +562,13 @@ async fn test_cross_user_external_token_cancels_helper_task() {
 
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &script, None, None, None)
+        .run_task(
+            "t",
+            &script,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -632,7 +638,13 @@ async fn test_cross_user_external_token_notify_then_terminate() {
 
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(3, Some(10), None), None, None, None)
+        .run_task(
+            "t",
+            &trap_task(3, Some(10), None),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -673,7 +685,13 @@ async fn test_cross_user_cancel_handle_time_limit_not_extended_by_token_branch()
 
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(20, Some(30), None), None, None, None)
+        .run_task(
+            "t",
+            &trap_task(20, Some(30), None),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -707,7 +725,7 @@ async fn test_cross_user_external_token_cancels_on_enter() {
         name: "Env".into(),
         description: None,
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
         script: Some(EnvironmentScript {
             let_bindings: None,
             embedded_files: None,
@@ -727,7 +745,9 @@ async fn test_cross_user_external_token_cancels_on_enter() {
     };
 
     let started = std::time::Instant::now();
-    let _ = session.enter_environment(&env, None, None, None).await;
+    let _ = session
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await;
     let elapsed = started.elapsed();
 
     assert_eq!(
@@ -759,7 +779,13 @@ async fn test_cross_user_timeout_then_token_stays_timeout() {
 
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(20, Some(4), Some(1)), None, None, None)
+        .run_task(
+            "t",
+            &trap_task(20, Some(4), Some(1)),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -788,7 +814,13 @@ async fn check_cancel_then_timeout_stays_canceled(
 
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(20, Some(4), Some(3)), None, None, None)
+        .run_task(
+            "t",
+            &trap_task(20, Some(4), Some(3)),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -862,7 +894,13 @@ async fn run_trap_task_and_cancel(
 
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(20, ntt, timeout), None, None, None)
+        .run_task(
+            "t",
+            &trap_task(20, ntt, timeout),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1067,7 +1105,13 @@ async fn test_cross_user_cancel_before_run_task_killed_at_once() {
     let delivered = cancel_before_run_once(&mut session, None);
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &sleep_then_finish_task(), None, None, None)
+        .run_task(
+            "t",
+            &sleep_then_finish_task(),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1132,7 +1176,7 @@ async fn test_cross_user_cancel_before_run_on_enter_and_on_exit() {
         name: "Env".into(),
         description: None,
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
         script: Some(EnvironmentScript {
             let_bindings: None,
             embedded_files: None,
@@ -1151,7 +1195,7 @@ async fn test_cross_user_cancel_before_run_on_enter_and_on_exit() {
     let delivered = cancel_before_run_once(&mut session, None);
     let started = std::time::Instant::now();
     let _ = session
-        .enter_environment(&env(true), None, None, None)
+        .enter_environment(&env(true), &(env(true)).resolved_symtab, None, None)
         .await;
     let elapsed = started.elapsed();
     assert!(delivered.load(std::sync::atomic::Ordering::SeqCst));
@@ -1170,7 +1214,7 @@ async fn test_cross_user_cancel_before_run_on_enter_and_on_exit() {
     // onExit: enter with no onEnter, then cancel the exit before its Run.
     let mut session = make_session(require_target_user());
     let id = session
-        .enter_environment(&env(false), None, None, None)
+        .enter_environment(&env(false), &(env(false)).resolved_symtab, None, None)
         .await
         .unwrap();
     let delivered = cancel_before_run_once(&mut session, None);
@@ -1204,7 +1248,13 @@ async fn test_cross_user_cancel_before_run_leaves_helper_ready_for_next_action()
     let mut session = make_session(require_target_user());
     let _delivered = cancel_before_run_once(&mut session, None);
     let r = session
-        .run_task("t", &sleep_then_finish_task(), None, None, None)
+        .run_task(
+            "t",
+            &sleep_then_finish_task(),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     assert_eq!(r.state, ActionState::Canceled, "stdout: {}", r.stdout);
@@ -1238,7 +1288,13 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
     let delivered = cancel_before_run_once(&mut session, None);
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &sleep_then_finish_task(), None, None, None)
+        .run_task(
+            "t",
+            &sleep_then_finish_task(),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1265,7 +1321,7 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
             name: "Env".into(),
             description: None,
             variables: None,
-            resolved_symtab: None,
+            resolved_symtab: crate::symbol_tables::empty_symbol_table(),
             script: Some(EnvironmentScript {
                 let_bindings: None,
                 embedded_files: None,
@@ -1284,7 +1340,7 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
     let delivered = cancel_before_run_once(&mut session, None);
     let started = std::time::Instant::now();
     let _ = session
-        .enter_environment(&env(true), None, None, None)
+        .enter_environment(&env(true), &(env(true)).resolved_symtab, None, None)
         .await;
     assert!(delivered.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(
@@ -1297,7 +1353,7 @@ async fn test_cross_user_cancel_before_run_without_cancel_pipe_dup() {
     let mut session = make_session(require_target_user());
     session.fail_cancel_pipe_dup_for_test();
     let id = session
-        .enter_environment(&env(false), None, None, None)
+        .enter_environment(&env(false), &(env(false)).resolved_symtab, None, None)
         .await
         .unwrap();
     let delivered = cancel_before_run_once(&mut session, None);
@@ -1327,7 +1383,13 @@ async fn test_cross_user_cancel_handle_after_run_without_cancel_pipe_dup() {
     });
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &sleep_then_finish_task(), None, None, None)
+        .run_task(
+            "t",
+            &sleep_then_finish_task(),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1352,7 +1414,13 @@ async fn test_cross_user_token_cancel_without_cancel_pipe_dup() {
     });
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &sleep_then_finish_task(), None, None, None)
+        .run_task(
+            "t",
+            &sleep_then_finish_task(),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1372,7 +1440,13 @@ async fn test_cross_user_timeout_without_cancel_pipe_dup() {
     session.fail_cancel_pipe_dup_for_test();
     let started = std::time::Instant::now();
     let r = session
-        .run_task("t", &trap_task(20, None, Some(1)), None, None, None)
+        .run_task(
+            "t",
+            &trap_task(20, None, Some(1)),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect("run_task must return a result");
     let elapsed = started.elapsed();
@@ -1405,7 +1479,13 @@ async fn test_cross_user_spinning_cancel_handle_stops_task() {
         });
         let started = std::time::Instant::now();
         let r = session
-            .run_task("t", &sleep_then_finish_task(), None, None, None)
+            .run_task(
+                "t",
+                &sleep_then_finish_task(),
+                None,
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+            )
             .await
             .expect("run_task must return a result");
         let elapsed = started.elapsed();
@@ -1453,10 +1533,10 @@ async fn test_cross_user_failed_helper_subprocess_makes_session_ending_only() {
         description: None,
         script: None,
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
     let id = session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
