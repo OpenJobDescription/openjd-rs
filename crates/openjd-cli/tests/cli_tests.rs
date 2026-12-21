@@ -1198,7 +1198,7 @@ mod redacted_env {
 mod run_command {
     use super::*;
     use std::io::Write;
-    use tempfile::NamedTempFile;
+    use tempfile::{NamedTempFile, TempDir};
 
     /// The session's own errors reach stdout, not only command output: here
     /// the "Action failed to run" error for a command that cannot start.
@@ -1395,18 +1395,26 @@ steps:
         }}"#
         )
         .unwrap();
-        let (code, stdout, stderr) = run_cli(&["run", f.path().to_str().unwrap(), "--preserve"]);
-        assert_eq!(code, 0, "stderr: {stderr}");
+        // The kept directory goes in a root this test owns, so a failing
+        // run leaves nothing behind.
+        let root = TempDir::new().unwrap();
+        let mut cmd = cli_command(&["run", f.path().to_str().unwrap(), "--preserve"]);
+        cmd.env(
+            if cfg!(windows) {
+                "PROGRAMDATA"
+            } else {
+                "TMPDIR"
+            },
+            root.path(),
+        );
+        let output = cmd.output().expect("failed to execute openjd");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
         assert!(
             stdout.contains("Working directory preserved at"),
             "stdout: {stdout}"
         );
-        for dir in stdout
-            .lines()
-            .filter_map(|l| l.strip_prefix("Working directory preserved at: "))
-        {
-            let _ = std::fs::remove_dir_all(dir.trim());
-        }
     }
 
     #[test]

@@ -962,8 +962,9 @@ impl Session {
         );
 
         // A retained Session keeps its directories however it ends:
-        // `cleanup()`, a drop without it, or an unwind. A failure before this
-        // point returns no Session and removes them.
+        // `cleanup()`, a drop without it, or an unwind. A failure after the
+        // directories are set up and before this point returns no Session
+        // and removes them.
         if config.retain_working_dir {
             working_dir.keep();
             files_dir.keep();
@@ -1409,8 +1410,8 @@ impl Session {
 
     /// Clean up the session: shut down the cross-user helper, if any, and
     /// delete the working directory. With
-    /// [`SessionConfig::retain_working_dir`] set it does neither; the
-    /// helper is killed when the Session is dropped.
+    /// [`SessionConfig::retain_working_dir`] set it does neither and only
+    /// ends the Session; the helper is left for the Session's drop.
     pub fn cleanup(&mut self) {
         self.cleanup_with_delays(crate::tempdir::CLEANUP_RETRY_DELAYS);
     }

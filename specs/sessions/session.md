@@ -896,7 +896,11 @@ If `cleanup()` is never called, `Session`'s `Drop` impl:
    directory may not have been cleaned up.")
 2. Performs a best-effort `remove_dir_all` on the working directory
 3. Does **not** perform cross-user cleanup (no async, no sudo)
-4. Does **not** shut down the cross-user helper
+4. Does **not** shut down the cross-user helper. The helper's own `Drop` ends it. On
+   Unix it kills the `sudo` process that started the helper, so an idle helper exits
+   at once and one still running an action exits when that action's process ends. On
+   Windows it terminates the helper, which ends the action through the helper's job
+   object
 5. Skips removal if `retain_working_dir` is `true`
 
 Callers should always call `cleanup()` explicitly. The `Drop` safety net exists only
@@ -907,17 +911,20 @@ to prevent leaked temp directories during development and debugging.
 When `SessionConfig.retain_working_dir` is `true`, the working directory, the
 embedded files directory inside it and everything in them stay on disk however the
 session ends: `cleanup()`, a drop without `cleanup()`, or an unwind. `with_config`
-calls `TempDir::keep()` on both directories once it has built the `Session`, so
-neither `TempDir`'s own `Drop` removes them. `cleanup()` still transitions the
-session to `Ended`; it does not shut down the cross-user helper, which the helper's own
-`Drop` kills when the `Session` is dropped. The caller removes the directory when it is
+calls `TempDir::keep()` on both directories after its last step that can fail, just
+before it returns the `Session`, so neither `TempDir`'s own `Drop` removes them.
+`cleanup()` still transitions the session to `Ended`; it does not shut down the
+cross-user helper, which ends when the `Session` is dropped, as § Drop safety net
+item 4 says. The caller removes the directory when it is
 done with it. This is used for debugging — the operator can inspect the working
 directory contents after the session.
 
 The cases where the directories go or stay, smallest first:
 
-1. `with_config` fails after creating the directories: it returns no `Session` and
-   removes them, whatever `retain_working_dir` says.
+1. `with_config` fails after setting up the directories (creating them and setting
+   their ownership and permissions), for example when the cross-user helper cannot be
+   started: it returns no `Session` and removes them, whatever `retain_working_dir`
+   says.
 2. `with_config` returns a retained `Session`: from then on the directories stay,
    including when a consuming builder such as `with_path_mapping` returns an error and
    drops the `Session`. The path is in the "Session Working Directory" log line that
