@@ -415,7 +415,8 @@ a round confirms a high whose class an earlier round's high already had, do
 not patch it case by case. Before the next fix, write a design note that
 gives the invariant, every path where it must hold (each entry point, copy,
 sibling shape, source and stage, Q11–Q13) and whether the branch holds it
-there, and the change that makes it hold on all of them. Take the note to the
+there, the measured cost table when the invariant bounds per-element state
+(below), and the change that makes it hold on all of them. Take the note to the
 user, and go on only when the user agrees with it, after a fresh-context
 review if the user asks for one. Put the note in the fix commit's body. This
 stop is separate from the round limits below, and the rounds still count.
@@ -427,6 +428,20 @@ over every path that reaches that code and every kind of value it handles
 resolved, unresolved, empty, and a list with an unknown member. Check that
 the test fails without the fix (step 3). When the high also repeats a class,
 the table's paths are the design note's paths.
+
+**Per-element state and its cap.** A change that adds state kept per
+element (per Task, per Step, per item) measures that state's real cost on
+every path it travels before it chooses a cap or limit for it (Q14). The
+paths are each in-memory copy, each serialized form and each output, such as
+the CLI's JSON results. On each path, measure memory at two element counts
+and take the cost per element from the difference, rather than from the unit
+a budget charges. Set the cap in bytes per element at the measured worst. When
+a round confirms a repeated high in such state, the design note (above)
+carries that table: one row per path, the measured cost per element, and the
+cap's unit. For example, a per-Task record of which Tasks failed was capped
+at 1 byte a flag, what the expression memory budget charges for each
+element of a `list[bool]`, while a flag cost up to 289 bytes on one path, so
+each audit round found another path over the cap.
 
 **A high from a differential probe.** When a round confirms a high that the
 auditor found with a differential probe, one that runs the same inputs
