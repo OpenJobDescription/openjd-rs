@@ -135,8 +135,8 @@ execute(args).await
       ├── Treat any observed interruption as a failed run
       ├── Capture run duration (before filesystem cleanup)
       ├── Cleanup session; with --preserve it keeps the working directory and
-      │   only shuts down the cross-user helper. Otherwise, on Windows it can
-      │   block and print per-pass warnings while it waits for open files
+      │   removes nothing. Otherwise, on Windows it can block and print
+      │   per-pass warnings while it waits for open files
       ├── Print session summary (format depends on --output)
       └── Exit with code 1 if any action failed
 ```

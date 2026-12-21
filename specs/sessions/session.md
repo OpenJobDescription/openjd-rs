@@ -876,9 +876,9 @@ collects the cleanup and teardown guarantees in one place.
 ### Explicit cleanup via `cleanup()`
 
 `cleanup()` is the primary teardown API. It:
-1. Shuts down the cross-user helper (if active) via the `"shutdown"` protocol message,
-   whether or not `retain_working_dir` is set
-2. When `retain_working_dir` is `true`, goes straight to step 5, removing nothing
+1. When `retain_working_dir` is `true`, goes straight to step 5: it removes nothing and
+   leaves the cross-user helper running until the `Session` is dropped
+2. Shuts down the cross-user helper (if active) via the `"shutdown"` protocol message
 3. For cross-user sessions: runs `sudo rm -rf` as the session user to remove files
    owned by that user, then `TempDir::cleanup()` as the process user for any
    remainder, as in step 4
@@ -908,13 +908,20 @@ When `SessionConfig.retain_working_dir` is `true`, the working directory, the
 embedded files directory inside it and everything in them stay on disk however the
 session ends: `cleanup()`, a drop without `cleanup()`, or an unwind. `with_config`
 calls `TempDir::keep()` on both directories once it has built the `Session`, so
-neither `TempDir`'s own `Drop` removes them. `cleanup()` still shuts down the
-cross-user helper and transitions the session to `Ended`. The caller removes the
-directory when it is done with it. This is used for debugging — the operator can
-inspect the working directory contents after the session.
+neither `TempDir`'s own `Drop` removes them. `cleanup()` still transitions the
+session to `Ended`; it does not shut down the cross-user helper, which the helper's own
+`Drop` kills when the `Session` is dropped. The caller removes the directory when it is
+done with it. This is used for debugging — the operator can inspect the working
+directory contents after the session.
 
-If `with_config` fails after creating the directories, it returns no `Session` and
-removes them, whatever `retain_working_dir` says.
+The cases where the directories go or stay, smallest first:
+
+1. `with_config` fails after creating the directories: it returns no `Session` and
+   removes them, whatever `retain_working_dir` says.
+2. `with_config` returns a retained `Session`: from then on the directories stay,
+   including when a consuming builder such as `with_path_mapping` returns an error and
+   drops the `Session`. The path is in the "Session Working Directory" log line that
+   `with_config` writes.
 
 ## drive_action
 
