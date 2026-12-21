@@ -807,9 +807,9 @@ fn check_environment_parameter_table(
     let posix = PathFormat::Posix;
     let mut bound = SymbolTable::new();
     for entry in values.values.entries().into_iter().flatten().flatten() {
-        let value = entry
-            .decode(posix)
-            .unwrap_or_else(|e| panic!("ORACLE VIOLATION: create_job's value does not decode: {e}"));
+        let value = entry.decode(posix).unwrap_or_else(|e| {
+            panic!("ORACLE VIOLATION: create_job's value does not decode: {e}")
+        });
         openjd_model::job::bind_environment_parameter(&mut bound, entry.name, &value, None, |e| e)
             .unwrap_or_else(|e| panic!("ORACLE VIOLATION: binding failed: {e}"));
     }
@@ -866,9 +866,12 @@ fn check_environment_parameter_table(
         values.environment,
         on_own
     );
-    let decoded = table.to_symtab(posix).map(|t| SerializedSymbolTable::from_symtab(&t));
+    let decoded = table
+        .to_symtab(posix)
+        .map(|t| SerializedSymbolTable::from_symtab(&t));
     oracle!(
-        names_are_symbols && decoded.as_ref().ok() == Some(&SerializedSymbolTable::from_symtab(&bound)),
+        names_are_symbols
+            && decoded.as_ref().ok() == Some(&SerializedSymbolTable::from_symtab(&bound)),
         "step {:?}: environment_symbol_table for {:?} gives {:?}, bind_environment_parameter {:?}",
         step.name,
         values.environment,
