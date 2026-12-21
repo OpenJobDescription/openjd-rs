@@ -87,8 +87,9 @@ fn augment_with_token(
 /// helper reads a request line with, so the helper never sees a request it
 /// would reject for its size. For a Run (an object with `"command"`), the
 /// error is a [`SessionError::SubprocessStart`] that gives the size of the
-/// command and its arguments and of its environment, which together make
-/// the request; for any other command it is a
+/// command and its arguments and the size of its environment, the parts of
+/// a Run that can be large (the rest is its `cwd`, the token and the field
+/// names); for any other command it is a
 /// [`SessionError::HelperCommunication`].
 fn encode_request_line(cmd: &serde_json::Value, auth_token: &str) -> Result<Vec<u8>, SessionError> {
     let payload = augment_with_token(cmd, auth_token)?;
