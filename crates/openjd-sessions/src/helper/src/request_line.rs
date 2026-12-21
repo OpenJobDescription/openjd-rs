@@ -56,8 +56,10 @@ pub enum RequestLine {
 /// it, newline included.
 ///
 /// `buf` is cleared first. A line that reaches `limit` bytes without a
-/// newline is [`RequestLine::TooLong`]: the rest of it is read and dropped,
-/// so the next call starts at the next line. `buf` holds at most `limit`
+/// newline and has more input after them is [`RequestLine::TooLong`]: the
+/// rest of it is read and dropped, so the next call starts at the next
+/// line. A final line of exactly `limit` bytes with no newline is a
+/// [`RequestLine::Line`], as it fits. `buf` holds at most `limit`
 /// bytes, and while it grows to that its old and new allocations are both
 /// held, so memory peaks under twice `limit`, plus the reader's own buffer.
 /// A read error other than `Interrupted` is returned as is, with the bytes
@@ -180,14 +182,27 @@ mod tests {
         }
     }
 
-    /// A final line without a newline is a line; a too-long one at end of
-    /// input is too long; an empty input is end of input.
+    /// A final line without a newline is a line, also at exactly the limit;
+    /// a too-long one at end of input is too long; an empty input is end of
+    /// input.
     #[test]
     fn end_of_input() {
         assert_eq!(
             read_all(b"tail", 10, 3),
             vec![(RequestLine::Line, b"tail".to_vec())]
         );
+        for capacity in [3, 10, 11] {
+            assert_eq!(
+                read_all(b"aaaaaaaaaa", 10, capacity),
+                vec![(RequestLine::Line, b"aaaaaaaaaa".to_vec())],
+                "capacity {capacity}"
+            );
+            assert_eq!(
+                read_all(b"aaaaaaaaaab", 10, capacity),
+                vec![(RequestLine::TooLong, b"aaaaaaaaaa".to_vec())],
+                "capacity {capacity}"
+            );
+        }
         assert_eq!(
             read_all(b"aaaaaaaaaaaaaaa", 10, 3),
             vec![(RequestLine::TooLong, b"aaaaaaaaaa".to_vec())]

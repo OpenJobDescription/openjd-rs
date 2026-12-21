@@ -263,10 +263,10 @@ so the 8 MiB limit is set by what an OS lets a process start with:
   65536 and at `unlimited`). It counts each string's bytes, its NUL and an
   8-byte pointer, and the same content in JSON costs no more unless it needs
   escapes, so 8 MiB leaves 2 MiB for escapes at the Linux ceiling. The
-  helper runs under `sudo`, which applies the target user's own resource
-  limits: in the cross-user test image (sudo 1.9.13) the target user's
-  stack limit is 8 MiB whatever the caller's, so a cross-user command there
-  gets 2 MiB unless sudo's `rlimit_stack` setting raises it.
+  helper runs under `sudo`, which sets the command's stack limit itself: in
+  the cross-user test image (sudo 1.9.13, run with Docker's default limits)
+  it is 8 MiB whatever the caller's, so a cross-user command there gets
+  2 MiB unless sudoers sets `rlimit_stack` to a larger number.
 - macOS takes 1 MiB (`ARG_MAX`, arguments and environment together), which
   fits even if every byte became a six-byte `\u00XX`.
 - A Windows command line is at most 32,767 UTF-16 units, at most 96 KiB of
