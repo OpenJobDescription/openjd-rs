@@ -662,7 +662,7 @@ async fn test_cross_user_request_over_the_limit_fails_to_start() {
     };
     let mut session = make_session(require_windows_user());
     let id = session
-        .enter_environment(&env, None, None, None, None)
+        .enter_environment(&env, None, None, None)
         .await
         .unwrap();
 
