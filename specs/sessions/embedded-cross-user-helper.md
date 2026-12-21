@@ -244,13 +244,14 @@ The helper reads each request line through `read_request_line`
 (`helper/src/request_line.rs`), which keeps at most a limit's worth of the
 line, its newline included, and reads and drops the rest of a longer line
 through its newline, a reader buffer at a time. So whatever is written to
-its stdin, the helper holds at most one limit's worth of a line, and the
-next read starts at the next line. There are two limits:
+its stdin, the helper holds at most one limit's worth of a line (its buffer
+peaks under twice that while it grows), and the next read starts at the
+next line. There are two limits:
 
 | Where the line is read | Limit | Over the limit |
 |---|---|---|
 | Between commands, by `next_command` in `main.rs` (both platforms), and by the Windows stdin thread at all times | `MAX_REQUEST_LINE_LENGTH`, 8 MiB (8,388,608 bytes) | One response, `{"error":"stdin read error: request line is over the 8388608-byte limit"}`, and the line is skipped |
-| By the Unix runner while its command runs, where only a Cancel is acted on | `MAX_RUN_TIME_LINE_LENGTH`, 4 KiB | The line is dropped with no response, as a line that isn't a command is. The session ends the action at any `error` response, and the command is still running. |
+| By the Unix runner while its command runs, where only a Cancel is acted on | `MAX_RUN_TIME_LINE_LENGTH`, 4 KiB | The whole line is dropped with no response, as a line that isn't a command is, even when its first 4 KiB is a valid command. The session ends the action at any `error` response, and the command is still running. |
 
 A Run request carries the command, its arguments and its whole environment,
 so the 8 MiB limit is set by what an OS lets a process start with:
@@ -261,7 +262,11 @@ so the 8 MiB limit is set by what an OS lets a process start with:
   `exec` on Linux 6.x: 2,097,152 bytes at `ulimit -s 8192`, 6,291,456 at
   65536 and at `unlimited`). It counts each string's bytes, its NUL and an
   8-byte pointer, and the same content in JSON costs no more unless it needs
-  escapes, so 8 MiB leaves 2 MiB for escapes at the Linux ceiling.
+  escapes, so 8 MiB leaves 2 MiB for escapes at the Linux ceiling. The
+  helper runs under `sudo`, which applies the target user's own resource
+  limits: in the cross-user test image (sudo 1.9.13) the target user's
+  stack limit is 8 MiB whatever the caller's, so a cross-user command there
+  gets 2 MiB unless sudo's `rlimit_stack` setting raises it.
 - macOS takes 1 MiB (`ARG_MAX`, arguments and environment together), which
   fits even if every byte became a six-byte `\u00XX`.
 - A Windows command line is at most 32,767 UTF-16 units, at most 96 KiB of
@@ -280,7 +285,9 @@ writes it (`encode_request_line`, used by `send_command` on both platforms),
 so the helper never sees a request it would reject for its size. A Run over
 the limit is not written, and the action fails to start with
 `SessionError::SubprocessStart`, whose message gives the size of the request,
-the limit, and the size of each part:
+the limit, and the sizes of the two parts that can be large, the command
+with its arguments and the environment (the rest is the `cwd`, the token and
+the field names):
 
 ```
 Failed to start subprocess 'echo': the request to the cross-user helper is 8388609 bytes, over its limit of 8388608 bytes: the command and its arguments take 8388528 bytes, and its environment of 1 variable takes 9 bytes
@@ -324,7 +331,7 @@ fn main() {
     // next_command reads a line capped at MAX_REQUEST_LINE_LENGTH (see
     // Request size limits), parses it, and answers a line it can't use with
     // an error response. None at end of input.
-    while let Some(cmd) = next_command(&mut reader) {
+    while let Some(cmd) = next_command(&mut reader, &mut send_reply) {
 
         // Every command must carry the shared token. Bad token → log and skip.
         if !constant_time_eq(cmd.token_bytes(), &expected_token) {

@@ -57,9 +57,12 @@ pub enum RequestLine {
 ///
 /// `buf` is cleared first. A line that reaches `limit` bytes without a
 /// newline is [`RequestLine::TooLong`]: the rest of it is read and dropped,
-/// so the next call starts at the next line. Memory stays within `limit`
-/// plus the reader's own buffer. A read error other than `Interrupted` is
-/// returned as is, with the bytes read so far in `buf`.
+/// so the next call starts at the next line. `buf` holds at most `limit`
+/// bytes, and while it grows to that its old and new allocations are both
+/// held, so memory peaks under twice `limit`, plus the reader's own buffer.
+/// A read error other than `Interrupted` is returned as is, with the bytes
+/// read so far in `buf`; the next call goes on from where the error left
+/// the stream.
 // openjd-sessions includes this file only for the request limit, and calls
 // the reader from its tests.
 #[cfg_attr(not(test), allow(dead_code))]

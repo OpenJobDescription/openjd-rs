@@ -1151,15 +1151,16 @@ fn test_helper_protocol_error() {
     assert!(h.shutdown().success());
 }
 
-/// A Run request of about 1.2 MB runs. Its size is in its environment (40
-/// variables of 30,000 bytes), which every platform lets a process start
-/// with.
+/// A Run request of about 600 KB runs. Its size is in its environment (20
+/// variables of 30,000 bytes), which with the inherited environment stays
+/// under macOS's 1 MiB for arguments and environment together, the smallest
+/// limit of the three platforms.
 #[test]
 fn test_helper_large_run_request() {
     let mut h = Helper::spawn();
 
     let mut env = serde_json::Map::new();
-    for i in 0..40 {
+    for i in 0..20 {
         env.insert(format!("PAD_{i}"), "p".repeat(30_000).into());
     }
     env.insert("MARK".into(), "large_request_ok".into());
@@ -1172,7 +1173,7 @@ fn test_helper_large_run_request() {
         "token": TEST_TOKEN, "command": command, "args": args, "env": env, "cwd": tmp_cwd(),
     })
     .to_string();
-    assert!(run.len() > 1_200_000, "{}", run.len());
+    assert!(run.len() > 600_000, "{}", run.len());
     h.send(&run);
     let resp = h.read_until_done();
     assert!(
@@ -1282,12 +1283,13 @@ fn test_helper_skips_a_long_line_between_commands_in_bounded_memory() {
     assert!(h.shutdown().success());
 }
 
-/// A 64 MiB line while a command runs is skipped with no response, keeping
-/// at most 4 KiB of it: the helper's peak memory stays under 6 MiB, which
-/// 8 MiB of the line would not, and the Cancel after it is applied.
-#[cfg(target_os = "linux")]
+/// A 64 MiB line while a command runs is skipped with no response, and the
+/// Cancel after it is applied. On Linux the helper's peak memory stays
+/// under 6 MiB, which keeping 8 MiB of the line would not: the runner
+/// keeps at most 4 KiB of a line.
+#[cfg(unix)]
 #[test]
-fn test_helper_skips_a_long_line_during_a_run_in_bounded_memory() {
+fn test_helper_skips_a_long_line_during_a_run_unix() {
     let mut h = Helper::spawn();
     h.send(&long_running_run_json());
     assert!(h.read_line().get("pid").is_some());
@@ -1304,8 +1306,34 @@ fn test_helper_skips_a_long_line_during_a_run_in_bounded_memory() {
         resp.iter().all(|v| v.get("error").is_none()),
         "the long line must get no response during the run: {resp:?}"
     );
-    let peak = peak_rss_kib(h.child.id());
-    assert!(peak < 6 * 1024, "peak memory {peak} KiB");
+    #[cfg(target_os = "linux")]
+    {
+        let peak = peak_rss_kib(h.child.id());
+        assert!(peak < 6 * 1024, "peak memory {peak} KiB");
+    }
+    assert!(h.shutdown().success());
+}
+
+/// A Cancel padded past the runner's 4 KiB limit is dropped whole, though
+/// its first 4 KiB is a valid command: the command runs to its end.
+#[cfg(unix)]
+#[test]
+fn test_helper_drops_an_over_limit_cancel_during_a_run_unix() {
+    let mut h = Helper::spawn();
+    h.send(&format!(
+        r#"{{"token": "{TEST_TOKEN}", "command": "sh", "args": ["-c", "sleep 1; echo survived"], "env": {{}}, "cwd": "{}"}}"#,
+        tmp_cwd()
+    ));
+    assert!(h.read_line().get("pid").is_some());
+    let cancel = format!(r#"{{"token": "{TEST_TOKEN}", "cancel": "TERMINATE"}}"#);
+    h.send(&format!("{cancel}{}", " ".repeat(5000)));
+    let resp = h.read_until_done();
+    assert!(
+        resp.iter()
+            .any(|v| v.get("out").and_then(|o| o.as_str()) == Some("survived")),
+        "the over-limit Cancel must not end the command: {resp:?}"
+    );
+    assert_eq!(resp.last().unwrap()["exited"], 0, "{resp:?}");
     assert!(h.shutdown().success());
 }
 
