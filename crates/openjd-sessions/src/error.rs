@@ -146,7 +146,7 @@ pub enum SessionError {
     )]
     SessionCanceled,
 
-    /// `ENV_PARAMS`: the Environment parameter values in the table passed
+    /// `ENV_PARAMS`: the Environment parameter values in the symbol table passed
     /// to
     /// [`Session::enter_environment`](crate::session::Session::enter_environment)
     /// or

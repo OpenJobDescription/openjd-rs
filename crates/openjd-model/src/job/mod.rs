@@ -463,7 +463,7 @@ impl std::fmt::Display for Document {
 /// are different values (§3.2.2). A RANGE_EXPR value is its
 /// canonical form, so two values that denote the same integers have one
 /// transport form (§3.2.2); a Session parses it. A Session receives them in
-/// the table `environment_symbol_table` writes, and binds them as
+/// the symbol table `environment_symbol_table` writes, and binds them as
 /// `Env.Param.<name>` (path-mapped) and `Env.RawParam.<name>` (unmapped).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -509,7 +509,7 @@ impl EnvironmentParameterValues {
     /// `base` is normally the Environment's own
     /// [`resolved_symtab`](Environment::resolved_symtab), which carries the
     /// other symbols its format strings read (`Job.Name`, an attached
-    /// Environment's `Param.*`, ...): a table passed to
+    /// Environment's `Param.*`, ...): a symbol table passed to
     /// `Session::enter_environment` replaces the Environment's own, so with
     /// `base` `None`, which gives the Environment parameter symbols alone,
     /// those symbols are lost. Any `Env.Param.*` or `Env.RawParam.*` entry
@@ -523,7 +523,7 @@ impl EnvironmentParameterValues {
     /// # Errors
     ///
     /// A [`SerializedSymbolTableError`](openjd_expr::SerializedSymbolTableError)
-    /// when `values` does not read as a table
+    /// when `values` does not read as a symbol table
     /// ([`SerializedSymbolTable::entries`]), when `base` is not a JSON array
     /// (`NotAnArray`), or when the result would hold more than
     /// [`MAX_SYMBOL_TABLE_ENTRIES`](openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
@@ -590,7 +590,7 @@ impl EnvironmentParameterValues {
         // A stable sort by name, which is the canonical order; an entry of
         // `base` without a string name sorts first and keeps its place
         // among such entries (the Session reports it when it reads the
-        // table).
+        // symbol table).
         table.sort_by_cached_key(|entry| {
             entry
                 .get("name")
@@ -1475,7 +1475,7 @@ mod tests {
 
     /// `environment_symbol_table` keeps every entry of `base` but its Environment
     /// parameter symbols, which it replaces, and sorts the result by name.
-    /// An Environment with no parameters adds nothing, so its table is
+    /// An Environment with no parameters adds nothing, so its symbol table is
     /// `base` without those symbols.
     #[test]
     fn environment_symbol_table_replaces_the_environment_parameter_symbols_of_base() {
@@ -1510,7 +1510,7 @@ mod tests {
         );
     }
 
-    /// `environment_symbol_table` refuses a values table that does not read, a `base`
+    /// `environment_symbol_table` refuses a values symbol table that does not read, a `base`
     /// that is not an array, and a result over the entry limit.
     #[test]
     fn environment_symbol_table_errors() {

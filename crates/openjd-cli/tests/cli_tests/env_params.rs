@@ -263,12 +263,12 @@ fn three_environment_job(dir: &tempfile::TempDir, seats_on_enter: &str) -> Strin
     )
 }
 
-/// An Environment with parameter values is entered with its own table as
+/// An Environment with parameter values is entered with its own symbol table as
 /// well: its actions read `Job.Name`, a Job Parameter and an attached
 /// Environment's own `Param.*` next to its `Env.Param.*`. Each row is a
 /// Job Environment or an attached Environment Template.
 #[test]
-fn an_environment_with_values_keeps_the_rest_of_its_table() {
+fn an_environment_with_values_keeps_the_rest_of_its_symbol_table() {
     let dir = tempfile::tempdir().unwrap();
     let job = write_file(
         &dir,

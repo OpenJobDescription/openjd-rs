@@ -199,7 +199,7 @@ impl RunContext {
     /// (`ENV_PARAMS`), if it declares parameters; it is `None` for a Step
     /// Environment, which declares none. The values are printed after the
     /// banner, as given (before path mapping), and travel to the Session in
-    /// the table it enters with
+    /// the symbol table it enters with
     /// ([`EnvironmentParameterValues::environment_symbol_table`]).
     async fn enter_environment(
         &mut self,
@@ -221,7 +221,7 @@ impl RunContext {
                     Ok(table) => Some(table),
                     Err(e) => {
                         // `run` gets its Job only from `create_job`, whose
-                        // values always give a table (the fuzz crate's model
+                        // values always give a symbol table (the fuzz crate's model
                         // target checks this on every Job it creates), so
                         // this is not reached; it fails the run rather than
                         // enter without the values.

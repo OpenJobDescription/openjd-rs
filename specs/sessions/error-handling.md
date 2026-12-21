@@ -160,7 +160,7 @@ can't undo, `clear_ending_only()` refuses and leaves the session `ReadyEnding`; 
 ### InvalidEnvironmentParameters
 
 Returned by `enter_environment` and `enter_environment_with_output` (ENV_PARAMS) when the
-`Env.RawParam.*` / `Env.Param.*` entries of the table they enter with cannot be bound, for
+`Env.RawParam.*` / `Env.Param.*` entries of the symbol table they enter with cannot be bound, for
 one of the reasons [session.md](session.md#enter-with-environment-parameter-values-env_params)
 lists: an entry that does not read, a name
 whose text after the prefix is not a parameter name (`[A-Za-z_][A-Za-z0-9_]*`) or that repeats, an `Env.Param`

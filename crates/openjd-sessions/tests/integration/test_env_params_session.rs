@@ -4,7 +4,7 @@
 
 //! `ENV_PARAMS` in the Session runtime: entering an Environment with its
 //! effective parameter values (the `Env.RawParam.*` / `Env.Param.*` entries
-//! of the table given to `Session::enter_environment` and
+//! of the symbol table given to `Session::enter_environment` and
 //! `Session::enter_environment_with_output`, as
 //! `EnvironmentParameterValues::environment_symbol_table` writes them)
 //! binds `Env.Param.*` (path-mapped) and `Env.RawParam.*` (unmapped) for that
@@ -445,7 +445,7 @@ async fn a_wrap_hook_does_not_see_the_wrapped_environments_values() {
     assert_eq!(format_error(err), TAG_UNDEFINED);
 }
 
-/// Enter `E` with `table`, a transport table holding Environment
+/// Enter `E` with `table`, a transport symbol table holding Environment
 /// parameter entries, and return the rejection's message.
 async fn enter_err(table: serde_json::Value) -> String {
     let (_tmp, mut session) = bare_session();
@@ -828,10 +828,10 @@ async fn on_exit_reuses_the_values_stored_at_entry() {
 }
 
 /// The onExit binds the values the Environment was entered with, not the
-/// Environment parameter symbols of a table `exit_environment` is given;
-/// the table's other symbols are used.
+/// Environment parameter symbols of a symbol table `exit_environment` is given;
+/// the symbol table's other symbols are used.
 #[tokio::test]
-async fn on_exit_ignores_the_environment_parameter_symbols_of_the_exit_table() {
+async fn on_exit_ignores_the_environment_parameter_symbols_of_the_exit_symbol_table() {
     let (_tmp, mut session) = bare_session();
     let e = env(
         "E",
@@ -867,11 +867,11 @@ async fn on_exit_ignores_the_environment_parameter_symbols_of_the_exit_table() {
     assert_eq!(out.trim(), "exit entered entered J");
 }
 
-/// An exit-time table cannot add an Environment parameter symbol the
+/// An exit-time symbol table cannot add an Environment parameter symbol the
 /// Environment was not entered with: a stored value would hide one of the
 /// same name, so this uses a name that was never entered.
 #[tokio::test]
-async fn on_exit_does_not_bind_an_environment_parameter_symbol_of_the_exit_table() {
+async fn on_exit_does_not_bind_an_environment_parameter_symbol_of_the_exit_symbol_table() {
     for (case, entered, hint) in [
         ("entered with values", true, " Did you mean: Env.Param.Tag"),
         ("entered without values", false, ""),
@@ -952,7 +952,7 @@ async fn an_identifier_entered_again_without_values_binds_none() {
 }
 
 /// An Environment entered with no Environment parameter symbols in its
-/// table binds none, and does not drop those of another entered
+/// symbol table binds none, and does not drop those of another entered
 /// Environment: each keeps its own.
 #[tokio::test]
 async fn an_environment_with_no_parameters_binds_none_and_keeps_the_others_values() {
@@ -1048,8 +1048,8 @@ async fn after_a_failed_on_enter_the_on_exit_still_binds_the_values() {
 
 /// A resolved symbol table whose other entries do not deserialize fails
 /// the action after the Environment is recorded with its values, and its
-/// onExit binds them. The exit passes a table that deserializes: one with
-/// no table would resolve against the bad table stored at enter and fail
+/// onExit binds them. The exit passes a symbol table that deserializes: one with
+/// no symbol table would resolve against the bad symbol table stored at enter and fail
 /// too.
 #[tokio::test]
 async fn after_a_bad_symbol_table_the_on_exit_still_binds_the_values() {
@@ -1750,7 +1750,7 @@ async fn names_with_underscores_and_digits_are_accepted() {
     }
 }
 
-/// Every name, type, value or error text from the table that a rejection
+/// Every name, type, value or error text from the symbol table that a rejection
 /// quotes keeps at most its first and last 50 characters, with `...`
 /// between, at each place a message quotes one, on character boundaries.
 #[tokio::test]
@@ -2060,11 +2060,11 @@ async fn an_invalid_set_of_environment_parameter_entries_is_rejected_with_its_re
 }
 
 /// When several parameters are invalid, the rejection names the first in
-/// byte-wise name order, whatever order the table lists them in and
+/// byte-wise name order, whatever order the symbol table lists them in and
 /// whichever check each fails: an entry that does not read, a repeat, or
 /// a check of the parameter as a whole. Each row is a parameter `A` with
 /// one fault and a parameter `B` with another; `A`'s is reported for both
-/// orders of the table.
+/// orders of the symbol table.
 #[tokio::test]
 async fn the_first_invalid_parameter_in_name_order_is_reported() {
     use serde_json::json;
@@ -2111,11 +2111,11 @@ async fn the_first_invalid_parameter_in_name_order_is_reported() {
 }
 
 /// Within one parameter, which fault is reported does not depend on the
-/// table's order either: a name that is not an identifier, then a repeat,
+/// symbol table's order either: a name that is not an identifier, then a repeat,
 /// then an entry that does not read, `Env.RawParam` before `Env.Param`.
 /// Each row is a set of entries for one parameter, entered in every order.
 #[tokio::test]
-async fn one_parameters_fault_does_not_depend_on_the_table_order() {
+async fn one_parameters_fault_does_not_depend_on_the_symbol_table_order() {
     use serde_json::json;
     let rows: Vec<(&str, Vec<serde_json::Value>, &str)> = vec![
         (
@@ -2175,12 +2175,12 @@ async fn one_parameters_fault_does_not_depend_on_the_table_order() {
     }
 }
 
-/// A table with an entry that has no string `name` is not split, as for a
-/// table without Environment parameters: it fails when the symbol table is
+/// A symbol table with an entry that has no string `name` is not split, as for a
+/// symbol table without Environment parameters: it fails when the symbol table is
 /// built, after the Environment is recorded, whatever its Environment
 /// parameter entries hold.
 #[tokio::test]
-async fn a_table_with_a_nameless_entry_is_not_split() {
+async fn a_symbol_table_with_a_nameless_entry_is_not_split() {
     use serde_json::json;
     for (case, param) in [
         (
@@ -2212,13 +2212,13 @@ async fn a_table_with_a_nameless_entry_is_not_split() {
     }
 }
 
-/// The entry cap holds for the whole table an Environment is entered with,
+/// The entry cap holds for the whole symbol table an Environment is entered with,
 /// its Environment parameter entries included: one entry over it fails as
-/// a table over the cap fails without them (an action that fails before
-/// it starts, as for any table that does not deserialize), and nothing is
+/// a symbol table over the cap fails without them (an action that fails before
+/// it starts, as for any symbol table that does not deserialize), and nothing is
 /// bound.
 #[tokio::test]
-async fn the_entry_cap_counts_the_whole_table() {
+async fn the_entry_cap_counts_the_whole_symbol_table() {
     use serde_json::json;
     let max = openjd_expr::MAX_SYMBOL_TABLE_ENTRIES;
     let mut entries: Vec<serde_json::Value> = (0..max)
@@ -2237,7 +2237,7 @@ async fn the_entry_cap_counts_the_whole_table() {
             None,
         )
         .await
-        .expect_err("the table is over the cap");
+        .expect_err("the symbol table is over the cap");
     assert_eq!(
         err.to_string(),
         format!(
@@ -2249,11 +2249,11 @@ async fn the_entry_cap_counts_the_whole_table() {
     assert_eq!(session.state(), SessionState::ReadyEnding);
 }
 
-/// A table at the entry cap, its Environment parameter entries included,
+/// A symbol table at the entry cap, its Environment parameter entries included,
 /// is split and bound as any other: a PATH value sent raw gets its
 /// `Env.Param`, which only the split adds.
 #[tokio::test]
-async fn a_table_at_the_entry_cap_is_bound() {
+async fn a_symbol_table_at_the_entry_cap_is_bound() {
     use serde_json::json;
     let max = openjd_expr::MAX_SYMBOL_TABLE_ENTRIES;
     let mut entries: Vec<serde_json::Value> = (0..max - 1)

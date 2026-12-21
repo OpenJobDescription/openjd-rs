@@ -119,7 +119,7 @@ fires. The rejections are:
 | Call | Rejections |
 |------|------------|
 | `enter_environment`, `enter_environment_with_output` | `InvalidState` (not `Ready`), `DuplicateEnvironment` (an explicit `identifier` already entered), `MultipleWrapEnvironments` (RFC 0008 single wrap layer) |
-| `enter_environment` and `enter_environment_with_output` with Environment parameter entries in the table (ENV_PARAMS) | as above, and `InvalidEnvironmentParameters` (entries that cannot be bound) and `Runtime` for a PATH or `LIST[PATH]` element value over the path mapping limit (`MAX_PATH_LEN`). The Python library has no ENV_PARAMS, so these two are Rust-only |
+| `enter_environment` and `enter_environment_with_output` with Environment parameter entries in the symbol table (ENV_PARAMS) | as above, and `InvalidEnvironmentParameters` (entries that cannot be bound) and `Runtime` for a PATH or `LIST[PATH]` element value over the path mapping limit (`MAX_PATH_LEN`). The Python library has no ENV_PARAMS, so these two are Rust-only |
 | `exit_environment` | `InvalidState` (not `Ready` or `ReadyEnding`), `UnknownEnvironment`, `LifoViolation` |
 | `run_task` | `InvalidState` (not `Ready`) |
 | `run_subprocess` | `InvalidState` (not `Ready`), and `Runtime` for an empty command or a zero timeout |
@@ -339,16 +339,16 @@ set to `true`. Production code should always use `Session::with_config`.
 
 `enter_environment(env, resolved_symtab, identifier, os_env_vars) -> Result<String, SessionError>`,
 where `resolved_symtab`, `identifier` and `os_env_vars` are all optional. The
-Environment's parameter values (ENV_PARAMS) travel in the table as `Env.RawParam.*` and
+Environment's parameter values (ENV_PARAMS) travel in the symbol table as `Env.RawParam.*` and
 `Env.Param.*` entries (see
 [Enter with Environment parameter values](#enter-with-environment-parameter-values-env_params));
-a table with none binds no Environment parameter symbols.
+a symbol table with none binds no Environment parameter symbols.
 [`enter_environment_with_output`](#enter_environment_with_output) takes the same arguments
 and does the same, and also returns the `onEnter` stdout:
 
 1. Validates state is `Ready`, that an explicit `identifier` isn't already entered, and
-   the RFC 0008 single wrap layer rule, and (ENV_PARAMS, when the table has Environment
-   parameter entries) takes those entries out of the table, checks them and builds this
+   the RFC 0008 single wrap layer rule, and (ENV_PARAMS, when the symbol table has Environment
+   parameter entries) takes those entries out of the symbol table, checks them and builds this
    environment's `Env.Param.*` / `Env.RawParam.*` symbols (see below). A call
    that fails these is rejected and changes nothing (see
    [Failures before an action starts](#failures-before-an-action-starts))
@@ -357,10 +357,10 @@ and does the same, and also returns the `onEnter` stdout:
    symbol table either way, and the two are equivalent: this call and the readers that
    run after it returns — `exit_environment` when it is given no table, and the RFC 0008
    wrap hooks, which resolve a wrap environment's own scope off the stored
-   `Environment` — use the same table whichever route was used. When a caller supplies both, the argument replaces the
-   Environment's own table, being the more specific input for this entry; the two are not merged. An Environment of the Job from `create_job` carries its
-   own table, so it needs no argument unless it has Environment parameter values. The
-   stored table has no Environment parameter entries; they are stored with the environment
+   `Environment` — use the same symbol table whichever route was used. When a caller supplies both, the argument replaces the
+   Environment's own symbol table, being the more specific input for this entry; the two are not merged. An Environment of the Job from `create_job` carries its
+   own symbol table, so it needs no argument unless it has Environment parameter values. The
+   stored symbol table has no Environment parameter entries; they are stored with the environment
    on their own (ENV_PARAMS).
 3. Pushes the environment onto `environments_entered` (LIFO stack). From here on, a
    failure fails the action and leaves the environment on the stack
@@ -409,9 +409,9 @@ Environment's `hostRequirements`; job creation combined them into
 
 ### Enter with Environment parameter values (ENV_PARAMS)
 
-An Environment's parameter values travel in the table it is entered with (the
+An Environment's parameter values travel in the symbol table it is entered with (the
 `resolved_symtab` argument, or the Environment's own `resolved_symtab` when there is none),
-as transport entries, by the rule the table already follows for Job Parameters (`RawParam.X`
+as transport entries, by the rule the symbol table already follows for Job Parameters (`RawParam.X`
 for every Job Parameter and `Param.X` for every one that is not PATH or LIST[PATH]; the
 Session adds the mapped `Param.X`, see [Symbol Table Construction](#symbol-table-construction)):
 
@@ -424,32 +424,32 @@ Session adds the mapped `Param.X`, see [Symbol Table Construction](#symbol-table
 `job::EnvironmentParameterValues::environment_symbol_table` (openjd-model) writes these entries from the
 entry of the Step's `environment_parameters` for this Environment
 (`job::Step::environment_parameters_for`, keyed by document and name, since an attached
-Environment can share a Job Environment's name) onto the Environment's own table. Every
-entry is then a correct symbol as sent: an expression evaluated against the table gets the
+Environment can share a Job Environment's name) onto the Environment's own symbol table. Every
+entry is then a correct symbol as sent: an expression evaluated against the symbol table gets the
 right value. The Session does not know the document; the caller picks the Step's entry.
-Unlike `Param.X`, which the Session maps from its own Job Parameter types whatever the table
-holds, the Session knows no Environment parameter's type: the table's shape tells it which
-values to map. A caller that builds the table without `environment_symbol_table` must
+Unlike `Param.X`, which the Session maps from its own Job Parameter types whatever the symbol table
+holds, the Session knows no Environment parameter's type: the symbol table's shape tells it which
+values to map. A caller that builds the symbol table without `environment_symbol_table` must
 therefore send a PATH or `LIST[PATH]` value under `Env.RawParam` only, and a STRING or
 `LIST[STRING]` value under both names. A PATH value sent under both names as a `string` or
 `list[string]` reads as a STRING value and is bound without path mapping, and a STRING value
 sent under `Env.RawParam` only reads as a PATH value and is path-mapped and bound as a
 `path`; the Session cannot detect either.
-A table with no `Env.RawParam.*` or `Env.Param.*` entries binds no Environment parameter
+A symbol table with no `Env.RawParam.*` or `Env.Param.*` entries binds no Environment parameter
 symbols, and the call behaves as it does for an Environment that declares no parameters.
 Job creation has resolved each value and checked it against its definition, so the Session
 does no resolution and no type or constraint check: the `job::Environment` it receives
 carries no parameter definitions, and path mapping does not re-check constraints (§4.5
 item 3).
 
-Before any state for the Environment is recorded, the Session takes the table's
+Before any state for the Environment is recorded, the Session takes the symbol table's
 Environment parameter entries (named `Env.RawParam.<...>` or `Env.Param.<...>`,
 `job::is_environment_parameter_symbol`) out of it, reads them through
 `SerializedSymbolTable::entries` (openjd-expr), and checks them one parameter at a time, in
 byte-wise name order, every check of one before any of the next. It returns
 `SessionError::InvalidEnvironmentParameters` and stays `Ready` (see
 [error-handling.md](error-handling.md#invalidenvironmentparameters)) at the first of these
-that holds, so the error does not depend on the order of the table's entries:
+that holds, so the error does not depend on the order of the symbol table's entries:
 
 1. the text after the prefix is not a parameter name (`[A-Za-z_][A-Za-z0-9_]*`, the `<Identifier>`
    pattern with no length limit);
@@ -468,11 +468,11 @@ that holds, so the error does not depend on the order of the table's entries:
 
 A PATH value whose string, or a `LIST[PATH]` element whose string, is longer than
 `MAX_PATH_LEN` is refused by path mapping with `SessionError::Runtime`, also before any
-state is recorded. The rest of the table is the Environment's table, as for an Environment
-without parameters. A table that is not a JSON array, has an entry with no string `name`, or
+state is recorded. The rest of the symbol table is the Environment's symbol table, as for an Environment
+without parameters. A symbol table that is not a JSON array, has an entry with no string `name`, or
 has more than `MAX_SYMBOL_TABLE_ENTRIES` entries in all is not split, and its Environment
-parameter entries are not checked: it fails as any such table does, when the symbol table is
-built (a failed action, step 4 of [Enter](#enter)), so the cap holds for the whole table.
+parameter entries are not checked: it fails as any such symbol table does, when the symbol table is
+built (a failed action, step 4 of [Enter](#enter)), so the cap holds for the whole symbol table.
 
 The Session binds the Environment parameter symbols with
 `openjd_model::job::bind_environment_parameter` for a PATH or `LIST[PATH]` value, as the
@@ -496,7 +496,7 @@ reference in either field (§7.3.1), so only a hand-built `job::Environment` can
 
 **Stored values.** The Session keeps the Environment parameter entries with the entered
 Environment until it is exited. `exit_environment` binds the stored values for `onExit`,
-ignoring any `Env.Param.*` or `Env.RawParam.*` entry of the table it is given, and every
+ignoring any `Env.Param.*` or `Env.RawParam.*` entry of the symbol table it is given, and every
 wrap hook of the Environment binds them, so its `onEnter`, its wrap hooks for every Task,
 and its `onExit` see the same unmapped values (§3.2.2). Path mapping is applied at each use
 with the Session's current rules, as for `Param.*`, so after `extend_path_mapping_rules` an
@@ -525,8 +525,8 @@ its Tasks in this Session.
 5. Builds the symbol table from the `resolved_symtab` argument without its Environment
    parameter entries (ENV_PARAMS: the `onExit` binds the stored values instead), or, when
    it is absent, from the one stored on the environment at enter (§ Enter step 2), or from
-   scratch when neither exists. If the argument fails, for example because the table can't be
-   deserialized, it builds the table from the stored one (or from scratch when none was
+   scratch when neither exists. If the argument fails, for example because the symbol table can't be
+   deserialized, it builds the symbol table from the stored one (or from scratch when none was
    stored) and logs the exit-time error as a warning after the "Exiting Environment"
    banner. The `onExit` then runs with the enter-time table,
    so whatever the `onEnter` started is still stopped: How Jobs Are Run says a Session
@@ -685,7 +685,7 @@ Populates a `SymbolTable` with:
 | `Task.RawParam.<name>` | Task parameter value (no path mapping) | `run_task()` call |
 
 `Env.Param.<name>` and `Env.RawParam.<name>` (ENV_PARAMS) are not built here: `enter_environment`
-takes them out of the table before it builds the rest. They are layered onto one
+takes them out of the symbol table before it builds the rest. They are layered onto one
 environment's own scopes from the values it was entered with; see
 [Enter with Environment parameter values](#enter-with-environment-parameter-values-env_params).
 
@@ -1006,7 +1006,7 @@ pub async fn enter_environment_with_output(
 
 Variant of `enter_environment` that returns both the environment identifier and the
 captured stdout from the `onEnter` script as `(identifier, stdout)`. It takes the same
-arguments, and reads the Environment parameter values (ENV_PARAMS) from the table the same
+arguments, and reads the Environment parameter values (ENV_PARAMS) from the symbol table the same
 way, so whether a caller passes values and whether it gets the stdout back are independent
 choices. The regular
 `enter_environment` wraps this and discards the stdout.

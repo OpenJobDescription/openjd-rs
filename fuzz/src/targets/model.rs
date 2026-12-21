@@ -777,7 +777,7 @@ fn surface(template: &JobTemplate, job: &Job, ctx: &openjd_model::ValidationCont
     }
 }
 
-/// A Step's values for one Environment, written into the table a Session
+/// A Step's values for one Environment, written into the symbol table a Session
 /// enters it with (`environment_symbol_table`), are exactly what
 /// `bind_environment_parameter` binds for each decoded value with no path
 /// mapping (`Env.RawParam.*` for every value, `Env.Param.*` for every value
@@ -814,7 +814,7 @@ fn check_environment_parameter_table(
             .unwrap_or_else(|e| panic!("ORACLE VIOLATION: binding failed: {e}"));
     }
     // The Session's caller writes the values onto the Environment's own
-    // table, as `openjd run` does: every other entry of that table is kept
+    // symbol table, as `openjd run` does: every other entry of that symbol table is kept
     // as it is, and the values are the same entries.
     let own = job
         .job_environments
@@ -834,7 +834,7 @@ fn check_environment_parameter_table(
         .and_then(|(_, env)| env.resolved_symtab.as_ref());
     let on_own = values.environment_symbol_table(own).unwrap_or_else(|e| {
         panic!(
-            "ORACLE VIOLATION: step {:?}: environment_symbol_table refuses {:?}'s own table: {e}",
+            "ORACLE VIOLATION: step {:?}: environment_symbol_table refuses {:?}'s own symbol table: {e}",
             step.name, values.environment
         )
     });
@@ -861,7 +861,7 @@ fn check_environment_parameter_table(
     });
     oracle!(
         split(&on_own, true) == split(&table, true) && split(&on_own, false) == kept,
-        "step {:?}: environment_symbol_table on {:?}'s own table gives {:?}",
+        "step {:?}: environment_symbol_table on {:?}'s own symbol table gives {:?}",
         step.name,
         values.environment,
         on_own

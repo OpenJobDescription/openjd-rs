@@ -634,7 +634,7 @@ pub struct Session {
     /// so each invocation starts from the authored content.
     wrap_env_file_records: HashMap<EnvironmentIdentifier, EmbeddedFiles>,
     /// `ENV_PARAMS`: the `Env.Param.*` / `Env.RawParam.*` entries of the
-    /// table each entered Environment was entered with, keyed by
+    /// symbol table each entered Environment was entered with, keyed by
     /// identifier, as transport entries. Kept until the Environment is
     /// exited, so its `onEnter`, wrap hooks, and `onExit` all bind the same
     /// values (Template Schemas §3.2.2), each path-mapped with the rules
@@ -1481,14 +1481,14 @@ impl Session {
     /// script `let` bindings and actions resolve against the argument when it
     /// is given, and against `env.resolved_symtab` otherwise; with neither, the
     /// session builds the table from its job parameter values. If both are
-    /// supplied, the argument replaces the Environment's own table; the two
-    /// are not merged. The table used replaces the stored environment's, so
+    /// supplied, the argument replaces the Environment's own symbol table; the two
+    /// are not merged. The symbol table used replaces the stored environment's, so
     /// readers that run after this call returns, such as
     /// [`exit_environment`](Self::exit_environment) and the RFC 0008 wrap
     /// hooks, see the same table either way.
     ///
     /// `ENV_PARAMS`: the Environment's parameter values (Template Schemas
-    /// §3.2.2) travel in the table as transport entries:
+    /// §3.2.2) travel in the symbol table as transport entries:
     /// `Env.RawParam.<name>` for every value, and `Env.Param.<name>` for
     /// every value that is not a PATH or `LIST[PATH]`, as
     /// [`EnvironmentParameterValues::environment_symbol_table`](openjd_model::job::EnvironmentParameterValues::environment_symbol_table)
@@ -1501,14 +1501,14 @@ impl Session {
     /// becomes a `list[path]` mapped element by element. This is the rule
     /// the Session applies to `Param.*` for PATH Job Parameters, with one
     /// difference: the Session knows a Job Parameter's type, but not an
-    /// Environment parameter's, so the table's shape tells it which values
+    /// Environment parameter's, so the symbol table's shape tells it which values
     /// to map. A value with both names is bound as given under each, so a
-    /// caller that builds the table itself must send a PATH or `LIST[PATH]`
+    /// caller that builds the symbol table itself must send a PATH or `LIST[PATH]`
     /// value under `Env.RawParam` only, and a STRING or `LIST[STRING]` value
     /// under both names: a PATH sent under both names as a `string` is bound
     /// without path mapping, and a STRING sent under `Env.RawParam` only is
     /// path-mapped and bound as a `path`, and the Session cannot tell either
-    /// from a correct table. These symbols are
+    /// from a correct symbol table. These symbols are
     /// bound for this Environment's `variables`, its script `let`
     /// bindings, `onEnter`, `onExit`, embedded files, and (when it defines
     /// RFC 0008 wrap hooks) its wrap hooks, and for nothing else: not for
@@ -1516,8 +1516,8 @@ impl Session {
     /// that wraps this one's actions. Values are not checked against the
     /// parameter definitions: job creation already did, and path mapping
     /// does not re-check them (§4.5). The Session keeps them until the
-    /// Environment is exited, and its `onExit` binds them whatever table
-    /// [`exit_environment`](Self::exit_environment) is given. A table with
+    /// Environment is exited, and its `onExit` binds them whatever symbol table
+    /// [`exit_environment`](Self::exit_environment) is given. A symbol table with
     /// no such entries binds no `Env.Param.*` or `Env.RawParam.*` symbols.
     ///
     /// # Errors
@@ -1526,7 +1526,7 @@ impl Session {
     /// [`SessionError::DuplicateEnvironment`] if `identifier` is already
     /// entered, or [`SessionError::MultipleWrapEnvironments`] under the RFC
     /// 0008 single-layer rule. With Environment parameter symbols in the
-    /// table, also [`SessionError::InvalidEnvironmentParameters`] when they
+    /// symbol table, also [`SessionError::InvalidEnvironmentParameters`] when they
     /// cannot be bound, at the first of these for the first parameter in
     /// name order: a name whose text after the prefix is not a parameter
     /// name, a repeated
@@ -1578,7 +1578,7 @@ impl Session {
     /// `resolved_symtab`, `identifier` and `os_env_vars` are as for
     /// [`enter_environment`](Self::enter_environment), including the
     /// Environment parameter values (`ENV_PARAMS`, Template Schemas §3.2.2)
-    /// the table carries as `Env.RawParam.*` and `Env.Param.*`, bound for
+    /// the symbol table carries as `Env.RawParam.*` and `Env.Param.*`, bound for
     /// this Environment only.
     ///
     /// # Errors
@@ -1627,10 +1627,11 @@ impl Session {
         // A caller may supply an environment's resolved symbol table either on
         // `Environment::resolved_symtab` or through the `resolved_symtab`
         // argument; the argument, the more specific input for this entry,
-        // replaces the Environment's own table. ENV_PARAMS: the table's `Env.Param.*` /
-        // `Env.RawParam.*` entries are this Environment's own parameter
-        // values. They are split off, so the rest is the table every action
-        // of the Environment, and a wrap hook that wraps one, starts from,
+        // replaces the Environment's own symbol table. ENV_PARAMS: the
+        // symbol table's `Env.Param.*` / `Env.RawParam.*` entries are this
+        // Environment's own parameter values. They are split off, so the rest
+        // is the symbol table every action of the Environment, and a wrap hook
+        // that wraps one, starts from,
         // and bound only in the Environment's own scope. They are checked
         // here, before any state for the Environment is recorded, so a
         // rejected entry leaves the Session Ready with nothing to clean up.
@@ -1651,11 +1652,11 @@ impl Session {
             Some(id) => id.to_string(),
             None => format!("{}:{}", self.session_id, uuid::Uuid::new_v4().simple()),
         };
-        // The table must survive for the lifetime of the environment,
+        // The symbol table must survive for the lifetime of the environment,
         // because RFC 0008 wrap hooks read the wrap environment's own scope off
         // the *stored* `Environment` long after this call returns. Store it,
         // without its Environment parameter symbols, in place of our own
-        // copy's table, so there is exactly one place to read from.
+        // copy's symbol table, so there is exactly one place to read from.
         let mut stored_env = env.clone();
         stored_env.resolved_symtab = base_symtab;
         self.environments.insert(identifier.clone(), stored_env);
@@ -2045,7 +2046,7 @@ impl Session {
 
         // ENV_PARAMS: the onExit binds the values the Environment was
         // entered with (How Jobs Are Run, Environment Parameters), not anything the caller passes now:
-        // the exit-time table's `Env.Param.*` / `Env.RawParam.*` entries are
+        // the exit-time symbol table's `Env.Param.*` / `Env.RawParam.*` entries are
         // dropped below.
         // This rebuilds the symbols enter built from the same stored values.
         // It cannot fail here once enter succeeded: the only step that reads
@@ -2096,8 +2097,8 @@ impl Session {
         // same way. Only when neither builds does the exit fail here, with
         // the exit-time error. The bad exit-time input is logged as a
         // warning after the banner; the action is the onExit's own.
-        // The stored table has no Environment parameter symbols (enter split
-        // them off), and the exit-time table's are dropped the same way.
+        // The stored symbol table has no Environment parameter symbols (enter split
+        // them off), and the exit-time symbol table's are dropped the same way.
         let exit_symtab = resolved_symtab.map(|t| split_environment_parameter_symbols(t).0);
         let resolved_symtab = exit_symtab.as_deref().or(env.resolved_symtab.as_ref());
         let built = match self.build_symbol_table(None, resolved_symtab) {
@@ -3052,7 +3053,7 @@ impl Session {
 
     /// Build the `Env.Param.<name>` and `Env.RawParam.<name>` symbols of
     /// one Environment (`ENV_PARAMS`, Template Schemas §4.5) from the
-    /// Environment parameter entries of the table it is entered with, as
+    /// Environment parameter entries of the symbol table it is entered with, as
     /// [`split_environment_parameter_symbols`] takes them out.
     ///
     /// Each transport entry is `{name, type, value}`, named
@@ -3061,7 +3062,7 @@ impl Session {
     /// The parameters are checked one at a time in byte-wise name order,
     /// every check of one (reading its entries included) before any of the
     /// next, so that when several are invalid the error names the same one
-    /// whatever order the table lists them in. Each
+    /// whatever order the symbol table lists them in. Each
     /// name, type, value or error text from the caller that a message
     /// quotes keeps at most its first and last 50 characters
     /// ([`shortened`]).
@@ -3076,7 +3077,7 @@ impl Session {
     /// Parameter, and a `list[string]` a `list[path]` mapped element by
     /// element, through [`bind_environment_parameter`](openjd_model::job::bind_environment_parameter).
     /// An `Env.Param.<name>` of type `path` or `list[path]` is rejected: a
-    /// table from a host that cannot know this Session's path mapping
+    /// symbol table from a host that cannot know this Session's path mapping
     /// would otherwise be bound without it. Nothing is checked against the
     /// parameter definitions (§4.5: path mapping does not re-check
     /// constraints).
@@ -3127,7 +3128,7 @@ impl Session {
                 ),
             }
         };
-        // The table is an array of named entries within the cap
+        // The symbol table is an array of named entries within the cap
         // ([`split_environment_parameter_symbols`] takes no other), so the
         // copy is bounded.
         let mut sorted = table.as_value().as_array().cloned().unwrap_or_default();
@@ -3136,7 +3137,7 @@ impl Session {
             openjd_expr::SerializedSymbolTable::from_value(serde_json::Value::Array(sorted));
         // Each parameter's `Env.RawParam` and `Env.Param` entries, or its
         // first error, checked in a fixed order so that which error is
-        // reported never depends on the table's order: a name that is not
+        // reported never depends on the symbol table's order: a name that is not
         // an identifier, then a repeated symbol (`Env.RawParam` first), then
         // an entry that does not read (`Env.RawParam` first; with no
         // repeats each name has at most one). A parameter's error is reported when its turn
@@ -3918,8 +3919,8 @@ fn with_layer<'a>(base: &'a SymbolTable, layer: Option<&SymbolTable>) -> Cow<'a,
 /// with no string `name`, or has more than
 /// [`MAX_SYMBOL_TABLE_ENTRIES`](openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
 /// entries in all: those are left for the Session's deserialization of
-/// the table to report, as for a table with no Environment parameters, so
-/// the cap holds for the whole table and nothing is copied first.
+/// the symbol table to report, as for a symbol table with no Environment parameters, so
+/// the cap holds for the whole symbol table and nothing is copied first.
 fn split_environment_parameter_symbols(
     table: &openjd_expr::SerializedSymbolTable,
 ) -> (

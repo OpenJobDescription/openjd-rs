@@ -60,11 +60,11 @@ async fn variables(
         .collect())
 }
 
-/// The table `env` is entered with for `values`: the table a caller
+/// The symbol table `env` is entered with for `values`: the symbol table a caller
 /// passes, or the Environment's own when it passes none, with the values
 /// added as `Env.RawParam.*` / `Env.Param.*`
 /// ([`EnvironmentParameterValues::environment_symbol_table`]). Without values, the
-/// table the caller passes.
+/// symbol table the caller passes.
 pub(crate) fn entry_table(
     env: &Environment,
     symtab: Option<&SerializedSymbolTable>,
@@ -184,7 +184,7 @@ fn path_values_keep_their_types() {
     });
 }
 
-/// Enter `E`, whose `variables` are `vars`, with `table` as the table it
+/// Enter `E`, whose `variables` are `vars`, with `table` as the symbol table it
 /// is entered with, and return the variables or the error.
 async fn variables_for_table(
     table: serde_json::Value,
@@ -210,14 +210,14 @@ async fn variables_for_table(
         .collect())
 }
 
-/// The values travel in the table the Environment is entered with: a
+/// The values travel in the symbol table the Environment is entered with: a
 /// PATH value as an `Env.RawParam` `string` and a LIST[PATH] value as an
 /// `Env.RawParam` `list[string]`, which the Session binds as given and
 /// path-maps into `Env.Param` (a `path` and a `list[path]`); any other
 /// value under both names, each bound as given, even when they differ.
-/// Each row gives a table, variables, and the expected values or error.
+/// Each row gives a symbol table, variables, and the expected values or error.
 #[test]
-fn values_in_the_table_are_bound_by_their_transport_form() {
+fn values_in_the_symbol_table_are_bound_by_their_transport_form() {
     use openjd_sessions::path_mapping::{PathFormat, PathMappingRule};
     use serde_json::json;
     type Row = (
@@ -293,7 +293,7 @@ fn values_in_the_table_are_bound_by_their_transport_form() {
             ),
         ),
         (
-            "the other entries of the table are bound as before",
+            "the other entries of the symbol table are bound as before",
             (
                 json!([
                     {"name": "Job.Name", "type": "string", "value": "J"},
@@ -378,11 +378,11 @@ fn check(
 }
 
 /// The values may also travel on the Environment's own `resolved_symtab`,
-/// when the caller passes no table: they are taken out of it and bound the
+/// when the caller passes no symbol table: they are taken out of it and bound the
 /// same way, a PATH value path-mapped, and only for the Environment's own
 /// scope.
 #[test]
-fn values_on_the_environments_own_table_are_bound() {
+fn values_on_the_environments_own_symbol_table_are_bound() {
     use openjd_sessions::path_mapping::{PathFormat, PathMappingRule};
     let (destination, mapped) = if cfg!(windows) {
         (r"C:\dst", r"C:\dst\a")

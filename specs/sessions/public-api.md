@@ -179,18 +179,18 @@ impl Session {
     /// only the symbols this environment references. Passing it here is
     /// equivalent to setting `Environment::resolved_symtab`: the
     /// environment resolves against the argument when it is given and
-    /// against `env.resolved_symtab` otherwise, and the table used
+    /// against `env.resolved_symtab` otherwise, and the symbol table used
     /// replaces the stored environment's, so later readers
     /// (`exit_environment`, the RFC 0008 wrap hooks) see it either way.
     /// If both are supplied, the argument replaces the Environment's own
-    /// table; the two are not merged. With neither, the
+    /// symbol table; the two are not merged. With neither, the
     /// session builds the table from its job parameter values.
     ///
     /// ENV_PARAMS: the Environment's effective parameter values travel
-    /// in the table as `Env.RawParam.<name>` for every value and
+    /// in the symbol table as `Env.RawParam.<name>` for every value and
     /// `Env.Param.<name>` for every value that is not a PATH or
     /// LIST[PATH] (`openjd_model::job::EnvironmentParameterValues::environment_symbol_table`
-    /// writes them). The session takes them out of the table and binds
+    /// writes them). The session takes them out of the symbol table and binds
     /// `Env.RawParam.<name>` as sent, `Env.Param.<name>` as sent when it
     /// is sent, and otherwise `Env.Param.<name>` as the PATH string (or
     /// each LIST[PATH] string) path-mapped with the session's rules, as
@@ -199,7 +199,7 @@ impl Session {
     /// wrap hooks, and nothing else. The session stores them until
     /// `exit_environment`, which reuses them. Values are not checked
     /// against the parameter definitions. The session knows no
-    /// Environment parameter's type, so a caller that builds the table
+    /// Environment parameter's type, so a caller that builds the symbol table
     /// itself must send a PATH or LIST[PATH] value under `Env.RawParam`
     /// only (under both names it is bound unmapped) and a STRING or
     /// LIST[STRING] value under both (under `Env.RawParam` only it is
@@ -1216,7 +1216,7 @@ pub enum SessionError {
     SessionCanceled,
 
     /// ENV_PARAMS: `enter_environment` or `enter_environment_with_output`
-    /// was given a table whose `Env.RawParam.*` / `Env.Param.*` entries
+    /// was given a symbol table whose `Env.RawParam.*` / `Env.Param.*` entries
     /// cannot be bound (session.md lists the reasons). Raised before any
     /// state is recorded; the session
     /// stays Ready. `reason` quotes each name, type, value or

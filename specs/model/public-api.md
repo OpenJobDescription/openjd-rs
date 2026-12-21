@@ -504,7 +504,7 @@ checked.
 `template::is_identifier(s: &str) -> bool` tests the `<Identifier>` pattern
 of Template Schemas §7.1, `[A-Za-z_][A-Za-z0-9_]*` (ASCII only), with no
 length limit. openjd-sessions uses it to check the Environment parameter
-names in the table given to `Session::enter_environment` and `Session::enter_environment_with_output`.
+names in the symbol table given to `Session::enter_environment` and `Session::enter_environment_with_output`.
 
 ### Job Parameter Definitions
 
@@ -874,9 +874,9 @@ pub struct job::EnvironmentParameterValues {
 impl job::EnvironmentParameterValues {
     /// §3.2.2 equality of `values`, ignoring `document` and `environment`.
     #[must_use] pub fn values_equal(&self, other: &job::EnvironmentParameterValues) -> bool;
-    /// The table a Session enters the Environment with (§4.5): `base`
+    /// The symbol table a Session enters the Environment with (§4.5): `base`
     /// (normally the Environment's `resolved_symtab`, whose other symbols
-    /// `None` loses, since the table given to a Session replaces the
+    /// `None` loses, since the symbol table given to a Session replaces the
     /// Environment's own) without its
     /// `Env.Param.*` / `Env.RawParam.*` entries, plus `Env.RawParam.<name>`
     /// for every value and `Env.Param.<name>` for every value that is not
