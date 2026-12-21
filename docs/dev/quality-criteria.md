@@ -261,14 +261,14 @@ between the charge and its release, early returns and error paths included,
 MUST keep, release, or absorb the charge as its sibling paths do. It MUST NOT
 turn a budget error into a different error or into success, because an
 enclosing construct that absorbs errors would then continue past the limit.
-A cap on state kept per element (per Task, per Step, per item) MUST be set
-in the element's measured worst cost across every path the state travels
-(each in-memory copy, serialized form and output), not in the unit a budget
-charges, and the change measures that cost before it chooses the cap
-(`implement-change` step 7, "Per-element state and its cap").
 For example, a string function's output size is checked before the string is
 built (#284), and a memory or operation limit error stays one through
 `eval_attribute`, which replaces other errors with friendlier ones (#418).
+A cap on state kept per element (per Task, per Step, per item) MUST charge
+each element its measured worst cost in bytes across every path the state
+travels (each in-memory copy, serialized form and output), not the unit a
+budget charges, and the change measures that cost before it chooses the cap
+(`implement-change` step 7, "Per-element state and its cap").
 
 **Q15. Failures stay visible.** Code MUST NOT discard a failure it cannot
 handle, and MUST NOT report success for work that failed. Where code drops a
