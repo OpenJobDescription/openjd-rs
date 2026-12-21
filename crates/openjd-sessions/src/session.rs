@@ -143,6 +143,9 @@ pub struct SessionConfig {
     /// [`PathMappingRule::validate`]) or the rules' trie would pass
     /// [`SessionLimits::max_path_mapping_trie_bytes`](crate::SessionLimits::max_path_mapping_trie_bytes).
     pub path_mapping_rules: Option<Vec<PathMappingRule>>,
+    /// Keep the working directory, with the embedded files directory in it,
+    /// when the Session ends, by [`Session::cleanup`] or by being dropped, so
+    /// its contents can be inspected afterwards. The caller removes it.
     pub retain_working_dir: bool,
     pub callback: Option<SessionCallbackType>,
     pub os_env_vars: Option<HashMap<String, String>>,
@@ -625,7 +628,9 @@ pub struct Session {
     files_directory: PathBuf,
     retain_working_dir: bool,
     cleanup_called: bool,
-    // TempDir ownership (only when created via with_config)
+    // TempDir ownership (only when created via with_config). A Session with
+    // `retain_working_dir` has called `TempDir::keep` on both, so neither
+    // removes its directory when dropped.
     _working_dir: Option<crate::tempdir::TempDir>,
     _files_dir: Option<crate::tempdir::TempDir>,
     // Environment tracking
@@ -856,9 +861,9 @@ impl Session {
 
         // The name carries no part of the session ID; the ID is logged
         // beside the path below.
-        let working_dir =
+        let mut working_dir =
             crate::tempdir::TempDir::new_session_working_dir(&root_dir, config.user.as_deref())?;
-        let files_dir = crate::tempdir::TempDir::new(
+        let mut files_dir = crate::tempdir::TempDir::new(
             Some(working_dir.path()),
             Some("embedded_files"),
             config.user.as_deref(),
@@ -955,6 +960,14 @@ impl Session {
             "Session's Embedded Files Directory: {}",
             files_directory.display()
         );
+
+        // A retained Session keeps its directories however it ends:
+        // `cleanup()`, a drop without it, or an unwind. A failure before this
+        // point returns no Session and removes them.
+        if config.retain_working_dir {
+            working_dir.keep();
+            files_dir.keep();
+        }
 
         Ok(Self {
             session_id: config.session_id,
@@ -1394,7 +1407,9 @@ impl Session {
         self.fail_action_setup(e)
     }
 
-    /// Clean up the session. Deletes working directory if not retained.
+    /// Clean up the session: shut down the cross-user helper, if any, and
+    /// delete the working directory unless
+    /// [`SessionConfig::retain_working_dir`] is set.
     pub fn cleanup(&mut self) {
         self.cleanup_with_delays(crate::tempdir::CLEANUP_RETRY_DELAYS);
     }
@@ -1407,7 +1422,12 @@ impl Session {
         }
         self.cleanup_called = true;
 
-        if !self.retain_working_dir {
+        if self.retain_working_dir {
+            // The directory outlives the Session; the helper does not.
+            if let Some(ref mut helper) = self.cross_user.helper {
+                helper.shutdown();
+            }
+        } else {
             log_section_banner(&self.session_id, "Session Cleanup");
 
             // Shut down the cross-user helper before deleting the working directory

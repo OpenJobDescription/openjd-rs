@@ -33,7 +33,7 @@ openjd run <PATH> [--step <STEP>] [-p <KEY=VALUE>]... [-t <KEY=VALUE>]...
 | `--run-dependencies` | `bool` | No | `false` | Run transitive dependency steps first |
 | `--no-run-dependencies` | `bool` | No | — | Explicit opt-out (default behavior) |
 | `--extensions` | `Option<String>` | No | all | Comma-separated extension names |
-| `--preserve` | `bool` | No | `false` | Keep session working directory after completion |
+| `--preserve` | `bool` | No | `false` | Keep the session working directory, with the files the run wrote there and its embedded files directory, after the run ends, and print its path |
 | `--verbose` | `bool` | No | `false` | Enable DEBUG-level logging |
 | `--timestamp-format` | `String` | No | `relative` | Log timestamp format: `relative`, `local`, `utc` |
 | `--output` | `String` | No | `human-readable` | Output format: `human-readable`, `json`, `yaml` |
@@ -134,8 +134,9 @@ execute(args).await
   └── 6. RESULTS
       ├── Treat any observed interruption as a failed run
       ├── Capture run duration (before filesystem cleanup)
-      ├── Cleanup session (unless --preserve) — on Windows this can block and
-      │   print per-pass warnings while it waits for open files
+      ├── Cleanup session; with --preserve it keeps the working directory and
+      │   only shuts down the cross-user helper. Otherwise, on Windows it can
+      │   block and print per-pass warnings while it waits for open files
       ├── Print session summary (format depends on --output)
       └── Exit with code 1 if any action failed
 ```
@@ -465,8 +466,10 @@ Duration: 42.123 seconds
 Chunks run: 100
 ```
 
-A run that ends with an error before the summary still prints the `Working directory
-preserved at:` line when `--preserve` is given.
+With `--preserve`, the directory that line names exists after `openjd run` exits,
+whether the run succeeded, a Task failed, or it ended with an error before the
+summary, which still prints the `Working directory preserved at:` line. The CLI
+never removes it; the user does.
 
 ### JSON
 

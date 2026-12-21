@@ -82,7 +82,8 @@ Errors from the `Drop` path are silently ignored (no async, no error propagation
 
 Callers should still prefer explicit `cleanup()` because:
 
-1. `retain_working_dir` may be set — the `Session` checks this before calling `cleanup()`
+1. `retain_working_dir` may be set — the `Session` then calls `TempDir::keep()`, which
+   marks the directory so that neither `Drop` nor a later `cleanup()` removes it
 2. Cross-user cleanup requires `sudo rm` before the normal removal — `Drop` can't do this
 3. The `Session` manages cleanup timing — it needs to exit environments before deleting
    the directory

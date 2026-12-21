@@ -876,17 +876,18 @@ collects the cleanup and teardown guarantees in one place.
 ### Explicit cleanup via `cleanup()`
 
 `cleanup()` is the primary teardown API. It:
-1. Shuts down the cross-user helper (if active) via the `"shutdown"` protocol message
-2. For cross-user sessions: runs `sudo rm -rf` as the session user to remove files
+1. Shuts down the cross-user helper (if active) via the `"shutdown"` protocol message,
+   whether or not `retain_working_dir` is set
+2. When `retain_working_dir` is `true`, goes straight to step 5, removing nothing
+3. For cross-user sessions: runs `sudo rm -rf` as the session user to remove files
    owned by that user, then `TempDir::cleanup()` as the process user for any
-   remainder, as in step 3
-3. For same-user sessions: `TempDir::cleanup()` on the working directory, which
+   remainder, as in step 4
+4. For same-user sessions: `TempDir::cleanup()` on the working directory, which
    also removes the embedded files directory inside it. On Windows this can block
    for at least about 31 s while it waits for open files to be released, logging a
    warning after each failed pass (see tempdir.md "Cleanup retries on Windows").
    If it still fails, logs the path and reason at error level and continues
-4. Sets state to `Ended`
-5. Skips directory removal if `retain_working_dir` is `true`
+5. Sets state to `Ended`
 
 ### Drop safety net
 
@@ -903,9 +904,17 @@ to prevent leaked temp directories during development and debugging.
 
 ### retain_working_dir
 
-When `SessionConfig.retain_working_dir` is `true`, both `cleanup()` and `Drop` skip
-directory removal. The session still transitions to `Ended` state. This is used for
-debugging — the operator can inspect the working directory contents after the session.
+When `SessionConfig.retain_working_dir` is `true`, the working directory, the
+embedded files directory inside it and everything in them stay on disk however the
+session ends: `cleanup()`, a drop without `cleanup()`, or an unwind. `with_config`
+calls `TempDir::keep()` on both directories once it has built the `Session`, so
+neither `TempDir`'s own `Drop` removes them. `cleanup()` still shuts down the
+cross-user helper and transitions the session to `Ended`. The caller removes the
+directory when it is done with it. This is used for debugging — the operator can
+inspect the working directory contents after the session.
+
+If `with_config` fails after creating the directories, it returns no `Session` and
+removes them, whatever `retain_working_dir` says.
 
 ## drive_action
 

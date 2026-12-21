@@ -128,14 +128,14 @@ impl RunContext {
         self.session_failed || self.interrupted.load(Ordering::SeqCst)
     }
 
-    /// End the Session: keep its working directory when `preserve`
-    /// (recording it for the result), else remove it.
+    /// End the Session with [`Session::cleanup`], which keeps its working
+    /// directory when `preserve` (the Session's `retain_working_dir`) and
+    /// removes it otherwise. A kept directory is recorded for the result.
     fn end_session(&mut self, preserve: bool) {
         if preserve {
             self.preserved_dir = Some(self.session.working_directory().to_path_buf());
-        } else {
-            self.session.cleanup();
         }
+        self.session.cleanup();
     }
 
     /// Print the preserved working directory, for a run that ends with an
@@ -490,5 +490,55 @@ mod tests {
         ctx.record_interruption();
         assert!(ctx.session_failed);
         ctx.session.cleanup();
+    }
+
+    /// `end_session` ends the Session through `cleanup()` in both modes,
+    /// and with `preserve` records the directory that cleanup kept.
+    #[test]
+    fn end_session_cleans_up_and_keeps_a_preserved_dir() {
+        for preserve in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let session = Session::with_config(openjd_sessions::session::SessionConfig {
+                session_id: "end-session-test".to_string(),
+                job_parameter_values: HashMap::new(),
+                path_mapping_rules: None,
+                retain_working_dir: preserve,
+                callback: None,
+                os_env_vars: None,
+                session_root_directory: Some(root.path().to_path_buf()),
+                user: None,
+                profile: None,
+                cancel_token: None,
+                sticky_bit_policy: Default::default(),
+                debug_collect_stdout: false,
+                echo_openjd_directives: true,
+                limits: Default::default(),
+            })
+            .unwrap();
+            let dir = session.working_directory().to_path_buf();
+            let mut ctx = RunContext {
+                session,
+                entered_envs: Vec::new(),
+                interrupted: Arc::new(AtomicBool::new(false)),
+                started_at: Instant::now(),
+                tasks_run: 0,
+                session_failed: false,
+                preserved_dir: None,
+            };
+
+            ctx.end_session(preserve);
+
+            assert_eq!(
+                ctx.session.state(),
+                openjd_sessions::session::SessionState::Ended,
+                "preserve={preserve}"
+            );
+            assert_eq!(dir.is_dir(), preserve, "preserve={preserve}");
+            assert_eq!(
+                ctx.preserved_dir.as_deref(),
+                preserve.then_some(dir.as_path()),
+                "preserve={preserve}"
+            );
+        }
     }
 }

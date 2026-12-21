@@ -351,6 +351,73 @@ async fn test_cross_user_session_cleanup() {
     assert!(!working_dir.exists(), "Working directory should be deleted");
 }
 
+/// With `retain_working_dir`, `cleanup()` keeps the working directory and a
+/// file the session user wrote there, and still shuts down the cross-user
+/// helper, so dropping the Session does not have to kill it.
+#[tokio::test]
+#[ignore]
+async fn test_cross_user_session_cleanup_retains_working_dir() {
+    testing_logger::setup();
+    let user = require_target_user();
+    let root = tempfile::TempDir::new().unwrap();
+    let config = SessionConfig {
+        limits: Default::default(),
+        session_id: "cross-user-retain".into(),
+        job_parameter_values: HashMap::new(),
+        path_mapping_rules: None,
+        retain_working_dir: true,
+        callback: None,
+        os_env_vars: None,
+        session_root_directory: Some(root.path().to_path_buf()),
+        user: Some(user.clone()),
+        profile: None,
+        cancel_token: None,
+        debug_collect_stdout: true,
+        echo_openjd_directives: true,
+        sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+    };
+    let mut session = Session::with_config(config).unwrap();
+    let working_dir = session.working_directory().to_path_buf();
+    let file = working_dir.join("by_user.txt");
+    let r = session
+        .run_subprocess(
+            "sh",
+            Some(&[
+                "-c".to_string(),
+                format!("echo kept > '{}'", file.display()),
+            ]),
+            None,
+            None,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.state, ActionState::Success, "stdout: {}", r.stdout);
+
+    session.cleanup();
+    drop(session);
+
+    assert!(working_dir.is_dir(), "working directory was removed");
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "kept");
+    testing_logger::validate(|logs| {
+        assert!(
+            !logs
+                .iter()
+                .any(|l| l.body.contains("dropped without shutdown()")),
+            "the helper was killed on drop instead of shut down by cleanup()"
+        );
+    });
+
+    // The session user owns the file; remove it as that user so the root
+    // TempDir can remove the rest.
+    let _ = std::process::Command::new("sudo")
+        .args(["-u", &user.user, "-i", "rm", "-rf", "--"])
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .status();
+}
+
 // === Cross-user Session::run_subprocess identity test ===
 
 /// Verify Session::run_subprocess runs as the configured target user.

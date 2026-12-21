@@ -307,6 +307,13 @@ impl TempDir {
     pub(crate) fn mark_cleaned_up(&mut self) {
         self.cleaned_up = true;
     }
+
+    /// Leave the directory on disk: neither `Drop` nor a later
+    /// [`cleanup()`](TempDir::cleanup) removes it. For a Session that retains
+    /// its working directory.
+    pub(crate) fn keep(&mut self) {
+        self.cleaned_up = true;
+    }
 }
 
 /// Delays before each retry of a failed [`TempDir::cleanup`]: about 31 s in total.
