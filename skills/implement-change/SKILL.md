@@ -256,10 +256,11 @@ Give the auditor these inputs:
    target branch in place of `origin/main` if it differs);
 3. the gate results from step 4;
 4. `docs/dev/quality-criteria.md`, which the auditor MUST read;
-5. the cargo-mutants results of the implementer's run (its run directory's
-   `summary.md`, `still-missed.txt`, `untested.txt` and `not-generated.txt`
-   from `scripts/mutants.py`) and the commit round 1's diff starts from
-   (§6 "Mutation testing"); from round 2 on, also the commit the previous
+5. except in round 1 of a restarted loop (step 7), the cargo-mutants
+   results of the implementer's run (its run directory's `summary.md`,
+   `still-missed.txt`, `untested.txt` and `not-generated.txt` from
+   `scripts/mutants.py`) and the commit round 1's diff starts from (§6
+   "Mutation testing"); from round 2 on, also the commit the previous
    round audited, the same results of every earlier round, and the untested
    items (mutants, hand mutations and stress probes) that a time budget
    left, which §6 carries forward; in round 1 of a rebase audit (§6), the
