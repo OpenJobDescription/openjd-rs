@@ -16,6 +16,8 @@ mod process_tree;
 #[cfg(windows)]
 mod process_tree_win;
 mod protocol;
+// The request size limits, shared with openjd-sessions' request encoder.
+mod request_line;
 #[cfg(unix)]
 mod runner;
 mod runner_common;
@@ -25,28 +27,43 @@ mod runner_win;
 mod win32_which;
 
 use protocol::{constant_time_eq, send, Command, Response, AUTH_TOKEN_LEN};
-use std::io::{BufRead, Read};
+use request_line::{read_request_line, RequestLine, MAX_REQUEST_LINE_LENGTH};
+use std::io::BufRead;
 
-/// Maximum bytes the helper will read for a single JSON line from stdin.
-/// Matches the 128 KB limit used for subprocess log lines (2× `LOG_LINE_MAX_LENGTH`).
-/// Lines exceeding this are rejected with an error response.
-const MAX_LINE_LENGTH: usize = 128 * 1024;
-
-/// Read a single line from `reader`, enforcing [`MAX_LINE_LENGTH`].
-/// Returns `Ok(0)` on EOF, `Ok(n)` on success, or `Err` if the line is too long.
-fn read_bounded_line(reader: &mut impl BufRead, buf: &mut String) -> std::io::Result<usize> {
-    buf.clear();
-    let n = Read::take(&mut *reader, MAX_LINE_LENGTH as u64).read_line(buf)?;
-    if n == MAX_LINE_LENGTH && !buf.ends_with('\n') {
-        // Line exceeded the limit — drain the rest so the stream stays aligned
-        let mut discard = Vec::new();
-        let _ = reader.read_until(b'\n', &mut discard);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("line exceeds {MAX_LINE_LENGTH} byte limit"),
-        ));
+/// Read the next request between commands, capped at
+/// [`MAX_REQUEST_LINE_LENGTH`], and parse it.
+///
+/// Returns `None` at end of input. A line that is too long, not UTF-8, or
+/// not a command is reported with an error response and skipped, and so is
+/// a read error; the next call reads the next line. A blank line is
+/// skipped.
+fn next_command(reader: &mut impl BufRead) -> Option<Command> {
+    loop {
+        // A new buffer for each line, so a large Run's buffer isn't held
+        // while the command runs.
+        let mut line = Vec::new();
+        let error = match read_request_line(reader, &mut line, MAX_REQUEST_LINE_LENGTH) {
+            Ok(RequestLine::Eof) => return None,
+            Ok(RequestLine::TooLong) => format!(
+                "stdin read error: request line is over the {MAX_REQUEST_LINE_LENGTH}-byte limit"
+            ),
+            Err(e) => format!("stdin read error: {e}"),
+            Ok(RequestLine::Line) => match std::str::from_utf8(&line) {
+                Err(_) => "stdin read error: stream did not contain valid UTF-8".to_string(),
+                Ok(text) => {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    match serde_json::from_str(trimmed) {
+                        Ok(cmd) => return Some(cmd),
+                        Err(e) => format!("parse error: {e}"),
+                    }
+                }
+            },
+        };
+        send(&Response::Error { error });
     }
-    Ok(n)
 }
 
 /// Parse the `--auth-token <TOKEN>` argument from the helper's argv.
@@ -116,33 +133,8 @@ fn verify_token(cmd: &Command, expected: &str) -> bool {
 fn run_unix(expected_token: &str) {
     let stdin = std::io::stdin();
     let mut reader = std::io::BufReader::new(stdin.lock());
-    let mut line = String::new();
 
-    loop {
-        line.clear();
-        match read_bounded_line(&mut reader, &mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) => {
-                send(&Response::Error {
-                    error: format!("stdin read error: {e}"),
-                });
-                continue;
-            }
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let cmd: Command = match serde_json::from_str(trimmed) {
-            Ok(c) => c,
-            Err(e) => {
-                send(&Response::Error {
-                    error: format!("parse error: {e}"),
-                });
-                continue;
-            }
-        };
+    while let Some(cmd) = next_command(&mut reader) {
         if !verify_token(&cmd, expected_token) {
             continue;
         }
@@ -196,33 +188,8 @@ fn run_windows(expected_token: &str) {
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         let mut reader = std::io::BufReader::new(stdin.lock());
-        let mut line = String::new();
 
-        loop {
-            line.clear();
-            match read_bounded_line(&mut reader, &mut line) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(e) => {
-                    send(&Response::Error {
-                        error: format!("stdin read error: {e}"),
-                    });
-                    continue;
-                }
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let cmd: Command = match serde_json::from_str(trimmed) {
-                Ok(c) => c,
-                Err(e) => {
-                    send(&Response::Error {
-                        error: format!("parse error: {e}"),
-                    });
-                    continue;
-                }
-            };
+        while let Some(cmd) = next_command(&mut reader) {
             if !verify_token(&cmd, &token_owned) {
                 continue;
             }

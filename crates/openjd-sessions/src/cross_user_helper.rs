@@ -16,10 +16,12 @@ use std::path::Path;
 
 use crate::action::{ActionMessage, ActionState};
 use crate::error::SessionError;
+use crate::helper_request_line::MAX_REQUEST_LINE_LENGTH;
 use crate::logging::LogContent;
 
 /// Maximum bytes for a single JSON response line from the helper's stdout.
-/// Matches the helper binary's own `MAX_LINE_LENGTH` (128 KB).
+/// Matches the helper's own `framer::MAX_RESPONSE_LINE_LENGTH` (128 KiB),
+/// which keeps every response it sends under this.
 pub(crate) const MAX_RESPONSE_LINE_LENGTH: usize = 128 * 1024;
 use crate::session_log;
 use crate::session_user::SessionUser;
@@ -76,6 +78,55 @@ fn augment_with_token(
         serde_json::Value::String(auth_token.to_string()),
     );
     Ok(serde_json::Value::Object(with_token))
+}
+
+/// The line [`CrossUserHelper::send_command`] (and its Windows twin) writes
+/// for `cmd`: `cmd` with the auth token added, as JSON, and a newline.
+///
+/// Fails if the line is over [`MAX_REQUEST_LINE_LENGTH`], the limit the
+/// helper reads a request line with, so the helper never sees a request it
+/// would reject for its size. For a Run (an object with `"command"`), the
+/// error is a [`SessionError::SubprocessStart`] that gives the size of the
+/// command and its arguments and of its environment, which together make
+/// the request; for any other command it is a
+/// [`SessionError::HelperCommunication`].
+fn encode_request_line(cmd: &serde_json::Value, auth_token: &str) -> Result<Vec<u8>, SessionError> {
+    let payload = augment_with_token(cmd, auth_token)?;
+    let mut line = serde_json::to_vec(&payload).map_err(|e| {
+        SessionError::HelperCommunication(format!("Failed to encode helper command: {e}"))
+    })?;
+    line.push(b'\n');
+    if line.len() <= MAX_REQUEST_LINE_LENGTH {
+        return Ok(line);
+    }
+    let json_len = |v: Option<&serde_json::Value>| {
+        v.map_or(0, |v| serde_json::to_vec(v).map_or(0, |bytes| bytes.len()))
+    };
+    let Some(command) = cmd.get("command") else {
+        return Err(SessionError::HelperCommunication(format!(
+            "the request to the cross-user helper is {} bytes, over its limit of {MAX_REQUEST_LINE_LENGTH} bytes",
+            line.len()
+        )));
+    };
+    let env = cmd.get("env");
+    let env_count = env.and_then(|e| e.as_object()).map_or(0, |e| e.len());
+    let message = format!(
+        "the request to the cross-user helper is {} bytes, over its limit of \
+         {MAX_REQUEST_LINE_LENGTH} bytes: the command and its arguments take {} bytes, \
+         and its environment of {env_count} {} takes {} bytes",
+        line.len(),
+        json_len(Some(command)) + json_len(cmd.get("args")),
+        if env_count == 1 {
+            "variable"
+        } else {
+            "variables"
+        },
+        json_len(env),
+    );
+    Err(SessionError::SubprocessStart {
+        command: command.as_str().unwrap_or_default().to_string(),
+        source: std::io::Error::other(message),
+    })
 }
 
 // ── Async helper reader ──
@@ -376,15 +427,13 @@ impl CrossUserHelper {
     ///
     /// `cmd` must be a JSON object; the helper's protocol requires every
     /// command to be an object. The token is inserted as `"token"` before
-    /// the line is written.
+    /// the line is written. A line over the helper's request limit is not
+    /// written; see [`encode_request_line`].
     pub fn send_command(&mut self, cmd: &serde_json::Value) -> Result<(), SessionError> {
         use std::io::Write;
-        let payload = augment_with_token(cmd, &self.auth_token)?;
-        serde_json::to_writer(&mut self.stdin, &payload).map_err(|e| {
+        let line = encode_request_line(cmd, &self.auth_token)?;
+        self.stdin.write_all(&line).map_err(|e| {
             SessionError::HelperCommunication(format!("Failed to write to helper stdin: {e}"))
-        })?;
-        self.stdin.write_all(b"\n").map_err(|e| {
-            SessionError::HelperCommunication(format!("Failed to write newline to helper: {e}"))
         })?;
         self.stdin.flush().map_err(|e| {
             SessionError::HelperCommunication(format!("Failed to flush helper stdin: {e}"))
@@ -518,14 +567,13 @@ impl CrossUserHelperWin {
     }
 
     /// Send a JSON command to the helper, injecting the shared auth token.
+    /// A line over the helper's request limit is not written; see
+    /// [`encode_request_line`].
     pub fn send_command(&mut self, cmd: &serde_json::Value) -> Result<(), SessionError> {
         use std::io::Write;
-        let payload = augment_with_token(cmd, &self.auth_token)?;
-        serde_json::to_writer(&mut self.stdin, &payload).map_err(|e| {
+        let line = encode_request_line(cmd, &self.auth_token)?;
+        self.stdin.write_all(&line).map_err(|e| {
             SessionError::HelperCommunication(format!("Failed to write to helper stdin: {e}"))
-        })?;
-        self.stdin.write_all(b"\n").map_err(|e| {
-            SessionError::HelperCommunication(format!("Failed to write newline to helper: {e}"))
         })?;
         self.stdin.flush().map_err(|e| {
             SessionError::HelperCommunication(format!("Failed to flush helper stdin: {e}"))
@@ -2726,5 +2774,157 @@ mod token_tests {
             Some("good"),
             "augment_with_token must not let the caller override the token",
         );
+    }
+}
+
+#[cfg(test)]
+mod request_line_tests {
+    //! [`encode_request_line`] against the helper's own reader
+    //! (`helper/src/request_line.rs`) and parser (`helper/src/protocol.rs`).
+    use super::*;
+    use crate::helper_request_line::{read_request_line, RequestLine};
+
+    const TOKEN: &str = "AbCdEfGhIjKlMnOpQrStUv";
+
+    /// A Run whose single argument is `arg_len` bytes of `a`.
+    fn run(arg_len: usize) -> serde_json::Value {
+        serde_json::json!({
+            "command": "echo",
+            "args": ["a".repeat(arg_len)],
+            "env": {"K": "v"},
+            "cwd": "/w",
+        })
+    }
+
+    /// The argument length that makes [`run`]'s line exactly `len` bytes.
+    fn arg_len_for(len: usize) -> usize {
+        len - encode_request_line(&run(0), TOKEN).unwrap().len()
+    }
+
+    /// What the helper's reader makes of `line` at its request limit.
+    fn helper_reads(line: &[u8]) -> RequestLine {
+        let mut reader = std::io::BufReader::new(line);
+        let mut buf = Vec::new();
+        read_request_line(&mut reader, &mut buf, MAX_REQUEST_LINE_LENGTH).unwrap()
+    }
+
+    /// A line under the limit is the command, with the token, as one JSON
+    /// line that the helper parses back into the same Run.
+    #[test]
+    fn a_line_is_the_command_with_its_token() {
+        let line = encode_request_line(&run(3), TOKEN).unwrap();
+        let mut expected =
+            serde_json::to_vec(&augment_with_token(&run(3), TOKEN).unwrap()).unwrap();
+        expected.push(b'\n');
+        assert_eq!(line, expected);
+        assert_eq!(line.last(), Some(&b'\n'));
+        assert_eq!(line.iter().filter(|&&b| b == b'\n').count(), 1);
+        match serde_json::from_slice::<crate::helper_protocol::Command>(&line).unwrap() {
+            crate::helper_protocol::Command::Run { token, run } => {
+                assert_eq!(token, TOKEN);
+                assert_eq!(run.command, "echo");
+                assert_eq!(run.args, vec!["aaa"]);
+                assert_eq!(run.env.get("K").map(String::as_str), Some("v"));
+                assert_eq!(run.cwd, "/w");
+            }
+            other => panic!("expected Run, got {other:?}"),
+        }
+    }
+
+    /// The session and the helper agree on the limit to the byte: a line of
+    /// exactly `MAX_REQUEST_LINE_LENGTH` bytes, newline included, is
+    /// encoded and read whole; one byte more is refused by both.
+    #[test]
+    fn the_session_and_the_helper_agree_on_the_limit() {
+        let at = arg_len_for(MAX_REQUEST_LINE_LENGTH);
+        let line = encode_request_line(&run(at), TOKEN).unwrap();
+        assert_eq!(line.len(), MAX_REQUEST_LINE_LENGTH);
+        assert_eq!(helper_reads(&line), RequestLine::Line);
+
+        let err = encode_request_line(&run(at + 1), TOKEN).unwrap_err();
+        assert!(
+            matches!(err, SessionError::SubprocessStart { .. }),
+            "{err:?}"
+        );
+        let mut over = line.clone();
+        over.insert(0, b' ');
+        assert_eq!(over.len(), MAX_REQUEST_LINE_LENGTH + 1);
+        assert_eq!(helper_reads(&over), RequestLine::TooLong);
+    }
+
+    /// The error for a Run over the limit names the command and the sizes
+    /// of its parts.
+    #[test]
+    fn a_run_over_the_limit_names_what_is_too_big() {
+        let arg_len = arg_len_for(MAX_REQUEST_LINE_LENGTH) + 1;
+        let err = encode_request_line(&run(arg_len), TOKEN).unwrap_err();
+        let command_and_args = "\"echo\"".len() + format!("[\"{}\"]", "a".repeat(arg_len)).len();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Failed to start subprocess 'echo': the request to the cross-user helper is \
+                 8388609 bytes, over its limit of 8388608 bytes: the command and its arguments \
+                 take {command_and_args} bytes, and its environment of 1 variable takes 9 bytes"
+            )
+        );
+    }
+
+    /// The environment is counted as it is sent, escapes included, so a
+    /// request over the limit because of its environment says so.
+    #[test]
+    fn an_environment_over_the_limit_is_named() {
+        let cmd = serde_json::json!({
+            "command": "true",
+            "args": [],
+            "env": {"A": "\u{1}".repeat(MAX_REQUEST_LINE_LENGTH / 6), "B": "x"},
+            "cwd": "/w",
+        });
+        let env_len = serde_json::to_vec(&cmd["env"]).unwrap().len();
+        assert!(env_len > MAX_REQUEST_LINE_LENGTH);
+        let err = encode_request_line(&cmd, TOKEN).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.ends_with(&format!(
+                "the command and its arguments take 8 bytes, and its environment of 2 \
+                 variables takes {env_len} bytes"
+            )),
+            "{message}"
+        );
+    }
+
+    /// Any other command over the limit is a helper communication error.
+    /// (The session's Cancel and Shutdown lines are under 150 bytes.)
+    #[test]
+    fn another_command_over_the_limit_is_a_communication_error() {
+        let cmd = serde_json::json!({"shutdown": true, "pad": "a".repeat(MAX_REQUEST_LINE_LENGTH)});
+        let err = encode_request_line(&cmd, TOKEN).unwrap_err();
+        let SessionError::HelperCommunication(message) = err else {
+            panic!("expected HelperCommunication, got {err:?}");
+        };
+        assert!(
+            message.starts_with("the request to the cross-user helper is ")
+                && message.ends_with(" bytes, over its limit of 8388608 bytes"),
+            "{message}"
+        );
+    }
+
+    /// The session's own Cancel lines (the raw `cancel_writer` line and the
+    /// one `send_command` writes) and its Shutdown line fit the helper's
+    /// run-time limit, the one the Unix runner reads a Cancel with.
+    #[test]
+    fn cancel_and_shutdown_lines_fit_the_run_time_limit() {
+        use crate::helper_request_line::MAX_RUN_TIME_LINE_LENGTH;
+        let longest = crate::runner::CancelMethod::NotifyThenTerminate {
+            terminate_delay: std::time::Duration::from_secs(u64::MAX),
+        };
+        let raw = format!("{}\n", helper_cancel_line(Some(TOKEN), &longest, None)).into_bytes();
+        let sent: serde_json::Value =
+            serde_json::from_str(&helper_cancel_line(None, &longest, None)).unwrap();
+        let sent = encode_request_line(&sent, TOKEN).unwrap();
+        let shutdown = encode_request_line(&serde_json::json!({"shutdown": true}), TOKEN).unwrap();
+        for line in [raw, sent, shutdown] {
+            assert!(line.len() < 150, "{}", String::from_utf8_lossy(&line));
+            assert!(line.len() <= MAX_RUN_TIME_LINE_LENGTH);
+        }
     }
 }

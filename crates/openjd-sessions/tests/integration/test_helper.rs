@@ -1151,9 +1151,163 @@ fn test_helper_protocol_error() {
     assert!(h.shutdown().success());
 }
 
+/// A Run request of about 1.2 MB runs. Its size is in its environment (40
+/// variables of 30,000 bytes), which every platform lets a process start
+/// with.
+#[test]
+fn test_helper_large_run_request() {
+    let mut h = Helper::spawn();
+
+    let mut env = serde_json::Map::new();
+    for i in 0..40 {
+        env.insert(format!("PAD_{i}"), "p".repeat(30_000).into());
+    }
+    env.insert("MARK".into(), "large_request_ok".into());
+    let (command, args) = if cfg!(windows) {
+        ("cmd", ["/c", "echo %MARK%"])
+    } else {
+        ("sh", ["-c", "echo $MARK"])
+    };
+    let run = serde_json::json!({
+        "token": TEST_TOKEN, "command": command, "args": args, "env": env, "cwd": tmp_cwd(),
+    })
+    .to_string();
+    assert!(run.len() > 1_200_000, "{}", run.len());
+    h.send(&run);
+    let resp = h.read_until_done();
+    assert!(
+        resp.iter().any(|v| v
+            .get("out")
+            .and_then(|o| o.as_str())
+            .is_some_and(|s| s.contains("large_request_ok"))),
+        "should get the marker, got: {resp:?}"
+    );
+    assert_eq!(resp.last().unwrap()["exited"], 0, "{resp:?}");
+
+    assert!(h.shutdown().success());
+}
+
+/// A request line over the 8 MiB limit gets one error response, and the
+/// helper reads the next request whole.
+#[test]
+fn test_helper_request_over_the_limit() {
+    let mut h = Helper::spawn();
+
+    let pad = "a".repeat(9 * 1024 * 1024);
+    let cwd = tmp_cwd().replace('\\', "\\\\");
+    h.send(&format!(
+        r#"{{"token": "{TEST_TOKEN}", "command": "echo", "args": ["{pad}"], "env": {{}}, "cwd": "{cwd}"}}"#
+    ));
+    assert_eq!(
+        h.read_line(),
+        serde_json::json!({
+            "error": "stdin read error: request line is over the 8388608-byte limit"
+        })
+    );
+
+    h.send(&echo_cmd("after_the_long_line"));
+    let resp = h.read_until_done();
+    assert!(
+        resp.iter().any(|v| v
+            .get("out")
+            .and_then(|o| o.as_str())
+            .is_some_and(|s| s.contains("after_the_long_line"))),
+        "should get the next command's output, got: {resp:?}"
+    );
+    assert_eq!(resp.last().unwrap()["exited"], 0, "{resp:?}");
+
+    assert!(h.shutdown().success());
+}
+
+/// A blank line gets no response, and a line that isn't UTF-8 gets one
+/// error response; either way the helper reads the next request.
+#[test]
+fn test_helper_blank_and_non_utf8_lines() {
+    let mut h = Helper::spawn();
+
+    writeln!(h.stdin).unwrap();
+    h.stdin.write_all(b"  \t \n").unwrap();
+    h.stdin.write_all(b"{\"token\": \"\xff\"}\n").unwrap();
+    h.stdin.flush().unwrap();
+    assert_eq!(
+        h.read_line(),
+        serde_json::json!({"error": "stdin read error: stream did not contain valid UTF-8"})
+    );
+
+    h.send(&echo_cmd("after_the_odd_lines"));
+    let resp = h.read_until_done();
+    assert!(
+        resp.iter().any(|v| v
+            .get("out")
+            .and_then(|o| o.as_str())
+            .is_some_and(|s| s.contains("after_the_odd_lines"))),
+        "the blank lines must get no response and the next command must run: {resp:?}"
+    );
+    assert_eq!(resp.last().unwrap()["exited"], 0, "{resp:?}");
+
+    assert!(h.shutdown().success());
+}
+
 // ════════════════════════════════════════════════════════════════════
 // POSIX-only tests
 // ════════════════════════════════════════════════════════════════════
+
+/// The helper's peak memory in KiB (`VmHWM`), from `/proc`.
+#[cfg(target_os = "linux")]
+fn peak_rss_kib(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status
+        .lines()
+        .find(|l| l.starts_with("VmHWM:"))
+        .expect("VmHWM in /proc/<pid>/status");
+    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+/// A 64 MiB line between commands is skipped, not kept: the helper gets one
+/// error response for it and its peak memory stays under 32 MiB, against the
+/// 8 MiB it may keep of the line.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_helper_skips_a_long_line_between_commands_in_bounded_memory() {
+    let mut h = Helper::spawn();
+    h.send(&"x".repeat(64 << 20));
+    assert_eq!(
+        h.read_line(),
+        serde_json::json!({
+            "error": "stdin read error: request line is over the 8388608-byte limit"
+        })
+    );
+    let peak = peak_rss_kib(h.child.id());
+    assert!(peak < 32 * 1024, "peak memory {peak} KiB");
+    assert!(h.shutdown().success());
+}
+
+/// A 64 MiB line while a command runs is skipped with no response, keeping
+/// at most 4 KiB of it: the helper's peak memory stays under 6 MiB, which
+/// 8 MiB of the line would not, and the Cancel after it is applied.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_helper_skips_a_long_line_during_a_run_in_bounded_memory() {
+    let mut h = Helper::spawn();
+    h.send(&long_running_run_json());
+    assert!(h.read_line().get("pid").is_some());
+    h.send(&"x".repeat(64 << 20));
+    h.send(&format!(
+        r#"{{"token": "{TEST_TOKEN}", "cancel": "TERMINATE"}}"#
+    ));
+    let resp = h.read_until_done();
+    assert!(
+        resp.last().unwrap().get("exited").is_some(),
+        "the Cancel after the long line must end the command: {resp:?}"
+    );
+    assert!(
+        resp.iter().all(|v| v.get("error").is_none()),
+        "the long line must get no response during the run: {resp:?}"
+    );
+    let peak = peak_rss_kib(h.child.id());
+    assert!(peak < 6 * 1024, "peak memory {peak} KiB");
+    assert!(h.shutdown().success());
+}
 
 #[cfg(unix)]
 #[test]
