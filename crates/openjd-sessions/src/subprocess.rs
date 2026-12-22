@@ -603,10 +603,11 @@ pub(crate) fn format_command_for_log(args: &[String]) -> String {
 ///
 /// Spawns the process with merged environment variables, streams stdout line-by-line
 /// through the ActionFilter, supports cancellation and timeout, and uses process groups
-/// (setsid) for proper signal delivery. The action ends when the command exits. It then
-/// drains stdout for at most `STDOUT_GRACE_TIME`, so a descendant that inherited stdout
-/// cannot hold the action open. If stdout reaches EOF first, the command keeps running
-/// until it exits, times out, or is canceled.
+/// (setsid) for proper signal delivery. The command's exit decides the action's status.
+/// After that exit, stdout is drained for at most `STDOUT_GRACE_TIME` before this
+/// function returns the result, so a descendant that inherited stdout cannot hold the
+/// action open. If stdout reaches EOF first, the command keeps running until it exits,
+/// times out, or is canceled.
 ///
 /// Parsed `ActionMessage` values are sent through `message_tx` in real-time as
 /// stdout lines are processed.
