@@ -320,20 +320,17 @@ fn run_command(
     let mut stdout_done = false;   // child output reached EOF or hung up
 
     loop {
-        // The direct command and its output can finish in either order; each is
-        // followed by a bounded 5-second wait for the other. A notify period still
-        // pending when the action ends continues on a detached thread.
+        // The direct command and its output can finish in either order. Output EOF
+        // does not terminate the command; command exit starts a bounded 5-second
+        // output drain. A notify period still pending when the action ends continues
+        // on a detached thread.
         if command_exit is Some && (stdout_done || drain deadline passed) {
             if escalation pending { spawn_detached_escalation(child_pgid, deadline) }
             framer.finish(); return command_exit.code();
         }
-        if stdout_done && command_exit is None && no escalation pending && eof deadline passed {
-            killpg(child_pgid, SIGKILL)
-        }
-
         // Check BufReader buffer before poll — data may be buffered from main loop
         let stdin_has_buffered = !stdin_buf.buffer().is_empty();
-        // Poll timeouts: 100ms after a kill, the remaining escalation/drain/EOF deadline,
+        // Poll timeouts: 100ms after a kill, the remaining escalation/drain deadline,
         // otherwise 50ms so the direct command's exit is noticed without an fd event.
         // After EOF only stdin is polled, so cancels still reach a running command.
         if !stdin_has_buffered { poll(if stdout_done { [stdin_fd] } else { [stdin_fd, child_fd] }, timeout); }
@@ -345,7 +342,7 @@ fn run_command(
         if stdin ready { read line, parse Command::Cancel(sig), verify token, killpg, child_killed = true }
 
         // Direct command output → send {"out": line}; EOF/HUP → flush the partial
-        // line, stdout_done = true, arm the 5-second EOF deadline if still running.
+        // line and set stdout_done. The loop keeps waiting for command exit.
         if child ready { read line, send }
 
         // After a hard kill: reap, killpg the group, drain, return. Otherwise, including
@@ -364,9 +361,8 @@ Key details:
 - After direct command exit, forwards output for at most 5 seconds, then returns the
   direct command's exit code and leaves descendants running for later Actions
 - After output EOF, keeps polling stdin so a cancel still reaches a command that closed
-  its output; a command still running 5 seconds after EOF is killed with its group,
-  unless a notify period is pending, in which case the notify escalation decides when
-  the group is killed
+  its output. EOF alone does not end the Action or kill the command; it keeps running
+  until it exits, times out, or is canceled
 - Polls for at most 50 ms (100 ms after a kill), so the direct command's exit is
   observed within that bound even while a descendant holds stdout open and the poll
   has no fd event to wake on, including while a notify period is pending
@@ -379,8 +375,8 @@ Key details:
   command's exit is recorded like any other exit, the action ends when the group closes
   stdout or at the 5-second drain deadline, whichever comes first, and a notify period
   still pending at that point is escalated to SIGKILL from a detached thread when it
-  ends. Only a hard kill (`TERMINATE`, the escalation itself, or the EOF-grace kill) is
-  followed by an immediate reap, drain and return. This is the same rule as the
+  ends. Only a hard kill (`TERMINATE` or the escalation itself) is followed by an
+  immediate reap, drain and return. This is the same rule as the
   same-user loop's `spawn_delayed_terminate` and the Windows runner's escalation.
   Delivery of a detached escalation depends on the helper still running at the
   deadline: a shutdown before then (what `Session::cleanup` sends) ends the thread with
@@ -390,8 +386,8 @@ Key details:
   ended: `_on_process_exit` cancels the timer and `terminate()` is a no-op once `run()`
   cleared `_process`
 - Checks `POLLHUP | POLLERR` for direct command stdout close
-- Drains remaining buffered output before returning when the stream closes within the
-  grace period
+- Drains remaining buffered output before returning when the stream closes during the
+  post-command-exit grace period
 - Every cancel line read inside the runner is passed through the same
   constant-time token check the main loop uses. The Windows runner
   (`runner_win.rs`) receives already-validated `CancelMethod` values

@@ -132,21 +132,13 @@ loop {
         // Drain deadline after command exit: flush a partial line, end the action.
         _ = &mut command_exit_drain_deadline, if command_exit_status.is_some() => { break; }
 
-        // EOF grace after stdout closed: a command still running is terminated.
-        // Fires once, and not while a cancel is pending (its drain deadline and the
-        // final wait take over then).
-        _ = &mut eof_grace_deadline, if stdout_done && command_exit_status.is_none()
-            && !eof_terminate_sent && !cancel_requested => {
-            send_terminate(pid);
-            eof_terminate_sent = true;
-        }
-
         // Stdout processing: reads raw bytes, escapes undecodable ones
         // (see "64KB Line Length Limit")
         n = read_line_capped(&mut reader, &mut pending_line), if !stdout_done => {
             match n {
                 // EOF with no line started. End the loop if the command has
-                // exited, else arm the EOF grace deadline.
+                // exited; otherwise keep waiting for it while timeout and
+                // cancelation remain selectable.
                 Ok(false) => stdout_done = true,
                 Ok(true) => {
                     // decoded and cut to 64KB, without its newline or a
@@ -169,14 +161,15 @@ loop {
 ```
 
 The loop runs until the command has exited and its stdout is settled, so cancel and
-timeout stay selectable for the whole life of the action, including the bounded waits
-described under "5-Second Command/Output Grace Time". `Child::wait` is cancel-safe, so
-the pinned `command_wait` future survives other branches winning the select, and
-`read_line_capped` keeps the bytes it read in `pending_line` when another branch wins
-(see "64KB Line Length Limit"), so a final newline-less line is emitted at whichever
-exit ends the loop: EOF, the command-exit drain deadline, or the cancel drain deadline
-(`STDOUT_DRAIN_AFTER_KILL`) when a descendant outside the process group still holds
-stdout.
+timeout stay selectable for the whole life of the action. If stdout reaches EOF first,
+the loop keeps waiting for the command; EOF alone does not terminate it. If the command
+exits first, the bounded drain described under "Command Exit and Output Drain" settles
+stdout. `Child::wait` is cancel-safe, so the pinned `command_wait` future survives other
+branches winning the select, and `read_line_capped` keeps the bytes it read in
+`pending_line` when another branch wins (see "64KB Line Length Limit"), so a final
+newline-less line is emitted wherever reading stops: at EOF, at the command-exit drain
+deadline, or at the cancel drain deadline (`STDOUT_DRAIN_AFTER_KILL`) when a descendant
+outside the process group still holds stdout.
 
 ### Why `biased` in select!
 
@@ -246,7 +239,8 @@ directive kind takes effect with the text read before the stop, for example
 
 When the loop ends without EOF at a drain deadline, after a cancel or after the command
 exited while a process that inherited the pipe still holds it, a line still being read is
-handed on then. A read error ends reading without handing that line on.
+handed on then. A read error stops reading without handing that line on; only a cancel
+drain deadline that ends the loop afterwards still hands it on.
 
 ### Decoding Undecodable Output Bytes
 
@@ -271,48 +265,47 @@ Escaping expands each undecodable byte from 1 byte to 4 characters, so a line
 consisting largely of undecodable bytes can grow up to fourfold before
 `truncate_line` cuts it to 64KB.
 
-### 5-Second Command/Output Grace Time
+### Command Exit and Output Drain
 
-The command process and its output stream can finish in either order. The runtime allows
-up to 5 seconds (`STDOUT_GRACE_TIME`) for the second one after observing the first:
+Command exit determines the Action's completion status. The output stream can settle
+before or after it:
 
-- If stdout reaches EOF first, it waits up to 5 seconds for the command to exit, then
-  terminates a command that is still running (`send_terminate` on its process group).
-  The action ends with the command's exit status, or without one when it was killed.
-  This termination fires once, and is skipped while a cancel is pending: the cancel's
-  own drain deadline ends the loop and the final wait reaps or terminates the command,
-  so a notify period is not cut short by the EOF grace.
-- If the command exits first, it drains stdout for up to 5 seconds and then ends the
-  Action with the command's exit status. A background descendant that inherited stdout
-  is left running; its open stream cannot hold the Action open indefinitely.
+- If stdout reaches EOF first, the runtime keeps waiting for the command to exit. Closing
+  stdout does not terminate the command or start a command-exit timeout. The Action's own
+  timeout and cancelation remain active, and either still terminates the process tree.
+- If the command exits first, the runtime drains stdout for up to 5 seconds
+  (`STDOUT_GRACE_TIME`, the value of the Python reference's
+  `STDOUT_END_GRACETIME_SECONDS`) and then ends the Action with the command's exit
+  status. A background descendant that inherited stdout is left running; its open
+  stream cannot hold the Action open indefinitely.
 
-Both waits happen inside the select loop, so a cancel or a timeout that lands during
-either of them is acted on at once. A `NotifyThenTerminate` cancel never holds the
-Action open past these bounds: its terminate is scheduled by `spawn_delayed_terminate`
-as a tokio task and fires at the notify deadline whether or not the Action has already
-ended, provided the runtime is still alive then; a runtime dropped before the deadline
-loses it. The Python reference's grace timer likewise kills the remaining group at a
-notify deadline that falls before its drain ends, and never after the action ended:
-`_on_process_exit` cancels the timer and `terminate()` is a no-op once `run()` cleared
-`_process`. The helper runners follow the same rule with a detached thread that lives
-as long as the helper process (see embedded-cross-user-helper.md).
+Both cases stay inside the select loop, so cancelation or an Action timeout is acted on at
+once. A `NotifyThenTerminate` cancel that arrives during the output drain, after the
+command has exited, does not hold the Action open past the drain: its terminate is
+scheduled by `spawn_delayed_terminate` as a tokio task and fires at the notify deadline
+whether or not the Action has already ended, provided the runtime is still alive then; a
+runtime dropped before the deadline loses it. The Python reference's grace timer likewise
+kills the remaining group at a notify deadline that falls before its drain ends, and never
+after the Action ended: `_on_process_exit` cancels the timer and `terminate()` is a no-op
+once `run()` cleared `_process`. The helper runners follow the same rule with a detached
+thread that lives as long as the helper process (see embedded-cross-user-helper.md).
 
 This implements the Template Schemas §5 rule that an Action completes when its command
-exits, and supports environment actions that start background daemons for later actions
-while still forwarding output that was already in flight. A background process that
-should continue producing logs must redirect them independently; its output after the
-bounded drain is not part of the completed Action.
+exits. It supports both a command that redirects or closes its output before finishing
+and an environment action that starts background daemons for later actions while still
+forwarding output already in flight. A background process that should continue producing
+logs must redirect them independently; its output after the bounded post-command-exit
+drain is not part of the completed Action.
 
-Python reference: the completion rule is the same, with these differences, all
-intentional. Python waits one second after the command exits for buffered output to
-clear before starting its 5-second grace, so an action whose descendant holds stdout
-ends about 6 seconds after the command exits there and about 5 seconds here. Python has
-no bound on waiting for a command that closed its stdout; its cancel and timeout run on
-separate threads. Python's `notify()` is a no-op once the command has exited (it is
-gated on `proc.poll() is None`), where the three Rust runners still send the notify
-signal to the remaining group; all of them kill that group at the notify deadline when
-it falls before the action ends, and the Rust runners also do so after the action ended
-while their runtime or helper is still alive (see above).
+Python reference: the completion rule is the same, with these intentional differences.
+Python waits one second after the command exits for buffered output to clear before
+starting its 5-second grace, so an Action whose descendant holds stdout ends about 6
+seconds after the command exits there and about 5 seconds here. Python's cancel and
+timeout run on separate threads. Python's `notify()` is a no-op once the command has
+exited (it is gated on `proc.poll() is None`), where the three Rust runners still send
+the notify signal to the remaining group; all of them kill that group at the notify
+deadline when it falls before the Action ends, and the Rust runners also do so after the
+Action ended while their runtime or helper is still alive (see above).
 
 ## Signal Delivery
 
@@ -536,7 +529,7 @@ Callers:
   behaves as an unpinned kill, and the delayed kill does not walk the tree at
   all; it logs a warning and returns.
 - The cross-user helper's Windows runner pins the same value at spawn and passes
-  it to every kill (`handle_cancel`, escalation, the EOF grace kill). Its detached
+  it to every kill (`handle_cancel` and escalation). Its detached
   escalation runs after `run_command` dropped the `Child`, so nothing pins the PID
   then; like the same-user delayed kill, it does not walk the tree at all when the
   identity is `None` (the helper has no log to warn in).

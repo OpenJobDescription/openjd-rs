@@ -141,8 +141,11 @@ Source files or behaviours that deserve a spec section but lack one:
 - **Why `SessionError::Runtime(String)`** is a catch-all — `error-handling.md` says
   "Used sparingly" but doesn't explain why the alternative (more structured
   variants) was rejected.
-- **Why the 5-second process-exit grace** in subprocess.rs — the spec mentions the
-  behaviour but doesn't discuss why 5s specifically (not 3s, not 10s).
+- ~~**Why the 5-second process-exit grace** in subprocess.rs — the spec mentions the
+  behaviour but doesn't discuss why 5s specifically (not 3s, not 10s).~~ **Resolved** —
+  there is no process-exit grace: after output EOF the runtime waits for the command
+  until it exits, times out or is canceled. `subprocess.md` "Command Exit and Output
+  Drain" gives the source of the 5-second output drain that follows a command's exit.
 - **Why `suppress_filtered` defaults are what they are** — `action-filter.md`
   doesn't discuss the consumer-choice between passing filtered directives through
   and suppressing them.
@@ -415,7 +418,8 @@ Grouped by category and prioritized within each group.
 
 7. **Collapse repeated Python-vs-Rust comparison tables** into a single
    `architecture.md` section; other files reference it instead.
-8. **Add rationale sections** for: 5-second process exit grace, unbounded channel
+8. **Add rationale sections** for: ~~5-second process exit grace~~ (**resolved** —
+   that grace does not exist; see "Rationale gaps" above), unbounded channel
    choice (already present — good), default cancel grace periods (120s/30s/300s),
    and when to use `Runtime(String)` vs a structured variant.
 9. **Add a "Session lifecycle contract" section** in `session.md` that collects

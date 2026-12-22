@@ -25,12 +25,16 @@ use crate::session_log;
 use crate::session_user::SessionUser;
 use std::sync::Arc;
 
-/// Grace time for the command process and its output stream to finish in either order.
+/// Grace time to drain the command's output after the command exits.
 ///
-/// After stdout closes, this bounds the wait for the command process to exit. After the
-/// command exits, this bounds how long output is drained from descendants that inherited
-/// the stream. The latter is what permits an environment action to start a background
-/// daemon without the daemon holding the action open indefinitely.
+/// A descendant may inherit the stream and keep it open, so command exit starts a
+/// bounded output drain. Output reaching EOF first does not start a command-exit timer:
+/// the command keeps running until it exits, times out, or is canceled.
+///
+/// The same value bounds the final wait for the command when the read loop ended without
+/// its exit status and without a terminate having been sent: at the drain deadline of a
+/// `NotifyThenTerminate` cancel, or on an error waiting for the command. The command is
+/// terminated after that wait.
 ///
 /// Mirrors `helper/src/runner_common.rs::OUTPUT_DRAIN_AFTER_COMMAND_EXIT`; the
 /// `helper_output_drain_grace_matches_subprocess` test pins the crate-local copies together.
@@ -599,10 +603,10 @@ pub(crate) fn format_command_for_log(args: &[String]) -> String {
 ///
 /// Spawns the process with merged environment variables, streams stdout line-by-line
 /// through the ActionFilter, supports cancellation and timeout, and uses process groups
-/// (setsid) for proper signal delivery. The action ends when the command has exited and
-/// its stdout is settled: the command and the stream may finish in either order, each
-/// followed by a bounded wait for the other (see `STDOUT_GRACE_TIME`), so a descendant
-/// that inherited stdout neither holds the action open nor is killed for outliving it.
+/// (setsid) for proper signal delivery. The action ends when the command exits. It then
+/// drains stdout for at most `STDOUT_GRACE_TIME`, so a descendant that inherited stdout
+/// cannot hold the action open. If stdout reaches EOF first, the command keeps running
+/// until it exits, times out, or is canceled.
 ///
 /// Parsed `ActionMessage` values are sent through `message_tx` in real-time as
 /// stdout lines are processed.
@@ -779,15 +783,12 @@ pub async fn run_subprocess(
         let drain_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(drain_deadline);
 
-        // The loop runs until the command has exited and its output is settled. The
-        // command and its stdout can finish in either order, each followed by a bounded
-        // wait for the other, so cancel and timeout stay selectable the whole time:
-        // - stdout EOF first: `eof_grace_deadline` bounds the wait for the command to
-        //   exit, then terminates a command that is still running;
-        // - command exit first: `command_exit_drain_deadline` bounds how long output is
-        //   drained from descendants that inherited the stream.
-        // `Child::wait` is cancel-safe, so the pinned future survives other branches
-        // winning the select.
+        // The loop ends after the command has exited and its output is settled. If the
+        // command exits first, `command_exit_drain_deadline` bounds how long output is
+        // drained from descendants that inherited the stream. If stdout reaches EOF
+        // first, the loop keeps waiting for command exit while cancel and timeout remain
+        // selectable. `Child::wait` is cancel-safe, so the pinned future survives other
+        // branches winning the select.
         let have_child = child.is_some();
         let command_wait = async {
             match child.as_mut() {
@@ -798,10 +799,7 @@ pub async fn run_subprocess(
         tokio::pin!(command_wait);
         let command_exit_drain_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(command_exit_drain_deadline);
-        let eof_grace_deadline = tokio::time::sleep(Duration::MAX);
-        tokio::pin!(eof_grace_deadline);
         let mut stdout_done = false;
-        let mut eof_terminate_sent = false;
 
         let mut process_buffered_line = |pending_line: &mut BoundedLine| {
             // `take_text` drops the newline or a Windows `\r` and empties the line.
@@ -905,20 +903,6 @@ pub async fn run_subprocess(
                     break;
                 }
 
-                // Fires once: a completed sleep stays ready, so the branch is disabled
-                // after it fires. Skipped while a cancel is pending: the cancel's own
-                // drain deadline ends the loop and the final wait below reaps or
-                // terminates the command, so a notify period is not cut short here.
-                _ = &mut eof_grace_deadline, if stdout_done && command_exit_status.is_none()
-                    && !eof_terminate_sent && !cancel_requested => {
-                    session_log!(warn, session_id, LogContent::PROCESS_CONTROL,
-                        "Stdout closed but the command is still running after {:?}; terminating it",
-                        STDOUT_GRACE_TIME);
-                    send_terminate(pid, root_identity);
-                    terminate_sent = true;
-                    eof_terminate_sent = true;
-                }
-
                 n = read_line_capped(&mut reader, &mut pending_line), if !stdout_done => {
                     match n {
                         // A line: one that ended with a newline, or the final,
@@ -928,13 +912,8 @@ pub async fn run_subprocess(
                         Ok(false) => stdout_done = true,
                         Err(_) => stdout_done = true,
                     }
-                    if stdout_done {
-                        if command_exit_status.is_some() || !have_child {
-                            break;
-                        }
-                        eof_grace_deadline
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + STDOUT_GRACE_TIME);
+                    if stdout_done && (command_exit_status.is_some() || !have_child) {
+                        break;
                     }
                 }
             }
@@ -1925,48 +1904,48 @@ mod tests {
         assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
     }
 
-    /// The command closes stdout and keeps running with no timeout or cancel: it is
-    /// terminated once the grace period after EOF ends, with one warning and one kill.
+    /// The command closes stdout and keeps working, with no timeout or cancel: the action
+    /// waits for it and ends with its own exit status. The command works for longer than
+    /// `STDOUT_GRACE_TIME`, the bound that applies in the other order, and reports that
+    /// it reached its end through `$OPENJD_TEST_BG_PID_FILE`. Unix only, like the other
+    /// tests here that run `sh`: the read loop has no platform branch.
     #[cfg(unix)]
     #[tokio::test]
-    async fn test_run_subprocess_terminates_command_still_running_after_stdout_eof() {
-        testing_logger::setup();
-        let (result, elapsed, _) =
-            run_background_script("exec >/dev/null 2>&1; sleep 30", None, None).await;
+    async fn test_run_subprocess_waits_for_command_that_closed_stdout() {
+        let work = STDOUT_GRACE_TIME + Duration::from_secs(1);
+        let (result, elapsed, finished) = run_background_script(
+            &format!(
+                r#"exec >/dev/null 2>&1; sleep {}; echo 1 > "$OPENJD_TEST_BG_PID_FILE"; exit 7"#,
+                work.as_secs()
+            ),
+            None,
+            None,
+        )
+        .await;
 
         assert_eq!(result.state, ActionState::Failed);
-        assert_eq!(result.exit_code, None, "a killed command has no exit code");
+        assert_eq!(
+            result.exit_code,
+            Some(7),
+            "the command's own status is reported"
+        );
+        assert_eq!(finished, Some(1), "the command ran to its end");
         assert!(
-            elapsed >= STDOUT_GRACE_TIME && elapsed < STDOUT_GRACE_TIME + Duration::from_secs(3),
+            elapsed >= work && elapsed < work + Duration::from_secs(6),
             "took {elapsed:?}"
         );
-        testing_logger::validate(|logs| {
-            let terminations = logs
-                .iter()
-                .filter(|log| {
-                    log.body
-                        .contains("Stdout closed but the command is still running")
-                })
-                .count();
-            assert_eq!(terminations, 1, "the EOF grace termination fires once");
-        });
     }
 
-    /// A notify cancel is pending when the EOF grace deadline passes: the EOF kill is
-    /// skipped, so the command gets to exit on its own in response to the notification
-    /// and the action reports its exit code.
-    ///
-    /// The cancel lands 4.5 s after EOF, inside the one second before the EOF grace
-    /// deadline that the cancel's own drain deadline does not already cover. The
-    /// command exits three seconds after being notified, after the EOF grace deadline.
+    /// A notify cancel after the command closed stdout: the command exits on its own in
+    /// response to the notification, within its notify period, and the action reports
+    /// its exit code.
     #[cfg(unix)]
     #[tokio::test]
-    async fn test_run_subprocess_eof_grace_defers_to_pending_notify() {
-        testing_logger::setup();
+    async fn test_run_subprocess_notify_cancel_after_stdout_eof_lets_command_exit() {
         let (result, elapsed, _) = run_background_script_with(
-            "exec >/dev/null 2>&1; trap 'sleep 3; exit 3' TERM; while :; do sleep 0.1; done",
+            "exec >/dev/null 2>&1; trap 'sleep 2; exit 3' TERM; while :; do sleep 0.1; done",
             None,
-            Some(Duration::from_millis(4500)),
+            Some(Duration::from_millis(500)),
             CancelMethod::NotifyThenTerminate {
                 terminate_delay: Duration::from_secs(20),
             },
@@ -1977,21 +1956,12 @@ mod tests {
         assert_eq!(
             result.exit_code,
             Some(3),
-            "the notified command exits on its own instead of being killed at the EOF grace deadline"
+            "the notified command exits on its own"
         );
         assert!(
-            elapsed >= Duration::from_secs(7) && elapsed < Duration::from_secs(11),
+            elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(6),
             "took {elapsed:?}"
         );
-        testing_logger::validate(|logs| {
-            assert!(
-                !logs.iter().any(|log| {
-                    log.body
-                        .contains("Stdout closed but the command is still running")
-                }),
-                "the EOF grace termination is skipped while a cancel is pending"
-            );
-        });
     }
 
     #[test]

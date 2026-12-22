@@ -125,10 +125,10 @@ pub fn run_command(
         }
     };
 
-    // The command and its output can finish in either order, each followed by a
-    // bounded wait for the other. Cancel requests are serviced throughout:
-    // - output EOF first: `eof_deadline` bounds the wait for the command to exit,
-    //   then its tree is terminated;
+    // The command and its output can finish in either order. Cancel requests are
+    // serviced throughout:
+    // - output EOF first: the helper keeps waiting for the command, which runs until
+    //   it exits or a cancel arrives (the parent sends one when the action times out);
     // - command exit first: `command_exit_deadline` bounds how long output is
     //   drained from descendants that inherited a pipe. A notify period still
     //   pending when the action ends continues as a detached escalation.
@@ -137,17 +137,14 @@ pub fn run_command(
     // still find the command's descendants after the command itself has exited.
     let root_identity = process_creation_time(child_pid);
     let mut escalation_deadline: Option<std::time::Instant> = None;
-    let mut tree_killed = false;
     let mut command_exit_status = None;
     let mut command_exit_deadline: Option<std::time::Instant> = None;
     let mut readers_finished = false;
-    let mut eof_deadline: Option<std::time::Instant> = None;
     loop {
         // Check for cancel (non-blocking)
         if let Ok(method) = cancel_rx.try_recv() {
-            match handle_cancel(child_pid, root_identity, &method) {
-                Some(deadline) => escalation_deadline = Some(deadline),
-                None => tree_killed = true,
+            if let Some(deadline) = handle_cancel(child_pid, root_identity, &method) {
+                escalation_deadline = Some(deadline);
             }
         }
 
@@ -155,7 +152,6 @@ pub fn run_command(
         if escalation_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             kill_process_tree(child_pid, root_identity);
             escalation_deadline = None;
-            tree_killed = true;
         }
 
         // Command exit, not pipe closure, ends the action. A background descendant can
@@ -189,17 +185,6 @@ pub fn run_command(
             }
         }
 
-        if !tree_killed
-            && escalation_deadline.is_none()
-            && eof_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
-        {
-            // The command closed its output but is still running past the grace
-            // period, with no notify period pending. Terminate its tree rather than
-            // wait for it indefinitely.
-            kill_process_tree(child_pid, root_identity);
-            tree_killed = true;
-        }
-
         if readers_finished {
             // Nothing left to read; wait for the command exit with cancel polling.
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -212,10 +197,6 @@ pub fn run_command(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 readers_finished = true;
-                if command_exit_status.is_none() {
-                    eof_deadline =
-                        Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
-                }
             }
         }
     }

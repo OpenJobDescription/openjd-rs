@@ -55,10 +55,10 @@ pub fn run_command(
     let mut command_exit_status: Option<ExitStatus> = None;
     let mut command_exit_deadline: Option<std::time::Instant> = None;
     // Set once child stdout reached EOF or hung up. The loop then polls only stdin, so a
-    // cancel still reaches a command that closed its output and kept running, and
-    // `eof_deadline` bounds how long such a command may run before it is terminated.
+    // cancel still reaches a command that closed its output and kept running. Output EOF
+    // alone does not terminate the command: it runs until it exits or a cancel arrives.
+    // The parent sends a cancel when the action times out.
     let mut stdout_done = false;
-    let mut eof_deadline: Option<std::time::Instant> = None;
 
     // A bounded framer rather than read_line: non-UTF-8 does not abort the run,
     // per-line memory is bounded, and cancel is not starved by a blocking read.
@@ -88,18 +88,6 @@ pub fn run_command(
                 return Ok(status.code().unwrap_or(-1));
             }
         }
-        if !child_killed
-            && escalation_deadline.is_none()
-            && eof_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
-        {
-            // The command closed its output but is still running past the grace
-            // period, with no notify period pending. Terminate it rather than wait
-            // for it indefinitely.
-            let _ = killpg(child_pid, Signal::SIGKILL);
-            child_killed = true;
-            eof_deadline = None;
-        }
-
         if let Some(deadline) = escalation_deadline {
             if std::time::Instant::now() >= deadline {
                 // Notify period over — escalate now.
@@ -116,7 +104,7 @@ pub fn run_command(
             PollTimeout::from(100u16)
         } else {
             let now = std::time::Instant::now();
-            let nearest = [escalation_deadline, command_exit_deadline, eof_deadline]
+            let nearest = [escalation_deadline, command_exit_deadline]
                 .into_iter()
                 .flatten()
                 .map(|deadline| deadline.saturating_duration_since(now))
@@ -211,13 +199,9 @@ pub fn run_command(
             };
             if data.is_empty() {
                 // EOF: flush the partial line. The direct command's exit, not EOF,
-                // ends the action; the loop head returns once that is observed.
+                // ends the action; the loop keeps polling it and servicing cancel.
                 framer.finish(&mut emit_out);
                 stdout_done = true;
-                if command_exit_status.is_none() {
-                    eof_deadline =
-                        Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
-                }
                 continue;
             }
             let n = data.len();
@@ -241,9 +225,6 @@ pub fn run_command(
             drain_child_output(&mut child_buf, &mut framer, &mut emit_out);
             framer.finish(&mut emit_out);
             stdout_done = true;
-            if command_exit_status.is_none() {
-                eof_deadline = Some(std::time::Instant::now() + OUTPUT_DRAIN_AFTER_COMMAND_EXIT);
-            }
             continue;
         }
 

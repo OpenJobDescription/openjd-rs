@@ -182,6 +182,105 @@ fn background_inheriting_output_cmd(
     }
 }
 
+/// A command that closes its stdout and stderr, records that in `closed_marker(marker)`,
+/// works for `work_seconds`, writes `finished` to `marker`, and exits with `exit_code`.
+///
+/// On POSIX `sh` redirects both streams to `/dev/null`, which closes the pipe. On
+/// Windows a PowerShell script closes the process's two standard handles and records
+/// what each `CloseHandle` returned: `True True` when both pipes were closed. A failure
+/// in the script stops it with a different exit code. `OUTPUT_CLOSED` is the text each
+/// platform records.
+fn closes_output_then_finishes_cmd(
+    marker: &std::path::Path,
+    exit_code: i32,
+    work_seconds: u64,
+) -> String {
+    if cfg!(windows) {
+        let script = marker.with_extension("closes-output.ps1");
+        std::fs::write(
+            &script,
+            format!(
+                r#"param([string]$Marker)
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class OpenJdTestStdHandles {{
+    [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int id);
+    [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+}}
+'@
+$closedOut = [OpenJdTestStdHandles]::CloseHandle([OpenJdTestStdHandles]::GetStdHandle(-11))
+$closedErr = [OpenJdTestStdHandles]::CloseHandle([OpenJdTestStdHandles]::GetStdHandle(-12))
+[IO.File]::WriteAllText($Marker + '.closed', "$closedOut $closedErr")
+Start-Sleep -Seconds {work_seconds}
+[IO.File]::WriteAllText($Marker, 'finished')
+exit {exit_code}
+"#,
+            ),
+        )
+        .expect("write PowerShell command that closes output");
+        serde_json::json!({
+            "token": TEST_TOKEN,
+            "command": "powershell.exe",
+            "args": [
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                script.to_string_lossy(),
+                marker.to_string_lossy(),
+            ],
+            "env": {},
+            "cwd": tmp_cwd(),
+        })
+        .to_string()
+    } else {
+        serde_json::json!({
+            "token": TEST_TOKEN,
+            "command": "sh",
+            "args": [
+                "-c",
+                format!(
+                    r#"exec >/dev/null 2>&1; printf closed > "$OPENJD_TEST_MARKER.closed"; sleep {work_seconds}; printf finished > "$OPENJD_TEST_MARKER"; exit {exit_code}"#
+                ),
+            ],
+            "env": {"OPENJD_TEST_MARKER": marker.to_string_lossy()},
+            "cwd": tmp_cwd(),
+        })
+        .to_string()
+    }
+}
+
+/// What the command of `closes_output_then_finishes_cmd` records once it has closed its
+/// output.
+const OUTPUT_CLOSED: &str = if cfg!(windows) { "True True" } else { "closed" };
+
+/// The file in which the command of `closes_output_then_finishes_cmd` records that it
+/// closed its output.
+fn closed_marker(marker: &std::path::Path) -> PathBuf {
+    marker.with_extension("closed")
+}
+
+/// Wait until the command of `closes_output_then_finishes_cmd` has recorded that it
+/// closed its output.
+fn wait_until_output_closed(marker: &std::path::Path) {
+    let closed = closed_marker(marker);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let recorded = std::fs::read_to_string(&closed);
+        if recorded.as_ref().is_ok_and(|text| text == OUTPUT_CLOSED) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the command did not record closing its output: {recorded:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 /// The pid recorded by `background_inheriting_output_cmd` on POSIX.
 #[cfg(unix)]
 fn recorded_pid(pid_file: &std::path::Path) -> i32 {
@@ -705,11 +804,11 @@ fn cancel_after_unobserved_command_exit(
     (resumed, descendant)
 }
 
-/// A notify cancel is pending when the grace period after output EOF ends: the EOF kill
-/// is skipped, so the command keeps its notify period and is killed when that ends.
+/// A notify cancel after output EOF still gives a signal-ignoring command its whole
+/// notify period before the helper escalates.
 #[cfg(unix)]
 #[test]
-fn test_helper_eof_grace_defers_to_pending_notify() {
+fn test_helper_notify_after_output_eof_keeps_notify_period() {
     let mut h = Helper::spawn();
 
     // The command closes its output, then ignores SIGTERM and keeps running.
@@ -733,7 +832,7 @@ fn test_helper_eof_grace_defers_to_pending_notify() {
     assert!(
         elapsed >= std::time::Duration::from_millis(6500)
             && elapsed < std::time::Duration::from_secs(10),
-        "the EOF grace kill must not cut the notify period short, took {elapsed:?}"
+        "the helper must keep the notify period after output EOF, took {elapsed:?}"
     );
 
     assert!(h.shutdown().success());
@@ -789,17 +888,18 @@ fn test_helper_notify_cancel_observes_command_exit_with_output_still_open() {
 }
 
 /// The command closes its output and keeps running: a cancel is still acted on at once.
-#[cfg(unix)]
+/// Runs on every platform: the POSIX and the Windows runner each implement this.
 #[test]
 fn test_helper_cancel_still_applies_after_output_eof() {
     let mut h = Helper::spawn();
+    let tempdir = tempfile::tempdir().unwrap();
+    let marker = tempdir.path().join("finished");
 
-    h.send(&format!(
-        r#"{{"token": "{TEST_TOKEN}", "command": "sh", "args": ["-c", "exec >/dev/null 2>&1; sleep 30"], "env": {{}}, "cwd": "{}"}}"#,
-        tmp_cwd()
-    ));
+    h.send(&closes_output_then_finishes_cmd(&marker, 0, 30));
     let pid_resp = h.read_line();
     assert!(pid_resp.get("pid").is_some(), "got: {pid_resp:?}");
+    wait_until_output_closed(&marker);
+    // Give the helper time to read the end of the output before the cancel arrives.
     std::thread::sleep(std::time::Duration::from_millis(500));
 
     let start = std::time::Instant::now();
@@ -814,36 +914,50 @@ fn test_helper_cancel_still_applies_after_output_eof() {
         "responses: {resp:?}"
     );
     assert!(
-        elapsed < std::time::Duration::from_secs(3),
+        elapsed < std::time::Duration::from_secs(10),
         "cancel after output EOF took {elapsed:?}"
+    );
+    assert!(
+        !marker.exists(),
+        "the cancel ends the command before its work is done"
     );
 
     assert!(h.shutdown().success());
 }
 
-/// The command closes its output and keeps running with no cancel: it is terminated
-/// once the grace period after EOF ends, instead of holding the action indefinitely.
-#[cfg(unix)]
+/// The command closes both output streams and keeps working: the helper waits for it
+/// and reports its own exit status. Closing its output starts no timer, so the command
+/// works for longer than the five seconds the helper allows in the other order, for
+/// output after the command's exit. Runs on every platform: the POSIX and the Windows
+/// runner each implement this.
 #[test]
-fn test_helper_terminates_command_still_running_after_output_eof() {
+fn test_helper_waits_for_command_that_closed_output() {
     let mut h = Helper::spawn();
+    let tempdir = tempfile::tempdir().unwrap();
+    let marker = tempdir.path().join("finished");
+    let work = std::time::Duration::from_secs(6);
 
     let start = std::time::Instant::now();
-    h.send(&format!(
-        r#"{{"token": "{TEST_TOKEN}", "command": "sh", "args": ["-c", "exec >/dev/null 2>&1; sleep 30"], "env": {{}}, "cwd": "{}"}}"#,
-        tmp_cwd()
-    ));
+    h.send(&closes_output_then_finishes_cmd(&marker, 7, work.as_secs()));
     let resp = h.read_until_done();
     let elapsed = start.elapsed();
 
-    assert!(
-        resp.last().unwrap().get("exited").is_some(),
-        "responses: {resp:?}"
+    assert_eq!(resp.last().unwrap()["exited"], 7, "responses: {resp:?}");
+    assert_eq!(
+        std::fs::read_to_string(closed_marker(&marker)).expect("read output-closed marker"),
+        OUTPUT_CLOSED,
+        "the command closed its output before its work"
     );
+    assert_eq!(
+        std::fs::read_to_string(&marker).expect("read completion marker"),
+        "finished",
+        "the command ran to its end"
+    );
+    // The upper bound leaves room for PowerShell to start and compile the script's
+    // helper type on a loaded Windows runner.
     assert!(
-        elapsed >= std::time::Duration::from_secs(4)
-            && elapsed < std::time::Duration::from_secs(10),
-        "expected termination after the five-second grace, took {elapsed:?}"
+        elapsed >= work && elapsed < work + std::time::Duration::from_secs(30),
+        "took {elapsed:?}"
     );
 
     assert!(h.shutdown().success());
