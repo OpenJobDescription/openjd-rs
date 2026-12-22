@@ -170,8 +170,8 @@ fn environment_script_rejects_unknown_field() {
 // Group C — the symbol table is required
 // ---------------------------------------------------------------------------
 
-/// A Step, and an Environment, in a Job's JSON must carry `resolvedSymTab`:
-/// one without it does not deserialize, and the error names the field.
+/// A `Step` or an `Environment` without `resolvedSymTab` does not
+/// deserialize, and the error names the field.
 #[test]
 fn step_and_environment_without_resolved_symtab_do_not_deserialize() {
     let err = serde_json::from_str::<Step>(
@@ -236,5 +236,55 @@ fn resolved_symtab_that_is_not_an_array_does_not_deserialize() {
             )),
             "{err}"
         );
+    }
+}
+
+/// A created Step and its Job and Step Environments read back from their
+/// JSON equal, `resolvedSymTab` entries included.
+#[test]
+fn created_steps_and_environments_round_trip_with_their_symbol_tables() {
+    use openjd_model::{
+        create_job, decode_job_template, preprocess_job_parameters, CallerLimits,
+        PathParameterOptions,
+    };
+    let template: serde_json::Value = serde_json::from_str(
+        r#"{"specificationVersion":"jobtemplate-2023-09","name":"J",
+        "parameterDefinitions":[{"name":"P","type":"PATH","default":"a/b"},
+                                {"name":"S","type":"STRING","default":"s"},
+                                {"name":"I","type":"INT","default":3}],
+        "jobEnvironments":[{"name":"JE","variables":{"V":"{{Param.P}} {{Param.S}} {{Param.I}}"}}],
+        "steps":[{"name":"St","stepEnvironments":[{"name":"SE","variables":{"V":"{{Param.P}} {{Param.S}}"}}],
+          "script":{"actions":{"onRun":{"command":"echo {{Param.P}} {{Param.I}}"}}}}]}"#,
+    )
+    .unwrap();
+    let jt = decode_job_template(template, None, &CallerLimits::default()).unwrap();
+    let params = preprocess_job_parameters(
+        &jt,
+        &Default::default(),
+        &[],
+        &PathParameterOptions::new("/templates", "/work"),
+    )
+    .unwrap();
+    let job = create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
+    let step = &job.steps[0];
+    let back: Step = serde_json::from_str(&serde_json::to_string(step).unwrap()).unwrap();
+    assert_eq!(&back, step);
+    for env in job
+        .job_environments
+        .iter()
+        .flatten()
+        .chain(step.step_environments.iter().flatten())
+    {
+        assert!(
+            env.resolved_symtab
+                .as_value()
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
+            "{}",
+            env.name
+        );
+        let back: openjd_model::job::Environment =
+            serde_json::from_str(&serde_json::to_string(env).unwrap()).unwrap();
+        assert_eq!(&back, env);
     }
 }
