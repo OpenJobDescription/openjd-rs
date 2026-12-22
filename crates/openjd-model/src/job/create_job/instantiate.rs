@@ -26,8 +26,8 @@ use super::ranges;
 /// uninstantiable — host requirements, the parameter space — are returned
 /// as `Err` and abort job creation immediately.
 ///
-/// Returns the Step, with its symbol table left for [`finish_step`] once
-/// its Environments are decided, and its
+/// Returns the Step, with its Step Environments and its symbol table left
+/// for [`finish_step`] once its Environments are decided, and its
 /// [`StepState`](super::env_params::StepState) for §7.4.1's steps.
 ///
 /// Returns `Ok(None)` when a step-level `let` binding failed: the
@@ -45,7 +45,7 @@ pub(super) fn instantiate_step<'a>(
     let mut step_symtab = sub.symtab.clone();
 
     let step_name = st.name.clone();
-    let step_path = path_index(&path_field(&[], "steps"), step_index);
+    let step_path = path_index(&path_field(&sub.job_path, "steps"), step_index);
 
     if has_expr {
         step_symtab.set(
@@ -152,19 +152,39 @@ pub(super) fn instantiate_step<'a>(
         return Ok(None);
     }
 
-    let host_requirements = st
-        .host_requirements
-        .as_ref()
-        .map(|hr| {
-            super::host_requirements::resolve_host_requirements(
+    // With ENV_PARAMS in the Job Template, the Step's own requirements that
+    // resolve to nothing are discarded,
+    // and a Step left with none has none (§3.3).
+    let (host_requirements, discarded_host_requirements) = match &st.host_requirements {
+        None => (None, Vec::new()),
+        Some(hr) => {
+            let resolved = super::host_requirements::resolve_host_requirements(
                 hr,
                 &step_symtab,
                 ctx,
-                step_index,
+                &super::host_requirements::Site::step(
+                    step_index,
+                    &st.name,
+                    sub.model_name(),
+                    &sub.job_path,
+                ),
                 budgets,
-            )
-        })
-        .transpose()?;
+                sub.job_template
+                    .profile()
+                    .has_extension(crate::types::ModelExtension::EnvParams),
+            )?;
+            let discarded = resolved
+                .discarded
+                .into_iter()
+                .map(|(kind, name)| crate::job::DiscardedHostRequirement {
+                    environment: None,
+                    kind: kind.into(),
+                    name,
+                })
+                .collect();
+            (resolved.requirements, discarded)
+        }
+    };
 
     let parameter_space = st
         .parameter_space
@@ -223,16 +243,37 @@ pub(super) fn instantiate_step<'a>(
         // Set once the Environments are decided.
         environment_parameters: None,
         environment_statuses: None,
+        discarded_host_requirements: Vec::new(),
     };
-    let state = super::env_params::StepState::new(sub, step_index, st, step_symtab);
+    let state = super::env_params::StepState::new(
+        sub,
+        step_index,
+        st,
+        step_symtab,
+        discarded_host_requirements,
+    );
     Ok(Some((step, state)))
 }
 
 /// Finish a Step that [`instantiate_step`] built, once its Environments
-/// are decided (`state`): the Step keeps the symbols of its template scope
-/// that its script, `let` bindings and Step Environments reference. The
-/// scope itself is dropped.
+/// are decided (`state`): a Step Environment whose own `enableIf` is
+/// `false` (§4 item 6) is not entered by the Step's Sessions, so it is left
+/// out of the Job (with none left the Step has none), and the Step keeps
+/// the symbols of its template scope that its script, `let` bindings and
+/// remaining Step Environments reference. The scope itself is dropped.
 pub(super) fn finish_step(step: &mut job::Step, state: &mut super::env_params::StepState<'_>) {
+    // Job creation decides every one (`Some`).
+    let enabled = &state.step_environments_enabled;
+    if enabled.contains(&Some(false)) {
+        step.step_environments = step.step_environments.take().and_then(|envs| {
+            let kept: Vec<_> = envs
+                .into_iter()
+                .zip(enabled)
+                .filter_map(|(env, &enabled)| (enabled != Some(false)).then_some(env))
+                .collect();
+            (!kept.is_empty()).then_some(kept)
+        });
+    }
     let filtered = filter_symtab_for_step(
         &std::mem::take(&mut state.symtab),
         Some(&step.script),
@@ -475,13 +516,13 @@ fn convert_embedded_file(f: &template::EmbeddedFile) -> job::EmbeddedFile {
     }
 }
 
-/// Convert a template Environment to a job Environment (SESSION scope — keep FormatString).
+/// Convert a template Environment to a [`job::Environment`] (SESSION scope — keep FormatString).
 #[must_use]
 pub fn convert_environment(env: &template::Environment) -> job::Environment {
     convert_environment_with_symtab(env, None)
 }
 
-/// Convert a template Environment to a job Environment, optionally filtering
+/// Convert a template Environment to a [`job::Environment`], optionally filtering
 /// the symbol table to only symbols referenced by this environment's format strings.
 #[must_use]
 pub fn convert_environment_with_symtab(
@@ -668,7 +709,7 @@ fn filter_symtab_for_step(
 /// For PATH/LIST[PATH] params, `Param.X` is excluded from the template-scope symtab
 /// (host-context only). When a format string references `Param.X` and it's missing from
 /// `full`, include `RawParam.X` so the session can construct `Param.X` with path mapping.
-fn include_raw_param_fallbacks(
+pub(super) fn include_raw_param_fallbacks(
     symbols: &std::collections::HashSet<String>,
     full: &SymbolTable,
     filtered: &mut SymbolTable,
@@ -824,7 +865,7 @@ fn collect_env_action_refs(
 
 /// Copy into `filtered` the symbols of `full` that an environment's
 /// worker-resolved format strings and script `let` bindings reference.
-/// Shared by job environments ([`filter_symtab_for_environment`]) and step
+/// Shared by Environments of the Job ([`filter_symtab_for_environment`]) and step
 /// environments ([`filter_symtab_for_step`]); its `RawParam.*` counterpart
 /// is [`collect_env_accessed_symbols`].
 fn copy_env_refs(env: &job::Environment, full: &SymbolTable, filtered: &mut SymbolTable) {
@@ -856,10 +897,12 @@ fn filter_symtab_for_environment(env: &job::Environment, full: &SymbolTable) -> 
     filtered
 }
 
-/// Whether a format string or `let` binding of `env` that job creation
-/// carries forward reads the symbol `name`.
-pub(super) fn reads_symbol(env: &template::Environment, name: &str) -> bool {
-    collect_env_accessed_symbols(&convert_environment(env)).contains(name)
+/// The symbols the format strings and `let` bindings of `env` that job
+/// creation carries forward read ([`collect_env_accessed_symbols`]).
+pub(super) fn carried_forward_symbols(
+    env: &template::Environment,
+) -> std::collections::HashSet<String> {
+    collect_env_accessed_symbols(&convert_environment(env))
 }
 
 /// Collect all symbol names accessed by an environment's worker-resolved

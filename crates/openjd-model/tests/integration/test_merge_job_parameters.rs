@@ -81,7 +81,7 @@ fn merge_simple_int() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].name, "foo");
     assert_eq!(merged[0].param_type, JobParameterType::Int);
@@ -101,7 +101,7 @@ fn merge_simple_float() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].param_type, JobParameterType::Float);
 }
@@ -120,7 +120,7 @@ fn merge_simple_string() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].param_type, JobParameterType::String);
 }
@@ -139,7 +139,7 @@ fn merge_simple_path() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].param_type, JobParameterType::Path);
 }
@@ -162,8 +162,11 @@ fn merge_type_conflict_int_float() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let err = merge_job_parameter_definitions(&jt, &[et]).unwrap_err();
-    assert!(err.to_string().contains("conflicting types"), "got: {err}");
+    let err = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting types: 'INT' in EnvironmentTemplate[0] and 'FLOAT' in JobTemplate"
+    );
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -184,7 +187,7 @@ fn merge_job_template_default_wins() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged[0].default.as_deref(), Some("10"));
 }
 
@@ -202,7 +205,7 @@ fn merge_env_default_used_when_job_has_none() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged[0].default.as_deref(), Some("8"));
 }
 
@@ -248,7 +251,7 @@ fn merge_two_environments() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et1, et2]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et1).into(), (&et2).into()]).unwrap();
     assert_eq!(merged.len(), 2);
 }
 
@@ -282,7 +285,7 @@ fn merge_env_and_job_constraints_correct_order() {
     )
     .unwrap();
     // Job template is processed last, so its default wins
-    let merged = merge_job_parameter_definitions(&jt, &[et1, et2]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et1).into(), (&et2).into()]).unwrap();
     assert_eq!(merged[0].default.as_deref(), Some("8"));
 }
 
@@ -314,7 +317,7 @@ fn constraint_non_compatible_int_value_range() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -351,7 +354,7 @@ fn constraint_non_compatible_string_length() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -381,8 +384,11 @@ fn constraint_non_compatible_path_object_type() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let err = merge_job_parameter_definitions(&jt, &[et]).unwrap_err();
-    assert!(err.to_string().contains("objectType"), "got: {err}");
+    let err = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting objectType: 'DIRECTORY' in EnvironmentTemplate[0] and 'FILE' in JobTemplate"
+    );
 }
 
 #[test]
@@ -402,8 +408,11 @@ fn constraint_non_compatible_path_data_flow() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let err = merge_job_parameter_definitions(&jt, &[et]).unwrap_err();
-    assert!(err.to_string().contains("dataFlow"), "got: {err}");
+    let err = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting dataFlow: 'IN' in EnvironmentTemplate[0] and 'OUT' in JobTemplate"
+    );
 }
 
 #[test]
@@ -423,7 +432,7 @@ fn constraint_compatible_path_same_object_type() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged.len(), 1);
     assert_eq!(
         merged[0].object_type,
@@ -452,8 +461,11 @@ fn merge_env_env_type_conflict() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let err = merge_job_parameter_definitions(&jt, &[et1, et2]).unwrap_err();
-    assert!(err.to_string().contains("conflicting types"), "got: {err}");
+    let err = merge_job_parameter_definitions(&jt, &[(&et1).into(), (&et2).into()]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting types: 'INT' in EnvironmentTemplate[0] and 'STRING' in EnvironmentTemplate[1]"
+    );
 }
 
 #[test]
@@ -478,8 +490,11 @@ fn merge_env_env_object_type_conflict() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let err = merge_job_parameter_definitions(&jt, &[et1, et2]).unwrap_err();
-    assert!(err.to_string().contains("objectType"), "got: {err}");
+    let err = merge_job_parameter_definitions(&jt, &[(&et1).into(), (&et2).into()]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting objectType: 'FILE' in EnvironmentTemplate[0] and 'DIRECTORY' in EnvironmentTemplate[1]"
+    );
 }
 
 #[test]
@@ -504,8 +519,11 @@ fn merge_env_env_data_flow_conflict() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let err = merge_job_parameter_definitions(&jt, &[et1, et2]).unwrap_err();
-    assert!(err.to_string().contains("dataFlow"), "got: {err}");
+    let err = merge_job_parameter_definitions(&jt, &[(&et1).into(), (&et2).into()]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting dataFlow: 'IN' in EnvironmentTemplate[0] and 'OUT' in EnvironmentTemplate[1]"
+    );
 }
 
 #[test]
@@ -530,7 +548,7 @@ fn merge_env_env_same_object_type_ok() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et1, et2]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et1).into(), (&et2).into()]).unwrap();
     assert_eq!(
         merged[0].object_type,
         Some(openjd_model::types::ObjectType::File)
@@ -559,7 +577,7 @@ fn merge_env_env_same_data_flow_ok() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et1, et2]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et1).into(), (&et2).into()]).unwrap();
     assert_eq!(merged[0].data_flow, Some(openjd_model::types::DataFlow::In));
 }
 
@@ -591,7 +609,7 @@ fn constraint_float_incompatible_range() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -626,7 +644,7 @@ fn constraint_float_compatible_range() {
     let result = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -661,7 +679,7 @@ fn constraint_float_boundary_equal_range() {
     assert!(preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -701,7 +719,7 @@ fn constraint_string_no_common_allowed_values() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -736,7 +754,7 @@ fn constraint_string_common_allowed_values_ok() {
     assert!(preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -774,7 +792,7 @@ fn constraint_string_default_not_in_merged_allowed() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -816,7 +834,7 @@ fn constraint_string_default_in_merged_allowed_ok() {
     assert!(preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -852,7 +870,7 @@ fn constraint_int_min_only_max_only_compatible() {
     assert!(preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -884,7 +902,7 @@ fn constraint_int_min_only_max_only_incompatible() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -927,7 +945,7 @@ fn input_value_rejected_by_env_int_allowed_values() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -962,7 +980,7 @@ fn input_value_rejected_by_env_int_min_value() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -997,7 +1015,7 @@ fn input_value_rejected_by_env_int_max_value() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -1037,7 +1055,7 @@ fn input_value_rejected_by_env_float_min_value() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -1075,7 +1093,7 @@ fn input_value_rejected_by_env_string_allowed_values() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -1115,7 +1133,7 @@ fn input_value_rejected_by_env_string_max_length() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -1152,7 +1170,7 @@ fn input_value_rejected_by_env_string_min_length() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -1190,7 +1208,7 @@ fn input_value_accepted_when_within_all_constraints() {
     assert!(preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -1224,7 +1242,7 @@ fn input_value_rejected_by_env_only_constraint_no_job_constraint() {
     let err = preprocess_job_parameters(
         &jt,
         &input,
-        &[et],
+        &[(&et).into()],
         &openjd_model::PathParameterOptions {
             job_template_dir: td.path(),
             current_working_dir: td.path(),
@@ -1277,7 +1295,7 @@ fn merge_simple_bool() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].param_type, JobParameterType::Bool);
 }
@@ -1296,7 +1314,7 @@ fn merge_simple_list_string() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].param_type, JobParameterType::ListString);
 }
@@ -1315,7 +1333,7 @@ fn merge_simple_list_int() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let merged = merge_job_parameter_definitions(&jt, &[et]).unwrap();
+    let merged = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap();
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].param_type, JobParameterType::ListInt);
 }
@@ -1334,8 +1352,11 @@ fn merge_type_conflict_bool_int() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let err = merge_job_parameter_definitions(&jt, &[et]).unwrap_err();
-    assert!(err.to_string().contains("conflicting types"), "got: {err}");
+    let err = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting types: 'INT' in EnvironmentTemplate[0] and 'BOOL' in JobTemplate"
+    );
 }
 
 #[test]
@@ -1352,6 +1373,9 @@ fn merge_type_conflict_list_string_string() {
         &CallerLimits::default(),
     )
     .unwrap();
-    let err = merge_job_parameter_definitions(&jt, &[et]).unwrap_err();
-    assert!(err.to_string().contains("conflicting types"), "got: {err}");
+    let err = merge_job_parameter_definitions(&jt, &[(&et).into()]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Compatibility error: Parameter 'foo' has conflicting types: 'STRING' in EnvironmentTemplate[0] and 'LIST[STRING]' in JobTemplate"
+    );
 }

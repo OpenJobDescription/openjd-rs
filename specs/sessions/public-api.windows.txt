@@ -108,6 +108,9 @@ pub openjd_sessions::error::SessionError::FormatString
 pub openjd_sessions::error::SessionError::FormatString::context: alloc::string::String
 pub openjd_sessions::error::SessionError::FormatString::reason: alloc::string::String
 pub openjd_sessions::error::SessionError::HelperCommunication(alloc::string::String)
+pub openjd_sessions::error::SessionError::InvalidEnvironmentParameters
+pub openjd_sessions::error::SessionError::InvalidEnvironmentParameters::environment: alloc::string::String
+pub openjd_sessions::error::SessionError::InvalidEnvironmentParameters::reason: alloc::string::String
 pub openjd_sessions::error::SessionError::InvalidPathMappingRule(openjd_expr::path_mapping::InvalidPathMappingRule)
 pub openjd_sessions::error::SessionError::InvalidState
 pub openjd_sessions::error::SessionError::InvalidState::current: openjd_sessions::session::SessionState
@@ -568,6 +571,9 @@ pub openjd_sessions::SessionError::FormatString
 pub openjd_sessions::SessionError::FormatString::context: alloc::string::String
 pub openjd_sessions::SessionError::FormatString::reason: alloc::string::String
 pub openjd_sessions::SessionError::HelperCommunication(alloc::string::String)
+pub openjd_sessions::SessionError::InvalidEnvironmentParameters
+pub openjd_sessions::SessionError::InvalidEnvironmentParameters::environment: alloc::string::String
+pub openjd_sessions::SessionError::InvalidEnvironmentParameters::reason: alloc::string::String
 pub openjd_sessions::SessionError::InvalidPathMappingRule(openjd_expr::path_mapping::InvalidPathMappingRule)
 pub openjd_sessions::SessionError::InvalidState
 pub openjd_sessions::SessionError::InvalidState::current: openjd_sessions::session::SessionState

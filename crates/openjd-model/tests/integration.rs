@@ -13,6 +13,8 @@ mod env_params_common;
 mod expansion_reference;
 #[path = "integration/test_actions_and_steps.rs"]
 mod test_actions_and_steps;
+#[path = "integration/test_attached_environment_resolved_values.rs"]
+mod test_attached_environment_resolved_values;
 #[path = "integration/test_caller_limits.rs"]
 mod test_caller_limits;
 #[path = "integration/test_capabilities.rs"]
@@ -27,22 +29,34 @@ mod test_combination_expr;
 mod test_create_job;
 #[path = "integration/test_embedded.rs"]
 mod test_embedded;
+#[path = "integration/test_env_params_always_evaluated.rs"]
+mod test_env_params_always_evaluated;
 #[path = "integration/test_env_params_as_written.rs"]
 mod test_env_params_as_written;
+#[path = "integration/test_env_params_check_environment_templates.rs"]
+mod test_env_params_check_environment_templates;
 #[path = "integration/test_env_params_decline.rs"]
 mod test_env_params_decline;
 #[path = "integration/test_env_params_empty_host_requirements.rs"]
 mod test_env_params_empty_host_requirements;
 #[path = "integration/test_env_params_env_template_job_params.rs"]
 mod test_env_params_env_template_job_params;
+#[path = "integration/test_env_params_environment_enable_if.rs"]
+mod test_env_params_environment_enable_if;
 #[path = "integration/test_env_params_error_order.rs"]
 mod test_env_params_error_order;
+#[path = "integration/test_env_params_exclusive_group.rs"]
+mod test_env_params_exclusive_group;
+#[path = "integration/test_env_params_external.rs"]
+mod test_env_params_external;
 #[path = "integration/test_env_params_host_requirements.rs"]
 mod test_env_params_host_requirements;
 #[path = "integration/test_env_params_job_creation.rs"]
 mod test_env_params_job_creation;
 #[path = "integration/test_env_params_known_enable_if.rs"]
 mod test_env_params_known_enable_if;
+#[path = "integration/test_env_params_known_host_requirements.rs"]
+mod test_env_params_known_host_requirements;
 #[path = "integration/test_env_params_path_defaults.rs"]
 mod test_env_params_path_defaults;
 #[path = "integration/test_env_params_range_expr.rs"]
@@ -81,6 +95,8 @@ mod test_format_string_scalars;
 mod test_host_requirements;
 #[path = "integration/test_host_scope_literal_paths.rs"]
 mod test_host_scope_literal_paths;
+#[path = "integration/test_int_64bit_range.rs"]
+mod test_int_64bit_range;
 #[path = "integration/test_job_cancelation_serde.rs"]
 mod test_job_cancelation_serde;
 #[path = "integration/test_job_creation_resolved_values.rs"]
@@ -139,3 +155,5 @@ mod test_template_variables;
 mod test_template_windows_paths;
 #[path = "integration/test_wrap_actions.rs"]
 mod test_wrap_actions;
+#[path = "integration/test_yaml_parser_budgets.rs"]
+mod test_yaml_parser_budgets;

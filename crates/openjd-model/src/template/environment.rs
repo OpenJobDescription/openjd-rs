@@ -10,6 +10,7 @@ use super::env_parameters::EnvironmentParameterDefinition;
 use super::expr_field::ExprField;
 use super::host_requirements::HostRequirements;
 use crate::format_string::FormatString;
+use crate::job::EnvironmentStatus;
 use crate::types::{EndOfLine, FileType};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -30,7 +31,7 @@ pub struct Environment {
     /// `ENV_PARAMS` and on a `stepEnvironments` entry, and checks the
     /// number of definitions, their names and each definition's own
     /// constraints (§4.5). Job creation computes from it each Step's
-    /// effective values for a Job Environment the Step's Sessions enter
+    /// effective values for an Environment of the Job the Step's Sessions enter
     /// (§3.2.2), and binds each parameter's `Env.Param.*` and
     /// `Env.RawParam.*` as unresolved for the Environment's carried-forward
     /// checks.
@@ -51,7 +52,10 @@ pub struct Environment {
     /// (an empty object means no requirements). Template validation rejects
     /// the field without `ENV_PARAMS` and on a `stepEnvironments` entry, and pass 8
     /// checks its format strings in the Environment's §7.3.2 scope. Job
-    /// creation does not read it.
+    /// creation resolves it for each Step whose Sessions enter the
+    /// Environment, with that Step's effective values, and combines it with
+    /// the Step's own (§3.3.3, §7.4.1 step 8); in a document that does not
+    /// list `ENV_PARAMS` it is not read.
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub host_requirements: Option<HostRequirements>,
     /// §4 item 6 `enableIf` (`ENV_PARAMS` extension): an expression field of
@@ -60,7 +64,16 @@ pub struct Environment {
     /// a `stepEnvironments` entry, and an Environment Template's
     /// `environment`. Template validation rejects the field without
     /// `ENV_PARAMS`, and pass 8 checks it in its §7.3.2 scope with the
-    /// expression-field checker. Job creation does not read it.
+    /// expression-field checker. Job creation resolves it once for each
+    /// Step that the Environment applies to (§3.2 constraint 7): for an
+    /// Environment of the Job, in its `hostRequirements` scope with that
+    /// Step's concrete effective values for it (§3.2.2 item 2; it is not
+    /// evaluated, and does not disable the Environment, when it reads a
+    /// value that is missing, fails to resolve, or does not convert); for a
+    /// Step Environment, in the Step's template scope. A Step for which it is
+    /// `false` does not enter the Environment, and it never decides
+    /// constraint 7 (§4 item 6, §7.4.1 step 6). In a document that does
+    /// not list `ENV_PARAMS` it is not read.
     #[serde(default, deserialize_with = "super::expr_field::deserialize_enable_if")]
     pub enable_if: Option<ExprField>,
     /// §4 item 7 `exclusiveGroup` (`ENV_PARAMS` extension): a name shared
@@ -68,7 +81,8 @@ pub struct Environment {
     /// Template validation checks that the value is an `<Identifier>`
     /// (§7.1), and rejects the field without `ENV_PARAMS`, on a
     /// `stepEnvironments` entry, and on an Environment with `activation:
-    /// ALWAYS` (constraint 1). Job creation does not read it.
+    /// ALWAYS` (constraint 1). Job creation decides each Step's group at
+    /// §7.4.1 step 6 (`Superseded`).
     #[serde(default, deserialize_with = "super::deserialize_present")]
     pub exclusive_group: Option<String>,
     pub script: Option<EnvironmentScript>,
@@ -83,32 +97,61 @@ impl Environment {
     /// behaves as one with `activation: ALWAYS` and no `enableIf`, except
     /// that a Step's disabled `environment:` entry for it has no effect and
     /// is not an error (§4 item 4, §3.2 item 3.2). This method does not know the document, so it returns the value as
-    /// written, or `BY_DEFAULT`. In a Job Template that does not list
-    /// `ENV_PARAMS` the two readings agree: no Step has an `environment:`
-    /// entry and no Environment has an `enableIf`, so every Session enters
-    /// every Job Environment either way.
+    /// written, or `BY_DEFAULT`. For an Environment of a Job Template that does not
+    /// list `ENV_PARAMS` the two readings agree: no Step has an `environment:`
+    /// entry and the Environment has no `enableIf`, so every Session enters
+    /// it either way.
     #[must_use]
     pub fn activation(&self) -> EnvironmentActivation {
         self.activation.unwrap_or_default()
     }
 
-    /// Whether a Step's Sessions are known before the Job is created to enter
-    /// the Environment (§4, after item 10), where `enabled` is what its own
-    /// `enableIf` is known to be (§7.6 rule 5; `Some(true)` when absent) and
-    /// `entry` what the Step's `environment:` entry for it is known to be:
-    /// always for `ALWAYS`, which cannot be disabled or declined (§3.2.2
-    /// item 6); for `BY_DEFAULT` when its `enableIf` is known to be `true`
-    /// and the Step has no entry for it or one known to be enabled (a
-    /// disabled entry declines it, and one not known may, §3.2 item
-    /// 3.2); and for `ON_REQUEST` when its `enableIf` is known to be `true`
-    /// and an entry known to be enabled requests it.
+    /// What §7.4.1 steps 4 and 6 decide about the Environment, an
+    /// Environment of the Job from a document that lists `ENV_PARAMS` exactly when
+    /// `lists_env_params`, for one Step (§4, after item 10), before the
+    /// `exclusiveGroup` rule (§4 item 7): `entry` is what the Step's
+    /// `environment:` entry for it is (§3.2 item 3.2) and `enabled` what its
+    /// own `enableIf` is for the Step (§4 item 6; `Some(true)` when absent),
+    /// each `None` or [`KnownEntry::NotKnown`] when that is not known.
     ///
-    /// This is before the `exclusiveGroup` rule (§4 item 7). It is not what
-    /// constraint 7 reads: whether an Environment applies to a Step does not
+    /// Template validation decides with what is known before the Job is
+    /// created (§7.6 rule 5), job creation with what it evaluated, so the
+    /// two read the rule from one place; [`decide_job_environments`] then
+    /// applies the `exclusiveGroup` rule. It applies, or not, by its
+    /// `activation` and the entry ([`applies`](Self::applies)). One that
+    /// applies is entered when it cannot be disabled (`ALWAYS`, for which an
+    /// `enableIf` that is `false` is an error the caller reports, §3.2.2
+    /// item 6) or its `enableIf` is `true`, and disabled when that is
+    /// `false`. One that does not apply is declined by a disabled entry
+    /// (`BY_DEFAULT`), or not considered.
+    ///
+    /// Whether it applies is not what constraint 7 reads: that does not
     /// depend on its `enableIf` or its group (§3.2 constraint 7).
-    pub(crate) fn certainly_entered(&self, enabled: Option<bool>, entry: KnownEntry) -> bool {
-        self.applies(true, entry) == KnownApplicability::Applies
-            && (!self.activation().can_be_disabled() || enabled == Some(true))
+    pub(crate) fn step_status(
+        &self,
+        lists_env_params: bool,
+        entry: KnownEntry,
+        enabled: Option<bool>,
+    ) -> KnownStatus {
+        match self.applies(lists_env_params, entry) {
+            KnownApplicability::NotKnown => KnownStatus::NotKnown,
+            KnownApplicability::DoesNotApply => {
+                if self.disabled_entry_effect(lists_env_params) == DisabledEntryEffect::Declines {
+                    KnownStatus::Known(EnvironmentStatus::Declined)
+                } else {
+                    KnownStatus::NotConsidered
+                }
+            }
+            KnownApplicability::Applies => {
+                if !self
+                    .effective_activation(lists_env_params)
+                    .can_be_disabled()
+                {
+                    return KnownStatus::Known(EnvironmentStatus::Entered);
+                }
+                KnownStatus::from_enable_if(enabled)
+            }
+        }
     }
 
     /// The `activation` the Environment behaves with in a document that
@@ -163,6 +206,114 @@ impl Environment {
     }
 }
 
+/// What §7.4.1 steps 4 and 6 decide about one Environment of the Job for one Step
+/// ([`decide_job_environments`]): its status, and for a superseded one,
+/// the index of the member of its `exclusiveGroup` that the Step's Sessions
+/// enter, when that is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepDecision {
+    /// Its status, as far as it is known.
+    pub(crate) status: KnownStatus,
+    /// For a `Superseded` one, the Environment (its index in the input)
+    /// that superseded it, when that is known; `None` otherwise.
+    pub(crate) superseded_by: Option<usize>,
+}
+
+/// §7.4.1 steps 4 and 6 for one Step: what is decided about each of `envs`,
+/// the Job's Environments in its Environment order, each with whether its
+/// document lists `ENV_PARAMS` and what the Step's `environment:` entry for
+/// it is ([`Environment::step_status`]),
+/// and then the `exclusiveGroup` rule over them (§4 item 7, and the
+/// paragraph after item 10). Template validation decides with what it
+/// knows, job creation with what it evaluated, so the two read the rule
+/// from one place.
+///
+/// The Environments are taken in order. One that does not apply to the
+/// Step is declined or not considered. For one that applies, or may apply:
+///
+/// - when an earlier one of its group would be entered by itself (applies
+///   and its own `enableIf` is known to be `true`), it is `Superseded` if it
+///   certainly applies, and not known otherwise; `superseded(i)` is called
+///   for each superseded one, and `superseded_by` names the earlier one when
+///   that one is certainly entered;
+/// - otherwise `enabled(i)` is its own `enableIf` for the Step (`None` when
+///   not known), which decides its status; a grouped one is certain only
+///   when no earlier one of its group may take the group, and one that is
+///   not disabled may take it.
+///
+/// `earlier_documents_known` is whether every document that comes before
+/// these Environments in the Job's Environment order is known. When it is
+/// not, as at template validation, which is not given the Environment
+/// Templates to be attached, an attached Environment may take any group
+/// first, so a grouped Environment is never certainly entered or disabled,
+/// though one is still certainly superseded by an earlier one that would be
+/// entered by itself. Template validation's value checks apply the same
+/// reading, that a grouped `jobEnvironments` entry is never certainly entered, on
+/// their own (`IndexedJobEnvironment::checks_values`). An Environment of a
+/// document that does not list `ENV_PARAMS` has no group.
+///
+/// An Environment whose `decides` flag is `false` (a `jobEnvironments`
+/// entry whose name an earlier one has, a template-validation error that
+/// job creation also meets in an edited template) gets the status of step
+/// 4 alone and takes no part in a group; `enabled` and `superseded` are not
+/// called for it.
+pub(crate) fn decide_job_environments<'e>(
+    envs: impl IntoIterator<Item = (&'e Environment, bool, KnownEntry, bool)>,
+    earlier_documents_known: bool,
+    mut enabled: impl FnMut(usize) -> Option<bool>,
+    mut superseded: impl FnMut(usize),
+) -> Vec<StepDecision> {
+    // Per group: the first member that may take it, whether that one
+    // certainly does, and whether one would be entered by itself.
+    let mut groups: HashMap<&str, (usize, bool, bool)> = HashMap::new();
+    let mut decisions = Vec::new();
+    for (i, (env, lists_env_params, entry, decides)) in envs.into_iter().enumerate() {
+        let applies = env.applies(lists_env_params, entry);
+        if !decides || applies == KnownApplicability::DoesNotApply {
+            decisions.push(StepDecision {
+                status: env.step_status(lists_env_params, entry, Some(true)),
+                superseded_by: None,
+            });
+            continue;
+        }
+        let certain = applies == KnownApplicability::Applies;
+        let group = env.effective_exclusive_group().filter(|_| lists_env_params);
+        if let Some(&(first, first_certain, true)) = group.and_then(|g| groups.get(g)) {
+            let status = if certain {
+                superseded(i);
+                KnownStatus::Known(EnvironmentStatus::Superseded)
+            } else {
+                KnownStatus::NotKnown
+            };
+            decisions.push(StepDecision {
+                status,
+                superseded_by: (certain && first_certain).then_some(first),
+            });
+            continue;
+        }
+        let own_enable_if = enabled(i);
+        let status = env.step_status(lists_env_params, entry, own_enable_if);
+        let own = status.certainly_entered();
+        let status = match group {
+            // An earlier one of its group, or an earlier document's, may
+            // take the group.
+            Some(g) if !earlier_documents_known || groups.contains_key(g) => KnownStatus::NotKnown,
+            _ => status,
+        };
+        if let Some(g) = group.filter(|_| own_enable_if != Some(false)) {
+            groups
+                .entry(g)
+                .or_insert((i, status.certainly_entered(), false))
+                .2 |= own;
+        }
+        decisions.push(StepDecision {
+            status,
+            superseded_by: None,
+        });
+    }
+    decisions
+}
+
 /// What is known before the Job is created about whether an Environment
 /// applies to a Step (§4, after item 10; §7.6 rule 5): decided from its
 /// `activation` and the Step's entry, before its own `enableIf` and its
@@ -175,6 +326,40 @@ pub(crate) enum KnownApplicability {
     DoesNotApply,
     /// Not known before the Job is created; decided then.
     NotKnown,
+}
+
+/// What §7.4.1 steps 4 and 6 decide about one Environment for one Step, as
+/// far as their inputs are known ([`Environment::step_status`]). Job creation
+/// knows every input, so it never gets `NotKnown`; template validation gets
+/// it wherever an `enableIf` it depends on is not known (§7.6 rule 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KnownStatus {
+    /// The Step considers it, with this status.
+    Known(EnvironmentStatus),
+    /// The Step does not consider it: an `ON_REQUEST` one it does not
+    /// request.
+    NotConsidered,
+    /// Decided only when the Job is created.
+    NotKnown,
+}
+
+impl KnownStatus {
+    /// The status of an Environment that applies to the Step and can be
+    /// disabled, or of a Step Environment, whose own `enableIf` is
+    /// `enabled` (`None` when not known): entered when `true`, disabled
+    /// when `false`.
+    pub(crate) fn from_enable_if(enabled: Option<bool>) -> Self {
+        match enabled {
+            Some(true) => Self::Known(EnvironmentStatus::Entered),
+            Some(false) => Self::Known(EnvironmentStatus::Disabled),
+            None => Self::NotKnown,
+        }
+    }
+
+    /// Whether the Step's Sessions certainly enter it.
+    pub(crate) fn certainly_entered(self) -> bool {
+        self == Self::Known(EnvironmentStatus::Entered)
+    }
 }
 
 /// What a Step's `environment:` entry for one Environment is known to be
@@ -236,8 +421,8 @@ pub enum EnvironmentActivation {
     /// (§4 item 4, §3.2.2 item 6), and so is a Step's disabled
     /// `environment:` entry for it (§3.2 item 3.2). Template validation
     /// reports each one known then to be `false` (§7.6 rule 5), such as the
-    /// scalar or `"false"`, on the Environment or on an entry naming a Job
-    /// Environment. An
+    /// scalar or `"false"`, on the Environment or on an entry naming a
+    /// `jobEnvironments` entry. An
     /// Environment from a document that does not list `ENV_PARAMS` behaves
     /// as `ALWAYS`, but a disabled entry for it has no effect and is not an
     /// error (see [`Environment::activation`]).
@@ -445,19 +630,46 @@ mod tests {
         assert_eq!(grouped.effective_exclusive_group(), Some("G"));
     }
 
-    /// `certainly_entered` is `applies`, and for an Environment that is not
-    /// `ALWAYS`, an `enableIf` known to be `true`.
+    /// `step_status` over every `activation`, entry and `enableIf`, in a
+    /// document that lists `ENV_PARAMS` and in one that does not: what
+    /// template validation and job creation both decide from.
     #[test]
-    fn certainly_entered_combines_applies_with_the_enable_if() {
-        let by_default = env(ByDefault);
+    fn step_status_combines_applies_with_the_enable_if() {
+        use crate::job::EnvironmentStatus::{Declined, Disabled as Off, Entered};
+        use KnownStatus::{Known, NotConsidered, NotKnown as Unknown};
+        let by_enable_if = |e: Option<bool>| match e {
+            Some(true) => Known(Entered),
+            Some(false) => Known(Off),
+            None => Unknown,
+        };
         for enabled in [Some(true), None, Some(false)] {
-            let known_true = enabled == Some(true);
-            assert_eq!(by_default.certainly_entered(enabled, Absent), known_true);
-            assert_eq!(by_default.certainly_entered(enabled, Enabled), known_true);
-            assert!(!by_default.certainly_entered(enabled, NotKnown));
-            assert!(!by_default.certainly_entered(enabled, Disabled));
-            assert!(!env(OnRequest).certainly_entered(enabled, Absent));
-            assert!(env(Always).certainly_entered(enabled, Disabled));
+            for (activation, entry, want) in [
+                (Always, Absent, Known(Entered)),
+                (Always, Enabled, Known(Entered)),
+                (Always, Disabled, Known(Entered)),
+                (Always, NotKnown, Known(Entered)),
+                (ByDefault, Absent, by_enable_if(enabled)),
+                (ByDefault, Enabled, by_enable_if(enabled)),
+                (ByDefault, Disabled, Known(Declined)),
+                (ByDefault, NotKnown, Unknown),
+                (OnRequest, Absent, NotConsidered),
+                (OnRequest, Enabled, by_enable_if(enabled)),
+                (OnRequest, Disabled, NotConsidered),
+                (OnRequest, NotKnown, Unknown),
+            ] {
+                let e = env(activation);
+                assert_eq!(
+                    e.step_status(true, entry, enabled),
+                    want,
+                    "{activation:?} {entry:?} {enabled:?}"
+                );
+                assert_eq!(
+                    e.step_status(true, entry, enabled).certainly_entered(),
+                    want == Known(Entered)
+                );
+                // §4 item 4: without ENV_PARAMS it behaves as ALWAYS.
+                assert_eq!(e.step_status(false, entry, enabled), Known(Entered));
+            }
         }
     }
 
@@ -480,5 +692,174 @@ mod tests {
             EnvironmentActivation::default(),
             EnvironmentActivation::ByDefault
         );
+    }
+
+    /// `decide_job_environments` over a group in each input state, with
+    /// every earlier document known (job creation) and not (template
+    /// validation): who is entered, disabled, superseded or not known, and
+    /// who superseded whom; `enabled` is not called for one superseded or
+    /// one that does not apply, and `superseded` is called for each one
+    /// superseded.
+    #[test]
+    fn decide_job_environments_applies_the_group_rule() {
+        use crate::job::EnvironmentStatus::{Declined, Disabled as Off, Entered, Superseded};
+        use KnownStatus::{Known, NotConsidered, NotKnown as Unknown};
+        let grouped = |activation, group: &str| {
+            let mut e = env(activation);
+            e.exclusive_group = Some(group.into());
+            e
+        };
+        // Each row: the Environments with their entries and own enableIfs,
+        // then for known and not known earlier documents the decisions.
+        type Row<'a> = (
+            &'a str,
+            Vec<(Environment, KnownEntry, Option<bool>)>,
+            Vec<(KnownStatus, Option<usize>)>,
+            Vec<(KnownStatus, Option<usize>)>,
+        );
+        let g = |a| grouped(a, "G");
+        let rows: Vec<Row> = vec![
+            (
+                "the first enabled member is entered, the later superseded",
+                vec![
+                    (g(ByDefault), Absent, Some(true)),
+                    (g(ByDefault), Absent, Some(true)),
+                ],
+                vec![(Known(Entered), None), (Known(Superseded), Some(0))],
+                vec![(Unknown, None), (Known(Superseded), None)],
+            ),
+            (
+                "a disabled member lets the next in",
+                vec![
+                    (g(ByDefault), Absent, Some(false)),
+                    (g(ByDefault), Absent, Some(true)),
+                ],
+                vec![(Known(Off), None), (Known(Entered), None)],
+                vec![(Unknown, None), (Unknown, None)],
+            ),
+            (
+                "a member not known to be enabled may take the group",
+                vec![
+                    (g(ByDefault), Absent, None),
+                    (g(ByDefault), Absent, Some(true)),
+                    (g(ByDefault), Absent, Some(true)),
+                ],
+                vec![(Unknown, None), (Unknown, None), (Known(Superseded), None)],
+                vec![(Unknown, None), (Unknown, None), (Known(Superseded), None)],
+            ),
+            (
+                "an entry not known: not certain, but it may take the group",
+                vec![
+                    (g(ByDefault), NotKnown, Some(true)),
+                    (g(ByDefault), Absent, Some(true)),
+                    (g(OnRequest), NotKnown, Some(true)),
+                ],
+                vec![(Unknown, None), (Unknown, None), (Unknown, None)],
+                vec![(Unknown, None), (Unknown, None), (Unknown, None)],
+            ),
+            (
+                "declined and not requested members take no part",
+                vec![
+                    (g(ByDefault), Disabled, Some(true)),
+                    (g(OnRequest), Absent, Some(true)),
+                    (g(ByDefault), Absent, Some(true)),
+                ],
+                vec![
+                    (Known(Declined), None),
+                    (NotConsidered, None),
+                    (Known(Entered), None),
+                ],
+                vec![
+                    (Known(Declined), None),
+                    (NotConsidered, None),
+                    (Unknown, None),
+                ],
+            ),
+            (
+                "another group and an ungrouped one are decided alone",
+                vec![
+                    (g(ByDefault), Absent, Some(true)),
+                    (grouped(ByDefault, "H"), Absent, Some(true)),
+                    (env(ByDefault), Absent, Some(false)),
+                    (env(Always), Absent, Some(false)),
+                ],
+                vec![
+                    (Known(Entered), None),
+                    (Known(Entered), None),
+                    (Known(Off), None),
+                    (Known(Entered), None),
+                ],
+                vec![
+                    (Unknown, None),
+                    (Unknown, None),
+                    (Known(Off), None),
+                    (Known(Entered), None),
+                ],
+            ),
+            (
+                // Constraint 1, reported by template validation: an ALWAYS
+                // Environment's group has no effect.
+                "an ALWAYS member's group has no effect",
+                vec![
+                    (g(Always), Absent, Some(true)),
+                    (g(ByDefault), Absent, Some(true)),
+                ],
+                vec![(Known(Entered), None), (Known(Entered), None)],
+                vec![(Known(Entered), None), (Unknown, None)],
+            ),
+        ];
+        for (name, envs, known, not_known) in &rows {
+            for (earlier_known, want) in [(true, known), (false, not_known)] {
+                let mut asked = Vec::new();
+                let mut superseded = Vec::new();
+                let got = decide_job_environments(
+                    envs.iter().map(|(e, entry, _)| (e, true, *entry, true)),
+                    earlier_known,
+                    |i| {
+                        asked.push(i);
+                        envs[i].2
+                    },
+                    |i| superseded.push(i),
+                );
+                let got: Vec<_> = got.iter().map(|d| (d.status, d.superseded_by)).collect();
+                assert_eq!(
+                    &got, want,
+                    "{name}, earlier documents known: {earlier_known}"
+                );
+                for (i, (status, _)) in got.iter().enumerate() {
+                    assert_eq!(
+                        superseded.contains(&i),
+                        *status == Known(Superseded),
+                        "{name}: superseded({i})"
+                    );
+                    // Neither a superseded one nor one that does not apply
+                    // is asked for its enableIf.
+                    if *status == Known(Superseded)
+                        || envs[i].0.applies(true, envs[i].1) == KnownApplicability::DoesNotApply
+                    {
+                        assert!(!asked.contains(&i), "{name}: enabled({i})");
+                    }
+                }
+            }
+        }
+        // Without ENV_PARAMS there is no group, and every one is entered.
+        let envs = [g(ByDefault), g(ByDefault)];
+        let got = decide_job_environments(
+            envs.iter().map(|e| (e, false, Absent, true)),
+            true,
+            |_| Some(true),
+            |_| panic!("nothing is superseded"),
+        );
+        assert!(got.iter().all(|d| d.status == Known(Entered)));
+        // One that does not decide gets step 4's status alone.
+        let got = decide_job_environments(
+            envs.iter().map(|e| (e, true, Absent, false)),
+            true,
+            |_| panic!("not asked"),
+            |_| panic!("nothing is superseded"),
+        );
+        assert!(got
+            .iter()
+            .all(|d| d.status == Known(Entered) && d.superseded_by.is_none()));
     }
 }

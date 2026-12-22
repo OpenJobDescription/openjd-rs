@@ -26,7 +26,8 @@ pub struct SummaryArgs {
     #[arg(long = "extensions")]
     pub extensions: Option<String>,
 
-    /// Environment template files
+    /// Environment Template files, attached in the order given, as for
+    /// `openjd run` (repeatable)
     #[arg(long = "environment", alias = "env")]
     pub environments: Vec<PathBuf>,
 
@@ -65,21 +66,8 @@ pub fn execute(args: SummaryArgs) -> Result<(), Box<dyn std::error::Error>> {
         .filter_map(|p| p.description().map(|d| (p.name(), d)))
         .collect();
 
-    // Load environment templates
-    let mut env_templates = Vec::new();
-    for env_path in &args.environments {
-        let env_content = std::fs::read_to_string(env_path)?;
-        let env_value = parse::document_string_to_object(
-            &env_content,
-            crate::common::document_type(env_path),
-            &crate::common::caller_limits(),
-        )?;
-        env_templates.push(parse::decode_environment_template(
-            env_value,
-            Some(&supported_exts),
-            &crate::common::caller_limits(),
-        )?);
-    }
+    let env_templates =
+        crate::common::read_environment_templates(&args.environments, &supported_exts)?;
 
     // Parse parameters
     let input_values = crate::run::parse_cli_parameters(
@@ -92,10 +80,17 @@ pub fn execute(args: SummaryArgs) -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|| std::path::Path::new(".")),
     );
     let current_working_dir = crate::run::strip_extended_prefix(&std::env::current_dir()?);
+    // Attach the --environment templates as `openjd run` does, so each
+    // Step shows the effective Environment parameter values it would run
+    // with (`ENV_PARAMS`, Template Schemas §3.2.2), and preprocessing names
+    // each document as job creation does. The environment listings stay
+    // those of the Job Template.
+    let labels = crate::common::environment_labels(&args.environments);
+    let attached = crate::common::attach_environment_templates(&env_templates, &labels);
     let param_values = openjd_model::preprocess_job_parameters(
         &job_template,
         &input_values,
-        &env_templates,
+        &attached,
         &openjd_model::PathParameterOptions {
             job_template_dir: job_template_dir.to_str().unwrap_or("."),
             current_working_dir: current_working_dir.to_str().unwrap_or("."),
@@ -107,18 +102,91 @@ pub fn execute(args: SummaryArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     // Derive the context from the template itself — `create_job`
     // requires the context's revision/extensions to cover the
-    // template's — and carry the CLI's caller limits so job creation
-    // enforces the same caps the decode ran under.
-    let ctx = job_template
-        .default_validation_context()
-        .with_caller_limits(crate::common::caller_limits());
+    // template's — and carry the CLI's caller limits, as `openjd run`
+    // does.
+    let ctx = crate::common::submission_context(&job_template);
 
-    let the_job = openjd_model::create_job(&job_template, &param_values, &ctx)?;
+    let combined = openjd_model::create_job(&job_template, &attached, &param_values, &ctx)?;
+    // With `ENV_PARAMS`, each Step's Environment statuses and discarded
+    // host requirements (Template Schemas §3.3, §4 items 4, 6 and 7), from
+    // the combined Job, whose Steps carry them.
+    let details = lists_env_params(&combined, &env_templates);
+    let mut the_job = combined.clone();
+    let documents = the_job.job_environment_documents.take();
+    let own: Vec<_> = the_job
+        .job_environments
+        .take()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(i, _)| {
+            documents
+                .as_ref()
+                .is_none_or(|docs| matches!(docs[*i], job::Document::JobTemplate))
+        })
+        .map(|(_, env)| env)
+        .collect();
+    the_job.job_environments = (!own.is_empty()).then_some(own);
+    let details = details.then_some(StepDetails { job: &combined });
 
     if let Some(step_name) = &args.step {
-        output_step_summary(&the_job, step_name, &args.output)
+        output_step_summary(&the_job, details, step_name, &args.output)
     } else {
-        output_job_summary(&the_job, &param_order, &param_descriptions, &args.output)
+        output_job_summary(
+            &the_job,
+            details,
+            &param_order,
+            &param_descriptions,
+            &args.output,
+        )
+    }
+}
+
+/// Whether the Job Template or an attached Environment Template lists
+/// `ENV_PARAMS`, which decides whether the summary shows each Step's
+/// Environment set and combined host requirements. An attached
+/// Environment's `activation` and `hostRequirements` apply when its own
+/// document lists the extension, so it is enough for one document to;
+/// without it in any, the summary is unchanged.
+fn lists_env_params(
+    job: &job::Job,
+    env_templates: &[openjd_model::template::EnvironmentTemplate],
+) -> bool {
+    job.extensions
+        .iter()
+        .flatten()
+        .any(|e| *e == openjd_model::ModelExtension::EnvParams)
+        || env_templates.iter().any(|t| {
+            t.profile()
+                .has_extension(openjd_model::ModelExtension::EnvParams)
+        })
+}
+
+/// The combined Job, whose Steps carry the per-Step results the summary
+/// shows with `ENV_PARAMS`, index for index with the Job's Steps.
+#[derive(Clone, Copy)]
+struct StepDetails<'a> {
+    job: &'a job::Job,
+}
+
+/// The statuses of a Step with none: empty.
+static NO_STATUSES: job::StepEnvironmentStatuses = job::StepEnvironmentStatuses {
+    environments: Vec::new(),
+    optional_entries_not_found: Vec::new(),
+};
+
+impl<'a> StepDetails<'a> {
+    /// The details of the Step at `step_index`, which is `step`.
+    fn of(self, step_index: usize, step: &'a job::Step) -> EnvParamsDetails<'a> {
+        let combined = &self.job.steps[step_index];
+        EnvParamsDetails {
+            statuses: combined
+                .environment_statuses
+                .as_ref()
+                .unwrap_or(&NO_STATUSES),
+            host_requirements: step.host_requirements.as_ref(),
+            discarded: &combined.discarded_host_requirements,
+        }
     }
 }
 
@@ -147,6 +215,7 @@ fn step_total_tasks(step: &job::Step) -> Result<u64, String> {
 
 fn output_job_summary(
     job: &job::Job,
+    details: Option<StepDetails<'_>>,
     param_order: &[String],
     param_descriptions: &std::collections::HashMap<&str, &str>,
     output_format: &str,
@@ -156,7 +225,8 @@ fn output_job_summary(
     let step_summaries: Vec<StepInfo> = job
         .steps
         .iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(i, s)| {
             let total_tasks = step_total_tasks(s)?;
             let task_params: Vec<(String, String)> = s
                 .parameter_space
@@ -197,6 +267,8 @@ fn output_job_summary(
                 task_params,
                 envs,
                 deps,
+                env_params: s.environment_parameters.as_deref().unwrap_or_default(),
+                env_params_details: details.map(|d| d.of(i, s)),
             })
         })
         .collect::<Result<_, String>>()?;
@@ -257,14 +329,16 @@ fn output_job_summary(
 
 fn output_step_summary(
     job: &job::Job,
+    details: Option<StepDetails<'_>>,
     step_name: &str,
     output_format: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let step = job
+    let step_index = job
         .steps
         .iter()
-        .find(|s| s.name == step_name)
+        .position(|s| s.name == step_name)
         .ok_or_else(|| format!("Step '{step_name}' does not exist in Job '{}'.", job.name))?;
+    let step = &job.steps[step_index];
 
     let total_tasks = step_total_tasks(step)?;
     let task_params: Vec<(String, String)> = step
@@ -306,6 +380,8 @@ fn output_step_summary(
         task_params,
         envs,
         deps,
+        env_params: step.environment_parameters.as_deref().unwrap_or_default(),
+        env_params_details: details.map(|d| d.of(step_index, step)),
     };
     crate::common::print_cli_result(&result, output_format);
     Ok(())
@@ -316,17 +392,17 @@ fn output_step_summary(
 use crate::common::CliResult;
 use std::fmt;
 
-struct JobSummaryResult {
+struct JobSummaryResult<'a> {
     name: String,
     params: Vec<ParamInfo>,
-    step_summaries: Vec<StepInfo>,
+    step_summaries: Vec<StepInfo<'a>>,
     root_envs: Vec<EnvInfo>,
     step_envs: Vec<EnvInfo>,
     total_tasks: u64,
     total_envs: usize,
 }
 
-impl CliResult for JobSummaryResult {
+impl CliResult for JobSummaryResult<'_> {
     fn to_json_value(&self) -> serde_json::Value {
         let mut obj = serde_json::Map::new();
         obj.insert("status".into(), "success".into());
@@ -398,6 +474,15 @@ impl CliResult for JobSummaryResult {
                 if !s.deps.is_empty() {
                     m.insert("dependencies".into(), s.deps.len().into());
                 }
+                if !s.env_params.is_empty() {
+                    m.insert(
+                        "environment_parameters".into(),
+                        env_params_json(s.env_params),
+                    );
+                }
+                if let Some(d) = &s.env_params_details {
+                    d.insert_json(&mut m);
+                }
                 serde_json::Value::Object(m)
             })
             .collect();
@@ -406,7 +491,7 @@ impl CliResult for JobSummaryResult {
     }
 }
 
-impl fmt::Display for JobSummaryResult {
+impl fmt::Display for JobSummaryResult<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f)?;
         writeln!(f, "--- Summary for '{}' ---", self.name)?;
@@ -442,6 +527,10 @@ impl fmt::Display for JobSummaryResult {
             if !s.deps.is_empty() {
                 writeln!(f, "  {} dependencies", s.deps.len())?;
             }
+            if let Some(d) = &s.env_params_details {
+                d.write(f, "  ")?;
+            }
+            write_env_params(f, s.env_params, "  ")?;
             writeln!(f)?;
         }
         if self.total_envs > 0 {
@@ -466,16 +555,18 @@ impl fmt::Display for JobSummaryResult {
     }
 }
 
-struct StepSummaryResult {
+struct StepSummaryResult<'a> {
     job_name: String,
     step_name: String,
     total_tasks: u64,
     task_params: Vec<(String, String)>,
     envs: Vec<EnvInfo>,
     deps: Vec<String>,
+    env_params: &'a [job::EnvironmentParameterValues],
+    env_params_details: Option<EnvParamsDetails<'a>>,
 }
 
-impl CliResult for StepSummaryResult {
+impl CliResult for StepSummaryResult<'_> {
     fn to_json_value(&self) -> serde_json::Value {
         let mut obj = serde_json::Map::new();
         obj.insert("status".into(), "success".into());
@@ -512,11 +603,20 @@ impl CliResult for StepSummaryResult {
                     .collect::<Vec<_>>()),
             );
         }
+        if !self.env_params.is_empty() {
+            obj.insert(
+                "environment_parameters".into(),
+                env_params_json(self.env_params),
+            );
+        }
+        if let Some(d) = &self.env_params_details {
+            d.insert_json(&mut obj);
+        }
         serde_json::Value::Object(obj)
     }
 }
 
-impl fmt::Display for StepSummaryResult {
+impl fmt::Display for StepSummaryResult<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f)?;
         writeln!(
@@ -553,19 +653,309 @@ impl fmt::Display for StepSummaryResult {
                 writeln!(f)?;
             }
         }
+        if let Some(d) = &self.env_params_details {
+            writeln!(f)?;
+            d.write(f, "")?;
+        }
+        if !self.env_params.is_empty() {
+            writeln!(f)?;
+            write_env_params(f, self.env_params, "")?;
+        }
         Ok(())
     }
 }
 
 // --- Data types ---
 
-struct StepInfo {
+struct StepInfo<'a> {
     name: String,
     description: Option<String>,
     total_tasks: u64,
     task_params: Vec<(String, String)>,
     envs: Vec<String>,
     deps: Vec<String>,
+    env_params: &'a [job::EnvironmentParameterValues],
+    /// `Some` when the Job Template or an attached Environment Template
+    /// lists `ENV_PARAMS`.
+    env_params_details: Option<EnvParamsDetails<'a>>,
+}
+
+/// What the summary adds for a Step when the Job Template or an attached
+/// Environment Template lists `ENV_PARAMS`: the Environments its Sessions
+/// enter, the ones an `enableIf` disabled or an `exclusiveGroup`
+/// superseded for it (Template Schemas §4 items 6 and 7), the ones it
+/// declined (§3.2 item 3.2), its `required: false` entries that named
+/// nothing (§3.2.1 item 2), its combined host requirements (§3.3.3), and
+/// the requirements that resolved to nothing and were discarded (§3.3).
+struct EnvParamsDetails<'a> {
+    statuses: &'a job::StepEnvironmentStatuses,
+    host_requirements: Option<&'a job::HostRequirements>,
+    discarded: &'a [job::DiscardedHostRequirement],
+}
+
+/// One section of [`EnvParamsDetails`]: its JSON key and value, and its
+/// text heading and lines.
+struct Section {
+    key: &'static str,
+    json: serde_json::Value,
+    heading: &'static str,
+    lines: Vec<String>,
+}
+
+impl Section {
+    /// A section listing `items`, each as its JSON value and text line.
+    fn list(
+        key: &'static str,
+        heading: &'static str,
+        items: impl Iterator<Item = (serde_json::Value, String)>,
+    ) -> Self {
+        let (json, lines): (Vec<_>, Vec<_>) = items.unzip();
+        Self {
+            key,
+            json: json.into(),
+            heading,
+            lines: lines.into_iter().map(|l| format!("- {l}")).collect(),
+        }
+    }
+}
+
+/// An Environment as `{"name", "source"}` and as `Name (source)`.
+fn named(name: &str, source: String) -> (serde_json::Value, String) {
+    let line = format!("{name} ({source})");
+    (serde_json::json!({"name": name, "source": source}), line)
+}
+
+/// The source of a Step's status item: its declaring document, or
+/// `stepEnvironments` for the Step's own.
+fn status_source(s: &job::StepEnvironmentStatus) -> String {
+    match s.scope {
+        job::EnvironmentScope::Step => "stepEnvironments".to_string(),
+        _ => s.document.to_string(),
+    }
+}
+
+impl EnvParamsDetails<'_> {
+    /// The sections, in output order: `session_environments` always (in
+    /// the order the Sessions enter them; `(none)` in text when empty),
+    /// `host_requirements` when the Step has any, and each other one when
+    /// it has items.
+    fn sections(&self) -> Vec<Section> {
+        use openjd_model::job::EnvironmentStatus as S;
+        let envs = &self.statuses.environments;
+        let mut entered = Section::list(
+            "session_environments",
+            "Session environments",
+            envs.iter()
+                .filter(|s| s.status == S::Entered)
+                .map(|s| named(&s.environment, status_source(s))),
+        );
+        if entered.lines.is_empty() {
+            entered.lines.push("(none)".to_string());
+        }
+        let disabled = envs.iter().filter_map(|s| {
+            let status = match s.status {
+                S::Disabled => "disabled",
+                S::Superseded => "superseded",
+                // `Entered`, `Declined` (listed below), `NotKnown`.
+                _ => return None,
+            };
+            let (mut json, mut line) = named(&s.environment, status_source(s));
+            json["status"] = status.into();
+            line = format!("{line}: {status}");
+            if let Some(group) = &s.exclusive_group {
+                json["exclusive_group"] = group.as_str().into();
+            }
+            if let Some(w) = &s.superseded_by {
+                let (by, by_line) = named(&w.environment, w.document.to_string());
+                json["superseded_by"] = by;
+                line = format!("{line} by {by_line}");
+            }
+            Some((json, line))
+        });
+        let declined = envs
+            .iter()
+            .filter(|s| s.status == S::Declined)
+            .map(|s| named(&s.environment, status_source(s)));
+        let not_found = self.statuses.optional_entries_not_found.iter().map(|n| {
+            let (i, name) = (n.step_template_dependency_index, &n.environment);
+            let json =
+                serde_json::json!({"step_template_dependency_index": i, "environment": name});
+            (json, format!("dependencies[{i}]: {name}"))
+        });
+        let discarded = self.discarded.iter().map(|d| {
+            let kind = match d.kind {
+                job::HostRequirementKind::Amount => "amount",
+                job::HostRequirementKind::Attribute => "attribute",
+            };
+            let mut json = serde_json::json!({"kind": kind, "name": d.name});
+            let line = match &d.environment {
+                None => format!("{kind} {} (Step)", d.name),
+                Some(e) => {
+                    let (env, _) = named(&e.environment, e.document.to_string());
+                    json["environment"] = env;
+                    format!(
+                        "{kind} {} (Environment {}, {})",
+                        d.name, e.environment, e.document
+                    )
+                }
+            };
+            (json, line)
+        });
+        let mut sections = vec![entered];
+        sections.extend(
+            [
+                Section::list("disabled_environments", "Disabled environments", disabled),
+                Section::list("declined_environments", "Declined environments", declined),
+                Section::list(
+                    "optional_entries_not_found",
+                    "Optional entries not found",
+                    not_found,
+                ),
+            ]
+            .into_iter()
+            .filter(|s| !s.lines.is_empty()),
+        );
+        sections.extend(self.host_requirements.map(|hr| {
+            Section {
+                key: "host_requirements",
+                json: host_requirements_json(hr),
+                heading: "Host requirements",
+                lines: host_requirement_lines(hr)
+                    .into_iter()
+                    .map(|l| format!("- {l}"))
+                    .collect(),
+            }
+        }));
+        let discarded = Section::list(
+            "discarded_host_requirements",
+            "Discarded host requirements",
+            discarded,
+        );
+        sections.extend((!discarded.lines.is_empty()).then_some(discarded));
+        sections
+    }
+
+    /// Add each section to `m` under its key.
+    fn insert_json(&self, m: &mut serde_json::Map<String, serde_json::Value>) {
+        for s in self.sections() {
+            m.insert(s.key.into(), s.json);
+        }
+    }
+
+    /// Each section as its `Heading:` and one line per item, indented by
+    /// `indent`.
+    fn write(&self, f: &mut fmt::Formatter<'_>, indent: &str) -> fmt::Result {
+        for s in self.sections() {
+            writeln!(f, "{indent}{}:", s.heading)?;
+            for line in &s.lines {
+                writeln!(f, "{indent}  {line}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One line per requirement of `hr`: `name: min 1, max 2` for an amount,
+/// `name: anyOf a, b` or `name: allOf a, b` for an attribute.
+fn host_requirement_lines(hr: &job::HostRequirements) -> Vec<String> {
+    let mut lines = Vec::new();
+    for a in hr.amounts.iter().flatten() {
+        let bounds: Vec<String> = [("min", a.min), ("max", a.max)]
+            .iter()
+            .filter_map(|(k, v)| v.map(|v| format!("{k} {v}")))
+            .collect();
+        lines.push(format!("{}: {}", a.name, bounds.join(", ")));
+    }
+    for a in hr.attributes.iter().flatten() {
+        for (k, values) in [("anyOf", &a.any_of), ("allOf", &a.all_of)] {
+            if let Some(values) = values {
+                lines.push(format!("{}: {k} {}", a.name, values.join(", ")));
+            }
+        }
+    }
+    lines
+}
+
+/// `hr` as `{"amounts": [{name, min?, max?}], "attributes": [{name,
+/// anyOf?, allOf?}]}`, each list present when non-empty.
+fn host_requirements_json(hr: &job::HostRequirements) -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    if let Some(amounts) = hr.amounts.as_ref().filter(|a| !a.is_empty()) {
+        m.insert(
+            "amounts".into(),
+            amounts
+                .iter()
+                .map(|a| {
+                    let mut o = serde_json::Map::new();
+                    o.insert("name".into(), a.name.clone().into());
+                    if let Some(v) = a.min {
+                        o.insert("min".into(), v.into());
+                    }
+                    if let Some(v) = a.max {
+                        o.insert("max".into(), v.into());
+                    }
+                    serde_json::Value::Object(o)
+                })
+                .collect(),
+        );
+    }
+    if let Some(attributes) = hr.attributes.as_ref().filter(|a| !a.is_empty()) {
+        m.insert(
+            "attributes".into(),
+            attributes
+                .iter()
+                .map(|a| {
+                    let mut o = serde_json::Map::new();
+                    o.insert("name".into(), a.name.clone().into());
+                    if let Some(v) = &a.any_of {
+                        o.insert("anyOf".into(), v.clone().into());
+                    }
+                    if let Some(v) = &a.all_of {
+                        o.insert("allOf".into(), v.clone().into());
+                    }
+                    serde_json::Value::Object(o)
+                })
+                .collect(),
+        );
+    }
+    serde_json::Value::Object(m)
+}
+
+/// A Step's effective Environment parameter values (`ENV_PARAMS`), in the
+/// order its Sessions enter the Environments, as `[{environment, document,
+/// values: [{name, type, value}]}]`.
+fn env_params_json(values: &[job::EnvironmentParameterValues]) -> serde_json::Value {
+    serde_json::json!(values
+        .iter()
+        .map(|v| serde_json::json!({
+            "environment": v.environment,
+            "document": v.document.to_string(),
+            "values": crate::common::environment_parameter_entries(v)
+                .iter()
+                .map(|(n, t, v)| serde_json::json!({"name": n, "type": t, "value": v}))
+                .collect::<Vec<_>>(),
+        }))
+        .collect::<Vec<_>>())
+}
+
+/// `Environment parameters:` then, per Environment, `Name (document):` and
+/// one `- name (TYPE): value` line per parameter, indented by `indent`.
+fn write_env_params(
+    f: &mut fmt::Formatter<'_>,
+    values: &[job::EnvironmentParameterValues],
+    indent: &str,
+) -> fmt::Result {
+    if values.is_empty() {
+        return Ok(());
+    }
+    writeln!(f, "{indent}Environment parameters:")?;
+    for v in values {
+        writeln!(f, "{indent}  {} ({}):", v.environment, v.document)?;
+        for (name, ty, value) in crate::common::environment_parameter_entries(v) {
+            writeln!(f, "{indent}    - {name} ({ty}): {value}")?;
+        }
+    }
+    Ok(())
 }
 
 struct ParamInfo {

@@ -16,26 +16,32 @@
 //! - **All-or-nothing.** An environment that defines any of the three
 //!   wrap hooks must define all three.
 //! - **Single-layer.** At most one environment in the session stack
-//!   (the job environments and each step's step environments; with
-//!   `ENV_PARAMS`, each step's Environment set: the job environments its
-//!   sessions enter, by `activation` and its `environment:` entries, plus
-//!   its step environments, less any whose `enableIf` is `false`) may
-//!   define any wrap hook. With `ENV_PARAMS`, template validation counts
-//!   only the Environments certainly entered, and job creation checks each
-//!   Step's set as it decides it. Job creation does not yet apply an
-//!   Environment's own `enableIf` or `exclusiveGroup`
-//!   (`specs/model/job-creation.md`, "Environments and their values
-//!   (ENV_PARAMS)"), so it can reject a Job whose template validation
-//!   passed. Both stages report it with [`report_wrap_layers`], once for
+//!   (the `jobEnvironments` entries and each step's step environments; in
+//!   a Job Template that lists `ENV_PARAMS`, each step's Environment set:
+//!   the `jobEnvironments` entries its sessions enter, by `activation` and
+//!   its `environment:` entries, plus its step environments, less any whose
+//!   `enableIf` is `false`) may define any wrap hook. Template validation
+//!   of a Job Template that lists `ENV_PARAMS` counts only the Environments
+//!   certainly entered, and job creation checks each step's final set over
+//!   the Environments of the Job, attached ones included;
+//!   `check_environment_templates` counts the Environments of the Job
+//!   certainly entered with the attachments known. All three decide each
+//!   Environment's status with [`decide_job_environments`] and build a Step's layers from it with
+//!   [`wrap_layers`], and report it with [`report_wrap_layers`], once for
 //!   Steps with the same layers.
 //! - **EXPR prerequisite.** A template that lists `WRAP_ACTIONS` in
 //!   `extensions:` must also list `EXPR`.
 
+use super::env_params::{enable_if_reads, known_enable_if_for_step};
 use super::format_strings::KnownEnableIfs;
 use super::helpers::{steps_phrase, ByValues};
 use crate::error::{path_field, path_index, PathElement, ValidationErrors};
+use crate::job::EnvironmentStatus;
 use crate::template::actions::EnvironmentActions;
-use crate::template::{Environment, EnvironmentTemplate, JobTemplate};
+use crate::template::{
+    decide_job_environments, Environment, EnvironmentParameterDefinition, EnvironmentTemplate,
+    JobTemplate, KnownEntry, KnownStatus, StepTemplate,
+};
 use crate::types::{ModelExtension, ValidationContext};
 
 /// Check one environment's `<EnvironmentActions>` for wrap hook usage.
@@ -113,29 +119,23 @@ pub(crate) fn validate_wrap_actions_job_template(
     let active = ctx.profile.has_extension(ModelExtension::WrapActions);
     check_expr_prerequisite(ctx, errors);
 
-    // Single-wrap-layer enforcement (RFC 0008). A Session enters the Job
-    // Environments and one Step's Step Environments, so each Step's layers
-    // are the Job Environments and its own Step Environments that define a
+    // Single-wrap-layer enforcement (RFC 0008). A Session enters the `jobEnvironments`
+    // entries and one Step's Step Environments, so each Step's layers
+    // are the `jobEnvironments` entries and its own Step Environments that define a
     // wrap hook.
     let job_envs = jt.job_environments.as_deref().unwrap_or(&[]);
     for (k, env) in job_envs.iter().enumerate() {
         let path = path_index(&path_field(&[], "jobEnvironments"), k);
         check_env(env, &path, active, errors);
     }
-    // Without ENV_PARAMS every Step's Sessions enter the Job Environments,
+    // Without ENV_PARAMS every Step's Sessions enter the `jobEnvironments` entries,
     // so their layers are named once, and each Step adds only its own Step
-    // Environments'. With ENV_PARAMS which Job Environments a Step's
-    // Sessions certainly enter depends on the Step (§4, after item 10): its
-    // Job Environments by `activation`, own `enableIf` and the Step's entry
-    // for each, as far as each is known (§7.6 rule 5), and its
-    // `stepEnvironments` whose `enableIf` is known to be `true`. Anything
-    // not known is decided at job creation, which checks each Step's set as
-    // it decides it, so only a violation that holds whatever the
-    // expressions resolve to is reported here. Job creation does not yet
-    // apply an Environment's own `enableIf` or `exclusiveGroup`
-    // (`specs/model/job-creation.md`, "Environments and their values
-    // (ENV_PARAMS)"), so it can reject a Job whose template validation
-    // passed.
+    // Environments'. With ENV_PARAMS which `jobEnvironments` entries a Step's
+    // Sessions certainly enter depends on the Step (§4, after item 10):
+    // [`known_step_statuses`] decides them as job creation does, from what
+    // is known (§7.6 rule 5). Anything not known is decided at job
+    // creation, which checks the final set, so only a violation that holds
+    // whatever the expressions resolve to is reported here.
     let env_params = ctx.profile.has_extension(ModelExtension::EnvParams);
     let job_layers: Vec<String> = if env_params {
         Vec::new()
@@ -145,6 +145,11 @@ pub(crate) fn validate_wrap_actions_job_template(
             .filter(|env| env.defines_wrap_hooks())
             .map(|env| format!("'{}'", env.name))
             .collect()
+    };
+    let reads = if env_params {
+        job_environment_reads(jt, ctx)
+    } else {
+        Vec::new()
     };
     let mut steps = Vec::new();
     for (i, step) in jt.steps.iter().enumerate() {
@@ -156,38 +161,16 @@ pub(crate) fn validate_wrap_actions_job_template(
         if !active {
             continue;
         }
-        let mut own: Vec<String> = Vec::new();
-        if env_params {
-            // A grouped Job Environment is never certainly entered before
-            // the Environment Templates are known: one of its group may come
-            // first and supersede it (§4 item 7, and the paragraph after
-            // item 10).
-            own.extend(
-                job_envs
-                    .iter()
-                    .enumerate()
-                    .filter(|(k, env)| {
-                        env.defines_wrap_hooks()
-                            && env.effective_exclusive_group().is_none()
-                            && env.certainly_entered(
-                                known.job_environment(*k),
-                                known.entry_in_step(i, step, &env.name),
-                            )
-                    })
-                    .map(|(_, env)| format!("'{}'", env.name)),
-            );
-        }
-        own.extend(
-            step.step_environments
-                .iter()
-                .flatten()
-                .enumerate()
-                .filter(|(j, env)| {
-                    env.defines_wrap_hooks()
-                        && (!env_params || known.step_environment(i, *j) == Some(true))
-                })
-                .map(|(_, env)| format!("'{}' (stepEnvironments)", env.name)),
-        );
+        let step_envs = step.step_environments.iter().flatten();
+        let (job, own) = if env_params {
+            known_step_statuses(jt, &reads, known, i, step)
+        } else {
+            (
+                Vec::new(),
+                vec![KnownStatus::Known(EnvironmentStatus::Entered); step_envs.clone().count()],
+            )
+        };
+        let own = wrap_layers(job_envs.iter().zip(job), step_envs.zip(own));
         steps.push((i, step.name.as_str(), own));
     }
     report_wrap_layers(&job_layers, steps, |i, message| {
@@ -195,11 +178,133 @@ pub(crate) fn validate_wrap_actions_job_template(
     });
 }
 
+/// What template validation knows of `steps[i]` (`step`)'s Environments
+/// before the Job is created (§4, after item 10; §7.6 rule 5), by §7.4.1
+/// steps 4 and 6 as job creation takes them ([`decide_job_environments`]):
+/// each `jobEnvironments` entry's status from its `activation`, own `enableIf` (as
+/// [`known_enable_if_for_step`] knows it for the Step), the Step's entry
+/// for it and its `exclusiveGroup`, as far as each is known, and each Step
+/// Environment's from its `enableIf`. The Environment Templates to be
+/// attached are not known, and one of them may come first in a group and
+/// take it (§4 item 7), so a grouped `jobEnvironments` entry is never certainly
+/// entered or disabled; it is certainly superseded where an earlier one of
+/// its group would certainly be entered by itself. `reads` holds, per
+/// `jobEnvironments` entry, the definitions its own `enableIf` reads
+/// ([`job_environment_reads`]), found once for every Step.
+pub(crate) fn known_step_statuses(
+    jt: &JobTemplate,
+    reads: &[Vec<&EnvironmentParameterDefinition>],
+    known: &KnownEnableIfs,
+    i: usize,
+    step: &StepTemplate,
+) -> (Vec<KnownStatus>, Vec<KnownStatus>) {
+    let job_envs = jt.job_environments.as_deref().unwrap_or(&[]);
+    let entries: Vec<KnownEntry> = job_envs
+        .iter()
+        .map(|env| known.entry_in_step(i, step, &env.name))
+        .collect();
+    let enabled = |k: usize| {
+        let env = &job_envs[k];
+        // The Step's first entry naming it supplies its values (§3.2
+        // constraint 3 forbids a second).
+        let supplied = step
+            .dependencies
+            .iter()
+            .flatten()
+            .find(|d| d.environment() == Some(env.name.as_str()))
+            .and_then(|d| d.parameters.as_ref())
+            .map(|p| &p.0)
+            .filter(|_| entries[k] == KnownEntry::Enabled);
+        known_enable_if_for_step(known.job_environment(k), &reads[k], supplied)
+    };
+    let job = decide_job_environments(
+        job_envs
+            .iter()
+            .zip(&entries)
+            .map(|(env, &entry)| (env, true, entry, true)),
+        false,
+        enabled,
+        |_| {},
+    )
+    .into_iter()
+    .map(|d| d.status)
+    .collect();
+    let step_envs = (0..step.step_environments.iter().flatten().count())
+        .map(|j| KnownStatus::from_enable_if(known.step_environment(i, j)))
+        .collect();
+    (job, step_envs)
+}
+
+/// Per `jobEnvironments` entry of `jt`, the definitions its own `enableIf`
+/// reads ([`enable_if_reads`]), for [`known_step_statuses`].
+pub(crate) fn job_environment_reads<'a>(
+    jt: &'a JobTemplate,
+    ctx: &ValidationContext,
+) -> Vec<Vec<&'a EnvironmentParameterDefinition>> {
+    jt.job_environments
+        .iter()
+        .flatten()
+        .map(|env| enable_if_reads(env, ctx))
+        .collect()
+}
+
+/// One Step's layers for the single-layer rule (RFC 0008), the rule
+/// template validation and job creation share: each of
+/// `job_environments`, then each of `step_environments`, each with its
+/// status for the Step, that defines a wrap hook and is certainly entered
+/// ([`KnownStatus::certainly_entered`]), in that order, named for
+/// [`report_wrap_layers`]. The Job Template's own Environments are
+/// [`wrap_layers_of_documents`]' with no document named.
+pub(crate) fn wrap_layers<'e>(
+    job_environments: impl IntoIterator<Item = (&'e Environment, KnownStatus)>,
+    step_environments: impl IntoIterator<Item = (&'e Environment, KnownStatus)>,
+) -> Vec<String> {
+    wrap_layers_of_documents(
+        job_environments
+            .into_iter()
+            .map(|(env, status)| (env, None, status)),
+        step_environments,
+    )
+}
+
+/// [`wrap_layers`] over Environments of the Job from several documents:
+/// each of `job_environments` has the document that declares it, `None`
+/// for the Job Template, and an attached one's layer names its document,
+/// `'E' (conda.yaml)`.
+pub(crate) fn wrap_layers_of_documents<'e>(
+    job_environments: impl IntoIterator<
+        Item = (
+            &'e Environment,
+            Option<&'e crate::job::Document>,
+            KnownStatus,
+        ),
+    >,
+    step_environments: impl IntoIterator<Item = (&'e Environment, KnownStatus)>,
+) -> Vec<String> {
+    let layer = |env: &Environment, status: KnownStatus| {
+        status.certainly_entered() && env.defines_wrap_hooks()
+    };
+    job_environments
+        .into_iter()
+        .filter(|(env, _, status)| layer(env, *status))
+        .map(|(env, document, _)| match document {
+            None => format!("'{}'", env.name),
+            Some(document) => format!("'{}' ({document})", env.name),
+        })
+        .chain(
+            step_environments
+                .into_iter()
+                .filter(|(env, status)| layer(env, *status))
+                .map(|(env, _)| format!("'{}' (stepEnvironments)", env.name)),
+        )
+        .collect()
+}
+
 /// The `WRAP_ACTIONS` single-layer rule (RFC 0008) over `steps`. Each Step
 /// enters the `shared` layers (named once for all of them), then its own:
 /// each Step's index, name and own layers. A layer names an Environment
-/// that defines a wrap hook, in the order a Session enters them (the Job
-/// Environments, then the Step's `stepEnvironments`). Two or more in all is
+/// that defines a wrap hook, in the order a Session enters them (the `jobEnvironments`
+/// entries, then the Step's `stepEnvironments`). Two or more in all is
 /// an error. Steps with the same own layers get one, naming them, which
 /// goes to `report` with the index of the first. Memory is bounded by the
 /// names given, not by the Steps times the shared layers: Steps are grouped

@@ -369,6 +369,37 @@ fn evaluate_expression(
         .map_err(|e| format!("could not be evaluated: {e}"))
 }
 
+/// As [`resolve`], with `symtab` binding some values as `unresolved[T]`
+/// (Template Schemas §4 items 6 and 7, `ENV_PARAMS`): `Ok(None)` when the
+/// value is unresolved and its type fits `target`. So an error is returned
+/// only where it holds whatever the unresolved values are (a failed
+/// evaluation, a `null` or a concrete value that does not fit, or an
+/// unresolved value whose type does not fit), with one exception: an
+/// exceeded budget. With a value unresolved the evaluator also evaluates
+/// what a concrete value would skip (both branches of a conditional, `and`
+/// and `or` operands, a comprehension's body over an unresolved list, the
+/// later links of a chained comparison); their operations add to the count
+/// and their values to peak memory, and a budget exceeded that way is
+/// returned as a failed evaluation, though some concrete value would fit
+/// (`specs/model/job-creation.md`, "Budgets on these evaluations").
+pub(crate) fn resolve_partially(
+    field: &ExprField,
+    target: &ExprType,
+    symtab: &SymbolTable,
+    ev: &ExprFieldEval,
+) -> Result<Option<ExprValue>, String> {
+    let ExprField::Expression(source) = field else {
+        return scalar_value(field, target)
+            .expect("every non-expression form is a scalar or null")
+            .map(Some);
+    };
+    let value = evaluate_expression(source, symtab, ev)?;
+    if value.is_unresolved() {
+        return fit_type(&value, target).map(|()| None);
+    }
+    fit_result(value, target).map(Some)
+}
+
 /// An evaluated expression field's value checked against `target`, or the
 /// message for a `null` or a value that does not fit.
 fn fit_result(value: ExprValue, target: &ExprType) -> Result<ExprValue, String> {

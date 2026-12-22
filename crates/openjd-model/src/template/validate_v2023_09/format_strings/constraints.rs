@@ -341,7 +341,7 @@ impl ResolvedConstraint<'_> {
 /// The fully static resolved text, exactly as job creation's
 /// `resolve_string_with` would produce it: the display form, with a
 /// whole-field `null` interpolating as unset (`None` here).
-fn static_text(sr: &openjd_expr::StaticResolution) -> Option<String> {
+pub(super) fn static_text(sr: &openjd_expr::StaticResolution) -> Option<String> {
     match &sr.resolved_value {
         None | Some(ExprValue::Null) => None,
         Some(v) => Some(v.to_display_string()),
@@ -506,7 +506,11 @@ fn check_attribute_value(
 
 /// [`ResolvedConstraint::AttributeValueList`]. Only a fully static list can
 /// be checked; `null` omits the field (§3.3.2), and an unknown value is
-/// checked at job creation.
+/// checked at job creation. A list of more than 50 elements gets the one
+/// count error. Job creation's checks with values unresolved
+/// reword the two count messages here into a full resolution's
+/// (`create_job::host_requirements::count_wording`, which parses them), so
+/// a change to their text must change it there too.
 fn check_attribute_value_list(
     sr: &openjd_expr::StaticResolution,
     capability_name: &str,
@@ -531,6 +535,9 @@ fn check_attribute_value_list(
         return;
     }
     if elements.len() > 50 {
+        // As a full resolution does at job creation, the elements of a list
+        // past the maximum are not checked, so the errors stay bounded
+        // however long the list is.
         errors.add(
             path,
             format!(
@@ -538,6 +545,7 @@ fn check_attribute_value_list(
                 elements.len()
             ),
         );
+        return;
     }
     if single_valued && elements.len() > 1 {
         errors.add(
@@ -617,7 +625,7 @@ fn check_int(
             return;
         }
         Some(ExprValue::Int(v)) => *v,
-        Some(other) => match other.to_display_string().trim().parse::<i64>() {
+        Some(other) => match crate::numeric::parse_intstring(&other.to_display_string()) {
             Ok(v) => v,
             Err(_) => {
                 errors.add(path, parse_msg);

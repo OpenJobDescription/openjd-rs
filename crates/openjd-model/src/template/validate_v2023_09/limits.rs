@@ -85,7 +85,7 @@ pub fn enforce_limits(jt: &JobTemplate, limits: &EffectiveLimits, errors: &mut V
         }
     }
 
-    // Job environments
+    // jobEnvironments entries
     if let Some(envs) = &jt.job_environments {
         let envs_path = path_field(&root, "jobEnvironments");
         for (i, env) in envs.iter().enumerate() {

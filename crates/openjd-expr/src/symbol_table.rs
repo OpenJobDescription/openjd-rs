@@ -447,47 +447,68 @@ impl SerializedSymbolTable {
         Self(serde_json::to_value(st).expect("SymbolTable serialization cannot fail"))
     }
 
+    /// The transport array's entries, each `{name, type, value}` with its
+    /// name and type read and its value not yet decoded.
+    ///
+    /// Returns an error, before reading any entry, if the transport value
+    /// is not an array or holds more than [`MAX_SYMBOL_TABLE_ENTRIES`]
+    /// entries. Each entry is then read in turn: its `name` and `type` must
+    /// be strings, `type` must parse as an [`ExprType`], and `value` must be
+    /// present.
+    pub fn entries(
+        &self,
+    ) -> Result<
+        impl Iterator<Item = Result<SerializedSymbolTableEntry<'_>, SerializedSymbolTableError>>,
+        SerializedSymbolTableError,
+    > {
+        let arr = self
+            .0
+            .as_array()
+            .ok_or(SerializedSymbolTableError::NotAnArray)?;
+        if arr.len() > MAX_SYMBOL_TABLE_ENTRIES {
+            return Err(SerializedSymbolTableError::TooManyEntries(arr.len()));
+        }
+        Ok(arr.iter().enumerate().map(|(index, entry)| {
+            let name = entry
+                .get("name")
+                .and_then(|n| n.as_str())
+                .ok_or(SerializedSymbolTableError::NoName(index))?;
+            let type_str = entry
+                .get("type")
+                .and_then(|t| t.as_str())
+                .ok_or_else(|| SerializedSymbolTableError::NoType(name.to_string()))?;
+            let ty =
+                ExprType::parse(type_str).map_err(|e| SerializedSymbolTableError::BadType {
+                    name: name.to_string(),
+                    type_str: type_str.to_string(),
+                    reason: e.to_string(),
+                })?;
+            let value = entry
+                .get("value")
+                .ok_or_else(|| SerializedSymbolTableError::NoValue(name.to_string()))?;
+            Ok(SerializedSymbolTableEntry { name, ty, value })
+        }))
+    }
+
     /// Deserialize to a `SymbolTable` with the given path format.
     ///
     /// Path values in the transport format are plain strings; this method
     /// reconstructs them as `ExprValue::Path` with separators normalized
     /// to the specified format.
     ///
-    /// Returns an error if the transport array holds more than
-    /// [`MAX_SYMBOL_TABLE_ENTRIES`] entries.
+    /// Returns an error if [`entries`](Self::entries) does, or if a value
+    /// does not decode to its type.
     pub fn to_symtab(
         &self,
         path_format: crate::path_mapping::PathFormat,
     ) -> Result<SymbolTable, String> {
-        let arr = self
-            .0
-            .as_array()
-            .ok_or("SerializedSymbolTable: expected JSON array")?;
-        if arr.len() > MAX_SYMBOL_TABLE_ENTRIES {
-            return Err(format!(
-                "SerializedSymbolTable: too many entries ({}); maximum is {}",
-                arr.len(),
-                MAX_SYMBOL_TABLE_ENTRIES,
-            ));
-        }
         let mut st = SymbolTable::new();
-        for entry in arr {
-            let name = entry
-                .get("name")
-                .and_then(|n| n.as_str())
-                .ok_or("SerializedSymbolTable: missing 'name' field")?;
-            let type_str = entry
-                .get("type")
-                .and_then(|t| t.as_str())
-                .ok_or("SerializedSymbolTable: missing 'type' field")?;
-            let binding_type = ExprType::parse(type_str)
-                .map_err(|e| format!("SerializedSymbolTable: bad type '{type_str}': {e}"))?;
-            let raw_value = entry
-                .get("value")
-                .ok_or("SerializedSymbolTable: missing 'value' field")?;
-            let value = ExprValue::from_transport_value(raw_value, &binding_type, path_format)
+        for entry in self.entries().map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let value = entry
+                .decode(path_format)
                 .map_err(|e| format!("SerializedSymbolTable: {e}"))?;
-            st.set(name, value)
+            st.set(entry.name, value)
                 .map_err(|e| format!("SerializedSymbolTable: {e}"))?;
         }
         Ok(st)
@@ -505,6 +526,78 @@ impl<'de> serde::Deserialize<'de> for SerializedSymbolTable {
         Ok(Self(v))
     }
 }
+
+/// One `{name, type, value}` entry of a [`SerializedSymbolTable`], from
+/// [`SerializedSymbolTable::entries`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SerializedSymbolTableEntry<'a> {
+    /// The entry's `name`, a symbol path.
+    pub name: &'a str,
+    /// The entry's `type`, parsed.
+    pub ty: ExprType,
+    /// The entry's `value`, not yet decoded.
+    pub value: &'a serde_json::Value,
+}
+
+impl SerializedSymbolTableEntry<'_> {
+    /// Decode the value to its type, with path values in `path_format`
+    /// ([`ExprValue::from_transport_value`]).
+    pub fn decode(
+        &self,
+        path_format: crate::path_mapping::PathFormat,
+    ) -> Result<ExprValue, String> {
+        ExprValue::from_transport_value(self.value, &self.ty, path_format)
+    }
+}
+
+/// Why [`SerializedSymbolTable::entries`] rejected a transport value or one
+/// of its entries. A variant carries the entry's index or name; `Display`
+/// gives the message [`SerializedSymbolTable::to_symtab`] reports, which
+/// does not name the entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SerializedSymbolTableError {
+    /// The transport value is not a JSON array.
+    NotAnArray,
+    /// The array holds this many entries, more than [`MAX_SYMBOL_TABLE_ENTRIES`].
+    TooManyEntries(usize),
+    /// The entry at this index has no string `name`.
+    NoName(usize),
+    /// The entry with this name has no string `type`.
+    NoType(String),
+    /// The entry `name`'s `type` as written does not parse, for `reason`.
+    BadType {
+        /// The entry's name.
+        name: String,
+        /// The `type` as written.
+        type_str: String,
+        /// Why it does not parse.
+        reason: String,
+    },
+    /// The entry with this name has no `value`.
+    NoValue(String),
+}
+
+impl std::fmt::Display for SerializedSymbolTableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SerializedSymbolTable: ")?;
+        match self {
+            Self::NotAnArray => f.write_str("expected JSON array"),
+            Self::TooManyEntries(n) => write!(
+                f,
+                "too many entries ({n}); maximum is {MAX_SYMBOL_TABLE_ENTRIES}"
+            ),
+            Self::NoName(_) => f.write_str("missing 'name' field"),
+            Self::NoType(_) => f.write_str("missing 'type' field"),
+            Self::BadType {
+                type_str, reason, ..
+            } => write!(f, "bad type '{type_str}': {reason}"),
+            Self::NoValue(_) => f.write_str("missing 'value' field"),
+        }
+    }
+}
+
+impl std::error::Error for SerializedSymbolTableError {}
 
 /// Construct a [`SymbolTable`] from key-value pairs.
 ///

@@ -207,7 +207,7 @@ async fn run_scenario(scenario_path: &Path) {
 
     // Create job
     let ctx = job_template.default_validation_context();
-    let job = create_job(&job_template, &job_params, &ctx)
+    let job = create_job(&job_template, &[], &job_params, &ctx)
         .unwrap_or_else(|e| panic!("Failed to create job for '{}': {e}", scenario.name));
 
     // Select step

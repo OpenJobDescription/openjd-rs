@@ -55,6 +55,9 @@ pub enum SessionError {
 
     #[error("The session was canceled through its session-wide cancel token and cannot be continued.")]
     SessionCanceled,
+
+    #[error("Environment '{environment}': invalid Environment parameter values: {reason}")]
+    InvalidEnvironmentParameters { environment: String, reason: String },
 }
 ```
 
@@ -154,6 +157,27 @@ can't undo, `clear_ending_only()` refuses and leaves the session `ReadyEnding`; 
 `exit_environment()` and `cleanup()` remain. Per-action cancels (`cancel_action()` and
 `SessionCancelHandle`) don't raise this — they install a fresh token per action.
 
+### InvalidEnvironmentParameters
+
+Returned by `enter_environment` and `enter_environment_with_output` (ENV_PARAMS) when the
+`Env.RawParam.*` / `Env.Param.*` entries of the symbol table they enter with cannot be bound, for
+one of the reasons [session.md](session.md#enter-with-environment-parameter-values-env_params)
+lists: an entry that does not read, a name
+whose text after the prefix is not a parameter name (`[A-Za-z_][A-Za-z0-9_]*`) or that repeats, an `Env.Param`
+of type `path` or `list[path]`, an `Env.Param` with no `Env.RawParam` or of another type, a
+type that is not an Environment parameter's (a Job Parameter type available with `EXPR`),
+an `Env.RawParam` alone that is not a `string` or `list[string]`, or a value that does not
+decode. `environment` is the name of the Environment being entered, and `reason` names the
+symbol at fault. `reason` quotes each name, type, value or error text it
+repeats from the values whole when it has at most 100 characters, and otherwise as its first
+and last 50 characters with `...` between, so a long input does not make a long message;
+the `Runtime` error for a path value over `MAX_PATH_LEN` names the value `Env.Param.<name>`
+with the parameter name alone cut the same way (`reason` cuts the whole symbol, so the two
+keep different lengths of a long name). The check runs before any state for the Environment is
+recorded, so it is a rejection and the session stays `Ready`. It is a distinct variant,
+not `Runtime`, because it reports a caller error in the values rather than a failure of the
+session.
+
 ## Error Propagation Patterns
 
 ### Runner → Session
@@ -174,8 +198,11 @@ An error from `enter_environment`, `exit_environment`, `run_task` or `run_subpro
 one of two kinds:
 
 - **A rejection**, from the up-front checks: `InvalidState`, `DuplicateEnvironment`,
-  `MultipleWrapEnvironments`, `UnknownEnvironment`, `LifoViolation`, and `run_subprocess`'s
-  `Runtime` argument checks. It changes nothing: the state, the entered environments and
+  `MultipleWrapEnvironments`, `UnknownEnvironment`, `LifoViolation`, `run_subprocess`'s
+  `Runtime` argument checks, and, from `enter_environment` and
+  `enter_environment_with_output` given Environment parameter entries (ENV_PARAMS),
+  `InvalidEnvironmentParameters` and `Runtime` for a PATH value over the path mapping
+  limit. It changes nothing: the state, the entered environments and
   the last action's status are as they were, and no callback fires.
 - **A failed action**, for any error once the call is accepted. For a failure before the
   subprocess starts (building the symbol table, resolving an environment's `variables`,

@@ -21,7 +21,8 @@ use super::eval::FsEval;
 const MAX_LET_IDENTIFIER_LEN: usize = 512;
 
 /// The names `bindings` bind, in order: the text before each `=`, trimmed.
-fn let_name_strs(bindings: Option<&[String]>) -> impl Iterator<Item = &str> {
+/// Job creation reads a stopped Step's binding names with it too.
+pub(crate) fn let_name_strs(bindings: Option<&[String]>) -> impl Iterator<Item = &str> {
     bindings
         .into_iter()
         .flatten()
@@ -149,10 +150,14 @@ pub(super) fn evaluate_let_binding(
                 Ok(result) => {
                     // Set the binding in the symtab with its inferred value/type
                     // so subsequent bindings and format strings see the correct type.
-                    // `set` fails only when the key path collides with an existing
-                    // scalar or table, as a binding named like a scope root
-                    // (`Session`) does. Template validation reports the name, so
-                    // the binding is dropped and the scope keeps its symbol.
+                    // `set` fails only on a name that conflicts with an entry already
+                    // in the symtab: a scope root (`Session`), a dotted name under a
+                    // value (`Session.WorkingDirectory.x`), or an earlier binding (`a`
+                    // after `a.b`). Each such conflict involves a name the
+                    // `<UserIdentifier>` rule reports at template validation, so the
+                    // binding is dropped and ignoring the result is safe. A scope
+                    // added after the bindings (a wrap hook's) is merged over them
+                    // instead.
                     let _ = symtab.set(name, result);
                 }
                 Err(e) => {

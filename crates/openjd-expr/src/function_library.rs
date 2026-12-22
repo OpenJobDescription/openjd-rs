@@ -67,11 +67,221 @@ pub trait EvalContext {
     /// Pre-check that an allocation of `bytes` would not exceed the memory limit.
     /// Call before large allocations to avoid temporarily exceeding the limit.
     fn check_memory(&self, bytes: usize) -> Result<(), ExpressionError>;
+    /// Charge `bytes` to the memory budget until the function now running
+    /// returns, failing as [`Self::check_memory`] does when they don't fit.
+    /// [`compile_regex`] and [`PortableRegex::compile`] call it with the
+    /// compiled regex's estimated size, so a regex a function compiles is
+    /// charged while the function can hold it. The evaluator keeps the
+    /// charge and releases it when the function returns; the default only
+    /// checks. A custom context that accounts memory implements it to keep
+    /// the charge. It doesn't track memory a host function keeps after it
+    /// returns, such as a regex it stores, which is the host's own.
+    fn hold_call_memory(&mut self, bytes: usize) -> Result<(), ExpressionError> {
+        self.check_memory(bytes)
+    }
+    /// Compile `pattern` for a host function, unvalidated. The default
+    /// compiles on every call through [`compile_regex`], which charges
+    /// [`Self::count_ops`] an estimate of the parse's and the compile's
+    /// cost and [`Self::check_memory`] the parse's memory first, and
+    /// compiles with a 1 MiB compiled-program size limit.
+    ///
+    /// An implementer may override this to cache compiled regexes. To keep
+    /// the operation charges, an override compiles each cache miss through
+    /// [`compile_regex`]; the evaluator charges a hit no operations. The
+    /// entries it keeps are its own memory, outside the expression's memory
+    /// budget: no estimate of a host regex's size is public. The built-in regex
+    /// functions don't call this: their hook is
+    /// [`Self::get_or_compile_portable_regex`].
     fn get_or_compile_regex(&mut self, pattern: &str) -> Result<regex::Regex, ExpressionError> {
-        regex::RegexBuilder::new(pattern)
-            .size_limit(crate::eval::evaluator::REGEX_SIZE_LIMIT)
-            .build()
-            .map_err(|e| ExpressionError::new(format!("Invalid regex: {e}")))
+        compile_regex(self, pattern)
+    }
+    /// Validate and compile `pattern` for a built-in regex function: check
+    /// that it stays within the expression language's regex dialect, then
+    /// compile it (as `^(?:pattern)` with `anchored`, for `re_match`).
+    ///
+    /// The default is [`PortableRegex::compile`], which charges every call.
+    /// The evaluator overrides this to cache the result under the pattern
+    /// and `anchored`, charging a miss as the default does; a hit isn't
+    /// validated, compiled or charged again. Its cache holds at most 32
+    /// entries: when it is full, a miss evicts the releasable entry cached
+    /// first, and when a memory check would otherwise fail, it evicts every
+    /// releasable entry. So which lookups hit, and the operation count, are
+    /// the same on every run of one expression with the same inputs and
+    /// limits.
+    ///
+    /// This is the hook for caching the built-in functions' regexes;
+    /// [`Self::get_or_compile_regex`] is the one for host functions', and
+    /// neither calls the other. An override that caches keys its entries by
+    /// both `pattern` and `anchored`, which compile different regexes,
+    /// compiles each miss through [`PortableRegex::compile`], and returns a
+    /// clone of the cached [`PortableRegex`] on a hit, checking
+    /// [`PortableRegex::compile_memory`] as that method says, so a hit fits
+    /// exactly when a miss would. It charges a hit no operations, as the
+    /// evaluator does, or, to keep its operation count independent of what
+    /// it caches, [`PortableRegex::compile_ops`]. It owns its entries' memory: to keep them within a memory limit, it
+    /// charges each entry's [`PortableRegex::estimated_entry_bytes`] while
+    /// it keeps the entry, admits an entry only when that fits, and
+    /// releases the charge when it drops one. [`PortableRegex::compile`]
+    /// also holds the entry's size with [`Self::hold_call_memory`] for the
+    /// rest of the call; a cache that keeps the entry takes that hold over
+    /// as the entry's charge, rather than charging the entry beside it. A
+    /// context that wraps another forwards `hold_call_memory`. A built-in function holds the
+    /// returned `PortableRegex` for the rest of its call and makes further
+    /// memory checks, so a cache drops an entry, and releases its charge,
+    /// only between function calls. In the evaluator, a `PortableRegex` a
+    /// host function keeps after it returns keeps its entry cached and
+    /// charged for the rest of the evaluation. A `PortableRegex` can only be
+    /// built by `PortableRegex::compile`.
+    ///
+    /// # Errors
+    ///
+    /// "Empty regex pattern is not allowed", an "Unsupported regex feature"
+    /// or "Invalid regex pattern" error for what the dialect excludes, an
+    /// "Invalid regex" error from the compile (such as the size limit), or
+    /// the error [`Self::count_ops`] or [`Self::check_memory`] returns.
+    fn get_or_compile_portable_regex(
+        &mut self,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<PortableRegex, ExpressionError> {
+        PortableRegex::compile(self, pattern, anchored)
+    }
+}
+
+/// Compile `pattern` with a 1 MiB compiled-program size limit, charging
+/// `ctx` first: [`EvalContext::count_ops`] an estimate of the parse's and
+/// the compile's operations, and [`EvalContext::check_memory`] the parse's
+/// memory and then the build's (the compiled regex's estimated size, at
+/// least 1 MiB, with the literal prefilters it may keep, plus the
+/// compiler's working state), so a compile the budgets can't pay for never
+/// starts.
+///
+/// After the compile, it holds the regex's estimated size, prefilters
+/// included, with
+/// [`EvalContext::hold_call_memory`] for the rest of the running function.
+///
+/// This is the default [`EvalContext::get_or_compile_regex`]. An override
+/// that caches compiled regexes calls it on each cache miss, so a miss is
+/// charged as the default charges every call;
+/// the entries it keeps are its own memory.
+///
+/// # Errors
+///
+/// An "Invalid regex" error from the compile (such as the size limit), or
+/// the error [`EvalContext::count_ops`] or [`EvalContext::check_memory`]
+/// returns.
+pub fn compile_regex<C: EvalContext + ?Sized>(
+    ctx: &mut C,
+    pattern: &str,
+) -> Result<regex::Regex, ExpressionError> {
+    let (re, cost, _) = crate::functions::regex::compile_regex(ctx, pattern)?;
+    ctx.hold_call_memory(cost.entry_bytes)?;
+    Ok(re)
+}
+
+/// A compiled regex for the built-in regex functions: a pattern validated
+/// against the expression language's regex dialect, compiled, together
+/// with what a search with it costs the budgets.
+///
+/// Built-in functions obtain one from
+/// [`EvalContext::get_or_compile_portable_regex`] and charge each search
+/// before running it. Its fields are private, and the only constructor is
+/// [`Self::compile`]. Cloning one is cheap and shares the compiled regex.
+#[derive(Debug, Clone)]
+pub struct PortableRegex {
+    entry: Arc<crate::functions::regex::PortableEntry>,
+}
+
+impl PortableRegex {
+    /// Validate `pattern` for the built-in regex functions and compile it
+    /// (as `^(?:pattern)` with `anchored`), charging `ctx` before each
+    /// expensive step: the pattern's length and parse to
+    /// [`EvalContext::count_ops`] and [`EvalContext::check_memory`], the
+    /// compile's estimated operations, the build's memory (the compiled
+    /// regex's [`Self::estimated_entry_bytes`] plus the compiler's working
+    /// state; [`Self::compile_memory`] is the largest check) to
+    /// `check_memory`, and, for a pattern
+    /// with a capture group, the program units of the automaton its search
+    /// cost is read from; then it holds [`Self::estimated_entry_bytes`]
+    /// with [`EvalContext::hold_call_memory`] for the rest of the running
+    /// function. A cache in [`EvalContext::get_or_compile_portable_regex`]
+    /// calls this on each miss.
+    ///
+    /// # Errors
+    ///
+    /// As for [`EvalContext::get_or_compile_portable_regex`].
+    pub fn compile<C: EvalContext + ?Sized>(
+        ctx: &mut C,
+        pattern: &str,
+        anchored: bool,
+    ) -> Result<PortableRegex, ExpressionError> {
+        let (re, cost) = crate::functions::regex::compile_portable_regex(ctx, pattern, anchored)?;
+        ctx.hold_call_memory(cost.entry_bytes)?;
+        Ok(re)
+    }
+
+    /// The pattern the regex was compiled from: the validated pattern, or
+    /// `^(?:pattern)` for an anchored one.
+    pub fn as_str(&self) -> &str {
+        &self.entry.pattern
+    }
+
+    /// The memory to charge while the compiled regex is retained, such as
+    /// in a cache: an estimate of its heap, at least 1 MiB, with the literal
+    /// prefilters it may keep, plus the pattern as compiled. [`Self::compile`] projects it, with the compiler's
+    /// working state, before building the regex, and holds it after. A custom
+    /// cache in [`EvalContext::get_or_compile_portable_regex`] charges it
+    /// for each entry it keeps, and releases it when it drops the entry.
+    pub fn estimated_entry_bytes(&self) -> usize {
+        self.entry.entry_bytes
+    }
+
+    /// The operations [`Self::compile`] charged for this regex. The
+    /// evaluator's cache charges a hit none. A cache in
+    /// [`EvalContext::get_or_compile_portable_regex`] whose operation count
+    /// must not depend on what it caches charges a hit this many with
+    /// [`EvalContext::count_ops`].
+    pub fn compile_ops(&self) -> usize {
+        self.entry.charges.ops
+    }
+
+    /// The largest memory check [`Self::compile`] made for this regex,
+    /// with the regex not yet charged: at least
+    /// [`Self::estimated_entry_bytes`]. A lookup is checked against it, so
+    /// a hit fits exactly when a miss of the same pattern would: a cache
+    /// that returns this regex on a hit, with its entry charged, checks
+    /// `compile_memory() - estimated_entry_bytes()` with
+    /// [`EvalContext::check_memory`] before returning it. The entries it
+    /// keeps charged still count against later checks; the evaluator's
+    /// cache releases unused entries when a check would otherwise fail.
+    pub fn compile_memory(&self) -> usize {
+        self.entry.charges.peak_bytes
+    }
+
+    pub(crate) fn new(
+        pattern: String,
+        engine: crate::functions::regex::counted::CountedRegex,
+        search: crate::functions::regex::RegexSearchCost,
+        entry_bytes: usize,
+        charges: crate::functions::regex::CompileCharges,
+    ) -> PortableRegex {
+        PortableRegex {
+            entry: Arc::new(crate::functions::regex::PortableEntry {
+                pattern,
+                engine,
+                search,
+                entry_bytes,
+                charges,
+            }),
+        }
+    }
+
+    pub(crate) fn from_entry(entry: Arc<crate::functions::regex::PortableEntry>) -> PortableRegex {
+        PortableRegex { entry }
+    }
+
+    pub(crate) fn entry(&self) -> &Arc<crate::functions::regex::PortableEntry> {
+        &self.entry
     }
 }
 
@@ -207,7 +417,8 @@ impl FunctionLibrary {
     /// signature satisfies `matches` with one that returns
     /// `unresolved[R]`, `R` being that overload's return type. Use it only
     /// for overloads with a concrete return type: a type variable in `R`
-    /// would not be bound. The
+    /// would not be bound. `R` is joined with the return types of the
+    /// overloads with the same parameters, as static typing joins them. The
     /// signatures stay as they are, so type checking is unchanged; only a
     /// call with concrete arguments, which would otherwise be evaluated,
     /// gives an unresolved value instead. A name with no overloads is left
@@ -219,9 +430,17 @@ impl FunctionLibrary {
         if !entries.iter().any(|e| matches(&e.signature)) {
             return;
         }
-        for entry in Arc::make_mut(entries) {
-            if matches(&entry.signature) {
-                let ret = entry.signature.sig_return().clone();
+        let returns: Vec<Option<ExprType>> = entries
+            .iter()
+            .map(|e| {
+                matches(&e.signature).then(|| {
+                    same_parameters_overloads_return_type(entries.iter(), e, &HashMap::new())
+                        .expect("a concrete return type substitutes without deepening")
+                })
+            })
+            .collect();
+        for (entry, ret) in Arc::make_mut(entries).iter_mut().zip(returns) {
+            if let Some(ret) = ret {
                 entry.implementation = Arc::new(move |_, _| Ok(ExprValue::unresolved(ret.clone())));
             }
         }
@@ -247,8 +466,9 @@ impl FunctionLibrary {
     /// argument whose type is a union, or a list whose element type is one,
     /// is typed by each of its forms, the result being the union of the
     /// return types of the combinations that match (past 64 combinations,
-    /// as [`Self::derive_return_type`] types the arguments as they are). A
-    /// call with an argument of unknown type (`any`, a bare type variable)
+    /// as [`Self::derive_return_type`] types the arguments as they are),
+    /// each typed by the signature it matches and every other signature
+    /// with the same parameters. A call with an argument of unknown type (`any`, a bare type variable)
     /// is `any`, except a list concatenation, which has the operands'
     /// common element type or `list[any]`. A call that matches no
     /// signature is `any` rather than an error when an argument is of
@@ -497,7 +717,10 @@ impl FunctionLibrary {
     /// one, is typed by its forms (`int | string` as `int` and `string`,
     /// `list[int | nulltype]` as `list[int]` and `list[nulltype]`): the
     /// result is the union of the return types of the combinations of forms
-    /// that match, or `Ok(None)` when none does.
+    /// that match, or `Ok(None)` when none does. Signatures with the same
+    /// parameters, between which dispatch cannot choose, give the union of
+    /// their return types (`re_findall` is
+    /// `list[string] | list[list[string]]`).
     /// A list concatenation of known element types (a `range_expr` counting
     /// as a `list[int]`) has their common element type, as concatenating
     /// values gives, of unknown ones (or an operand of unknown type)
@@ -566,16 +789,18 @@ impl FunctionLibrary {
             .iter()
             .any(|t| t.code() == crate::types::TypeCode::Union);
         if !has_unions {
-            for entry in self.get_signatures(name) {
+            let entries = self.get_signatures(name);
+            for entry in entries {
                 if empty_list_overload_mismatch(entry, arg_types) {
                     continue;
                 }
                 if let Some(bindings) = entry.signature.match_call(arg_types) {
-                    return entry.signature.sig_return().substitute(&bindings).map(Some);
+                    return same_parameters_overloads_return_type(entries, entry, &bindings)
+                        .map(Some);
                 }
             }
             // Try coercion
-            for entry in self.get_signatures(name) {
+            for entry in entries {
                 if empty_list_overload_mismatch(entry, arg_types) {
                     continue;
                 }
@@ -583,7 +808,8 @@ impl FunctionLibrary {
                     try_coerce_types(arg_types, entry.signature.sig_params(), false)
                 {
                     if let Some(bindings) = entry.signature.match_call(&coerced) {
-                        return entry.signature.sig_return().substitute(&bindings).map(Some);
+                        return same_parameters_overloads_return_type(entries, entry, &bindings)
+                            .map(Some);
                     }
                 }
             }
@@ -948,7 +1174,8 @@ fn empty_list_overload_mismatch(entry: &FunctionEntry, arg_types: &[ExprType]) -
 }
 
 /// The return type of the first signature the dispatch phases match for
-/// `arg_types`, applied to types.
+/// `arg_types`, applied to types, joined with those of the signatures with
+/// the same parameters ([`same_parameters_overloads_return_type`]).
 fn phase_return_type(
     entries: &[FunctionEntry],
     arg_types: &[ExprType],
@@ -959,10 +1186,16 @@ fn phase_return_type(
         .filter(|e| !empty_list_overload_mismatch(e, arg_types))
         .collect();
     let entries = entries.as_slice();
+    let no_bindings = HashMap::new();
     // Phase 1: exact match (non-generic)
     for entry in entries {
         if !entry.signature.is_symbolic() && entry.signature.match_call(arg_types).is_some() {
-            return Ok(Some(entry.signature.sig_return().clone()));
+            return same_parameters_overloads_return_type(
+                entries.iter().copied(),
+                entry,
+                &no_bindings,
+            )
+            .map(Some);
         }
     }
     // Phase 2: coerced match (non-generic)
@@ -975,7 +1208,12 @@ fn phase_return_type(
             )
             .is_some()
         {
-            return Ok(Some(entry.signature.sig_return().clone()));
+            return same_parameters_overloads_return_type(
+                entries.iter().copied(),
+                entry,
+                &no_bindings,
+            )
+            .map(Some);
         }
     }
     // Phase 3: generic match, then generic with coercion
@@ -984,7 +1222,12 @@ fn phase_return_type(
             continue;
         }
         if let Some(bindings) = entry.signature.match_call(arg_types) {
-            return entry.signature.sig_return().substitute(&bindings).map(Some);
+            return same_parameters_overloads_return_type(
+                entries.iter().copied(),
+                entry,
+                &bindings,
+            )
+            .map(Some);
         }
         if let Some(coerced) = try_coerce_types(
             arg_types,
@@ -992,11 +1235,52 @@ fn phase_return_type(
             skip_receiver_coercion,
         ) {
             if let Some(bindings) = entry.signature.match_call(&coerced) {
-                return entry.signature.sig_return().substitute(&bindings).map(Some);
+                return same_parameters_overloads_return_type(
+                    entries.iter().copied(),
+                    entry,
+                    &bindings,
+                )
+                .map(Some);
             }
         }
     }
     Ok(None)
+}
+
+/// The return type of the overload `chosen` with `bindings`, joined with
+/// those of the other overloads in `entries` that have the same parameters.
+/// Dispatch cannot choose between such overloads from the argument types,
+/// so a run may return any of them: `re_findall` gives a `list[string]` or a
+/// `list[list[string]]` depending on the pattern's groups (2026-02 §2.2.5,
+/// which types it `list[string] | list[list[string]]`). Static typing of a
+/// call takes the first overload that matches, in [`phase_return_type`] and
+/// in [`FunctionLibrary::derive_return_type`], and
+/// [`FunctionLibrary::make_unresolved`] types a concrete call by its
+/// overload; all three join through this.
+///
+/// Returns [`ExpressionErrorKind::TypeTooDeep`] if a return type would be
+/// deeper than [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH).
+fn same_parameters_overloads_return_type<'e>(
+    entries: impl IntoIterator<Item = &'e FunctionEntry>,
+    chosen: &FunctionEntry,
+    bindings: &HashMap<crate::types::TypeCode, ExprType>,
+) -> Result<ExprType, ExpressionError> {
+    let params = chosen.signature.sig_params();
+    let mut returns = vec![chosen.signature.sig_return().substitute(bindings)?];
+    for entry in entries {
+        if std::ptr::eq(entry, chosen) || entry.signature.sig_params() != params {
+            continue;
+        }
+        let ret = entry.signature.sig_return().substitute(bindings)?;
+        if !returns.contains(&ret) {
+            returns.push(ret);
+        }
+    }
+    if returns.len() == 1 {
+        Ok(returns.remove(0))
+    } else {
+        ExprType::union(returns)
+    }
 }
 
 /// Try to coerce argument types to match parameter types.
@@ -1287,6 +1571,107 @@ mod tests {
             lib.derive_return_type("__add__", &[ExprType::INT, ExprType::INT])
                 .unwrap(),
             Some(ExprType::INT)
+        );
+    }
+
+    #[test]
+    fn overloads_with_the_same_parameters_type_a_call_with_every_return_type() {
+        // `re_findall` returns `list[string]` or `list[list[string]]`
+        // depending on the pattern; dispatch cannot tell from the argument
+        // types, so the call is typed with both, whether static typing
+        // derives it or calls it with an unresolved argument, exactly,
+        // with a coercion (`path` to `string`), or generically.
+        let mut lib = FunctionLibrary::new();
+        lib.register_sig("f", "(string, string) -> list[string]", dummy_impl)
+            .unwrap();
+        lib.register_sig("f", "(string, string) -> list[list[string]]", dummy_impl)
+            .unwrap();
+        lib.register_sig("f", "(int) -> int", dummy_impl).unwrap();
+        lib.register_sig("g", "(list[T1]) -> T1", dummy_impl)
+            .unwrap();
+        lib.register_sig("g", "(list[T1]) -> list[T1]", dummy_impl)
+            .unwrap();
+        lib.register_sig("h", "(list[T1], string) -> T1", dummy_impl)
+            .unwrap();
+        lib.register_sig("h", "(list[T1], string) -> list[T1]", dummy_impl)
+            .unwrap();
+        let both = ExprType::parse("list[string] | list[list[string]]").unwrap();
+        for args in [
+            [ExprType::STRING, ExprType::STRING],
+            [ExprType::PATH, ExprType::STRING],
+        ] {
+            assert_eq!(
+                lib.derive_return_type("f", &args).unwrap(),
+                Some(both.clone()),
+                "{args:?}"
+            );
+            let unresolved: Vec<ExprValue> =
+                args.iter().cloned().map(ExprValue::unresolved).collect();
+            assert_eq!(
+                lib.call("f", &unresolved, &mut MockCtx)
+                    .unwrap()
+                    .expr_type(),
+                ExprType::fixed(ExprType::unresolved(both.clone())),
+                "{args:?}"
+            );
+        }
+        // A different parameter list is not joined.
+        assert_eq!(
+            lib.derive_return_type("f", &[ExprType::INT]).unwrap(),
+            Some(ExprType::INT)
+        );
+        let list_int = ExprType::list(ExprType::INT).unwrap();
+        let generic = ExprType::parse("int | list[int]").unwrap();
+        assert_eq!(
+            lib.derive_return_type("g", std::slice::from_ref(&list_int))
+                .unwrap(),
+            Some(generic.clone())
+        );
+        assert_eq!(
+            lib.call(
+                "g",
+                &[ExprValue::unresolved(list_int.clone())],
+                &mut MockCtx
+            )
+            .unwrap()
+            .expr_type(),
+            ExprType::fixed(ExprType::unresolved(generic.clone()))
+        );
+        // Generic with a coercion (`path` to `string`).
+        let h_args = [list_int, ExprType::PATH];
+        assert_eq!(
+            lib.derive_return_type("h", &h_args).unwrap(),
+            Some(generic.clone())
+        );
+        let unresolved: Vec<ExprValue> =
+            h_args.iter().cloned().map(ExprValue::unresolved).collect();
+        assert_eq!(
+            lib.call("h", &unresolved, &mut MockCtx)
+                .unwrap()
+                .expr_type(),
+            ExprType::fixed(ExprType::unresolved(generic))
+        );
+    }
+
+    #[test]
+    fn make_unresolved_joins_overloads_with_the_same_parameters() {
+        let mut lib = FunctionLibrary::new();
+        lib.register_sig("f", "(string) -> list[string]", dummy_impl)
+            .unwrap();
+        lib.register_sig("f", "(string) -> list[list[string]]", dummy_impl)
+            .unwrap();
+        lib.register_sig("f", "(int) -> int", dummy_impl).unwrap();
+        lib.make_unresolved("f", |_| true);
+        let call = |arg: ExprValue| lib.call("f", &[arg], &mut MockCtx).unwrap().expr_type();
+        assert_eq!(
+            call(ExprValue::String("a".into())),
+            ExprType::fixed(ExprType::unresolved(
+                ExprType::parse("list[string] | list[list[string]]").unwrap()
+            ))
+        );
+        assert_eq!(
+            call(ExprValue::Int(1)),
+            ExprType::fixed(ExprType::unresolved(ExprType::INT))
         );
     }
 

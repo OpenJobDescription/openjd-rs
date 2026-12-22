@@ -88,10 +88,39 @@ pub(crate) fn float_fits_i64(v: f64) -> bool {
     (LOWER..-LOWER).contains(&v)
 }
 
-/// The exact i64 value of `v`, or `None` if `v` is not an integer exactly
-/// representable in i64. NaN and infinities fail the `fract()` test.
-pub(crate) fn float_as_exact_i64(v: f64) -> Option<i64> {
+/// The exact `i64` value of `v`, or `None` when `v` is not an integer in the
+/// 64-bit signed range: it has a fractional part, is NaN or an infinity, or
+/// lies outside `[-2^63, 2^63)`. It never saturates, as an `as i64` cast
+/// does, so `2^63` is `None` rather than `i64::MAX`.
+///
+/// This is the one home of the rule for reading a float as an integer. The
+/// implicit `float` to `int` conversion (Expression Language §1.2.3: an error
+/// "if value cannot be represented exactly"), the `int()` function, int-float
+/// equality and hashing all use it.
+pub fn float_as_exact_i64(v: f64) -> Option<i64> {
     (v.fract() == 0.0 && float_fits_i64(v)).then_some(v as i64)
+}
+
+/// The `i64` an integer string denotes: the `string` to `int` conversion of
+/// Expression Language §1.2.3, a base-10 integer with an optional sign, the
+/// `<intstring>` of Template Schemas §7.5. A string with a fraction or an
+/// exponent, such as `"1.5"`, is an error. White space around the integer is
+/// ignored, and white space is what [`str::trim`] removes (the Unicode
+/// `White_Space` property).
+///
+/// This is the one home of the rule. [`ExprValue::from_str_coerce`] with an
+/// `int` target is this function, and the error is the message it gives,
+/// quoting `s` as given: `Cannot convert '9223372036854775808' to int: number
+/// too large to fit in target type`.
+pub fn intstring_as_i64(s: &str) -> Result<i64, String> {
+    i64_from_number_text(s.trim(), s)
+}
+
+/// `text`, already stripped of whatever its caller strips, as an `i64`, with
+/// the message quoting `s`, the string the caller was given.
+fn i64_from_number_text(text: &str, s: &str) -> Result<i64, String> {
+    text.parse::<i64>()
+        .map_err(|e| format!("Cannot convert '{s}' to int: {e}"))
 }
 
 /// Budgeted equality for same-variant typed lists: O(1) length check,
@@ -456,14 +485,22 @@ impl Eq for ExprValue {}
 impl ExprValue {
     /// Create a list, promoting elements as needed. Produces old List variant for compatibility.
     fn make_list_string(v: Vec<String>) -> Self {
-        let heap =
-            v.len() * std::mem::size_of::<String>() + v.iter().map(|s| s.len()).sum::<usize>();
+        let (v, heap) = Self::string_list_heap(v);
         Self::ListString(v, heap)
     }
     fn make_list_path(v: Vec<String>, fmt: PathFormat) -> Self {
-        let heap =
-            v.len() * std::mem::size_of::<String>() + v.iter().map(|s| s.len()).sum::<usize>();
+        let (v, heap) = Self::string_list_heap(v);
         Self::ListPath(v, fmt, heap)
+    }
+    /// `v` with no spare capacity, and the heap it holds: its buffer and
+    /// each string's allocation. A `Vec<String>` collected from a
+    /// `Vec<ExprValue>` can keep the larger source buffer, so it is shrunk
+    /// to its length first.
+    fn string_list_heap(mut v: Vec<String>) -> (Vec<String>, usize) {
+        v.shrink_to_fit();
+        let heap = v.capacity() * std::mem::size_of::<String>()
+            + v.iter().map(|s| s.capacity()).sum::<usize>();
+        (v, heap)
     }
     /// Build a `ListList` whose element type is `elem_type` — for a
     /// non-empty list, the join of the element types computed by
@@ -530,7 +567,23 @@ impl ExprValue {
         elements: Vec<ExprValue>,
         hint_type: ExprType,
     ) -> Result<Self, crate::error::ExpressionError> {
-        ctx.check_memory(Self::estimate_list_heap_size(&elements))?;
+        // The list is built in `elements`' buffer, which can be larger than
+        // its length; a list of strings or paths is then shrunk into a
+        // buffer of its own, and a list of bools collected into one (which
+        // can grow to twice its length), with both live while it is copied.
+        let spare = elements.capacity().saturating_sub(elements.len());
+        let shrunk = match elements.first() {
+            Some(Self::String(_) | Self::Path { .. }) => {
+                elements.len().saturating_mul(std::mem::size_of::<String>())
+            }
+            Some(Self::Bool(_)) => elements.len().saturating_mul(2),
+            _ => 0,
+        };
+        ctx.check_memory(
+            Self::estimate_list_heap_size(&elements)
+                .saturating_add(spare.saturating_mul(std::mem::size_of::<ExprValue>()))
+                .saturating_add(shrunk),
+        )?;
         Self::make_list(elements, hint_type)
     }
 
@@ -888,10 +941,7 @@ impl ExprValue {
         number_text: fn(&str) -> &str,
     ) -> Result<Self, String> {
         match target.code() {
-            TypeCode::Int => number_text(s)
-                .parse::<i64>()
-                .map(ExprValue::Int)
-                .map_err(|e| format!("Cannot convert '{s}' to int: {e}")),
+            TypeCode::Int => i64_from_number_text(number_text(s), s).map(ExprValue::Int),
             TypeCode::Float => {
                 let text = number_text(s);
                 let v: f64 = text
@@ -1209,13 +1259,11 @@ impl ExprValue {
                 f.to_display_string()
             ));
         }
-        // Range check before the cast: `as i64` silently saturates for
-        // out-of-range values (e.g. 1e30 would become i64::MAX), so reject
-        // them with an integer overflow error instead.
-        if !float_fits_i64(v) {
-            return Err("Integer overflow: result is outside the 64-bit signed range".to_string());
-        }
-        Ok(ExprValue::Int(v as i64))
+        // A whole number outside the range is an integer overflow, never
+        // saturated: `float_as_exact_i64` does not cast an out-of-range value.
+        float_as_exact_i64(v).map(ExprValue::Int).ok_or_else(|| {
+            "Integer overflow: result is outside the 64-bit signed range".to_string()
+        })
     }
 
     /// `range_expr → list[int]`, the only list type a range expression

@@ -50,9 +50,11 @@ fn make_job(steps: Vec<(&str, Vec<&str>)>) -> Job {
                 resolved_symtab: None,
                 environment_parameters: None,
                 environment_statuses: None,
+                discarded_host_requirements: Vec::new(),
             })
             .collect(),
         job_environments: None,
+        job_environment_documents: None,
     }
 }
 

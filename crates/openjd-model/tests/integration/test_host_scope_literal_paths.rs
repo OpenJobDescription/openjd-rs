@@ -92,7 +92,7 @@ fn host_scope_literal_paths_pass_validation_and_job_creation() {
                 }
             };
             let ctx = jt.default_validation_context();
-            if let Err(e) = create_job(&jt, &HashMap::new(), &ctx) {
+            if let Err(e) = create_job(&jt, &[], &HashMap::new(), &ctx) {
                 failures.push(format!("{field}: {expr}\n  create_job: {e}"));
             }
         }
@@ -193,7 +193,7 @@ fn template_scope_paths_are_unresolved_in_host_scope() {
                 }
             };
             let ctx = jt.default_validation_context();
-            if let Err(e) = create_job(&jt, &HashMap::new(), &ctx) {
+            if let Err(e) = create_job(&jt, &[], &HashMap::new(), &ctx) {
                 failures.push(format!("{field}: {lets:?} {expr}\n  create_job: {e}"));
             }
         }

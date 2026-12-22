@@ -91,7 +91,7 @@ checks have nothing to walk). The checks run in this order, so errors are listed
 - With ENV_PARAMS, pass 6's host requirement checks and pass 8's checks of the
   environment's own ENV_PARAMS fields (see
   [Environment parameter scopes](#environment-parameter-scopes-env_params)) apply as for a
-  Job Environment.
+  `jobEnvironments` entry.
 - **Pass 10** — WRAP_ACTIONS gating (see below).
 - **Pass 11** — ENV_PARAMS gating and the structure of the environment's ENV_PARAMS fields
   (see below). With ENV_PARAMS, its `hostRequirements` gets pass 6's host-requirement checks.
@@ -169,7 +169,7 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   job creation does not, even when its context sets it. Entries are counted with or without
   ENV_PARAMS. The limit accepts any value, including one below the 50 entries that §3 item 4
   requires an implementation to accept.
-- Host requirements: a Step's, and with ENV_PARAMS a Job Environment's or an Environment
+- Host requirements: a Step's, and with ENV_PARAMS a `jobEnvironments` entry's or an Environment
   Template's (§4 item 5), each checked on its own (§3.3.3): amounts/attributes validation,
   capability name patterns, reserved scope checks (reserved scopes: `worker`, `job`, `step`, `task`),
   standard capability value validation. Expression-free amount `min`/`max` values must
@@ -203,7 +203,10 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   amount `min`/`max`
   that is a format string skips the non-negative, positive and `min <= max` bound checks
   here, and job creation re-applies all three on the resolved value
-  (`check_resolved_amount_bounds`). The same holds for `chunks.defaultTaskCount` and
+  (`check_resolved_amount_bounds`). With ENV_PARAMS, pass 8 makes the count rules and the
+  `min <= max` check earlier where what they need is known, a bound's value or an item's
+  count, which an item of type `string` has whatever its value (see "Host requirement
+  checks over values known in pass 8" below). The same holds for `chunks.defaultTaskCount` and
   `chunks.targetRuntimeSeconds`: decode reads `as_i64()`, which is `None` for a format
   string, and job creation rejects a resolved value below the §3.4.1.5 minimum rather than
   clamping it.
@@ -215,16 +218,13 @@ The largest pass. Validates template structure using `EffectiveRules`. Key check
   §3.3 constraint 1 does not apply, so `hostRequirements: {}` and empty `amounts` and
   `attributes` lists are valid. An amount with neither `min` nor `max` ("must have at least
   one of min or max.") and a literal `anyOf: []` or `allOf: []` ("must not be empty.") stay
-  errors. Since the specification discards at job creation a requirement that resolves to
-  nothing and applies constraints 3 and 4 to the requirements left (§3.3), the duplicate-name
-  check here
-  skips a requirement that may be discarded, judged from its text: an amount whose every
+  errors. Since job creation discards a requirement that resolves to nothing and applies
+  constraints 3 and 4 to the requirements left (§3.3), the duplicate-name check here skips a requirement that may be discarded, judged from its text: an amount whose every
   bound is a format string with expressions, or an attribute whose every field is written as
   one expression. Pass 8 also compares such a requirement when one of those fields is
   certainly present: fully static and not `null`, or of a static type, after coercion to the
-  field's target type, with no `nulltype` member (`{{Param.F}}` for a FLOAT `F`). The rest are
-  compared at job creation, after discarding; this crate's `create_job` does not discard yet,
-  so it compares them all. So a duplicate is reported early exactly when it holds
+  field's target type, with no `nulltype` member (`{{Param.F}}` for a FLOAT `F`). Job creation
+  compares the rest after discarding. So a duplicate is reported early exactly when it holds
   whatever the unknown values are (§7.6 rule 6). Without ENV_PARAMS nothing is discarded, and
   every literal duplicate is reported.
 
@@ -313,7 +313,7 @@ is an `<IntRangeExpr>` (Template Schemas §3.4.1.1.1), which needs no extension.
 ### Symbol Table Construction
 
 Pass 8 checks, in order, the Job Template's `name`, the `let` bindings and `hostRequirements`
-of each Step that has `hostRequirements`, each Job Environment, each Step's other fields, and,
+of each Step that has `hostRequirements`, each `jobEnvironments` entry, each Step's other fields, and,
 with EXPR, the comprehension-variable rules of every Environment's script. It builds these
 symbol tables, all from the document's own `parameterDefinitions`. `Param.<name>` has the
 parameter type's expression type, and `RawParam.<name>` the same except `string` for PATH and
@@ -323,7 +323,7 @@ no PATH `Param.*`, a PATH definition adds no `Param.<name>`.
 
 1. **Template scope** — `RawParam.*` and the non-PATH `Param.*`. The Job Template's `name`.
 2. **Job scope** — the template scope and, with EXPR, `Job.Name` (and `Job.EnvNames`, below).
-   The action timing fields of a Job Environment or an Environment Template.
+   The action timing fields of a `jobEnvironments` entry or an Environment Template.
 3. **Step template scope** — the job scope and, with EXPR, `Step.Name` and the Step's `let`
    bindings, whose errors are reported once (see [Let Binding Validation](#let-binding-validation)).
    The Step's `hostRequirements`, `parameterSpace` and action timing fields, the ENV_PARAMS
@@ -347,6 +347,23 @@ no PATH `Param.*`, a PATH definition adds no `Param.<name>`.
 The Step's `let` values are copied into the session and task scopes after the scope's other
 symbols, so a binding with a name the naming rule rejects can replace a symbol (a dotted name)
 or be dropped (`Session`).
+
+A name that fails its naming rule never makes the scope builders panic.
+`Task.File.<name>` and `Env.File.<name>` are bound for every embedded file.
+Names that pass `helpers::is_embedded_file_name` (the check pass 6 reports
+with) are bound first, and a later binding that conflicts with an earlier one
+is dropped. So with files `x` and `x.y`, in either order, `x`
+is bound, and a lone `x.y` is bound too, so a reference to it draws no
+"Undefined variable" error. A reference to a dropped name (`x.y` beside `x`)
+is reported at the reference. A `let` binding is dropped when its name
+conflicts with an entry already in the symtab: a scope root (`Session`), a
+dotted name under a value (`Session.WorkingDirectory.x`), or an earlier
+binding (`a` after `a.b`); each such conflict involves a name the
+`<UserIdentifier>` rule reports. The RFC 0008 wrap hook scopes
+(`WrappedAction.*`, `WrappedEnv.Name`, `WrappedStep.Name`) are added after the
+bindings and merged over them, so in a hook they replace a binding named
+`WrappedAction`, `WrappedEnv` or `WrappedStep`, and the hook's references to
+the scope resolve.
 
 Scope selection follows the spec's `@fmtstring` stage annotations, not the
 container: `timeout` and `notifyPeriodInSeconds` are plain `@fmtstring`
@@ -381,7 +398,7 @@ those fields and pass 8 does not check them.
 | `envParameterDefinitions[k] -> default` | the template scope and `Job.Name` |
 | an `environment:` entry's `parameters` values and `enableIf` | the Step template scope |
 | a Step Environment's `enableIf` | the Step template scope |
-| `hostRequirements`, and `enableIf`, of a Job Environment or an Environment Template | the template scope, `Job.Name`, `Job.EnvNames`, and the environment's own `Env.RawParam.*` of every type and `Env.Param.*` of types other than PATH and LIST[PATH] |
+| `hostRequirements`, and `enableIf`, of a `jobEnvironments` entry or an Environment Template | the template scope, `Job.Name`, `Job.EnvNames`, and the environment's own `Env.RawParam.*` of every type and `Env.Param.*` of types other than PATH and LIST[PATH] |
 
 A name outside the field's table is "Undefined variable". An Environment Template's tables use
 its own `parameterDefinitions`. A Step's own `hostRequirements` keep the Step template scope,
@@ -408,9 +425,18 @@ checked with the parameter's expression type as its target type (§3.2, §4.5 it
 it is checked in full, a static type that cannot convert (`{{ [1] }}` for an INT) is an error,
 as is a constant that cannot (`{{ 'abc' }}` for an INT), since static evaluation folds constants
 as it does for any EXPR-typed field. A value check that depends on what the expression reads is not
-made. A `default` has its target type, and so does an entry value for a Job
-Environment's parameter. An entry value for an external Environment has none, since that
+made. A `default` has its target type, and so does an entry value for a `jobEnvironments`
+entry's parameter. An entry value for an external Environment has none, since that
 Environment's definitions are not known before the Job is created.
+
+**Wording of a value's error.** A value with a target type that fails reads as job creation
+reports the same failure: "could not be resolved as a value of type INT: Index 5 out of bounds
+for list of length 1", followed by the expression and its caret, in place of pass 8's usual
+"Failed to parse interpolation expression at [0, 12]. ...". So one failing value, such as
+`{{ [1][5] }}` here and `{{ [1][Param.I] }}` with `I` of `5` at job creation, reads alike at both
+stages. A name that resolves nowhere (an undefined symbol, an unknown function or a member no
+type has) keeps pass 8's wording, since a template with one never reaches job creation, and so
+does a value without a target type.
 
 **A value that may not be evaluated** (Template Schemas §7.4.2, as the RFC 0011 change to the
 specification proposes it). Job creation may never evaluate a value, or may not
@@ -420,10 +446,11 @@ checks a part of an expression that a run may skip: only a name that resolves no
 exceeded budget are reported (`ExpressionError::is_independent_of_values`), along with
 the parse errors that decode reports for every format string. That is:
 
-- an entry value, unless job creation certainly resolves it: the entry names a Job
-  Environment that the Step certainly enters with the entry's values (the entry is absent or
+- an entry value, unless job creation certainly resolves it: the entry names a `jobEnvironments`
+  entry that the Step certainly enters with the entry's values (the entry is absent or
   known to be enabled, the Environment applies to the Step and has no `exclusiveGroup`, and it
-  is `ALWAYS` or its `enableIf` is known to be `true`), or the Environment's own `enableIf`
+  is `ALWAYS` or its `enableIf` is known not to disable it for the Step, see [Known enableIf
+  values](#known-enableif-values-env_params)), or the Environment's own `enableIf`
   reads the parameter, the entry is known to be enabled, the Environment applies to the Step, and it has
   no `exclusiveGroup`, since that `enableIf` is then evaluated for the Step with the value
   (§3.2.2 item 2). So an
@@ -457,12 +484,21 @@ every value not known at template validation bound to `unresolved[T]` of its typ
 error. These values decide only which errors template validation reports.
 
 An `ALWAYS` Environment cannot be disabled (§4 item 4, §3.2.2 item 6). Pass 11 reports one
-whose own `enableIf` is known to be `false`, on a Job Environment or an Environment Template,
+whose own `enableIf` is known to be `false`, on a `jobEnvironments` entry or an Environment Template,
 at its `enableIf`: "Environment 'Lic' has activation ALWAYS, so it cannot be disabled, but its
 enableIf is false for every Step (Template Schemas §4 item 4)." An `enableIf` that is not
 known is not reported. Every check that depends on
 whether a Step enters an `ALWAYS` Environment treats it as entered (§4 item 4;
-`EnvironmentActivation::applies`, `Environment::certainly_entered`).
+`EnvironmentActivation::applies`, `Environment::step_status`).
+
+What a `jobEnvironments` entry's own `enableIf` is known to be for one Step is what job creation would
+decide (`known_enable_if_for_step`). Job creation does not evaluate an `enableIf` that reads a
+value of the Step's that is missing, fails to resolve or does not convert, and the Environment is
+then not disabled (§3.2.2 item 2). So for a Step whose value it reads, supplied or the `default`,
+is missing (a constraint 7 error) or a literal that does not convert, it is known not to disable
+the Environment; for a Step whose value it reads is a format string, which may fail to resolve,
+a known `false` is not known; otherwise it is the known value above. The value checks of the
+Step's entry and the single-layer rule both read this.
 
 ### Step Scripts and SimpleActions
 
@@ -560,7 +596,7 @@ collection, so a range reads a failed binding as `unresolved(ANY)`, as the
 body does, and an `Undefined variable` error's suggestions there include the
 failed binding's name. When evaluating it
 reports nothing, the sites share one evaluation. Host requirements run for
-every Step before the Job Environments, so sharing with them keeps the
+every Step before the `jobEnvironments` entries, so sharing with them keeps the
 evaluated values until the Step's ranges and body run. Pass 8 keeps at most
 `RETAINED_SCOPE_BUDGET` (4 MiB, counted as requested allocation bytes) of
 them at once, and only scalar values whose size it can measure; past that
@@ -646,7 +682,7 @@ deferring it to job submission or the worker. Two stages of checking:
 | Field | Target type | Bound | Fully-static check |
 |---|---|---|---|
 | job `name` (Template Schemas §1.1.1) | `string` | ≤ `max_job_name_len` (128, 512 with FB1) | non-empty (§1.1.1 min 1); no Cc control characters |
-| attribute `anyOf`/`allOf` written as one expression (ENV_PARAMS, Template Schemas §3.3.2) | `list[string]?` | — | `null` omits the field; a list must have 1 to 50 elements, each passing `validate_attribute_capability_value` (an error is prefixed "list element i: "), and at most one for the `allOf` of a single-valued standard attribute (§3.3.2.1). A static type that is a list of numbers is rejected whether or not the value is static (see below) |
+| attribute `anyOf`/`allOf` written as one expression (ENV_PARAMS, Template Schemas §3.3.2) | `list[string]?` | — | `null` omits the field; a list must have 1 to 50 elements, each passing `validate_attribute_capability_value` (an error is prefixed "list element i: "), and at most one for the `allOf` of a single-valued standard attribute (§3.3.2.1); a list of more than 50 elements gets only the count error. A static type that is a list of numbers is rejected whether or not the value is static (see below) |
 | attribute `anyOf`/`allOf` values (Template Schemas §3.3.2.2) | `string? \| list[string]` | when certainly a string: ≤ 100; for a standard capability, ≤ longest allowed value | `validate_attribute_capability_value` (charset / allowed set) on the value, or on each element when a list flattens; `null` skips the element |
 | amount / attribute `name` (Template Schemas §3.3.1.1 / §3.3.2.1) | `string` | ≤ 100 | `helpers::check_capability_name` (length, pattern, reserved scope); then, across the requirements, uniqueness of the known names, and for a standard attribute name the standard-value and single-valued `allOf` checks on literal values |
 | task param STRING/PATH range elements (Template Schemas §3.4.2) | `string? \| list[string]` | when certainly a string: ≤ 1024 | ≤ 1024 chars per element (a list flattens); PATH elements additionally must be non-empty (see below); `null` skips the element |
@@ -750,7 +786,9 @@ Consequences of the target types worth naming:
   per path between the literals. The per-element constraints apply to
   each flattened element. Because null-skips can empty a list whose
   non-emptiness was checked on field presence at decode, job creation
-  re-checks after resolution ("has no elements after resolution"). A
+  re-checks after resolution ("... has no anyOf values after resolution", naming the
+  attribute and the Step or Environment, with ENV_PARAMS; "has no elements after resolution"
+  without it, and for a range). A
   range that is entirely one expression can also, with EXPR, use the whole-field
   `<ListExpressionString>` form (Expression Language §1.3.12 "Task
   Parameter Range Field Extensions").
@@ -767,7 +805,7 @@ Consequences of the target types worth naming:
   `bool`, whose string forms are identifiers. A static `[]` gets the empty-list message.
 - **A list of lists in an `anyOf` or `allOf` (`ENV_PARAMS`).** In a document that lists
   `ENV_PARAMS`, an attribute `anyOf` or `allOf` written as one expression, in the
-  `hostRequirements` of a Step, a Job Environment or an Environment Template, whose static type
+  `hostRequirements` of a Step, a `jobEnvironments` entry or an Environment Template, whose static type
   before coercion is a list of lists of scalars (`list[list[string]]`), or a choice of such
   lists and the empty list's type `list[nulltype]` with at least one list of lists, is
   rejected. The error carries job creation's coercion sentence, "Cannot coerce
@@ -792,7 +830,45 @@ Consequences of the target types worth naming:
   other items, so a list item that is a list of lists, with or without `ENV_PARAMS`, passes
   template validation and fails at job creation only when it is not empty. Action `args` are
   not checked: they resolve with no target type, so a list of lists becomes one argument per
-  inner list, in its display form.
+  inner list, in its display form. Job creation's check of an Environment's partially resolved
+  requirements (`check_partially_resolved_host_requirements`) runs pass 8, so it reports such an
+  expression too where it resolves the requirements for a superseded Step or once for the Job.
+- **Host requirement checks over values known in pass 8.** Template Schemas §7.6 rule 6
+  says an implementation should report an error before the Job is created once it can show
+  that Job creation fails with it for every input. With `ENV_PARAMS`, pass 8
+  (`validate_host_requirements_fs`) adds four checks that job creation also makes, on a
+  Step's and on an Environment's `hostRequirements`, each when what it needs is known here (a
+  bound's value, literal or static; an item's count, which an item of type `string` has even
+  when its value is not known) and structure has not already made it:
+  - `min` greater than `max`, unless both are literals: "min (5) > max (2)." at the amount.
+    A bound is known when its text, literal or static, parses as a finite number
+    (`known_amount_bound`), as job creation reads it, so `'{{5}}.5'` is 5.5;
+  - an `allOf` of a single-valued attribute (`attr.worker.os.family`,
+    `attr.worker.cpu.arch`) written as a list whose items add more than one value
+    (`helpers::list_item_value_count`, which job creation counts with too: a literal or
+    text with interpolations adds one, `null` none, a list its length, and an item whose
+    value is not known one when its type is `string`, such as `{{Env.Param.S}}` for a
+    STRING `S`, or none here when it may be `null` or a list), unless two or more items
+    are literals or text with
+    interpolations, which structure reports for a literal name and pass 8's
+    `check_values_for_static_name` for a static one: "single-valued attribute cannot have
+    more than 1 element.";
+  - an `anyOf` or `allOf` written as a list of at most 50 items whose items add more
+    than 50 values, counted the same way: "resolves to at least 61 values, exceeding the
+    maximum of 50 (Template Schemas §3.3.2)." Structure reports a list of more than 50
+    items as written ("exceeds 50 elements.");
+  - an `anyOf` or `allOf` written as a non-empty list whose items are each known to
+    resolve to `null` or an empty list (`resolves_to_no_values`): "resolves to no values:
+    every item resolves to null or an empty list. An empty list is not allowed (Template
+    Schemas §3.3.2); to have no requirement, write the field as one expression that
+    resolves to null." (Template Schemas §3.3 item 3). A list written as `[]` is reported
+    by structure ("must not be empty.").
+
+  A bound whose value is not known, or an item whose count may vary, such as
+  `{{Env.Param.P if Env.Param.P != 'x' else null}}`, leaves the check to job creation. Job creation's check of an
+  Environment's partially resolved requirements (`check_partially_resolved_host_requirements`)
+  runs pass 8 without these four checks and makes them itself (see job-creation.md, "Step 8:
+  combined host requirements"). Without `ENV_PARAMS` job creation alone makes them.
 - The length bound for list-item fields only applies when the resolution
   is certainly a string (`StaticResolution::resolved_type` is `string`):
   a list-valued resolution distributes its characters across elements,
@@ -852,17 +928,28 @@ Validates or rejects features gated behind `WRAP_ACTIONS` (RFC 0008):
   In a document that lists ENV_PARAMS, a step's layers are the wrapping environments its
   Sessions certainly enter (§4, the bullets after item 10; see
   [Known enableIf values](#known-enableif-values-env_params)):
-  - a Job Environment whose `activation` is `ALWAYS`;
+  - a `jobEnvironments` entry whose `activation` is `ALWAYS`;
   - a `BY_DEFAULT` one for which the step has no entry or an entry known to be enabled, and an
     `ON_REQUEST` one that the step requests with an entry known to be enabled, each only when
-    its own `enableIf` is known to be `true`;
-  - but no Job Environment with an `exclusiveGroup`, which an attached Environment of its
-    group may supersede (§4 item 7);
+    its own `enableIf` is known not to disable it for the step (see [Known enableIf
+    values](#known-enableif-values-env_params));
+  - but no `jobEnvironments` entry with an `exclusiveGroup`, which an attached Environment of its
+    group may supersede (§4 item 7), though one is known to be superseded, so not entered,
+    where an earlier one of its group would be known to be entered by the bullets above;
   - and each `stepEnvironments` entry whose `enableIf` is known to be `true`.
 
   Those layers depend on the step, so none are named once for every step. An environment
   whose entry or `enableIf` is not known here is not counted. Two `ON_REQUEST`
-  wrapping environments requested by different steps are valid.
+  wrapping environments requested by different steps are valid. Pass 10 decides each
+  environment's status for the step with `decide_job_environments`, the rule job creation's
+  §7.4.1 steps 4 and 6 decide with, passing that the documents before the Job Template's own
+  (the Environment Templates to be attached) are not known, and builds the step's layers from
+  those statuses with `wrap_layers`, the function job creation's single-layer check, and
+  `check_environment_templates`', build them with, so wherever a status is known here job creation
+  decides the same one
+  ([job-creation.md](job-creation.md#step-7-value-checks-and-the-single-layer-rule)). So two
+  wrapping environments of one group are valid here, and job creation counts only the one it
+  enters.
 
 The single-layer rule runs only in the job-template path. An environment template defines
 one environment, so the rule is trivially satisfied for an isolated env template; if
@@ -872,14 +959,7 @@ separately-validated env templates are composed into a session at assembly time
 ## Pass 11: ENV_PARAMS Gating
 
 Validates or rejects the features of RFC 0010 (`ENV_PARAMS`) that do not involve format
-strings; pass 8 checks their format strings and expression fields. A template can list
-`ENV_PARAMS` only when its caller sets `CallerLimits::accept_unreleased_env_params` (see
-[README.md](README.md#specification-version-coverage)). Job creation reads an Environment's
-`activation` and `envParameterDefinitions` and an entry's `enableIf` and `parameters`
-([job-creation.md](job-creation.md#environments-and-their-values-env_params)); it does not read
-the other ENV_PARAMS fields, except that it resolves an
-attribute's `anyOf` or `allOf` written as one expression and accepts an empty
-`hostRequirements`.
+strings; pass 8 checks their format strings and expression fields.
 
 ### Without the extension
 
@@ -897,7 +977,7 @@ With the extension, on a `stepEnvironments` entry (§4, after item 10), `activat
 `exclusiveGroup` get "is not permitted on a stepEnvironments entry, which only its own Step's
 Sessions enter.", `hostRequirements` "… whose Step has hostRequirements of its own.", and
 `envParameterDefinitions` "…; only a jobEnvironments entry or an Environment Template's
-environment may declare parameters.". `enableIf` is permitted there. On a Job Environment or an
+environment may declare parameters.". `enableIf` is permitted there. On a `jobEnvironments` entry or an
 Environment Template's environment:
 
 - `activation` (§4 item 4) is checked at decode: another value, another case included, is a
@@ -940,11 +1020,11 @@ For each Step's `environment:` entries (§3.2), with constraint 1 checked in pas
   characters, and each literal value must have a form some parameter type accepts: no object
   or `null` at any depth, no list that mixes lists and other values, no list nested deeper
   than `LIST[LIST[INT]]`, and no inner element that the `LIST[LIST[INT]]` decoder rejects.
-- An entry whose `enableIf` is known to be `false` and that names an `ALWAYS` Job Environment
+- An entry whose `enableIf` is known to be `false` and that names an `ALWAYS` `jobEnvironments` entry
   is an error at its `enableIf` (§3.2 item 3.2): "is false, so Step 'S' would decline
   Environment 'E', whose activation is ALWAYS: no Step can leave out an ALWAYS Environment
   (Template Schemas §3.2 item 3.2)."
-- For an entry that names a Job Environment and whose `enableIf` is known to be `true`
+- For an entry that names a `jobEnvironments` entry and whose `enableIf` is known to be `true`
   (the paragraphs after §3.2's constraints):
   - Constraint 5. Each message opens with the Step that supplies the parameters and the
     Environment it supplies them to. An Environment that declares no parameters gets one error
@@ -953,20 +1033,25 @@ For each Step's `environment:` entries (§3.2), with constraint 1 checked in pas
     'S' supplies parameter 'K' to Environment 'E', which declares no such parameter.", and the
     entry's first one adds " Declared: P, Q.".
   - Constraint 6 against literal values, as a literal value above, and the rule that a
-    format-string value for a list type is a single `{{ }}` expression, for each value job
-    creation certainly resolves (`IndexedJobEnvironment::certainly_resolved`): every value where the
-    Environment is known not to be disabled for the Step (§3.2.2: it has no `exclusiveGroup`,
-    and it is `ALWAYS` or its `enableIf` is known to be `true`), and otherwise each value its
-    own `enableIf` reads, which evaluating it needs (§3.2.2 item 2). An `enableIf` reads every
-    `Env.Param.*` or `Env.RawParam.*` it references, reached or not. Pass 8 checks an entry's
-    format-string values in full under the same condition (see
+    format-string value for a list type is a single `{{ }}` expression, for every value of an
+    entry for which the Environment is certainly not disabled for the Step
+    (`IndexedJobEnvironment::checks_values`, §3.2.2): it has no `exclusiveGroup`, and it is
+    certainly entered (`Environment::step_status`: `ALWAYS`, or its `enableIf` known not to
+    disable it for the Step, see [Known enableIf values](#known-enableif-values-env_params)).
+    An `enableIf` reads every `Env.Param.*` or `Env.RawParam.*` it references, reached or not.
+    So a literal that
+    converts but breaks a constraint, read by an `enableIf` that may be `false`, is left to job
+    creation, which checks it only for a Step the Environment is not disabled for. Pass 8 checks
+    an entry's format-string values in full where job creation certainly resolves them
+    (`IndexedJobEnvironment::certainly_resolved`): every value under the same condition, and
+    otherwise each value the Environment's own `enableIf` reads, which evaluating it needs (see
     [Environment parameter scopes](#environment-parameter-scopes-env_params)).
 
 The other checks of an entry depend on values known only when the Job is created.
 
 ### Constraint 7
 
-Every Step must supply every parameter without a `default` of each Job Environment that
+Every Step must supply every parameter without a `default` of each `jobEnvironments` entry that
 applies to it (§3.2 constraint 7): by `activation`, an `ALWAYS` one; a `BY_DEFAULT` one unless
 the Step declines it with an entry known to be disabled; and an `ON_REQUEST` one the Step
 requests with an entry known to be enabled. An Environment's own `enableIf` and
@@ -989,7 +1074,7 @@ parameters it does not supply ("parameter" for one, "parameters" for more), then
 An Environment whose entry is disabled is followed by "(the Step's 'environment:' dependency
 for it is disabled by its enableIf, so it supplies nothing; Template Schemas §3.2 item 3.2)",
 which arises only for an `ALWAYS` one.
-A duplicated Job Environment or parameter name is checked once.
+A duplicated `jobEnvironments` entry or parameter name is checked once.
 
 ### Name lists
 

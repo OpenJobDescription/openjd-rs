@@ -306,10 +306,8 @@ pub enum EnvironmentActivation {  // serde: SCREAMING_SNAKE_CASE
 
 The ENV_PARAMS fields have the meaning §4 items 3–7 give them. Pass 11 rejects each without
 ENV_PARAMS, and every one but `enableIf` on a `stepEnvironments` entry, and checks them (see
-[validation.md](validation.md#pass-11-env_params-gating)). Job creation reads `activation` and
-`envParameterDefinitions` (see
-[job-creation.md](job-creation.md#environments-and-their-values-env_params)); it does not read
-the others.
+[validation.md](validation.md#pass-11-env_params-gating)). Job creation reads all of them (see
+[job-creation.md](job-creation.md#environments-and-their-values-env_params)).
 
 `activation()` applies the default `BY_DEFAULT` (§4 item 4). An unrecognized value, another
 case (`always`) included, is a decode error naming the three values.
@@ -499,8 +497,8 @@ only when it is exactly one `{{ }}` expression with no other text (a `<ListExpre
 ENV_PARAMS) a string holding one {{ }} expression").
 
 In a document that lists ENV_PARAMS an empty `HostRequirements`, or empty lists, mean no
-requirements, and the specification discards at job creation a requirement that resolves to
-nothing (§3.3; this crate's `create_job` does not discard yet), so for the duplicate-name
+requirements, and job creation discards a requirement that resolves to nothing (§3.3; see
+[job-creation.md](job-creation.md#create_job)), so for the duplicate-name
 checks of template validation, an amount whose every bound is a format string
 with expressions, and an attribute whose every field is the expression form, may be discarded
 (see [validation.md](validation.md#pass-6-structural-validation)).
@@ -560,7 +558,8 @@ extension.
 
 `IntRange::List` holds `IntOrFormatString` elements (Template Schemas §3.4.1.1
 `<IntRangeList>`, shared by `CHUNK[INT]`): a YAML integer, an integer-valued float, or a
-string that parses as an integer becomes `Int`; a string containing `{{` becomes a
+string that parses as an integer becomes `Int`, unless it is outside the 64-bit signed range,
+which is a decode error (see [parameters.md](parameters.md#integers-are-64-bit)); a string containing `{{` becomes a
 `FormatString` (a `<TaskParameterStringValue>`), resolved at job creation, and a
 malformed one is a decode error. Any other string is a decode error
 (`Cannot parse 'abc' as integer`).

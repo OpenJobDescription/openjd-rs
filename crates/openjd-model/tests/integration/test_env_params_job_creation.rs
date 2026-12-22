@@ -291,7 +291,7 @@ fn create_job_rejects_a_context_without_env_params() {
         openjd_model::SpecificationRevision::V2023_09,
         exts,
     );
-    let err = create_job(&jt, &JobParameterValues::new(), &ctx)
+    let err = create_job(&jt, &[], &JobParameterValues::new(), &ctx)
         .unwrap_err()
         .to_string();
     assert_eq!(
@@ -510,6 +510,7 @@ steps:
     ));
     let job = create_job(
         &jt,
+        &[],
         &JobParameterValues::new(),
         &jt.default_validation_context(),
     )
@@ -991,8 +992,8 @@ fn path_rows(rows: &[(&str, PathRow)]) {
         let jt = job_ok(src);
         let lists: Vec<(&str, &[&str])> = mounts.iter().map(|m| ("Mounts", *m)).collect();
         let params = params_in_with(&jt, &[("Dir", dir)], &lists, *format);
-        let job =
-            create_job(&jt, &params, &template_ctx(&jt)).unwrap_or_else(|e| panic!("{dir}: {e}"));
+        let job = create_job(&jt, &[], &params, &template_ctx(&jt))
+            .unwrap_or_else(|e| panic!("{dir}: {e}"));
         assert_eq!(rendered_values(&job.steps[0]), [expected.as_str()], "{dir}");
     });
 }
@@ -1606,7 +1607,7 @@ steps:
         let mut jt = job_ok(&jt(body));
         let params = job_params(&jt, &[]);
         edit(&mut jt);
-        let err = create_job(&jt, &params, &template_ctx(&jt)).unwrap_err();
+        let err = create_job(&jt, &[], &params, &template_ctx(&jt)).unwrap_err();
         assert_errors(&err.to_string(), "JobTemplate", expected);
     });
 }
@@ -1629,7 +1630,7 @@ steps:
     deps.push(x);
     // The duplicates are §7.4.1 step 2 errors; the first Ext entry is still
     // resolved, in step 3, and names no Environment.
-    let err = create_job(&jt, &params, &template_ctx(&jt)).unwrap_err();
+    let err = create_job(&jt, &[], &params, &template_ctx(&jt)).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Model validation error: 3 validation errors for JobTemplate\n\
@@ -1676,7 +1677,7 @@ steps:
         .as_mut()
         .unwrap()
         .push(second.clone());
-    let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
+    let err = create_job(&template, &[], &params, &template_ctx(&template)).unwrap_err();
     assert_errors(
         &err.to_string(),
         "JobTemplate",
@@ -1699,7 +1700,7 @@ steps:
     let envs = template.job_environments.as_mut().unwrap();
     envs[1] = bad;
     envs.push(third);
-    let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
+    let err = create_job(&template, &[], &params, &template_ctx(&template)).unwrap_err();
     assert_errors(
         &err.to_string(),
         "JobTemplate",
@@ -1764,7 +1765,7 @@ steps:
     defs[0].default = Some(EnvironmentParameterValue::Literal(serde_json::json!(
         "notint"
     )));
-    let err = create_job(&template, &params, &template_ctx(&template)).unwrap_err();
+    let err = create_job(&template, &[], &params, &template_ctx(&template)).unwrap_err();
     assert_errors(
         &err.to_string(),
         "JobTemplate",
@@ -1819,7 +1820,7 @@ fn creates_within(src: &str, limit: std::time::Duration) {
     let jt = job_ok(src);
     let params = job_params(&jt, &[]);
     within_deadline(limit, move || {
-        create_job(&jt, &params, &template_ctx(&jt)).unwrap();
+        create_job(&jt, &[], &params, &template_ctx(&jt)).unwrap();
     });
 }
 
@@ -1899,7 +1900,90 @@ fn constraint_5_is_linear_in_the_keys_and_definitions() {
     .unwrap();
     let params = JobParameterValues::new();
     within_deadline(std::time::Duration::from_secs(4), move || {
-        let err = create_job(&jt, &params, &jt.default_validation_context()).unwrap_err();
+        let err = create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap_err();
         assert!(err.to_string().contains("which declares no such parameter"));
     });
+}
+
+/// One failing format-string value reads the same at template validation,
+/// where its value is known there, and at job creation, where only the Job
+/// Parameter values make it fail: an `environment:` entry value and a
+/// `default`, each worded as job creation resolves it.
+#[test]
+fn a_failing_value_reads_alike_at_both_stages() {
+    let entry = |expr: &str| {
+        jt(&format!(
+            "parameterDefinitions: [{{name: I, type: INT, default: 0}}]\njobEnvironments:\n\
+             - {{name: E, envParameterDefinitions: [{{name: N, type: INT}}], variables: {{V: e}}}}\n\
+             steps:\n- name: S\n  dependencies: [{{environment: E, parameters: {{N: \"{{{{ {expr} }}}}\"}}}}]\n  \
+             script: {{actions: {{onRun: {{command: x}}}}}}\n"
+        ))
+    };
+    let default = |expr: &str| {
+        jt(&format!(
+            "parameterDefinitions: [{{name: I, type: INT, default: 0}}]\njobEnvironments:\n\
+             - {{name: E, envParameterDefinitions: [{{name: N, type: INT, default: \"{{{{ {expr} }}}}\"}}], \
+             variables: {{V: e}}}}\n{STEP}"
+        ))
+    };
+    let error = |path: &str, prefix: &str, expr: &str, caret: &str| {
+        format!(
+            "{path}:\n\t{prefix}could not be resolved as a value of type INT: Index 5 out of bounds \
+             for list of length 1\n  {expr}\n  {caret}"
+        )
+    };
+    let entry_path = "steps[0] -> dependencies[0] -> parameters -> N";
+    let default_path = "jobEnvironments[0] -> envParameterDefinitions[0] -> default";
+    crate::env_params_common::job_err(
+        &entry("[1][5]"),
+        &[&error(entry_path, "", "[1][5]", "~~~^~~")],
+    );
+    create_err(
+        &entry("[1][Param.I]"),
+        &[("I", "5")],
+        &[&error(entry_path, "", "[1][Param.I]", "~~~^~~~~~~~~")],
+    );
+    crate::env_params_common::job_err(
+        &default("[1][5]"),
+        &[&error(default_path, "", "[1][5]", "~~~^~~")],
+    );
+    create_err(
+        &default("[1][Param.I]"),
+        &[("I", "5")],
+        &[&error(
+            default_path,
+            "for Step 'S', which does not supply this parameter: ",
+            "[1][Param.I]",
+            "~~~^~~~~~~~~",
+        )],
+    );
+}
+
+/// Every job-creation evaluation has POSIX semantics, a Step's
+/// `hostRequirements` expressions included: `a\b` is one POSIX path name,
+/// so its `parts` has one element in the `anyOf` expression form and in a
+/// capability name (a Windows reading would give 2).
+#[test]
+fn host_requirement_expressions_evaluate_with_posix_semantics() {
+    let job = create_ok(
+        &jt(
+            r#"parameterDefinitions: [{name: S, type: STRING, default: 'a\b'}]
+steps:
+- name: A
+  hostRequirements:
+    attributes:
+    - {name: "attr.custom.n{{ len(path(Param.S).parts) }}", anyOf: "{{ ['n' + string(len(path(Param.S).parts))] }}"}
+  script: {actions: {onRun: {command: x}}}
+"#,
+        ),
+        &[],
+    );
+    let attrs = job.steps[0]
+        .host_requirements
+        .as_ref()
+        .and_then(|h| h.attributes.clone())
+        .unwrap();
+    assert_eq!(attrs.len(), 1);
+    assert_eq!(attrs[0].name, "attr.custom.n1");
+    assert_eq!(attrs[0].any_of, Some(vec!["n1".to_string()]));
 }

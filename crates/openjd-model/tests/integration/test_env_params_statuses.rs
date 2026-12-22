@@ -3,11 +3,14 @@
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
 //! `job::Step::environment_statuses`: for each Step, every Environment it
-//! considered, in the Job's Environment order (`jobEnvironments`, then the
-//! Step's `stepEnvironments`), with whether its Sessions enter it or which
-//! Template Schemas §7.4.1 decision left it out, and the Step's
-//! `required: false` entries that named no Environment. Job creation fills
-//! it exactly when the Job Template lists `ENV_PARAMS`.
+//! considered, in the Job's Environment order (the attached Environments,
+//! then `jobEnvironments`, then the Step's `stepEnvironments`), with
+//! whether its Sessions enter it or which Template Schemas §7.4.1 decision
+//! left it out, and the Step's `required: false` entries that named no
+//! Environment. Job creation fills it exactly when the Job Template or an
+//! attached Environment Template lists `ENV_PARAMS`. The tests here create
+//! Jobs with `create_job`, so only the Job Template's extensions decide;
+//! test_env_params_external.rs covers attachments.
 //!
 //! - `Declined`: a `BY_DEFAULT` Environment a disabled `environment:` entry
 //!   of the Step declines (§3.2 item 3.2, step 4).
@@ -61,6 +64,7 @@ fn lines(environments: &[StepEnvironmentStatus]) -> Vec<String> {
             let status = match s.status {
                 EnvironmentStatus::Entered => "entered",
                 EnvironmentStatus::Declined => "declined",
+                EnvironmentStatus::Disabled => "disabled",
                 other => panic!("unexpected status {other:?}"),
             };
             format!(
@@ -232,7 +236,8 @@ fn an_optional_entry_that_names_nothing_is_not_found() {
 
 /// Two `jobEnvironments` entries with one name (a template-validation
 /// error, reachable only by editing a decoded template): an entry reaches
-/// only the first, so a disabled one declines both (§7.4.1 step 4), and the
+/// only the first, so a disabled one declines both and an enabled one
+/// requests both (§7.4.1 step 4), and the
 /// second gets no values and no decision of its own (steps 5 and 6), and
 /// the single-layer rule counts the Environments by name.
 #[test]
@@ -262,6 +267,66 @@ fn a_duplicated_job_environment_name_gets_no_decision_of_its_own() {
         created.entered_job_environments(&created.steps[0]),
         [job_env_ref("A"), job_env_ref("A")]
     );
+    // An entry that requests an ON_REQUEST one reaches only the first, and
+    // the second follows it: both are entered, with an entry that has no
+    // enableIf, with one whose enableIf is true for the Job `J`, and with
+    // the Environment's own enableIf true for `J`.
+    for (own, dependency) in [
+        ("", "{environment: A}"),
+        ("", "{environment: A, enableIf: \"Job.Name == 'J'\"}"),
+        (", enableIf: \"Job.Name == 'J'\"", "{environment: A}"),
+    ] {
+        let requested = format!(
+            "{HEAD}jobEnvironments:\n- {{name: A, activation: ON_REQUEST{own}, variables: {{V: \
+             v}}}}\nsteps:\n- name: S\n  dependencies: [{dependency}]\n  {RUN}\n"
+        );
+        let created = duplicated(&requested).unwrap();
+        assert_eq!(
+            statuses(&created, 0),
+            ["job A@JobTemplate: entered", "job A@JobTemplate: entered"],
+            "{own} {dependency}"
+        );
+        assert_eq!(
+            created.entered_job_environments(&created.steps[0]),
+            [job_env_ref("A"), job_env_ref("A")],
+            "{own} {dependency}"
+        );
+    }
+    // The first's own enableIf disables it, and the second follows it.
+    let disabled = format!(
+        "{HEAD}parameterDefinitions: [{{name: U, type: STRING, default: 'no'}}]\n\
+         jobEnvironments:\n- {{name: A, enableIf: \"Param.U == 'yes'\", variables: {{V: v}}}}\n{STEP}"
+    );
+    let created = duplicated(&disabled).unwrap();
+    assert_eq!(
+        statuses(&created, 0),
+        ["job A@JobTemplate: disabled", "job A@JobTemplate: disabled"]
+    );
+    assert!(!created.steps[0].enters_job_environment(&Document::JobTemplate, "A"));
+    let wrapping_disabled = format!(
+        "{WRAP_HEAD}parameterDefinitions: [{{name: U, type: STRING, default: 'no'}}]\n\
+         jobEnvironments:\n- {{name: JG, enableIf: \"Param.U == 'yes'\", {WRAP}}}\n{STEP}"
+    );
+    duplicated(&wrapping_disabled).unwrap();
+    // A second one that the Step does not consider, by its own activation,
+    // stays out whatever the first's decision.
+    let mut s = submission(&entered, &[]);
+    let mut second = s.jt.job_environments.as_ref().unwrap()[0].clone();
+    second.activation = Some(openjd_model::template::EnvironmentActivation::OnRequest);
+    s.jt.job_environments.as_mut().unwrap().push(second);
+    let created = s.create().unwrap();
+    assert_eq!(statuses(&created, 0), ["job A@JobTemplate: entered"]);
+    // The single-layer rule counts what the statuses say is entered: a
+    // second wrapping one the Step does not consider is no layer.
+    let mut s = submission(
+        &wrapping_disabled.replace("enableIf: \"Param.U == 'yes'\", ", ""),
+        &[],
+    );
+    let mut second = s.jt.job_environments.as_ref().unwrap()[0].clone();
+    second.activation = Some(openjd_model::template::EnvironmentActivation::OnRequest);
+    s.jt.job_environments.as_mut().unwrap().push(second);
+    let created = s.create().unwrap();
+    assert_eq!(statuses(&created, 0), ["job JG@JobTemplate: entered"]);
     let wrapping = format!("{WRAP_HEAD}jobEnvironments:\n- {{name: JG, {WRAP}}}\n{STEP}");
     let err = duplicated(&wrapping).unwrap_err();
     assert_errors(
@@ -426,7 +491,7 @@ fn job_with_environments(names: &[&str]) -> Job {
 /// Every source of a Step's statuses (job creation, a decoded Step, a
 /// hand-built one) × every kind of row a reader can meet: the statuses
 /// alone decide what the Step enters. `None` statuses enter every Job
-/// Environment, even with none; a `DECLINED`, unknown or Step-scope row,
+/// Environment, even with none; a `DECLINED`, `DISABLED`, unknown or Step-scope row,
 /// or no row at all, is not entered; and a Step whose `ON_REQUEST`
 /// Environments are all requested lists every one.
 #[test]
@@ -464,21 +529,32 @@ fn what_a_step_enters_comes_from_its_statuses_alone() {
                 },
             ),
             (
-                "declined and missing rows are not entered",
+                "declined, disabled and missing rows are not entered",
                 Case {
                     job_environments: two,
-                    rows: Some(vec![row("A", "JOB", "DECLINED")]),
+                    rows: Some(vec![
+                        row("A", "JOB", "DECLINED"),
+                        row("A", "JOB", "DISABLED"),
+                    ]),
                     entered: &[],
+                },
+            ),
+            (
+                "a superseded row is not entered",
+                Case {
+                    job_environments: two,
+                    rows: Some(vec![
+                        row("A", "JOB", "ENTERED"),
+                        row("B", "JOB", "SUPERSEDED"),
+                    ]),
+                    entered: &["A"],
                 },
             ),
             (
                 "an unknown status is not entered",
                 Case {
                     job_environments: two,
-                    rows: Some(vec![
-                        row("A", "JOB", "SUPERSEDED"),
-                        row("B", "JOB", "ENTERED"),
-                    ]),
+                    rows: Some(vec![row("A", "JOB", "LATER"), row("B", "JOB", "ENTERED")]),
                     entered: &["B"],
                 },
             ),
@@ -549,6 +625,10 @@ fn steps_enter_the_same_job_environments_by_their_entered_rows() {
         row("A", "JOB", "ENTERED"),
         row("A", "STEP", "ENTERED"),
     ]));
+    let e = decoded_step(Some(vec![
+        row("A", "JOB", "ENTERED"),
+        row("B", "JOB", "LATER"),
+    ]));
     let ab = decoded_step(Some(vec![
         row("A", "JOB", "ENTERED"),
         row("B", "JOB", "ENTERED"),
@@ -558,7 +638,7 @@ fn steps_enter_the_same_job_environments_by_their_entered_rows() {
         row("A", "JOB", "ENTERED"),
     ]));
     let none = decoded_step(None);
-    for other in [&b, &c, &d] {
+    for other in [&b, &c, &d, &e] {
         assert!(a.enters_same_job_environments(other));
         assert!(other.enters_same_job_environments(&a));
     }
@@ -578,7 +658,7 @@ fn steps_enter_the_same_job_environments_by_their_entered_rows() {
 #[test]
 fn a_stored_step_with_a_later_status_decodes_and_cannot_be_written_back() {
     let job = job_with_environments(&["A"]);
-    let step = decoded_step(Some(vec![row("A", "JOB", "DISABLED")]));
+    let step = decoded_step(Some(vec![row("A", "JOB", "LATER")]));
     assert_eq!(
         step.environment_statuses.as_ref().unwrap().environments[0].status,
         EnvironmentStatus::Unrecognized
@@ -589,7 +669,7 @@ fn a_stored_step_with_a_later_status_decodes_and_cannot_be_written_back() {
     assert!(err.to_string().contains("Unrecognized"), "{err}");
     let mut base = serde_json::to_value(decoded_step(Some(vec![]))).unwrap();
     for bad in [
-        row("A", "ATTACHED", "ENTERED"),
+        row("A", "LATER_SCOPE", "ENTERED"),
         serde_json::json!({
             "document": {"kind": "ServiceTemplate"},
             "environment": "A",
@@ -603,13 +683,13 @@ fn a_stored_step_with_a_later_status_decodes_and_cannot_be_written_back() {
     }
 }
 
-/// The statuses follow the Job Template's extensions, not the context's:
-/// a Job Template without `ENV_PARAMS` created under a context that
-/// enables it gets none.
+/// The statuses follow the documents' extensions (here only the Job
+/// Template's), not the context's: a Job Template without `ENV_PARAMS`
+/// created under a context that enables it gets none.
 #[test]
 fn a_context_enabling_env_params_adds_no_statuses() {
     let jt = submission(&plain(), &[]).jt;
     let ctx = openjd_model::ValidationContext::from_profile(openjd_model::ModelProfile::latest());
-    let job = openjd_model::create_job(&jt, &job_params(&jt, &[]), &ctx).unwrap();
+    let job = openjd_model::create_job(&jt, &[], &job_params(&jt, &[]), &ctx).unwrap();
     assert_no_statuses(&job);
 }

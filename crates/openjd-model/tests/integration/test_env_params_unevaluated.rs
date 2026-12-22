@@ -20,15 +20,27 @@
 use openjd_model::{decode_environment_template, decode_job_template, CallerLimits};
 
 use crate::env_params_common::{
-    assert_errors, doc_expect, limits, table, yaml, ALLOW, ENV_HEAD, HEAD, RUN,
+    assert_errors, doc_expect, table, yaml, ALLOW, ENV_HEAD, HEAD, RUN,
 };
 
 /// A row: its name, a template, and the errors its template validation gives.
 type Case = (String, String, Vec<String>);
 
-/// The error at `path` for an expression that fails at `[0, end]` with `message`.
+/// The error at `path`, an INT parameter's value, for an expression that
+/// fails at `[0, end]` with `message`: pass 8's wording for a name that
+/// resolves nowhere, which only template validation reports, and job
+/// creation's for any other failure, which both stages report.
 fn fs_err(path: &str, end: usize, message: &str) -> String {
-    format!("{path}:\n\tFailed to parse interpolation expression at [0, {end}]. {message}")
+    let nowhere = [
+        "Undefined variable",
+        "Unknown function",
+        "Cannot access attribute",
+    ];
+    if nowhere.iter().any(|n| message.starts_with(n)) {
+        format!("{path}:\n\tFailed to parse interpolation expression at [0, {end}]. {message}")
+    } else {
+        format!("{path}:\n\tcould not be resolved as a value of type INT: {message}")
+    }
 }
 
 /// The path of Step 0's first entry's value `N`.
@@ -185,10 +197,21 @@ fn entry_value_cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for (case, env_lines, entry_env, entry_lines, evaluated) in ENTRIES {
         for (value, error, always) in values {
+            // An entry for an Environment that is not a Job Environment
+            // has no known type, so its error keeps pass 8's wording.
+            let external = *entry_env != "Lic";
             let expected = error
                 .iter()
                 .filter(|_| *evaluated || *always)
-                .cloned()
+                .map(|e| {
+                    let (path, message) = e.split_once(":\n\tcould not be resolved as a value of type INT: ").unwrap_or((e, ""));
+                    if external && !message.is_empty() {
+                        let end = value.len();
+                        format!("{path}:\n\tFailed to parse interpolation expression at [0, {end}]. {message}")
+                    } else {
+                        e.clone()
+                    }
+                })
                 .collect();
             cases.push((
                 format!("entry value, {case}: {value}"),
@@ -530,7 +553,7 @@ fn an_exceeded_operation_budget_is_reported_in_a_value_that_may_not_be_evaluated
     // A caller's operation limit of 5 makes `len(range(10))` exceed it.
     let limits = CallerLimits {
         max_eval_operations: Some(5),
-        ..limits()
+        ..CallerLimits::default()
     };
     let message = "Expression operation count (6) exceeded limit (5)";
     let doc = entry_jt(
@@ -591,7 +614,10 @@ fn an_environment_that_does_not_apply_takes_no_default() {
 /// resolved, when the Step's Sessions would enter it (§3.2.2 item 2): `A`'s
 /// value is checked in full and `N`'s only for names and budgets (§7.4.2),
 /// whatever `A` turns out to be; `A`'s literal is checked against its type
-/// (constraint 6).
+/// (constraint 6). A literal of `A` that does not convert means the
+/// `enableIf` is not evaluated and does not disable the Environment
+/// (§3.2.2 item 2), so the Step certainly enters it and `N` is checked in
+/// full too.
 #[test]
 fn only_the_values_an_unknown_enable_if_reads_are_checked_in_full() {
     let doc = |a: &str| {
@@ -604,16 +630,22 @@ fn only_the_values_an_unknown_enable_if_reads_are_checked_in_full() {
              N: \"{{{{ 1 // 0 }}}}\"}}}}]\n  {RUN}\n"
         )
     };
-    let rows: Vec<(&str, (String, Vec<String>))> =
-        vec![
+    let rows: Vec<(&str, (String, Vec<String>))> = vec![
         ("A converts", (doc("3"), vec![])),
         (
             "A is a literal that does not convert",
             (
                 doc("x"),
-                vec!["steps[0] -> dependencies[0] -> parameters -> A:\n\tis not a valid INT value: \
-                      Cannot parse 'x' as integer"
-                    .to_string()],
+                vec![
+                    fs_err(
+                        "steps[0] -> dependencies[0] -> parameters -> N",
+                        12,
+                        "Division by zero",
+                    ),
+                    "steps[0] -> dependencies[0] -> parameters -> A:\n\tis not a valid INT value: \
+                     Cannot parse 'x' as integer"
+                        .to_string(),
+                ],
             ),
         ),
         (

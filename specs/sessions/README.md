@@ -65,3 +65,9 @@ Currently implements `2023-09` with extensions:
 - `REDACTED_ENV_VARS` (RFC 0003)
 - `FEATURE_BUNDLE_1` (RFC 0004)
 - `EXPR` (RFC 0005)
+- `WRAP_ACTIONS` (RFC 0008)
+- `ENV_PARAMS` (RFC 0010):
+  the `Env.RawParam.*` / `Env.Param.*` entries of the symbol table given to
+  `Session::enter_environment` and `Session::enter_environment_with_output` bind
+  `Env.Param.*` (path-mapped for PATH and `LIST[PATH]`) / `Env.RawParam.*`
+  (see [session.md](session.md#enter-with-environment-parameter-values-env_params))

@@ -750,20 +750,46 @@ where
 pub(crate) enum ComprehensionVar {
     /// The loop variable has this type.
     Typed(ExprType),
-    /// The iterable can only be the empty list, or `null` (which fails
-    /// every run): the body never runs.
+    /// The iterable can only be the empty list: the body never runs.
     EmptyOnly,
+    /// No run binds the loop variable, and some run fails to iterate the
+    /// iterable: each member of its type is the empty list or a type that
+    /// cannot be iterated (`null` among them), and at least one cannot be
+    /// iterated.
+    NeverBound {
+        /// The static pass reports [`cannot_iterate_error`]: no member is a
+        /// list, so every run fails with it. When one is, the comprehension
+        /// is the empty list, which a run whose iterable is the empty list
+        /// gives (§1.3.7).
+        reports_cannot_iterate: bool,
+    },
+}
+
+/// The error a run reports for a list comprehension over a value of type
+/// `t`, which cannot be iterated: `Cannot iterate over T`, with
+/// `unresolved[T]` read as `T` (§1.3.7).
+pub(crate) fn cannot_iterate_error(t: &ExprType) -> ExpressionError {
+    let t = match (t.code, t.params.as_slice()) {
+        (TypeCode::Unresolved, [inner]) => inner,
+        _ => t,
+    };
+    ExpressionError::type_error(format!("Cannot iterate over {t}"))
 }
 
 /// The loop variable's type for a comprehension over an unresolved
 /// iterable of type `t` (§1.3.7): `E` for `list[E]`, `int` for
 /// `range_expr`, the union of the members' element types for a union, and
-/// `any` for `any`, a type variable, a list whose element is one (or a bare
-/// `unresolved`), or a type that cannot be iterated (it may come from
-/// typing an operation on values of unknown type; a run reports it). A
-/// `nulltype` list element contributes nothing (§1.2.1: it marks the
-/// list as possibly empty), nor does a `nulltype` iterable or union member
-/// (a `null` iterable fails every run). `unresolved[T]` is read as `T`.
+/// `any` for `any`, a type variable, a list whose element is one (or a
+/// bare `unresolved`), or `noreturn` (such an iterable fails the run
+/// itself). A `nulltype` list element contributes nothing (§1.2.1: it marks
+/// the list as possibly empty), nor does a member whose type cannot be
+/// iterated (`nulltype`, `bool`, `int`, `float`, `string`, `path`, or a
+/// function signature: a run that takes it fails). `unresolved[T]` is read
+/// as `T`: the value is not known, but its type is.
+///
+/// When nothing contributes, the result is [`ComprehensionVar::EmptyOnly`]
+/// if no member cannot be iterated, and [`ComprehensionVar::NeverBound`]
+/// otherwise.
 ///
 /// Returns [`ExpressionErrorKind::TypeTooDeep`] if the union of element
 /// types would be deeper than [`MAX_TYPE_DEPTH`].
@@ -778,9 +804,21 @@ pub(crate) fn comprehension_var(t: &ExprType) -> Result<ComprehensionVar, Expres
         std::slice::from_ref(t)
     };
     let mut elems = Vec::new();
+    // Whether a member is a type that cannot be iterated, and whether one is
+    // a list (whose run may be the empty list).
+    let mut cannot_iterate = false;
+    let mut may_be_empty = false;
     for m in members {
-        match (m.code, m.params.as_slice()) {
-            (TypeCode::List, [elem]) => {
+        match m.code {
+            TypeCode::List => {
+                may_be_empty = true;
+                let [elem] = m.params.as_slice() else {
+                    // A list built by `ExprType::new` with no element type
+                    // (the parser and `ExprType::list` give every list one)
+                    // says nothing of its elements.
+                    elems.push(ExprType::ANY);
+                    continue;
+                };
                 if let Some(e) = list_element_contribution(elem)? {
                     // A bare `unresolved` element (any type), or a type
                     // variable left unbound (`list[T3]`), binds `any`.
@@ -799,21 +837,39 @@ pub(crate) fn comprehension_var(t: &ExprType) -> Result<ComprehensionVar, Expres
                     elems.push(e);
                 }
             }
-            (TypeCode::RangeExpr, _) => elems.push(ExprType::INT),
-            // A `null` iterable fails every run: it contributes nothing.
-            (TypeCode::NullType, _) => {}
-            // `any`, an unconstrained `unresolved`, a type variable, or a
-            // type that cannot be iterated: the type of an unresolved value
-            // may come from typing an operation on values of unknown type
-            // (a `string` member from a branch the run never takes), so
-            // only a run, which has the value, can tell.
-            _ => elems.push(ExprType::ANY),
+            TypeCode::RangeExpr => elems.push(ExprType::INT),
+            // `any`, an unconstrained `unresolved`, a type variable, or
+            // `noreturn` (which fails the run itself): only a run, which
+            // has the value, can tell.
+            TypeCode::Any
+            | TypeCode::Unresolved
+            | TypeCode::TypeVarT
+            | TypeCode::TypeVarT1
+            | TypeCode::TypeVarT2
+            | TypeCode::TypeVarT3
+            | TypeCode::NoReturn => elems.push(ExprType::ANY),
+            // A type that cannot be iterated: a run that takes this member
+            // fails, so it contributes nothing.
+            TypeCode::NullType
+            | TypeCode::Bool
+            | TypeCode::Int
+            | TypeCode::Float
+            | TypeCode::String
+            | TypeCode::Path
+            | TypeCode::Signature => cannot_iterate = true,
+            // `members` holds the members of a normalized union, and a
+            // union never has a union member.
+            TypeCode::Union => elems.push(ExprType::ANY),
         }
     }
-    Ok(if elems.is_empty() {
+    Ok(if !elems.is_empty() {
+        ComprehensionVar::Typed(ExprType::union(elems)?)
+    } else if !cannot_iterate {
         ComprehensionVar::EmptyOnly
     } else {
-        ComprehensionVar::Typed(ExprType::union(elems)?)
+        ComprehensionVar::NeverBound {
+            reports_cannot_iterate: !may_be_empty,
+        }
     })
 }
 
@@ -2292,6 +2348,78 @@ mod tests {
                 any,
                 "list[{v}]"
             );
+        }
+    }
+
+    #[test]
+    fn comprehension_var_is_never_bound_only_for_a_type_that_cannot_be_iterated() {
+        let tp = |s: &str| ExprType::parse(s).unwrap();
+        let var = |s: &str| comprehension_var(&tp(s)).unwrap();
+        let typed = |s: &str| ComprehensionVar::Typed(tp(s));
+        let never_bound = |reports_cannot_iterate| ComprehensionVar::NeverBound {
+            reports_cannot_iterate,
+        };
+        for (t, want) in [
+            // No member can be iterated: every run fails.
+            ("bool", never_bound(true)),
+            ("int", never_bound(true)),
+            ("float", never_bound(true)),
+            ("string", never_bound(true)),
+            ("path", never_bound(true)),
+            ("unresolved[int]", never_bound(true)),
+            ("int | string", never_bound(true)),
+            ("unresolved[bool | path]", never_bound(true)),
+            // `null` cannot be iterated either.
+            ("nulltype", never_bound(true)),
+            ("unresolved[nulltype]", never_bound(true)),
+            ("int?", never_bound(true)),
+            ("int | string | nulltype", never_bound(true)),
+            // Beside the empty list, a run may succeed with no element.
+            ("int | list[nulltype]", never_bound(false)),
+            ("list[nulltype]?", never_bound(false)),
+            ("int | list[nulltype] | nulltype", never_bound(false)),
+            // A member that can be iterated, or a type not known.
+            ("list[int]", typed("int")),
+            ("range_expr", typed("int")),
+            ("int | list[string]", typed("string")),
+            ("path | range_expr", typed("int")),
+            ("list[int]?", typed("int")),
+            ("range_expr?", typed("int")),
+            ("int | any", typed("any")),
+            ("string | T1", typed("any")),
+            ("nulltype | T2", typed("any")),
+            ("any", typed("any")),
+            ("noreturn", typed("any")),
+            // Only the empty list.
+            ("list[nulltype]", ComprehensionVar::EmptyOnly),
+        ] {
+            assert_eq!(var(t), want, "{t}");
+        }
+        let bare = ExprType::new(TypeCode::Unresolved, vec![]).unwrap();
+        assert_eq!(comprehension_var(&bare).unwrap(), typed("any"));
+        let untyped_list = ExprType::new(TypeCode::List, vec![]).unwrap();
+        assert_eq!(comprehension_var(&untyped_list).unwrap(), typed("any"));
+        // A signature is a known type that cannot be iterated.
+        let sig = ExprType::new(TypeCode::Signature, vec![ExprType::INT, ExprType::INT]).unwrap();
+        assert_eq!(comprehension_var(&sig).unwrap(), never_bound(true));
+    }
+
+    #[test]
+    fn cannot_iterate_error_names_the_iterable_type() {
+        let tp = |s: &str| ExprType::parse(s).unwrap();
+        for (t, name) in [
+            ("int", "int"),
+            ("unresolved[int]", "int"),
+            ("unresolved[bool | path]", "bool | path"),
+            ("unresolved[nulltype]", "nulltype"),
+            ("unresolved[int?]", "int?"),
+        ] {
+            let e = cannot_iterate_error(&tp(t));
+            assert!(
+                matches!(e.kind(), ExpressionErrorKind::TypeError { .. }),
+                "{t}: {e:?}"
+            );
+            assert_eq!(e.to_string(), format!("Cannot iterate over {name}"), "{t}");
         }
     }
 

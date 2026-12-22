@@ -54,6 +54,7 @@ helper/                     # Standalone helper binary crate
 └── src/
     ├── main.rs             # Shared stdin reader, command dispatch loop
     ├── protocol.rs         # Command/Response JSON serde types
+    ├── bounded_line.rs     # 64 KiB line buffer, shared with subprocess.rs
     ├── framer.rs           # Bounded line framer for child output (both runners)
     ├── runner.rs           # poll(2) loop, child management, cancel handling
     ├── runner_win.rs       # Windows runner: spawn, output threads, cancel
@@ -119,8 +120,11 @@ SessionConfig ──► Session::with_config()
                       └── materialize_path_mapping() ──► JSON file + Session.HasPathMappingRules
                       │
                       ▼
-                 enter_environment()
+                 enter_environment() / enter_environment_with_output()
                       │
+                      ├── (ENV_PARAMS) take the symbol table's Env.RawParam.* / Env.Param.* out,
+                      │       bind them (Env.Param.* path-mapped for PATH and LIST[PATH]);
+                      │       stored until exit
                       ├── evaluate_env_vars() ──► cumulative env var map
                       ├── EnvironmentScriptRunner::enter()
                       │       ├── EmbeddedFiles::allocate_file_paths()
@@ -137,7 +141,8 @@ SessionConfig ──► Session::with_config()
                  run_task()  [same pattern: StepScriptRunner → subprocess]
                       │
                       ▼
-                 exit_environment()  [reverse order, EnvironmentScriptRunner::exit()]
+                 exit_environment()  [reverse order, EnvironmentScriptRunner::exit(),
+                                      with the stored Env.Param.* values]
                       │
                       ▼
                  cleanup()  ──► TempDir::cleanup() + cross-user sudo rm

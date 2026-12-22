@@ -10,19 +10,27 @@
 use indexmap::IndexMap;
 use openjd_expr::symbol_table::SymbolTable;
 
+use super::environment_templates::{self, AttachedEnvironmentTemplate};
 use crate::error::ModelError;
-use crate::template::{
-    EnvironmentTemplate, JobParameterDefinition, JobTemplate, RangeExprLengthCheck,
-};
+use crate::template::{JobParameterDefinition, JobTemplate, RangeExprLengthCheck};
 use crate::types::{
     DataFlow, JobParameterInputValues, JobParameterType, JobParameterValue, JobParameterValues,
     ObjectType,
 };
 
-/// Merge parameter definitions from environment templates and the job template.
+/// Merge parameter definitions from the attached Environment Templates and
+/// the Job Template.
 ///
-/// Per §1.2.1: environment templates are processed in order, job template last.
-/// Type conflicts are errors. Defaults come from the last template that defines one.
+/// Per §1.2.1: the attached Environment Templates are processed in order, the
+/// Job Template last. Type conflicts are errors, naming each document as job
+/// creation does: `JobTemplate`, or the attachment's label or
+/// `EnvironmentTemplate[i]`. Defaults come from the last template that
+/// defines one.
+///
+/// Each attachment's label must name its document unambiguously, the rule
+/// [`create_job`](super::create_job()) applies
+/// ([`AttachedEnvironmentTemplate`]); the first label that does not is a
+/// `ModelError::DecodeValidation`, checked before anything else.
 ///
 /// Each template's own extensions apply to the definitions it declares
 /// (Template Schemas §1.2 item 3), and each of a merged RANGE_EXPR's
@@ -32,7 +40,18 @@ use crate::types::{
 /// those from any other template constrain neither.
 pub fn merge_job_parameter_definitions(
     job_template: &JobTemplate,
-    environment_templates: &[EnvironmentTemplate],
+    attached: &[AttachedEnvironmentTemplate<'_>],
+) -> Result<Vec<MergedParameterDefinition>, ModelError> {
+    environment_templates::check_labels(attached)?;
+    merge_definitions(job_template, attached)
+}
+
+/// [`merge_job_parameter_definitions`] over attachments whose labels are
+/// already checked, as [`preprocess_job_parameters`] and job creation have
+/// them.
+pub(super) fn merge_definitions(
+    job_template: &JobTemplate,
+    attached: &[AttachedEnvironmentTemplate<'_>],
 ) -> Result<Vec<MergedParameterDefinition>, ModelError> {
     let mut merged: IndexMap<String, MergedParameterDefinition> = IndexMap::new();
 
@@ -131,9 +150,10 @@ pub fn merge_job_parameter_definitions(
         Ok(())
     };
 
-    // Process env templates first (in order), job template last
-    for et in environment_templates {
-        let source = format!("EnvironmentTemplate '{}'", et.environment.name);
+    // Process the attachments first (in order), the Job Template last
+    for (index, att) in attached.iter().enumerate() {
+        let et = att.template;
+        let source = environment_templates::attached_document(index, att).to_string();
         let length_check = RangeExprLengthCheck::for_job_parameter(&et.profile());
         if let Some(params) = &et.parameter_definitions {
             for p in params {
@@ -165,7 +185,9 @@ pub struct MergedParameterDefinition {
     pub default: Option<String>,
     pub object_type: Option<ObjectType>,
     pub data_flow: Option<DataFlow>,
-    /// Which template last defined/contributed to this parameter.
+    /// The document that last defined this parameter, named as job creation
+    /// names it: `JobTemplate`, or an attachment's label or
+    /// `EnvironmentTemplate[i]`.
     pub source: String,
     // Merged constraints (tightened across all templates)
     pub(crate) min_value_i64: Option<i64>,
@@ -752,9 +774,8 @@ pub(super) fn coerce_to_job_parameter_type(
             ));
         }
         (ExprValue::Float(f), JobParameterType::Int) => {
-            let v = f.value();
-            if v.fract() == 0.0 && v >= i64::MIN as f64 && v < i64::MAX as f64 {
-                return Ok(ExprValue::Int(v as i64));
+            if let Some(i) = openjd_expr::value::float_as_exact_i64(f.value()) {
+                return Ok(ExprValue::Int(i));
             }
         }
         // Numeric to BOOL, decided on the number rather than on its text. The fallback
@@ -797,6 +818,7 @@ pub(super) fn coerce_to_job_parameter_type(
 /// Coerce a string value to the target type.
 ///
 /// An INT or FLOAT value is an `<intstring>` or `<floatstring>`, parsed by
+/// [`openjd_expr::value::intstring_as_i64`] or
 /// [`openjd_expr::ExprValue::from_str_coerce`]: white space around the number
 /// is ignored (Template Schemas §7.5), and a FLOAT keeps its text without it.
 /// Messages quote `s` as given.
@@ -806,10 +828,10 @@ pub(super) fn coerce_from_str(
 ) -> Result<openjd_expr::ExprValue, String> {
     use openjd_expr::{ExprType, ExprValue, PathFormat};
     Ok(match param_type {
-        JobParameterType::Int => {
-            ExprValue::from_str_coerce(s, &ExprType::INT, PathFormat::Posix)
-                .map_err(|_| format!("Value '{s}' is not a valid integer or integer string."))?
-        }
+        JobParameterType::Int => ExprValue::Int(
+            openjd_expr::value::intstring_as_i64(s)
+                .map_err(|_| format!("Value '{s}' is not a valid integer or integer string."))?,
+        ),
         JobParameterType::Float => {
             ExprValue::from_str_coerce(s, &ExprType::FLOAT, PathFormat::Posix)
                 .map_err(|_| format!("Value '{s}' is not a valid float."))?
@@ -928,15 +950,21 @@ impl<'a> PathParameterOptions<'a> {
 ///    parameter (Pythonish behavior: one line listing them all).
 /// 4. A single "missing required" line for parameters with no value or default.
 ///
-/// Preconditions that prevent any per-parameter work — a non-absolute
-/// `job_template_dir` and structural failures from
-/// [`merge_job_parameter_definitions`] — still fail fast.
+/// Preconditions that prevent any per-parameter work — an attachment's
+/// label that cannot name its document, a non-absolute `job_template_dir`,
+/// and structural failures from [`merge_job_parameter_definitions`] — still
+/// fail fast, in that order. `attached` are the Environment Templates the
+/// scheduler attaches, as [`create_job`](super::create_job()) takes them,
+/// and every message names a document as job creation does; the labels are
+/// checked first, with the rule job creation applies
+/// ([`AttachedEnvironmentTemplate`]).
 pub fn preprocess_job_parameters(
     job_template: &JobTemplate,
     input_values: &JobParameterInputValues,
-    environment_templates: &[EnvironmentTemplate],
+    attached: &[AttachedEnvironmentTemplate<'_>],
     path_options: &PathParameterOptions<'_>,
 ) -> Result<JobParameterValues, ModelError> {
+    environment_templates::check_labels(attached)?;
     let job_template_dir = path_options.job_template_dir;
     let current_working_dir = path_options.current_working_dir;
     let path_format = path_options.path_format;
@@ -950,10 +978,12 @@ pub fn preprocess_job_parameters(
         )));
     }
 
-    let merged = merge_job_parameter_definitions(job_template, environment_templates)?;
+    let merged = merge_definitions(job_template, attached)?;
 
     let mut errors: Vec<String> = Vec::new();
 
+    // openjd-cli's `check --environment` reports these lines the same way,
+    // without the value checks below (crates/openjd-cli/src/check.rs).
     for param in &merged {
         if let Err(e) = param.validate_satisfiable() {
             errors.push(model_err_message(e));
@@ -1515,7 +1545,11 @@ pub(crate) fn list_element_type(param_type: JobParameterType) -> Option<JobParam
 /// So each leaf is coerced to the declared type through [`coerce_to_job_parameter_type`],
 /// the same path the scalar types take. `LIST[T]` therefore accepts exactly what `T`
 /// accepts, by construction rather than by a parallel table. A leaf that already matches
-/// its type is returned untouched.
+/// its type is returned untouched. The one exception is an INT leaf given as a JSON
+/// number, which is read by the template's rule, `numeric::json_number_as_i64`, because
+/// the `f64` serde_json gives for a number outside the 64-bit range can be in it: the JSON
+/// `-9223372036854775809` reads as exactly -2^63. So the JSON number
+/// `-9223372036854775808.0` is refused, while a native `Float` of -2^63 is accepted.
 ///
 /// A value that is not a list where a list type is declared is an error: the declared type
 /// is the only thing that can say so, and no later stage checks it.
@@ -1537,6 +1571,15 @@ pub(crate) fn coerce_json_to_job_parameter_type(
             param_type.as_spec_str(),
             json_type_name(other)
         )),
+        // An INT leaf given as a JSON number is read by the template's rule
+        // (`numeric::json_number_as_i64`), which refuses a number outside the
+        // 64-bit range rather than reading the `f64` serde_json gives for it:
+        // `-9223372036854775809` reads as exactly -2^63.
+        (serde_json::Value::Number(n), None) if param_type == JobParameterType::Int => {
+            crate::numeric::json_number_as_i64(n)
+                .map(openjd_expr::ExprValue::Int)
+                .map_err(|_| format!("Value '{n}' is not a valid integer or integer string."))
+        }
         // A leaf: convert by JSON type, then coerce to what the parameter declared.
         (other, None) => {
             let value = json_to_expr_value(other)?;
@@ -1551,12 +1594,14 @@ pub(crate) fn coerce_json_to_job_parameter_type(
 /// The one place list elements are coerced: a list given as JSON text passes
 /// [`coerce_json_to_job_parameter_type`], and a native list under `LIST[INT]`,
 /// `LIST[FLOAT]` or `LIST[LIST[INT]]` passes [`coerce_native_list_element`]. Both end
-/// at [`coerce_to_job_parameter_type`] for each leaf, so for those types a native list
-/// and the same list as JSON text give the same value. Two differences remain: a native
-/// path element is refused under an INT or FLOAT element type (`Cannot coerce path to
-/// INT`), while the same text as a JSON string is a number; and a JSON number is read
-/// as an `f64`, so a native float keeps a spelling (`1.50`) that the JSON number `1.50`
-/// does not. The values compare equal, but an error quotes each form's text (`'1.50'`
+/// at [`coerce_to_job_parameter_type`] for each leaf (an INT leaf given as a JSON number
+/// at `numeric::json_number_as_i64`), so for those types a native list and the same list
+/// as JSON text give the same value. Three differences remain: a native path element is
+/// refused under an INT or FLOAT element type (`Cannot coerce path to INT`), while the
+/// same text as a JSON string is a number; a JSON number is read as an `f64`, so a native
+/// float keeps a spelling (`1.50`) that the JSON number `1.50` does not; and the JSON
+/// number `-9223372036854775808.0` is refused under INT, while a native `Float` of -2^63 is
+/// read as `i64::MIN`. The values compare equal, but an error quotes each form's text (`'1.50'`
 /// against `'1.5'`).
 /// A numeric string element is a number with the white space around it ignored
 /// (Template Schemas §7.5), and a FLOAT string keeps its spelling.

@@ -71,7 +71,7 @@ Windows-specific steps; call `cargo fuzz` directly only with the same flag and
 | `expr_function_call` | `FunctionLibrary::call` / `call_method` for every function with signature-shaped arguments | A successful call has a derivable return type its value satisfies; result within the memory budget; peak heap bounded |
 | `expr_path` | `PathMappingRule::apply*`, `apply_rules_with_format`, `uri_path::*`, PATH properties | First-match-wins agrees with per-rule `apply`; `is_uri` ⇔ `parse`; `name == stem + suffix` (URI and Posix/Windows) |
 | `expr_symbol_table` | `SymbolTable` ops, `SerializedSymbolTable`, serde of `SymbolTable`/`RangeExpr`/`FormatString` | Dotted-key ops against a map model; transport round trip; canonical encoding; `merge_from` |
-| `model_decode_text` | `document_string_to_object` (YAML, JSON) → `decode_template` → full pipeline | `pipeline` (below); `decode_template` agrees with `decode_job_template`/`decode_environment_template` |
+| `model_decode_text` | `document_string_to_object` and `document_string_to_value` (YAML, JSON) → `decode_template` → full pipeline; a submission written as the conformance tests write one (`template`, `environments`, `parameters`) → full pipeline with those Environment Templates attached | `pipeline` (below); `document_string_to_value` parses to the same value when it is a mapping; `decode_template` agrees with `decode_job_template`/`decode_environment_template` |
 | `model_job_gen` | Generated job templates (+ env templates) → full pipeline | `pipeline`; the YAML rendering decodes like the JSON |
 | `model_env_gen` | Generated environment templates, `merge_job_parameter_definitions`, `convert_environment_with_symtab` | `resolved_symtab` decodes; `pipeline` with the env template |
 | `model_misc` | capability validators, `JobParameterType`/`TaskParameterType`/`TemplateSpecificationVersion` parsing, `evaluate_let_bindings` | Spec-string round trips |
@@ -114,6 +114,13 @@ formats, and requires:
   or a rejection about a list's element type after one,
   `expr-flatten-empty-element-type`; and a type error in a generated expression
   through an unbound-return signature, `expr-unbound-return-typevar`;
+- a list comprehension over an expression the static pass accepts is rejected
+  statically with `Cannot iterate over T` exactly when the expression's static
+  type cannot be iterated: a concrete value that is not a list or a
+  `range_expr`, or an unresolved one whose type has no member that is a list,
+  a `range_expr`, or of unknown type (`nulltype` cannot be iterated)
+  (`check_comprehension_rejects_exactly_non_iterable_types`, which classifies
+  the type itself, apart from the library's `types::comprehension_var`);
 - determinism; evaluation metrics within their limits; a target-typed result
   satisfies its target; the result survives the template → session transport
   boundary unchanged;

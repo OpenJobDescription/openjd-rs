@@ -182,17 +182,17 @@ pub fn parse_tasks_arg(
             || format!("Provided tasks file '{}' does not exist.", path.display()),
             || format!("Cannot read tasks file '{}'", path.display()),
         )?;
-        if crate::common::document_type(path) == openjd_model::template::parse::DocumentType::Json {
-            serde_json::from_str(&content)?
-        } else {
-            // Preserve non-finite scalars for downstream task-parameter validation.
-            let options = serde_saphyr::options! {
-                strict_booleans: true,
-                non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::AsString,
-            };
-            let v: serde_json::Value = serde_saphyr::from_str_with_options(&content, options)?;
-            v
-        }
+        openjd_model::template::parse::document_string_to_value(
+            &content,
+            crate::common::document_type(path),
+            &crate::common::caller_limits(),
+        )
+        .map_err(|e| {
+            format!(
+                "Tasks file '{}' is formatted incorrectly: {e}",
+                path.display()
+            )
+        })?
     } else {
         serde_json::from_str(arg)
             .map_err(|_| "--tasks argument must be a JSON encoded list of maps or a string with the file:// prefix.")?
@@ -426,13 +426,14 @@ mod tests {
         for (value, expected) in [
             (
                 "!!bool tRUE",
-                "error: line 1 column 17: invalid boolean (strict mode expects true/false)\n \
-                 --> <input>:1:17\n  |\n1 | - Value: !!bool tRUE\n  |                 ^ \
+                "Validation error: The document is not a valid YAML document. error: line 1 \
+                 column 17: invalid boolean (strict mode expects true/false)\n --> <input>:1:17\n  |\n1 | - Value: !!bool tRUE\n  |                 ^ \
                  invalid boolean (strict mode expects true/false)",
             ),
             (
                 "!!float .NAn",
-                "error: line 1 column 18: invalid floating point\n --> <input>:1:18\n  |\n1 \
+                "Validation error: The document is not a valid YAML document. error: line 1 \
+                 column 18: invalid floating point\n --> <input>:1:18\n  |\n1 \
                  | - Value: !!float .NAn\n  |                  ^ invalid floating point",
             ),
         ] {
@@ -442,7 +443,14 @@ mod tests {
 
             let err = parse_tasks_arg(&arg).unwrap_err();
 
-            assert_eq!(err.to_string(), expected, "{value}");
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "Tasks file '{}' is formatted incorrectly: {expected}",
+                    file.path().display()
+                ),
+                "{value}"
+            );
         }
     }
 
@@ -463,5 +471,215 @@ mod tests {
         for (task, expected) in tasks.iter().zip([".nan", ".inf", "-.inf"]) {
             assert_eq!(task["Value"], expected);
         }
+    }
+
+    /// Write `content` to a temporary file with `suffix` and return it with
+    /// its `--tasks` argument.
+    fn tasks_file(suffix: &str, content: &str) -> (tempfile::NamedTempFile, String) {
+        let mut file = tempfile::NamedTempFile::with_suffix(suffix).unwrap();
+        file.write_all(content.as_bytes()).unwrap();
+        let arg = format!("file://{}", file.path().display());
+        (file, arg)
+    }
+
+    /// Run `f` on a thread with a stack large enough for the parser and
+    /// `serde_json::Value` to recurse to the depth budget in a debug build.
+    fn with_large_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn yaml_tasks_accept_one_anchor_aliased_by_every_task() {
+        // A YAML writer emits one anchor for a parameter set that many tasks
+        // share; 150 aliases of it are 151 tasks.
+        let mut content = String::from("- &t {Frame: 1}\n");
+        for _ in 0..150 {
+            content.push_str("- *t\n");
+        }
+        let (_file, arg) = tasks_file(".yaml", &content);
+
+        let tasks = parse_tasks_arg(&arg).unwrap();
+
+        assert_eq!(tasks.len(), 151);
+        assert!(tasks.iter().all(|task| task["Frame"] == "1"));
+    }
+
+    #[test]
+    fn tasks_files_nested_within_the_depth_limits_are_not_task_lists() {
+        // A task list is a list of maps of scalars, so nested lists parse up
+        // to the parser's depth limit, 127 levels for JSON and
+        // MAX_DOCUMENT_DEPTH (128) for YAML, and are then refused for their
+        // shape.
+        let cases = [3, 64, 65, 127]
+            .into_iter()
+            .flat_map(|depth| [(depth, ".json"), (depth, ".yaml")])
+            .chain([(128, ".yaml")]);
+        for (depth, suffix) in cases {
+            let content = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+            let err = with_large_stack(move || {
+                let (_file, arg) = tasks_file(suffix, &content);
+                parse_tasks_arg(&arg).unwrap_err().to_string()
+            });
+            assert_eq!(
+                err, "--tasks argument must be a list of maps from string to string when decoded.",
+                "{depth} levels, {suffix}"
+            );
+        }
+    }
+
+    #[test]
+    fn tasks_files_nested_past_the_depth_limits_fail_to_parse() {
+        let (json_path, json_err, yaml_path, yaml_err) = with_large_stack(|| {
+            let (json, json_arg) =
+                tasks_file(".json", &format!("{}{}", "[".repeat(128), "]".repeat(128)));
+            let (yaml, yaml_arg) =
+                tasks_file(".yaml", &format!("{}{}", "[".repeat(129), "]".repeat(129)));
+            (
+                json.path().display().to_string(),
+                parse_tasks_arg(&json_arg).unwrap_err().to_string(),
+                yaml.path().display().to_string(),
+                parse_tasks_arg(&yaml_arg).unwrap_err().to_string(),
+            )
+        });
+        assert_eq!(
+            json_err,
+            format!(
+                "Tasks file '{json_path}' is formatted incorrectly: Validation error: The \
+                 document is not a valid JSON document. recursion limit exceeded at line 1 \
+                 column 128"
+            )
+        );
+        assert_eq!(
+            yaml_err,
+            format!(
+                "Tasks file '{yaml_path}' is formatted incorrectly: {}",
+                concat!(
+                    "Validation error: The document is not a valid YAML document. error: line 1 ",
+                    "column 129: budget breached: Depth { depth: 129 }\n",
+                    " --> <input>:1:66\n",
+                    "  |\n",
+                    "1 | …[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]…\n",
+                    "  |                                                                  ^ budget breached: Depth { depth: 129 }",
+                )
+            )
+        );
+    }
+
+    /// `- {<<: {<<: ... {Frame: 1}}}` with `merges` nested merge keys: the
+    /// task list, one map and `merges` merged maps are `merges + 2` levels
+    /// of YAML source that flatten to one task.
+    fn nested_merge_task_list(merges: usize) -> String {
+        format!(
+            "- {}{{Frame: 1}}{}\n",
+            "{<<: ".repeat(merges),
+            "}".repeat(merges)
+        )
+    }
+
+    #[test]
+    fn yaml_tasks_with_merge_keys_nested_within_the_depth_budget_flatten_to_one_task() {
+        // YAML merge keys flatten nesting, so a valid task list can be as deep
+        // in its source as the depth budget allows: 126 merges are 128 levels.
+        for merges in [62, 63, 126] {
+            let tasks = with_large_stack(move || {
+                let (_file, arg) = tasks_file(".yaml", &nested_merge_task_list(merges));
+                parse_tasks_arg(&arg).unwrap()
+            });
+            assert_eq!(
+                tasks,
+                vec![HashMap::from([("Frame".to_string(), "1".to_string())])],
+                "{merges} merges"
+            );
+        }
+    }
+
+    #[test]
+    fn yaml_tasks_with_merge_keys_nested_past_the_depth_budget_fail_to_parse() {
+        let (path, err) = with_large_stack(|| {
+            let (file, arg) = tasks_file(".yaml", &nested_merge_task_list(127));
+            (
+                file.path().display().to_string(),
+                parse_tasks_arg(&arg).unwrap_err().to_string(),
+            )
+        });
+        assert_eq!(
+            err,
+            format!(
+                "Tasks file '{path}' is formatted incorrectly: {}",
+                concat!(
+                    "Validation error: The document is not a valid YAML document. error: line 1 ",
+                    "column 638: budget breached: Depth { depth: 129 }\n",
+                    " --> <input>:1:66\n",
+                    "  |\n",
+                    "1 | …<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {Frame: 1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}…\n",
+                    "  |                                                                  ^ budget breached: Depth { depth: 129 }",
+                )
+            )
+        );
+    }
+
+    /// `count` tasks in a chain of anchored merges: the first task is built
+    /// from `nested` nested merge keys, and each later task merges the one
+    /// before it, so each adds a merged mapping to the depth although its
+    /// line of the source is two levels.
+    fn merge_chain_task_list(nested: usize, count: usize) -> String {
+        let mut doc = format!(
+            "- &m0 {}{{Frame: 1}}{}\n",
+            "{<<: ".repeat(nested),
+            "}".repeat(nested)
+        );
+        for i in 1..count {
+            doc.push_str(&format!("- &m{i} {{<<: *m{}, Frame: 1}}\n", i - 1));
+        }
+        doc
+    }
+
+    #[test]
+    fn yaml_tasks_in_a_merge_chain_count_toward_the_depth_budget() {
+        // A chain of 64 tasks is 65 levels with the task list and parses. The
+        // third task of a chain that starts from 124 nested merges is 128
+        // levels and parses; from 125 nested merges it is 129 levels and
+        // breaches the budget.
+        let (chain, within, path, err) = with_large_stack(|| {
+            let (_chain, chain_arg) = tasks_file(".yaml", &merge_chain_task_list(0, 64));
+            let (_within, within_arg) = tasks_file(".yaml", &merge_chain_task_list(124, 3));
+            let (past, past_arg) = tasks_file(".yaml", &merge_chain_task_list(125, 3));
+            (
+                parse_tasks_arg(&chain_arg).unwrap(),
+                parse_tasks_arg(&within_arg).unwrap(),
+                past.path().display().to_string(),
+                parse_tasks_arg(&past_arg).unwrap_err().to_string(),
+            )
+        });
+        let one_task = HashMap::from([("Frame".to_string(), "1".to_string())]);
+        assert_eq!(chain, vec![one_task.clone(); 64]);
+        assert_eq!(within, vec![one_task; 3]);
+        assert_eq!(
+            err,
+            format!(
+                "Tasks file '{path}' is formatted incorrectly: {}",
+                concat!(
+                    "Validation error: The document is not a valid YAML document. error: line 3 column 12: budget breached: Depth { depth: 129 }\n",
+                    " --> <input>:3:12\n",
+                    "  |\n",
+                    "1 | - &m0 {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: …\n",
+                    "2 | - &m1 {<<: *m0, Frame: 1}\n",
+                    "3 | - &m2 {<<: *m1, Frame: 1}\n",
+                    "  |            ^ the value is used here\n",
+                    "  | This value comes indirectly from the anchor at line 1 column 632:\n",
+                    "  |\n",
+                    "1 | …<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {<<: {Frame: 1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}…\n",
+                    "  |                                                                  ^ defined here\n",
+                    "2 | …\n",
+                    "3 | …\n",
+                    "  |\n",
+                )
+            )
+        );
     }
 }

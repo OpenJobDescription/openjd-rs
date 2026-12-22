@@ -68,7 +68,7 @@ fn job_with_float_param(float_literal: &str) -> Job {
     let mut input: JobParameterInputValues = HashMap::new();
     input.insert("F".to_string(), ExprValue::String(float_literal.into()));
     let params = preprocess(&jt, &input);
-    create_job(&jt, &params, &jt.default_validation_context()).unwrap()
+    create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap()
 }
 
 fn full_job() -> Job {
@@ -115,7 +115,7 @@ fn full_job() -> Job {
     );
     let jt = decode_job_template(template, None, &CallerLimits::default()).unwrap();
     let params = preprocess(&jt, &Default::default());
-    create_job(&jt, &params, &jt.default_validation_context()).unwrap()
+    create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap()
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -157,7 +157,7 @@ fn different_param_value_unequal() {
         ));
         let jt = decode_job_template(t, None, &CallerLimits::default()).unwrap();
         let params = preprocess(&jt, &Default::default());
-        create_job(&jt, &params, &jt.default_validation_context()).unwrap()
+        create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap()
     };
     let a = template(1);
     let b = template(2);
@@ -417,4 +417,17 @@ fn step_parameter_space_order_insensitive_hash() {
     // IndexMap equality is order-insensitive, so hash must be too.
     assert_eq!(a, b);
     assert_eq!(hash_of(&a), hash_of(&b));
+}
+
+/// The Job's per-Environment documents take part in its equality and
+/// hash: a Job that names its Environments' documents differs from the
+/// same Job without them.
+#[test]
+fn job_environment_documents_participate_in_eq_and_hash() {
+    let a = full_job();
+    let mut b = a.clone();
+    let count = b.job_environments.iter().flatten().count();
+    b.job_environment_documents = Some(vec![openjd_model::job::Document::JobTemplate; count]);
+    assert_ne!(a, b);
+    assert_ne!(hash_of(&a), hash_of(&b));
 }

@@ -45,7 +45,7 @@
 //! - §3.2 constraints 5 and 6 (against literal values) for entries that
 //!   name a `jobEnvironments` entry of the same Job Template and whose
 //!   `enableIf` is known to be `true`, constraint 6 only where
-//!   [`IndexedJobEnvironment::certainly_resolved`] holds for the value;
+//!   [`IndexedJobEnvironment::checks_values`] holds;
 //! - §3.2 constraint 7 over the `jobEnvironments` entries that apply to
 //!   each Step, by their `activation` and the Step's entries alone, for
 //!   entries whose `enableIf` is known (the checked-at paragraph; §7.6 rule
@@ -100,8 +100,9 @@ pub(crate) struct IndexedJobEnvironment<'a> {
     pub(crate) env: &'a Environment,
     /// What its own `enableIf` is known to be (§7.6 rule 5).
     enabled: Option<bool>,
-    /// The names of the definitions its `enableIf` reads
-    /// ([`enable_if_reads`]).
+    /// The definitions its `enableIf` reads ([`enable_if_reads`]).
+    reads: Vec<&'a EnvironmentParameterDefinition>,
+    /// Their names.
     read_names: HashSet<&'a str>,
     /// The definitions by name; for a duplicated name, the first.
     pub(crate) defs: HashMap<&'a str, &'a EnvironmentParameterDefinition>,
@@ -120,12 +121,12 @@ pub(crate) struct IndexedJobEnvironments<'a> {
 }
 
 impl<'a> IndexedJobEnvironments<'a> {
-    /// The Job Environment an entry naming `name` refers to.
+    /// The `jobEnvironments` entry an entry naming `name` refers to.
     pub(crate) fn get(&self, name: &str) -> Option<&IndexedJobEnvironment<'a>> {
         self.index_of(name).map(|k| &self.envs[k])
     }
 
-    /// The index of the Job Environment an entry naming `name` refers to.
+    /// The index of the `jobEnvironments` entry an entry naming `name` refers to.
     fn index_of(&self, name: &str) -> Option<usize> {
         self.names.get(name).copied()
     }
@@ -157,6 +158,7 @@ pub(crate) fn index_job_environments<'a>(
             env,
             enabled: known.job_environment(k),
             read_names: reads.iter().map(|d| d.name()).collect(),
+            reads,
             defs,
             names,
             declared: OnceCell::new(),
@@ -173,34 +175,74 @@ pub(crate) fn index_job_environments<'a>(
 }
 
 impl IndexedJobEnvironment<'_> {
-    /// Which of a Step's values for the Environment job creation certainly
-    /// resolves, where `entry` is what is known of the Step's
-    /// `environment:` entry for it. Pass 8 checks those values in full and
-    /// the others only for names that resolve nowhere and exceeded budgets
-    /// (Template Schemas §7.4.2, as the RFC 0011 change to the
-    /// specification proposes it), since a check before job creation reports only a violation
-    /// that holds whatever the values unknown then turn out to be (the
-    /// checked-at paragraph of §3.2; §7.6 rule 5).
+    /// Whether template validation checks a Step's values for the
+    /// Environment against their types and constraints (constraint 6, for
+    /// literal values in pass 11), where `entry` is what is known of the
+    /// Step's `environment:` entry for it and `supplied` that entry's
+    /// `parameters`. Pass 8 checks a format-string value in full under
+    /// [`certainly_resolved`](Self::certainly_resolved), which includes this.
     ///
-    /// A value is certainly resolved only when the Step is certainly not
-    /// left out of the Environment and the Environment applies to it: the
-    /// entry is absent or known to be enabled (a disabled one supplies
-    /// nothing, §3.2 item 3.2, and one not known may be disabled), the
-    /// Environment applies to the Step (constraint 7), and it has no
-    /// `exclusiveGroup` (§4 item 7: an attached Environment of its group
-    /// may come first and supersede it). Then every value is resolved when
-    /// the Environment is [certainly entered](Environment::certainly_entered)
-    /// with its own `enableIf` (its `activation` is `ALWAYS`, which cannot be
-    /// disabled, or the `enableIf` is known to be `true`), and otherwise the
-    /// values that `enableIf` reads, since evaluating it for the Step needs
-    /// them (§3.2.2 item 2). Decided once for the entry; the result tells a
-    /// parameter's name in O(1).
-    pub(crate) fn certainly_resolved(&self, entry: KnownEntry) -> impl Fn(&str) -> bool + '_ {
-        let applies = matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
+    /// Constraint 6 does not apply to a Step for which the Environment is
+    /// disabled (§3.2.2), and a check before job creation reports only a
+    /// violation that holds whatever the values unknown then turn out to be
+    /// (the checked-at paragraph of §3.2; §7.6 rule 5). So the values are
+    /// checked only when the Step is certainly not left out:
+    /// - the entry is absent or known to be enabled: a disabled one
+    ///   supplies nothing (§3.2 item 3.2), and one not known may be
+    ///   disabled;
+    /// - the Environment applies to the Step (constraint 7);
+    /// - the Environment has no `exclusiveGroup` (§4 item 7): an attached
+    ///   Environment of its group may come first and supersede it. This is
+    ///   the rule [`decide_job_environments`](crate::template::decide_job_environments)
+    ///   applies with `earlier_documents_known` `false` for the single-layer
+    ///   rule; a validator given the attachments would change both;
+    /// - and it is certainly entered ([`Environment::step_status`]: its
+    ///   `activation` is `ALWAYS`, which cannot be disabled, or its own
+    ///   `enableIf` is known not to disable it for the Step,
+    ///   [`known_enable_if_for_step`]).
+    ///
+    /// For any other Step the values are checked when the Job is created.
+    /// Constraints 5 and 7 do not depend on this.
+    pub(crate) fn checks_values(
+        &self,
+        entry: KnownEntry,
+        supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
+    ) -> bool {
+        matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
+            && self.env.effective_exclusive_group().is_none()
+            && self
+                .env
+                .step_status(
+                    true,
+                    entry,
+                    known_enable_if_for_step(self.enabled, &self.reads, supplied),
+                )
+                .certainly_entered()
+    }
+
+    /// Which of the Step's values for the Environment job creation
+    /// certainly resolves, where `entry` and `supplied` are as for
+    /// [`checks_values`](Self::checks_values): every one where those
+    /// values are checked, and otherwise each one the Environment's own
+    /// `enableIf` reads, since evaluating it for the Step needs the value
+    /// (§3.2.2 item 2). Pass 8 checks those values in full and the others
+    /// only for names that resolve nowhere and exceeded budgets (Template
+    /// Schemas §7.4.2, as the RFC 0011 change to the specification proposes
+    /// it). The `enableIf` is evaluated for the Step whatever it turns out
+    /// to be where the entry is absent or known to be enabled, the
+    /// Environment applies to the Step, and no Environment of an
+    /// `exclusiveGroup` can supersede it. Decided once for the entry; the
+    /// result tells a parameter's name in O(1).
+    pub(crate) fn certainly_resolved(
+        &self,
+        entry: KnownEntry,
+        supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
+    ) -> impl Fn(&str) -> bool + '_ {
+        let all = self.checks_values(entry, supplied);
+        let read = matches!(entry, KnownEntry::Absent | KnownEntry::Enabled)
             && self.env.effective_exclusive_group().is_none()
             && self.env.applies(true, entry) == KnownApplicability::Applies;
-        let all = applies && self.env.certainly_entered(self.enabled, entry);
-        move |name| all || (applies && self.read_names.contains(name))
+        move |name| all || (read && self.read_names.contains(name))
     }
 }
 
@@ -226,7 +268,7 @@ pub(crate) fn defaults_taken<'a>(
          entry: KnownEntry,
          supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>| {
             let index = &job_envs.envs[k];
-            let resolved = index.certainly_resolved(entry);
+            let resolved = index.certainly_resolved(entry, supplied);
             for &name in &index.names {
                 if !supplied.is_some_and(|p| p.contains_key(name)) && resolved(name) {
                     taken[k].insert(name);
@@ -591,7 +633,7 @@ pub fn validate_env_params_environment_template(
         &path_field(&[], "environment"),
         EnvPlacement::Declaring,
         active,
-        super::format_strings::known_environment_template_enable_if(et, ctx),
+        super::format_strings::known_environment_template_enable_if(et, ctx, None),
         &limits,
         errors,
     );
@@ -754,7 +796,7 @@ struct StepCtx<'a> {
 
 /// §3.2 for one well-formed `environment:` entry of a Step, naming
 /// `env_name`, whose `enableIf` is known to be `known` (§7.6 rule 5);
-/// `job_env` is that Environment when it is a Job Environment. Checks the
+/// `job_env` is that Environment when it is a `jobEnvironments` entry. Checks the
 /// rules for entries as written ([`check_entry_as_written`], and the form
 /// of each key and literal value), then constraints 5 and 6 for an entry
 /// known to be enabled. A disabled entry's parameters are not checked (§3.2 item 3.2),
@@ -776,7 +818,8 @@ fn check_environment_entry<'a>(
     };
     let params_path = path_field(dep_path, "parameters");
     let job_env = job_env.filter(|_| known == Some(true));
-    let resolved = job_env.map(|e| e.certainly_resolved(KnownEntry::from_known_enable_if(known)));
+    let checks_values = job_env
+        .is_some_and(|e| e.checks_values(KnownEntry::from_known_enable_if(known), Some(&params.0)));
     // Constraint 5.
     let label = format!("'{env_name}'");
     let mut keys = job_env.map(|e| {
@@ -808,9 +851,8 @@ fn check_environment_entry<'a>(
         };
         // Constraint 6, against literal values, and the single-expression
         // rule for a list-typed parameter (a list type has no string form,
-        // so another format string cannot convert to it), for a value job
-        // creation certainly resolves.
-        if !resolved.as_ref().is_some_and(|r| r(key)) {
+        // so another format string cannot convert to it).
+        if !checks_values {
             continue;
         }
         match value {
@@ -826,7 +868,7 @@ fn check_environment_entry<'a>(
 
 /// The §3.2 rules that apply to an `environment:` entry as written:
 /// constraints 2, 3, 4 and 8, and item 3.2 for an entry known to be
-/// disabled that names a Job Environment with `activation: ALWAYS`.
+/// disabled that names a `jobEnvironments` entry with `activation: ALWAYS`.
 fn check_entry_as_written<'a>(
     dep: &StepDependency,
     env_name: &'a str,
@@ -855,8 +897,8 @@ fn check_entry_as_written<'a>(
         );
     }
     // §3.2 item 3.2: a disabled entry for an `ALWAYS` Environment is an
-    // error, known here for an entry known to be disabled that names a Job
-    // Environment (§7.6 rule 5); job creation reports the others.
+    // error, known here for an entry known to be disabled that names a `jobEnvironments`
+    // entry (§7.6 rule 5); job creation reports the others.
     if known == Some(false)
         && job_env.is_some_and(|e| e.env.disabled_entry_effect(true) == DisabledEntryEffect::Error)
     {
@@ -913,7 +955,7 @@ fn check_key_as_written(
     }
 }
 
-/// §3.2 constraint 7, for Job Environments: every Step supplies every
+/// §3.2 constraint 7, for `jobEnvironments` entries: every Step supplies every
 /// parameter without a `default` of every `jobEnvironments` entry that
 /// [applies](crate::template::EnvironmentActivation::applies) to it by its `activation` and
 /// the Step's entry for it, as far as that entry is known (§7.6 rule 5;
@@ -937,7 +979,7 @@ fn check_required_parameters_supplied(
     known: &KnownEnableIfs,
     errors: &mut ValidationErrors,
 ) {
-    // Distinct Job Environments in written order, with their label and
+    // Distinct `jobEnvironments` entries in written order, with their label and
     // the names of their parameters without a `default`.
     let mut required: Vec<(&IndexedJobEnvironment<'_>, String, Vec<&str>)> = Vec::new();
     let mut seen = HashSet::new();
@@ -1035,6 +1077,48 @@ pub(crate) fn enable_if_reads<'a>(
         out.extend(defs.iter().find(|d| d.name() == name));
     }
     out
+}
+
+/// What an Environment's own `enableIf`, known to be `known` (§7.6 rule 5),
+/// is known to be for a Step that supplies `supplied` (its enabled
+/// `environment:` entry's `parameters`, if any), as job creation decides it.
+/// Job creation does not evaluate an `enableIf` that reads (`reads`,
+/// [`enable_if_reads`]) a value of the Step's that is missing, fails to
+/// resolve or does not convert, and the Environment is then not disabled
+/// (§3.2.2 item 2). So it is `Some(true)` when it reads a value of the
+/// Step's, supplied or the `default`, that is missing (a constraint 7 error
+/// already) or a literal that does not convert; it is not known when it reads
+/// a format-string value, which may fail to resolve, and `known` is `false`;
+/// and `known` otherwise. Template validation's checks of the Step's values
+/// ([`IndexedJobEnvironment::checks_values`]) and its single-layer rule
+/// (`wrap_actions::known_step_statuses`) both read it.
+pub(crate) fn known_enable_if_for_step(
+    known: Option<bool>,
+    reads: &[&EnvironmentParameterDefinition],
+    supplied: Option<&BTreeMap<String, EnvironmentParameterValue>>,
+) -> Option<bool> {
+    let mut may_fail = false;
+    for def in reads {
+        match supplied
+            .and_then(|p| p.get(def.name()))
+            .or(def.default.as_ref())
+        {
+            None => return Some(true),
+            Some(EnvironmentParameterValue::FormatString(_)) => may_fail = true,
+            Some(EnvironmentParameterValue::Literal(lit)) => {
+                let converted = convert_and_check_literal_value(
+                    def,
+                    lit,
+                    &[],
+                    &mut ValidationErrors::default(),
+                );
+                if converted.0.is_none() {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    known.filter(|k| *k || !may_fail)
 }
 
 /// §3.2 `<EnvironmentParameterValue>`, last sentence, and §4.5 item 1: a
@@ -1138,8 +1222,9 @@ fn check_no_object_or_null(
 /// literal's elements are literals: an element containing `{{` is an
 /// error. Returns the value in Job Parameter form, or `None` when it does
 /// not convert (reported), and whether it also met the definition's
-/// constraints (a violation is reported). Job creation keeps a value only
-/// when every check passed.
+/// constraints (a violation is reported). Job creation needs the converted
+/// value either way, since it is known to an Environment's `enableIf`
+/// whether or not it meets its constraints (§3.2.2).
 pub(crate) fn convert_and_check_literal_value(
     def: &EnvironmentParameterDefinition,
     lit: &serde_json::Value,
@@ -1271,6 +1356,55 @@ pub(crate) fn decode_literal_form(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `known_enable_if_for_step` over each kind of value the `enableIf`
+    /// reads: a missing value and an unconvertible literal make it known
+    /// not to disable the Environment, a format string makes a known
+    /// `false` not known (it may fail to resolve, and is then not
+    /// evaluated) but keeps a known `true`, and a converting literal keeps
+    /// what is known.
+    #[test]
+    fn known_enable_if_for_step_follows_what_job_creation_evaluates() {
+        let def: EnvironmentParameterDefinition =
+            serde_json::from_value(serde_json::json!({"name": "N", "type": "INT"})).unwrap();
+        let value = |v: serde_json::Value| -> EnvironmentParameterValue {
+            serde_json::from_value(v).unwrap()
+        };
+        let supplied =
+            |v: Option<serde_json::Value>| v.map(|v| BTreeMap::from([("N".to_string(), value(v))]));
+        for (what, given, want) in [
+            ("missing", None, [Some(true), Some(true), Some(true)]),
+            (
+                "unconvertible literal",
+                Some(serde_json::json!("many")),
+                [Some(true); 3],
+            ),
+            (
+                "format string",
+                Some(serde_json::json!("{{Param.N}}")),
+                [Some(true), None, None],
+            ),
+            (
+                "literal",
+                Some(serde_json::json!(2)),
+                [Some(true), Some(false), None],
+            ),
+        ] {
+            let params = supplied(given);
+            for (known, want) in [Some(true), Some(false), None].into_iter().zip(want) {
+                assert_eq!(
+                    known_enable_if_for_step(known, &[&def], params.as_ref()),
+                    want,
+                    "{what}, known {known:?}"
+                );
+            }
+        }
+        // An `enableIf` that reads nothing is what is known.
+        assert_eq!(
+            known_enable_if_for_step(Some(false), &[], None),
+            Some(false)
+        );
+    }
 
     /// `decode_literal_form` accepts a literal exactly when the `default` of
     /// a `<JobParameterDefinition>` of the same type does (§4.5 item 1).

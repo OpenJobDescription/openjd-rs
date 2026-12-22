@@ -40,6 +40,12 @@ pub mod common;
 #[allow(dead_code, clippy::all)]
 pub mod cli_params;
 
+/// The bounded line the helper's framer keeps a line in. `helper_framer`
+/// refers to it as `crate::bounded_line`.
+#[path = "../../crates/openjd-sessions/src/helper/src/bounded_line.rs"]
+#[allow(dead_code, clippy::all)]
+pub mod bounded_line;
+
 /// The cross-user helper's line framer (std + serde_json only).
 #[path = "../../crates/openjd-sessions/src/helper/src/framer.rs"]
 #[allow(dead_code, clippy::all)]
@@ -131,9 +137,7 @@ pub mod known {
             "expr-dispatch-derive-mismatch",
             "`derive_return_type` and run-time dispatch can pick different overloads when an \
              argument coerces: `path + path` derives `string` (via `(string, string)`) but \
-             dispatches `(path, string) -> path`, so validation and run time disagree on the type. \
-             Overloads with identical parameters (`re_findall: (string, string) -> list[string]` \
-             and `-> list[list[string]]`) derive the first but may return the second.",
+             dispatches `(path, string) -> path`, so validation and run time disagree on the type.",
         ),
         (
             "expr-empty-range-transport",

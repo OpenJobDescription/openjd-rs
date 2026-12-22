@@ -41,8 +41,8 @@ use serde::{Deserialize, Serialize};
 use crate::types::{EndOfLine, FileType};
 
 pub use environment_status::{
-    EnvironmentScope, EnvironmentStatus, OptionalEntryNotFound, StepEnvironmentStatus,
-    StepEnvironmentStatuses,
+    DiscardedHostRequirement, EnvironmentScope, EnvironmentStatus, HostRequirementKind,
+    OptionalEntryNotFound, StepEnvironmentStatus, StepEnvironmentStatuses, SupersedingEnvironment,
 };
 
 use crate::template::RangeConstraint;
@@ -89,6 +89,16 @@ pub struct Job {
     pub parameters: IndexMap<String, JobParameter>,
     pub steps: Vec<Step>,
     pub job_environments: Option<Vec<Environment>>,
+    /// The document that declares each entry of
+    /// [`job_environments`](Self::job_environments), index for index
+    /// (Template Schemas §1.1 item 7, §7.4):
+    /// [`Document::EnvironmentTemplate`] for an Environment Template
+    /// attached to the submission, whose Environments come first, and
+    /// [`Document::JobTemplate`] for the Job Template's own. `None` when no
+    /// Environment Template is attached, so that every entry is the Job
+    /// Template's; then it is not serialized.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_environment_documents: Option<Vec<Document>>,
 }
 
 /// Manual because `IndexMap` has no `Hash`; parameters hash as
@@ -101,6 +111,7 @@ impl Hash for Job {
         hash_map_entries(self.parameters.iter(), state);
         self.steps.hash(state);
         self.job_environments.hash(state);
+        self.job_environment_documents.hash(state);
     }
 }
 
@@ -128,8 +139,29 @@ pub struct Step {
     pub name: String,
     pub description: Option<String>,
     pub script: StepScript,
+    /// The Step's `stepEnvironments` that its Sessions enter, in written
+    /// order. Job creation leaves out one whose own `enableIf` is `false`
+    /// for the Step (Template Schemas §4 item 6), and gives `None` when none
+    /// remain; [`environment_statuses`](Self::environment_statuses) records
+    /// it as `Disabled`.
     pub step_environments: Option<Vec<Environment>>,
     pub parameter_space: Option<StepParameterSpace>,
+    /// The Step's resolved `hostRequirements`. When an Environment of the Job
+    /// the Step's Sessions enter has `hostRequirements` (from a document that
+    /// lists `ENV_PARAMS`), these are its **combined** host requirements
+    /// (Template Schemas §3.3.3): its own and those of every Environment of
+    /// the Job its Sessions enter, each
+    /// Environment's resolved with this Step's effective values,
+    /// normalized per capability (names compared ignoring case). A
+    /// scheduler reads the combined set here; the Environments' own
+    /// requirements are not stored. A Step none of whose entered
+    /// Environments has requirements keeps its own. A requirement that
+    /// resolved to nothing, in a document that lists `ENV_PARAMS` (the Job
+    /// Template for the Step's own, the declaring document for an
+    /// Environment's), was discarded first (§3.3), so this is `None` when
+    /// none are left; the
+    /// discarded ones are listed in
+    /// [`discarded_host_requirements`](Self::discarded_host_requirements).
     pub host_requirements: Option<HostRequirements>,
     pub dependencies: Option<Vec<StepDependency>>,
     /// The step-scope symbols that the `let` bindings and host-side format
@@ -154,44 +186,58 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>,
     /// What job creation decided about this Step's Environments
-    /// (`ENV_PARAMS`, Template Schemas §7.4.1 steps 3 and 4): every
+    /// (`ENV_PARAMS`, Template Schemas §7.4.1 steps 3, 4 and 6): every
     /// Environment it considered, in the Job's Environment order, with
     /// whether its Sessions enter it or which decision left it out, and its
     /// `required: false` `environment:` entries that named no Environment.
     ///
-    /// `Some` exactly when the Job Template lists `ENV_PARAMS`, even when
-    /// the Step considered no Environment (`environments` is then empty).
-    /// `None` means the Job was created from a Job Template without
-    /// `ENV_PARAMS`, where every Job Environment behaves as `ALWAYS` (§4
-    /// item 4): the Step's Sessions enter every Job Environment and every
-    /// Step Environment, and no entry can name a missing one. `None` is not
+    /// `Some` exactly when the Job Template or an attached Environment
+    /// Template lists `ENV_PARAMS`, even when the Step considered no
+    /// Environment (`environments` is then empty). `None` means no document
+    /// of the Job lists `ENV_PARAMS`, where every Environment behaves as
+    /// `ALWAYS` (§4 item 4): the Step's Sessions enter every Environment of
+    /// the Job and every Step Environment, and no entry can name a missing one. `None` is not
     /// serialized, so such a Job serializes without the key.
     ///
-    /// These statuses are the only record of which Job Environments the
+    /// These statuses are the only record of which Environments of the Job the
     /// Step's Sessions enter: [`Step::enters_job_environment`],
     /// [`Step::enters_same_job_environments`] and
     /// [`Job::entered_job_environments`] read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_statuses: Option<StepEnvironmentStatuses>,
+    /// The host requirements that resolved to nothing for this Step and
+    /// were discarded (each from a document that lists `ENV_PARAMS`,
+    /// Template Schemas §3.3): the Step's own
+    /// first, then each entered Environment of the Job's, in the Job's Environment
+    /// order, each in written order with amounts first. Empty for a Step
+    /// with none, and then not serialized.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discarded_host_requirements: Vec<DiscardedHostRequirement>,
 }
 
 impl Job {
-    /// The Job Environments that `step`, one of this Job's
+    /// The Job Environments (the Environments of the Job: the attached ones,
+    /// then the `jobEnvironments` entries) that `step`, one of this Job's
     /// [`steps`](Self::steps), enters (`ENV_PARAMS`, Template Schemas §4
     /// item 4, §3.2.2). For a Job from [`create_job`](crate::create_job())
     /// they are, in the order of
     /// [`job_environments`](Self::job_environments): every one with
-    /// `activation: ALWAYS`, every one with `activation: BY_DEFAULT` that
+    /// `activation: ALWAYS` or from a document that does not list
+    /// `ENV_PARAMS`, which behaves as `ALWAYS` (§4 item 4), every one with `activation: BY_DEFAULT` that
     /// the Step does not decline with a disabled `environment:` entry
     /// (§3.2 item 3.2), and every one with `activation: ON_REQUEST` that an
-    /// enabled entry of the Step requests.
+    /// enabled entry of the Step requests, less any whose own `enableIf` is
+    /// `false` for the Step (§4 item 6) and any that an earlier member of
+    /// its `exclusiveGroup` supersedes (§4 item 7).
     ///
-    /// With [`Step::environment_statuses`] `None` (a Job Template without
-    /// `ENV_PARAMS`), that is every entry of `job_environments`, named by
-    /// [`Document::JobTemplate`]. Otherwise it is the statuses'
-    /// [`EnvironmentStatus::Entered`] rows whose scope is not
-    /// [`EnvironmentScope::Step`], in the statuses' order, so a Job
-    /// Environment with no row, or with any other status, is not entered.
+    /// With [`Step::environment_statuses`] `None` (no document of the Job
+    /// lists `ENV_PARAMS`), that is every entry of `job_environments`, each
+    /// named by its entry of
+    /// [`job_environment_documents`](Self::job_environment_documents), or
+    /// by [`Document::JobTemplate`] when that is `None` or has no entry for
+    /// it. Otherwise it is the statuses' [`EnvironmentStatus::Entered`] rows whose scope is not
+    /// [`EnvironmentScope::Step`], in the statuses' order, so an
+    /// Environment of the Job with no row, or with any other status, is not entered.
     /// The rows are read as written: a decoded Step's rows are not checked
     /// against `job_environments`, for order, repeats or names. The Step's
     /// own `step_environments` are entered after these and are not
@@ -203,8 +249,14 @@ impl Job {
                 .job_environments
                 .iter()
                 .flatten()
-                .map(|env| EnvironmentRef {
-                    document: Document::JobTemplate,
+                .enumerate()
+                .map(|(i, env)| EnvironmentRef {
+                    document: self
+                        .job_environment_documents
+                        .as_ref()
+                        .and_then(|documents| documents.get(i))
+                        .cloned()
+                        .unwrap_or_default(),
                     environment: env.name.clone(),
                 })
                 .collect(),
@@ -220,15 +272,15 @@ impl Job {
 }
 
 impl Step {
-    /// Whether this Step's Sessions enter the Job Environment `name`
-    /// declared by `document` (Template Schemas §4 item 4): true when
-    /// [`environment_statuses`](Self::environment_statuses) is `None` (a Job
-    /// Template without `ENV_PARAMS`, whose Steps enter every Job
-    /// Environment), whatever `name` is, since a Step does not know the
+    /// Whether this Step's Sessions enter the Job Environment (Environment of
+    /// the Job) `name` declared by `document` (Template Schemas §4 item 4): true when
+    /// [`environment_statuses`](Self::environment_statuses) is `None` (no
+    /// document of the Job lists `ENV_PARAMS`, so its Steps enter every
+    /// Environment of the Job), whatever `name` is, since a Step does not know the
     /// Job's Environments; else when the
     /// statuses have an [`EnvironmentStatus::Entered`] row for `(document,
-    /// name)` whose scope is not [`EnvironmentScope::Step`]. A Job
-    /// Environment with no row, or with any other status, is not entered.
+    /// name)` whose scope is not [`EnvironmentScope::Step`]. An
+    /// Environment of the Job with no row, or with any other status, is not entered.
     #[must_use]
     pub fn enters_job_environment(&self, document: &Document, name: &str) -> bool {
         self.environment_statuses.as_ref().is_none_or(|statuses| {
@@ -255,10 +307,10 @@ impl Step {
             .find(|v| &v.document == document && v.environment == name)
     }
 
-    /// Whether this Step's Sessions enter the same Job Environments as
-    /// `other`'s (How Jobs Are Run, Environment Parameters): one Session
-    /// may run Tasks of both Steps without exiting and entering Job
-    /// Environments between them only when this holds and
+    /// Whether this Step's Sessions enter the same Job Environments
+    /// (Environments of the Job) as `other`'s (How Jobs Are Run, Environment
+    /// Parameters): one Session may run Tasks of both Steps without exiting
+    /// and entering Environments of the Job between them only when this holds and
     /// [`environment_parameters_equal`](Self::environment_parameters_equal) does.
     /// (Each Step's own `step_environments` are entered and exited around
     /// its Tasks.)
@@ -269,10 +321,10 @@ impl Step {
     /// [`EnvironmentScope::Step`] are equal, in order. The Steps of one Job
     /// from [`create_job`](crate::create_job()) are either all `None` or
     /// all `Some`. A Step with `None` and one with `Some` compare unequal
-    /// even when the `Some` Step enters every Job Environment, since a Step
+    /// even when the `Some` Step enters every Environment of the Job, since a Step
     /// does not know the Job's Environments ([`Job::entered_job_environments`]
     /// does); that can cost an exit and enter that was not needed, but never
-    /// shares a Job Environment between Steps that enter different ones.
+    /// shares an Environment of the Job between Steps that enter different ones.
     #[must_use]
     pub fn enters_same_job_environments(&self, other: &Step) -> bool {
         match (&self.environment_statuses, &other.environment_statuses) {
@@ -355,11 +407,12 @@ impl Step {
 /// scheduler attaches.
 ///
 /// Environment names are unique within one document but not across
-/// documents: an attached Environment may share its `name` with a Job
-/// Environment (§3.2.1 item 4) or with another attachment's. A consumer
+/// documents: an attached Environment may share its `name` with a
+/// `jobEnvironments` entry (§3.2.1 item 4) or with another attachment's. A consumer
 /// therefore keys an Environment, and its parameter values, on
-/// `(document, name)`. Job creation attaches no Environment Templates, so
-/// it writes only `JobTemplate`.
+/// `(document, name)`. [`create_job`](crate::create_job()) writes
+/// `JobTemplate` for a `jobEnvironments` entry and `EnvironmentTemplate` for
+/// an attached Environment.
 ///
 /// `Display` names the document the way the submission-time error paths
 /// do: `JobTemplate`, the attachment's label when it has one (typically the
@@ -402,13 +455,15 @@ impl std::fmt::Display for Document {
 /// `values` is a symbol table in transport form with one entry per
 /// parameter of the Environment, keyed by the bare parameter name. Each
 /// entry's `type` is the parameter's own expression type (`path` for PATH,
-/// `list[path]` for `LIST[PATH]`, `int` for INT, ...), so a Session can tell
-/// which values to path-map. PATH values are unmapped strings of any form,
+/// `list[path]` for `LIST[PATH]`, `int` for INT, ...), so
+/// [`environment_symbol_table`](Self::environment_symbol_table) can tell
+/// which values a Session must path-map. PATH values are unmapped strings of any form,
 /// used as given (§4.5 item 3). A FLOAT value keeps the text it was
 /// written with, which is the text a Session renders, so `3.10` and `3.1`
 /// are different values (§3.2.2). A RANGE_EXPR value is its
 /// canonical form, so two values that denote the same integers have one
-/// transport form (§3.2.2); a Session parses it. A Session binds them as
+/// transport form (§3.2.2); a Session parses it. A Session receives them in
+/// the symbol table `environment_symbol_table` writes, and binds them as
 /// `Env.Param.<name>` (path-mapped) and `Env.RawParam.<name>` (unmapped).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -427,20 +482,208 @@ impl EnvironmentParameterValues {
     /// [`Step::environment_parameters_equal`] for the rule.
     #[must_use]
     pub fn values_equal(&self, other: &EnvironmentParameterValues) -> bool {
-        equality_key(self.values.as_value()) == equality_key(other.values.as_value())
+        self.equality_key() == other.equality_key()
+    }
+
+    /// The key two tables share exactly when they hold equal values
+    /// (§3.2.2); see [`equality_key`].
+    pub(crate) fn equality_key(&self) -> String {
+        equality_key(self.values.as_value())
+    }
+
+    /// The symbol table a Session enters the Environment with for these
+    /// values (Template Schemas §4.5): `base` with `Env.RawParam.<name>`
+    /// added for every value, and `Env.Param.<name>` for every value whose
+    /// type is not `path` or `list[path]`, each with the entry's type and
+    /// value as stored. A PATH value is added as a `string` and a
+    /// `LIST[PATH]` value as a `list[string]`, under `Env.RawParam` only;
+    /// the Session that enters the Environment adds its `Env.Param.<name>`,
+    /// path-mapped with its rules, as it adds `Param.<name>` for a PATH Job
+    /// Parameter. For values `create_job` stored, every entry of the result
+    /// is then a correct symbol as it stands. These are the types and
+    /// values [`bind_environment_parameter`] binds with no `map_path`
+    /// (`Env.RawParam` of every value, `Env.Param` of the others), written
+    /// in transport form without decoding them; the fuzz crate's model
+    /// target checks that the two agree on every Job it creates.
+    ///
+    /// `base` is normally the Environment's own
+    /// [`resolved_symtab`](Environment::resolved_symtab), which carries the
+    /// other symbols its format strings read (`Job.Name`, an attached
+    /// Environment's `Param.*`, ...): a symbol table passed to
+    /// `Session::enter_environment` replaces the Environment's own, so with
+    /// `base` `None`, which gives the Environment parameter symbols alone,
+    /// those symbols are lost. Any `Env.Param.*` or `Env.RawParam.*` entry
+    /// of `base` is dropped, so the result carries exactly these values.
+    /// The result is in the canonical (name) order
+    /// [`SerializedSymbolTable::from_symtab`] writes. Values are not decoded
+    /// or checked: the Session that binds them does that, so a stored value
+    /// `create_job` would not write (a repeated name, a PATH that is not a
+    /// string) is copied as it is and the Session rejects it.
+    ///
+    /// # Errors
+    ///
+    /// A [`SerializedSymbolTableError`](openjd_expr::SerializedSymbolTableError)
+    /// when `values` does not read as a symbol table
+    /// ([`SerializedSymbolTable::entries`]), when `base` is not a JSON array
+    /// (`NotAnArray`), or when the result would hold more than
+    /// [`MAX_SYMBOL_TABLE_ENTRIES`](openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
+    /// entries (`TooManyEntries`): the entries kept from `base` are counted
+    /// before any is copied, and each added entry as it is added, so the
+    /// count the error gives is the first one over the cap.
+    pub fn environment_symbol_table(
+        &self,
+        base: Option<&SerializedSymbolTable>,
+    ) -> Result<SerializedSymbolTable, openjd_expr::SerializedSymbolTableError> {
+        use openjd_expr::{ExprType, SerializedSymbolTableError as E};
+        let kept = |entry: &&serde_json::Value| {
+            !entry
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(is_environment_parameter_symbol)
+        };
+        let base = match base {
+            None => &[][..],
+            Some(base) => base.as_value().as_array().ok_or(E::NotAnArray)?.as_slice(),
+        };
+        // The cap is charged on the entries of `base` before any is
+        // copied, and on each entry added as it is added.
+        let values = self.values.entries()?;
+        let kept_count = base.iter().filter(kept).count();
+        if kept_count > openjd_expr::MAX_SYMBOL_TABLE_ENTRIES {
+            return Err(E::TooManyEntries(kept_count));
+        }
+        let mut table: Vec<serde_json::Value> = base.iter().filter(kept).cloned().collect();
+        let push = |table: &mut Vec<serde_json::Value>, entry| {
+            table.push(entry);
+            if table.len() > openjd_expr::MAX_SYMBOL_TABLE_ENTRIES {
+                Err(E::TooManyEntries(table.len()))
+            } else {
+                Ok(())
+            }
+        };
+        for entry in values {
+            let entry = entry?;
+            let symbol = |prefix: &str, ty: String| {
+                serde_json::json!({
+                    "name": format!("Env.{prefix}.{}", entry.name),
+                    "type": ty,
+                    "value": entry.value,
+                })
+            };
+            // A PATH value's raw form is its string, and a LIST[PATH]
+            // value's a list of its strings.
+            let raw_only = if entry.ty == ExprType::PATH {
+                Some(ExprType::STRING.to_string())
+            } else if entry.ty.list_element_type() == Some(&ExprType::PATH) {
+                Some(format!("list[{}]", ExprType::STRING))
+            } else {
+                None
+            };
+            match raw_only {
+                Some(raw_type) => push(&mut table, symbol("RawParam", raw_type))?,
+                None => {
+                    push(&mut table, symbol("RawParam", entry.ty.to_string()))?;
+                    push(&mut table, symbol("Param", entry.ty.to_string()))?;
+                }
+            }
+        }
+        // A stable sort by name, which is the canonical order; an entry of
+        // `base` without a string name sorts first and keeps its place
+        // among such entries (the Session reports it when it reads the
+        // symbol table).
+        table.sort_by_cached_key(|entry| {
+            entry
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        });
+        Ok(SerializedSymbolTable::from_value(serde_json::Value::Array(
+            table,
+        )))
     }
 }
+
+/// Whether `name` is an Environment parameter symbol, `Env.Param.<...>` or
+/// `Env.RawParam.<...>`: the names
+/// [`EnvironmentParameterValues::environment_symbol_table`] writes and a
+/// Session takes an Environment's parameter values from.
+#[must_use]
+pub fn is_environment_parameter_symbol(name: &str) -> bool {
+    name.starts_with("Env.Param.") || name.starts_with("Env.RawParam.")
+}
+
+/// Bind one Environment parameter's value as `Env.RawParam.<name>` and
+/// `Env.Param.<name>` (Template Schemas §4.5, §7.3.1). Job creation binds an
+/// Environment's own `enableIf` values with it, and a Session that binds a
+/// Step's effective values should use it too, so the two read the values
+/// alike. With no `map_path` it binds what
+/// [`EnvironmentParameterValues::environment_symbol_table`] writes in
+/// transport form. A `path` value, or a `list[path]` one, is the unmapped value of a
+/// PATH or LIST\[PATH\] parameter: its raw value is its string (a
+/// `list[string]`), and its `Env.Param` maps each path with `map_path`, which
+/// must return a `path` value, or is
+/// absent when `map_path` is `None`, before a host is known. Any other value
+/// is bound unchanged under both names. These are the types template
+/// validation gives the names
+/// (`template::validate_v2023_09::format_strings::add_params`).
+///
+/// A symbol that cannot be set is reported through `error`, with the message
+/// `cannot bind '<key>': ...`; an error of `map_path` is returned as it is.
+/// On an error, `Env.RawParam.<name>` may already be bound.
+pub fn bind_environment_parameter<E>(
+    symtab: &mut openjd_expr::SymbolTable,
+    name: &str,
+    value: &ExprValue,
+    map_path: Option<MapPath<'_, E>>,
+    error: impl Fn(String) -> E,
+) -> Result<(), E> {
+    use openjd_expr::ExprType;
+    let mut set = |prefix: &str, v: Result<ExprValue, openjd_expr::ExpressionError>| {
+        let key = format!("Env.{prefix}.{name}");
+        v.map_err(|e| e.to_string())
+            .and_then(|v| symtab.set(&key, v).map_err(|e| e.to_string()))
+            .map_err(|e| error(format!("cannot bind '{key}': {e}")))
+    };
+    let (strings, list) = match value {
+        ExprValue::Path { value, .. } => (std::slice::from_ref(value), false),
+        ExprValue::ListPath(items, _, _) => (items.as_slice(), true),
+        other => {
+            set("RawParam", Ok(other.clone()))?;
+            return set("Param", Ok(other.clone()));
+        }
+    };
+    let typed = |mut v: Vec<ExprValue>, t| {
+        if list {
+            ExprValue::make_list(v, t)
+        } else {
+            Ok(v.remove(0))
+        }
+    };
+    let raw = strings.iter().cloned().map(ExprValue::String).collect();
+    set("RawParam", typed(raw, ExprType::STRING))?;
+    let Some(map) = map_path else {
+        return Ok(());
+    };
+    let mapped = strings.iter().map(|s| map(s)).collect::<Result<_, E>>()?;
+    set("Param", typed(mapped, ExprType::PATH))
+}
+
+/// The path mapping [`bind_environment_parameter`] applies to each path of a value.
+pub type MapPath<'a, E> = &'a mut dyn FnMut(&str) -> Result<ExprValue, E>;
 
 /// The §3.2.2 equality key of a symbol table in transport form: two tables
 /// hold equal values exactly when their keys are equal. Equal values have
 /// the same names in the same (canonical) order, the same types, and the
 /// same string form for each value, which is its transport form (for a
 /// list, the transport forms of its elements), except that a `range_expr`
-/// compares by the integers it denotes, its canonical form.
+/// compares by the integers it denotes, its canonical form. Job creation
+/// groups Steps' evaluations of an Environment's own `enableIf` and
+/// resolutions of its `hostRequirements` by it, and
 /// [`EnvironmentParameterValues::values_equal`] compares with it. A table
 /// that is not an array (not one `create_job` makes) is keyed by its JSON,
 /// and an entry by its `name`, `type` and `value` alone.
-fn equality_key(table: &serde_json::Value) -> String {
+pub(crate) fn equality_key(table: &serde_json::Value) -> String {
     let Some(entries) = table.as_array() else {
         return table.to_string();
     };
@@ -476,11 +719,11 @@ fn canonical_range_expr(v: &serde_json::Value) -> Option<String> {
         .map(|r| r.to_string())
 }
 
-/// One Job Environment of a Job, named by the document that declares it
+/// One Environment of a Job, named by the document that declares it
 /// and its `name` (`ENV_PARAMS`): an element of
 /// [`Job::entered_job_environments`], and the key of
 /// [`EnvironmentParameterValues`]. Built from a decoded Step's statuses, it
-/// names what the row names, which need not be a Job Environment of the
+/// names what the row names, which need not be an Environment of the
 /// Job.
 /// Names are unique within one document
 /// but not across documents (Template Schemas §3.2.1 item 4).
@@ -954,6 +1197,13 @@ pub struct ResolvedChunks {
 }
 
 /// Resolved host requirements — no FormatStrings.
+///
+/// Within one source names are unique. In a Step's combined set
+/// (`ENV_PARAMS`, §3.3.3 item 2.2) an attribute name other than
+/// `attr.worker.os.family` and `attr.worker.cpu.arch` may appear more than
+/// once, when more than one source names it: an `allOf` entry when any
+/// source requires a value outright, then any number of `anyOf` entries of
+/// two or more values each; a host must satisfy every one.
 #[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(
@@ -1017,8 +1267,85 @@ pub struct StepDependency {
 
 #[cfg(test)]
 mod tests {
-    use super::{equality_key, Document};
+    use super::{bind_environment_parameter, equality_key, Document};
+    use openjd_expr::{ExprType, ExprValue, PathFormat, SymbolTable};
     use serde_json::json;
+
+    type NoMap<'a> = Option<super::MapPath<'a, String>>;
+
+    fn bind(value: &ExprValue, map: NoMap<'_>) -> SymbolTable {
+        let mut st = SymbolTable::new();
+        bind_environment_parameter(&mut st, "P", value, map, |e| e).unwrap();
+        st
+    }
+
+    fn strings(items: &[&str], ty: ExprType) -> ExprValue {
+        let f = |s: &&str| {
+            if ty == ExprType::PATH {
+                ExprValue::new_path(*s, PathFormat::Posix)
+            } else {
+                ExprValue::String((*s).to_string())
+            }
+        };
+        ExprValue::make_list(items.iter().map(f).collect(), ty).unwrap()
+    }
+
+    /// A value that is not a path, a string included, is bound unchanged
+    /// under both names.
+    #[test]
+    fn bind_environment_parameter_binds_other_values_under_both_names() {
+        let mut map = |s: &str| Ok(ExprValue::new_path(format!("/m{s}"), PathFormat::Posix));
+        for v in [ExprValue::Int(3), ExprValue::String("s".into())] {
+            let st = bind(&v, Some(&mut map));
+            assert_eq!(st.get_value("Env.Param.P"), Some(&v));
+            assert_eq!(st.get_value("Env.RawParam.P"), Some(&v));
+        }
+    }
+
+    /// A path's raw value is its string; with no host it has no
+    /// `Env.Param`, and with one each path is mapped.
+    #[test]
+    fn bind_environment_parameter_maps_paths_only_on_a_host() {
+        let path = ExprValue::new_path("/a\\b", PathFormat::Posix);
+        let list = strings(&["/a", "/b"], ExprType::PATH);
+        let raw_list = strings(&["/a", "/b"], ExprType::STRING);
+        let mut map = |s: &str| Ok(ExprValue::new_path(format!("/m{s}"), PathFormat::Posix));
+
+        let st = bind(&path, None);
+        let raw = ExprValue::String("/a\\b".into());
+        assert_eq!(st.get_value("Env.RawParam.P"), Some(&raw));
+        assert_eq!(st.get_value("Env.Param.P"), None);
+        let st = bind(&path, Some(&mut map));
+        let mapped = ExprValue::new_path("/m/a\\b", PathFormat::Posix);
+        assert_eq!(st.get_value("Env.Param.P"), Some(&mapped));
+
+        let st = bind(&list, None);
+        assert_eq!(st.get_value("Env.RawParam.P"), Some(&raw_list));
+        assert_eq!(st.get_value("Env.Param.P"), None);
+        let st = bind(&list, Some(&mut map));
+        assert_eq!(st.get_value("Env.RawParam.P"), Some(&raw_list));
+        let mapped = strings(&["/m/a", "/m/b"], ExprType::PATH);
+        assert_eq!(st.get_value("Env.Param.P"), Some(&mapped));
+    }
+
+    /// A failed mapping and a symbol that cannot be set are reported.
+    #[test]
+    fn bind_environment_parameter_reports_its_failures() {
+        let mut fail = |s: &str| Err::<ExprValue, _>(format!("no rule for {s}"));
+        let path = ExprValue::new_path("/a", PathFormat::Posix);
+        for v in [&path, &strings(&["/a"], ExprType::PATH)] {
+            let mut st = SymbolTable::new();
+            let e = bind_environment_parameter(&mut st, "P", v, Some(&mut fail), |e| e);
+            assert_eq!(e.unwrap_err(), "no rule for /a");
+        }
+        let mut st = SymbolTable::new();
+        st.set("Env.RawParam", ExprValue::Int(1)).unwrap();
+        let e = bind_environment_parameter::<String>(&mut st, "P", &ExprValue::Int(1), None, |e| {
+            format!("E: {e}")
+        });
+        let e = e.unwrap_err();
+        assert!(e.starts_with("E: cannot bind 'Env.RawParam.P': "), "{e}");
+    }
 
     fn transport_tables_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
         equality_key(a) == equality_key(b)
@@ -1104,5 +1431,244 @@ mod tests {
         assert!(transport_tables_equal(&t("x"), &t("x")));
         assert!(!transport_tables_equal(&t("x"), &t("y")));
         assert!(!transport_tables_equal(&t("x"), &t("1.0")));
+    }
+
+    fn values(table: serde_json::Value) -> super::EnvironmentParameterValues {
+        super::EnvironmentParameterValues {
+            document: Document::JobTemplate,
+            environment: "E".to_string(),
+            values: super::SerializedSymbolTable::from_value(table),
+        }
+    }
+
+    /// `environment_symbol_table` writes `Env.RawParam` for every value and `Env.Param`
+    /// for every value that is not a PATH or LIST[PATH]; a PATH value is a
+    /// `string` and a LIST[PATH] value a `list[string]` under
+    /// `Env.RawParam` only. Values are copied as stored, and the result is
+    /// in name order.
+    #[test]
+    fn environment_symbol_table_writes_raw_param_for_every_value_and_param_for_all_but_paths() {
+        let v = values(json!([
+            {"name": "Dirs", "type": "list[path]", "value": ["/a", "b\\c"]},
+            {"name": "F", "type": "float", "value": "3.10"},
+            {"name": "N", "type": "int", "value": "1"},
+            {"name": "P", "type": "path", "value": "/p"},
+            {"name": "R", "type": "range_expr", "value": "1-3"},
+            {"name": "S", "type": "list[string]", "value": ["x"]},
+        ]));
+        assert_eq!(
+            v.environment_symbol_table(None).unwrap().as_value(),
+            &json!([
+                {"name": "Env.Param.F", "type": "float", "value": "3.10"},
+                {"name": "Env.Param.N", "type": "int", "value": "1"},
+                {"name": "Env.Param.R", "type": "range_expr", "value": "1-3"},
+                {"name": "Env.Param.S", "type": "list[string]", "value": ["x"]},
+                {"name": "Env.RawParam.Dirs", "type": "list[string]", "value": ["/a", "b\\c"]},
+                {"name": "Env.RawParam.F", "type": "float", "value": "3.10"},
+                {"name": "Env.RawParam.N", "type": "int", "value": "1"},
+                {"name": "Env.RawParam.P", "type": "string", "value": "/p"},
+                {"name": "Env.RawParam.R", "type": "range_expr", "value": "1-3"},
+                {"name": "Env.RawParam.S", "type": "list[string]", "value": ["x"]},
+            ])
+        );
+    }
+
+    /// `environment_symbol_table` keeps every entry of `base` but its Environment
+    /// parameter symbols, which it replaces, and sorts the result by name.
+    /// An Environment with no parameters adds nothing, so its symbol table is
+    /// `base` without those symbols.
+    #[test]
+    fn environment_symbol_table_replaces_the_environment_parameter_symbols_of_base() {
+        let base = super::SerializedSymbolTable::from_value(json!([
+            {"name": "Job.Name", "type": "string", "value": "J"},
+            {"name": "Env.Param.Old", "type": "string", "value": "o"},
+            {"name": "Env.RawParam.Old", "type": "string", "value": "o"},
+            {"name": "Env.ParamX", "type": "string", "value": "kept"},
+            {"name": "RawParam.P", "type": "string", "value": "/p"},
+        ]));
+        let v = values(json!([{"name": "T", "type": "string", "value": "t"}]));
+        assert_eq!(
+            v.environment_symbol_table(Some(&base)).unwrap().as_value(),
+            &json!([
+                {"name": "Env.Param.T", "type": "string", "value": "t"},
+                {"name": "Env.ParamX", "type": "string", "value": "kept"},
+                {"name": "Env.RawParam.T", "type": "string", "value": "t"},
+                {"name": "Job.Name", "type": "string", "value": "J"},
+                {"name": "RawParam.P", "type": "string", "value": "/p"},
+            ])
+        );
+        assert_eq!(
+            values(json!([]))
+                .environment_symbol_table(Some(&base))
+                .unwrap()
+                .as_value(),
+            &json!([
+                {"name": "Env.ParamX", "type": "string", "value": "kept"},
+                {"name": "Job.Name", "type": "string", "value": "J"},
+                {"name": "RawParam.P", "type": "string", "value": "/p"},
+            ])
+        );
+    }
+
+    /// `environment_symbol_table` refuses a values symbol table that does not read, a `base`
+    /// that is not an array, and a result over the entry limit.
+    #[test]
+    fn environment_symbol_table_errors() {
+        use openjd_expr::SerializedSymbolTableError as E;
+        assert_eq!(
+            values(json!({}))
+                .environment_symbol_table(None)
+                .unwrap_err(),
+            E::NotAnArray
+        );
+        assert_eq!(
+            values(json!([{"name": "T", "value": "t"}]))
+                .environment_symbol_table(None)
+                .unwrap_err(),
+            E::NoType("T".to_string())
+        );
+        let base = super::SerializedSymbolTable::from_value(json!({}));
+        assert_eq!(
+            values(json!([]))
+                .environment_symbol_table(Some(&base))
+                .unwrap_err(),
+            E::NotAnArray
+        );
+        // Half the limit of values gives one more than the limit of
+        // entries with one base entry; the limit itself fits.
+        let half = openjd_expr::MAX_SYMBOL_TABLE_ENTRIES / 2;
+        let many = |n: usize| {
+            values(serde_json::Value::Array(
+                (0..n)
+                    .map(|i| json!({"name": format!("T{i}"), "type": "string", "value": "t"}))
+                    .collect(),
+            ))
+        };
+        let one = super::SerializedSymbolTable::from_value(json!([
+            {"name": "Job.Name", "type": "string", "value": "J"}
+        ]));
+        assert_eq!(
+            many(half).environment_symbol_table(Some(&one)).unwrap_err(),
+            E::TooManyEntries(2 * half + 1)
+        );
+        assert_eq!(
+            many(half)
+                .environment_symbol_table(None)
+                .unwrap()
+                .as_value()
+                .as_array()
+                .map(Vec::len),
+            Some(2 * half)
+        );
+        // A `base` over the cap is refused on its count, whatever the
+        // values; its own Environment parameter entries do not count.
+        let entry = json!({"name": "Job.Name", "type": "string", "value": "J"});
+        let over = super::SerializedSymbolTable::from_value(serde_json::Value::Array(vec![
+            entry;
+            openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+                + 1
+        ]));
+        assert_eq!(
+            values(json!([]))
+                .environment_symbol_table(Some(&over))
+                .unwrap_err(),
+            E::TooManyEntries(openjd_expr::MAX_SYMBOL_TABLE_ENTRIES + 1)
+        );
+        // A `base` at the cap is kept whole.
+        let at_cap = super::SerializedSymbolTable::from_value(serde_json::Value::Array(vec![
+            json!({"name": "Job.Name", "type": "string", "value": "J"});
+            openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+        ]));
+        assert_eq!(
+            values(json!([]))
+                .environment_symbol_table(Some(&at_cap))
+                .unwrap()
+                .as_value()
+                .as_array()
+                .map(Vec::len),
+            Some(openjd_expr::MAX_SYMBOL_TABLE_ENTRIES)
+        );
+        let dropped = json!({"name": "Env.Param.X", "type": "string", "value": "x"});
+        let mostly_dropped =
+            super::SerializedSymbolTable::from_value(serde_json::Value::Array(vec![
+                dropped;
+                openjd_expr::MAX_SYMBOL_TABLE_ENTRIES
+                    + 1
+            ]));
+        assert_eq!(
+            values(json!([]))
+                .environment_symbol_table(Some(&mostly_dropped))
+                .unwrap()
+                .as_value(),
+            &json!([])
+        );
+    }
+
+    /// `environment_symbol_table` writes, in transport form, exactly what
+    /// `bind_environment_parameter` binds with no `map_path` for the decoded
+    /// values, for a value of every Environment parameter type, empty lists
+    /// included: the two homes of the rule agree.
+    #[test]
+    fn environment_symbol_table_agrees_with_bind_environment_parameter() {
+        let v = values(json!([
+            {"name": "B", "type": "bool", "value": "true"},
+            {"name": "E", "type": "list[path]", "value": []},
+            {"name": "F", "type": "float", "value": "2.50"},
+            {"name": "I", "type": "int", "value": "-9223372036854775808"},
+            {"name": "LB", "type": "list[bool]", "value": ["false"]},
+            {"name": "LF", "type": "list[float]", "value": ["1e3"]},
+            {"name": "LI", "type": "list[int]", "value": ["1", "2"]},
+            {"name": "LL", "type": "list[list[int]]", "value": [["1"], []]},
+            {"name": "LP", "type": "list[path]", "value": ["/a/", "x\\y", "s3://b/k"]},
+            {"name": "LS", "type": "list[string]", "value": []},
+            {"name": "P", "type": "path", "value": "C:\\a\\b\\"},
+            {"name": "R", "type": "range_expr", "value": "1-3"},
+            {"name": "S", "type": "string", "value": " é "},
+        ]));
+        let mut bound = SymbolTable::new();
+        for entry in v.values.entries().unwrap() {
+            let entry = entry.unwrap();
+            let value = entry.decode(PathFormat::Posix).unwrap();
+            bind_environment_parameter(
+                &mut bound,
+                entry.name,
+                &value,
+                None::<super::MapPath<'_, String>>,
+                |e| e,
+            )
+            .unwrap();
+        }
+        let written = v.environment_symbol_table(None).unwrap();
+        assert_eq!(
+            super::SerializedSymbolTable::from_symtab(
+                &written.to_symtab(PathFormat::Posix).unwrap()
+            ),
+            super::SerializedSymbolTable::from_symtab(&bound)
+        );
+        assert_eq!(
+            written,
+            super::SerializedSymbolTable::from_symtab(&bound),
+            "already in transport form, in the same order"
+        );
+    }
+
+    #[test]
+    fn is_environment_parameter_symbol_matches_both_prefixes_only() {
+        for (name, expected) in [
+            ("Env.Param.X", true),
+            ("Env.RawParam.X", true),
+            ("Env.Param.", true),
+            ("Env.Param", false),
+            ("Env.ParamX", false),
+            ("Env.File.X", false),
+            ("Param.X", false),
+            ("RawParam.X", false),
+        ] {
+            assert_eq!(
+                super::is_environment_parameter_symbol(name),
+                expected,
+                "{name}"
+            );
+        }
     }
 }

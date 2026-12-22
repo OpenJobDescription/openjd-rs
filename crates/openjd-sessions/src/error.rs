@@ -145,6 +145,21 @@ pub enum SessionError {
         "The session was canceled through its session-wide cancel token and cannot be continued."
     )]
     SessionCanceled,
+
+    /// `ENV_PARAMS`: the Environment parameter values in the symbol table passed
+    /// to
+    /// [`Session::enter_environment`](crate::session::Session::enter_environment)
+    /// or
+    /// [`Session::enter_environment_with_output`](crate::session::Session::enter_environment_with_output),
+    /// its `Env.RawParam.*` and `Env.Param.*` entries, cannot be bound for
+    /// the Environment being entered (Template Schemas §4.5); the
+    /// `enter_environment` documentation lists the reasons. Raised before any state for the Environment
+    /// is recorded, so the Session stays `Ready`. `reason` quotes each name,
+    /// type, value or error text it repeats from the values whole when it
+    /// has at most 100 characters, and otherwise as its first and last 50
+    /// characters with `...` between.
+    #[error("Environment '{environment}': invalid Environment parameter values: {reason}")]
+    InvalidEnvironmentParameters { environment: String, reason: String },
 }
 
 fn format_expected(states: &[SessionState]) -> String {

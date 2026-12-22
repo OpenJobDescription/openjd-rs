@@ -188,9 +188,10 @@ between processes that may run on different operating systems.
 ### Defensive Caps
 
 Both transport-deserialization paths —
-[`SerializedSymbolTable::to_symtab`](../../crates/openjd-expr/src/symbol_table.rs)
-and the `serde::Deserialize` impl on `SymbolTable` — enforce a hard cap on
-the number of entries in the incoming JSON array:
+[`SerializedSymbolTable::entries`](../../crates/openjd-expr/src/symbol_table.rs),
+which `to_symtab` reads entries with, and the `serde::Deserialize` impl on
+`SymbolTable` — enforce a hard cap on the number of entries in the incoming
+JSON array, before any entry is read:
 
 | Constant | Value | Check |
 |---|---|---|
@@ -207,8 +208,12 @@ The cap applies only to transport deserialization. Direct in-process
 callers that legitimately need larger in-memory tables (e.g., a test
 builder) are not affected.
 
-Exceeding the cap produces a `Deserialize` error for `SymbolTable` or a
-`String` error from `to_symtab`; both name the violated limit.
+`SerializedSymbolTable::entries` is also the reader openjd-sessions uses to
+bind `Env.Param.*` values.
+
+Exceeding the cap produces a `Deserialize` error for `SymbolTable`, or
+`SerializedSymbolTableError::TooManyEntries` from `entries` (which `to_symtab` reports as
+its `String` error); both name the violated limit.
 
 ### JSON Transport for Values
 

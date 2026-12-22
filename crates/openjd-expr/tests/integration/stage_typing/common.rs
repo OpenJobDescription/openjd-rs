@@ -18,7 +18,8 @@ pub(crate) fn tp(s: &str) -> ExprType {
 /// The three symbol states: `Param.L = [1, 2, 3]`, `Param.LS = ['a']`,
 /// `Param.R = 1-3`, `Param.Z = 0`, `Param.EL` an empty `list[list[int]]`
 /// (as job creation binds an empty `LIST[LIST[INT]]`); `Task.Param.I = 2`,
-/// `Task.Param.C = true`.
+/// `Task.Param.C = true`, and `Task.Param.U`, a symbol of unknown type
+/// (`any`), `0` at run time.
 pub(crate) fn states() -> [SymbolTable; 3] {
     let params = [
         ("Param.L", "list[int]", ExprValue::ListInt(vec![1, 2, 3])),
@@ -42,6 +43,7 @@ pub(crate) fn states() -> [SymbolTable; 3] {
     let tasks = [
         ("Task.Param.I", "int", ExprValue::Int(2)),
         ("Task.Param.C", "bool", ExprValue::Bool(true)),
+        ("Task.Param.U", "any", ExprValue::Int(0)),
     ];
     let (mut p8, mut g2, mut rt) = (SymbolTable::new(), SymbolTable::new(), SymbolTable::new());
     for (k, t, v) in params {

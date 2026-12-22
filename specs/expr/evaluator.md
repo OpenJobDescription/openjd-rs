@@ -60,7 +60,7 @@ methods on `ParsedExpression`):
 |--------|---------|---------|-------|
 | `with_library(&FunctionLibrary)` | `FunctionLibrary::for_profile(&ExprProfile::current())` | Custom function library | Add host-context functions or restrict operations |
 | `with_memory_limit(usize)` | 100,000,000 (100 MB) | Memory bound | Tracks all intermediate values; returns `MemoryLimitExceeded` |
-| `with_operation_limit(usize)` | 10,000,000 (10M) | Operation bound | Each call=1, list iteration=N, string ops=ceil(len/256) |
+| `with_operation_limit(usize)` | 10,000,000 (10M) | Operation bound | Each call=1, list iteration=N, string ops=ceil(len/256), regex lookup=64+estimated program size+translation (see [Operation Counting](#operation-counting)) |
 | `with_path_format(PathFormat)` | Host native | Path normalization format | Also validates that `Path` values in symbol table match |
 | `with_target_type(&ExprType)` | None | Final-result coercion + per-node hint | Operators evaluate operands unconstrained per RFC 0005 (see [Target Type Propagation](#target-type-propagation)) |
 
@@ -88,11 +88,16 @@ implementation, and tracks the output value. This keeps function implementations
 (values in, value out) with memory tracking handled by the evaluator.
 
 Compiled regex patterns cached by the evaluator are also charged to the memory
-budget.  Each cached entry charges `REGEX_SIZE_LIMIT` (1 MiB) plus the pattern
-string length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
-patterns compiled after the cap is reached, or whose charge would not fit the
-memory budget, are used once and discarded without a persistent memory charge.
-See the [Regex Cache](#regex-cache) section below.
+budget.  Each cached entry charges an estimate of the compiled regex's heap,
+at least `REGEX_SIZE_LIMIT` (1 MiB) and more for a pattern that compiles to a
+larger program, plus the literal prefilters it may keep (see
+[Literal Prefilters](regex.md#literal-prefilters)) and the pattern string length.  The cache is capped at `MAX_REGEX_CACHE_ENTRIES` (32) entries;
+a full cache evicts its oldest releasable entry for a new pattern, and a regex that
+can't be cached is charged while the function that asked for it runs, so every live
+compiled regex is charged; a check that would
+exceed the limit first evicts the entries it can release. A built-in regex search
+also projects the capture state it can allocate, and is charged operations for the work
+it does as it runs. See [regex.md](regex.md).
 
 ### Operation Counting
 
@@ -103,14 +108,23 @@ Every function call increments the operation counter:
 | Function/operator call | 1 |
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
-| Regex compile (cache miss, cached or not) | +max(len(pattern), 1) |
+| Regex search, by a built-in function | per search, at least 1: the bytes its lazy DFA steps (64 per operation, a step from a match state as 16 bytes), the bytes its prefilter or literal search reads (256 per operation for memchr, fewer for memmem and Aho-Corasick) and 32 bytes per call, 2 + w / 8 for each transition and start state it computes, 8,192 per cache clear, a one-pass or PikeVM search over a match's span or, when the lazy DFA can't run, the whole input, and a call's PikeVM cache tables (see [Search Cost](regex.md#search-cost)) |
+| Regex compile (a cache miss; a hit is charged nothing) | +64 + max(min(program units, 65,536), compiled pattern length) + k² / 128 for k named groups + the translation (see [Translation Cost](regex.md#translation-cost)) + the literal extraction and prefilters (see [Literal Prefilters](regex.md#literal-prefilters)) |
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.
 
-Each regex cache miss charges `max(len(pattern), 1)` operations before compiling,
-including compiles that are not retained (past the entry cap or the memory budget);
-cache hits charge nothing for the compile. See [Regex Cache](#regex-cache).
+Each regex cache miss charges the compile's estimated cost before compiling,
+including compiles that are not retained (past the entry cap, when every entry is
+leased or lent);
+a cache hit is charged nothing, so a pattern used in a comprehension pays its
+compile's operations once while it stays cached. Which lookups hit is the same on every
+run at one memory limit, so the operation count is reproducible there, but an eviction
+makes the evicted pattern's next lookup a miss, so the count can differ between limits,
+and a larger limit can raise it (see [Regex Cache](regex.md#regex-cache)). The estimate counts the program the
+pattern compiles to, so counted repetition is charged for every copy it compiles:
+`(?:a{100}){100}` is 15 characters and charges 64 + 10,101 operations, and 8 for
+its translation's nesting. See [Compile Cost](regex.md#compile-cost).
 
 The operation counter and the projected memory of `check_memory` saturate at `usize::MAX`
 rather than wrap, so a value there may stand for a larger true count, and it is treated as
@@ -534,7 +548,7 @@ typed over an unresolved iterable or filter. All use one helper, `speculate`
   what it was before the attempt, because the failed sub-expression's values are
   gone. Peak memory and the operation count keep what the attempt consumed.
   Regex cache entries compiled during the attempt stay cached, so their charge
-  survives the reset (see [Regex Cache](#regex-cache)).
+  survives the reset (see [Regex Cache](regex.md#regex-cache)).
   Dispatch also releases a failed call's operands (see
   [Dispatch Flow](#dispatch-flow)); the reset applies regardless of how the
   sub-expression failed.
@@ -657,7 +671,7 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
 
 - Single generator only (no nested `for` clauses)
 - Creates a local scope per iteration (loop variable doesn't leak)
-- Handles unresolved iterables by evaluating the body once with an unresolved loop variable
+- Handles unresolved iterables by evaluating the body once with an unresolved loop variable (`any` when no run binds it, below), unless the iterable can only be `[]`
 - A filter condition that evaluates to an *unresolved* value on a
   concrete element concludes the same way: per-element inclusion is
   undecidable, so any accumulated elements are abandoned and the
@@ -737,18 +751,41 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
   - The loop variable's type is `types::comprehension_var` of the
     iterable's type: `E` for `list[E]`, `int` for `range_expr`, `any` for
     `any`, and for a union the union of its members' element types (a
-    `nulltype` element or member contributes nothing, as does a `null`
-    iterable, which is typed like an iterable that can only be `[]`; a member whose type
-    cannot be iterated binds `any`, as below). An iterable that can only be `[]` gives
-    `list[nulltype]` with the body neither run nor type-checked
-    (`[x * 2 for x in []]`). An iterable typed as a type variable (`T3`),
-    or a list of one (`list[T1]`, as `flatten` of a `list[any]` is typed), binds
-    `any`, as `any` does. An unresolved iterable whose type cannot be
-    iterated also binds `any`: its type may come from typing an operation on
-    values of unknown type (a union member typed `int` from `x * 2` when `x`
-    is `any` but its other branches are lists), so only a run can tell,
-    and a concrete one fails with "Cannot iterate over `T`". Other errors in
-    the iterable are not absorbed.
+    `nulltype` element contributes nothing, and so does a member whose type
+    cannot be iterated, `nulltype`, `bool`, `int`, `float`, `string`, `path`
+    or a function signature, since a run that takes it fails). An iterable
+    that can only be `[]` gives `list[nulltype]` with the body neither run
+    nor type-checked (`[x * 2 for x in []]`). An iterable typed as a
+    type variable (`T3`), or a list of one (`list[T1]`, as `flatten` of a
+    `list[any]` is typed), binds `any`, as `any` does, and so does one
+    typed `noreturn`, which fails the run itself.
+  - An unresolved iterable whose type is known and cannot be iterated
+    (`unresolved[int]` for `Task.Param.I`, or a union of such types),
+    whatever expression gives it (a symbol, a `let` name, an attribute, an
+    index, a call, an operation), binds the loop variable in no run
+    (`ComprehensionVar::NeverBound`), and so does one whose other members
+    can only be `[]` (`int | list[nulltype]`). `nulltype` is a type that
+    cannot be iterated (a run whose iterable is `null` fails with "Cannot
+    iterate over nulltype"), so this covers `int?` and an iterable that can
+    only be `null`. The iterable's value is not known, but its type is: an
+    operation on values of unknown type is `any` (2026-02
+    Expression Language, Static Type Checking via Unresolved Values,
+    Operations on Values of Unknown Type), and signatures with the same
+    parameters type a call with all their return types
+    ([function-library.md § Three-Phase Dispatch](function-library.md#three-phase-dispatch)),
+    so a run's value has that type. `eval_listcomp_never_bound` type-checks
+    the filter and body with the loop variable `any`, so that a name that
+    resolves nowhere in them is reported, and then gives the run's error,
+    "Cannot iterate over `T`" (`types::cannot_iterate_error`, the message a
+    concrete iterable that cannot be iterated fails with, naming the whole
+    type for a union, as in "Cannot iterate over int?"), when no member is
+    a list, and `list[nulltype]` otherwise: the value of a run whose
+    iterable is the empty list (`int | list[nulltype]`, `list[nulltype]?`).
+    The error is located on
+    the comprehension, as at run time. It is an ordinary type error, so a
+    part of the expression that a run may skip absorbs it
+    (`[x for x in Task.Param.I] if Param.C else []` passes `check`). Other
+    errors in the iterable are not absorbed.
 - Operation count: +1 per iteration
 - Each iteration's child evaluator hands its *spend* — memory
   high-water mark and operation count — back to the parent on **every**
@@ -770,6 +807,14 @@ Evaluates list comprehensions: `[expr for var in iterable if condition]`.
   push. The absorbing construct keeps evaluating on this evaluator, so
   a stale footprint would charge every later allocation for memory
   that is not live.
+- Each iteration's child starts with the result built so far in its
+  footprint: the parent's footprint plus the bytes the `BudgetedVec`
+  holds (`held_bytes`: the elements pushed and the vector's empty
+  slots). So every check in the filter and body, including a nested
+  comprehension's, sees the result. The parent's own footprint doesn't
+  hold the result, and is reset to its baseline when the child settles,
+  so the result is charged once: in the child for the body, and by the
+  push's own check.
 - The iterable is consumed by the comprehension. The success path
   releases it after the loop; every exit that *abandons* the
   comprehension — an unresolved iterable, a non-iterable value, a
@@ -843,7 +888,10 @@ Handles indexing (`x[0]`) and slicing (`x[1:3]`, `x[::2]`).
   is always empty". Indexing a comprehension whose typing absorbed a failure
   (see ListComp) adds it: `[x.upper() for x in Param.L][0]` at template
   validation fails with "..., since a run that keeps an element fails: upper()
-  is not available for int ...". A `noreturn` element of a list that is not
+  is not available for int ...". A comprehension that no run binds the loop
+  variable for keeps no such failure, since no run keeps an element:
+  `[1 // 0 for x in (Task.Param.I if C else [])][0]` fails with "Index out of
+  bounds: the list is always empty". A `noreturn` element of a list that is not
   always empty (`[fail(m)][0]`) is not reported so. In a comprehension body typed over an unresolved
   iterable or filter, the failure is absorbed like any other, and the
   comprehension is `list[nulltype]` (see ListComp): the index may never be
@@ -913,69 +961,10 @@ as written (Template Schemas §7.3), so validation without EXPR uses
 
 ## Regex Cache
 
-The evaluator maintains a `HashMap<String, regex::Regex>` that caches compiled regex
-patterns across function calls within a single evaluation. When a regex function
-(`re_match`, `re_search`, `re_sub`, `re_findall`) is called, the evaluator checks the
-cache before compiling. This avoids recompiling the same pattern when used multiple
-times, e.g., in a list comprehension like
-`[x for x in items if re_search(x, "shot") != null]`.
-
-The cache is per-evaluation, not global — it is created fresh for each `evaluate()` call
-and discarded afterward. Child evaluators (created for list comprehensions) share the
-parent's cache via move-and-return: `lend_regex_cache` moves the parent's cache into the
-child before each iteration (and before the unresolved-iterable typing pass), and
-`absorb_spend_and_reset` moves it back on every exit — success, filter or body error,
-non-boolean filter, unresolved-filter bail-out — so patterns compiled in one iteration
-are available in subsequent iterations without recompilation.
-
-### Bounding
-
-The cache is bounded by two crate-internal constants in `eval/evaluator.rs`, which are
-not part of the public API: `REGEX_SIZE_LIMIT` (1 MiB), the per-regex compiled-program
-size limit passed to `RegexBuilder::size_limit` to reject adversarial NFA patterns, and
-`MAX_REGEX_CACHE_ENTRIES` (32), the per-evaluation entry cap. They bound the cache in
-two ways:
-
-1. **Entry count cap** — at most `MAX_REGEX_CACHE_ENTRIES` (32) patterns are retained.
-   When the cap is reached, new patterns compile normally but are not inserted into
-   the cache. They work correctly for the current call but pay the compile cost on
-   every subsequent call.
-
-2. **Memory charging** — each cached entry charges `REGEX_SIZE_LIMIT + pattern.len()`
-   bytes to the evaluator's memory budget (the same budget tracked by `current_memory`
-   and bounded by `memory_limit`). Patterns compiled past the cap are *not* charged,
-   since they are not retained. This ensures that expressions with many distinct
-   patterns stay within the memory limit rather than silently consuming unbounded
-   memory.
-
-3. **Uncached fallback** — when the cache has room but an entry's charge would not fit
-   the memory budget (`current_memory + REGEX_SIZE_LIMIT + pattern.len()` over
-   `memory_limit`), the regex is not cached and not charged: it is compiled, used for
-   the current call, and dropped, exactly as past the entry cap. The charge is only
-   projected (`check_memory`), so neither `current_memory` nor `peak_memory` includes
-   it. A regex that is not retained adds no persistent memory, so the footprint stays
-   bounded, and evaluations with a `memory_limit` below one entry (about 1 MiB) run
-   regex functions as before, paying the compile on every call.
-
-Every cache miss, including the uncached compiles of (1) and (3), charges
-`max(len(pattern), 1)` operations before compiling, so repeated uncached compiles are
-bounded by the operation budget.
-
-The `regex_cache_bytes` counter tracks the total charge from cached entries. It moves
-together with the cache: `lend_regex_cache` and `absorb_spend_and_reset` transfer both,
-and the child's `current_memory` (copied from the parent) already includes the charge.
-
-The cache is cumulative for the whole evaluation, but footprint resets (comprehension
-iteration and abandonment exits, absorbed speculative failures) drop transient values.
-To keep the cache's charge live across every reset, each reset baseline is captured *net*
-of the regex charge (`footprint_baseline` = `current_memory - regex_cache_bytes`), and
-each reset restores `baseline + regex_cache_bytes` as it stands at reset time
-(`reset_footprint`). Entries cached after the baseline therefore stay charged, and
-entries cached before it are counted exactly once. `absorb_spend_and_reset` reclaims the
-cache and its bytes from the child *before* resetting, so the reset sees the child's
-additions. Without this, a reset would uncharge resident entries, later cache hits would
-be free, and an expression could hold up to `MAX_REGEX_CACHE_ENTRIES` regexes while
-reporting the footprint of one.
+The evaluator caches compiled regexes for one evaluation and charges them, their
+compiles and the built-in functions' searches to the memory and operation budgets.
+[regex.md](regex.md) describes the cache, its bounding and eviction, the compile cost
+estimate, the search cost, and the translation cost.
 
 ## Divergence from Python
 
@@ -1002,3 +991,14 @@ Key differences:
    `list[T | nulltype]` rather than `list[T]`, and a filter or body that fails to
    type gives `list[nulltype]` rather than an error. The Python mainline is moving
    to these Rust bindings rather than being changed.
+6. **List comprehension iterable type** — The Python `expr` branch rejects a
+   comprehension whose iterable's static type is not a list or a `range_expr`
+   ("List comprehension requires list or range_expr"), including one of
+   unknown type or a union with such a member. The Rust evaluator follows
+   §1.3.7: an iterable of unknown type (`any`, a type variable, `noreturn`)
+   or a union with a list or `range_expr` member is typed as above, a union of
+   types that cannot be iterated with the empty list (`int | list[nulltype]`)
+   is `list[nulltype]`, and only an iterable with no other member than types
+   that cannot be iterated (`nulltype` among them) is the error, in the
+   form a run reports, naming the whole type: `Cannot iterate over int` for
+   `int`, `Cannot iterate over int?` for `int?`.

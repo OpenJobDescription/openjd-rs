@@ -13,8 +13,8 @@
 //! about no single position within its Step, such as the single-layer
 //! rule's, is filed after the Step's other errors of its step
 //! ([`NO_SINGLE_INDEX`]); an error that names several Steps, such as the
-//! single-layer rule's for Steps with the same layers, is filed under the
-//! first.
+//! single-layer rule's for Steps with the same layers or a failed `enableIf`
+//! of an Environment, is filed under the first.
 //!
 //! The checks job creation makes in the template-validation style before
 //! §7.4.1's steps (the carried-forward resolved-value checks and the
@@ -39,7 +39,8 @@ pub(crate) enum Stage {
     Validation,
     /// Step 2: each entry's `enableIf`.
     Step2,
-    /// Step 3: the enabled entries that name no Job Environment.
+    /// Step 3: the enabled entries that name no Environment of the Job, or
+    /// one that two or more attachments define.
     Step3,
     /// Step 4: the Step's set of Environments from `activation` and its
     /// entries (a disabled entry for an `ALWAYS` Environment).
@@ -47,9 +48,14 @@ pub(crate) enum Stage {
     /// Step 5: the Step's effective values (the entries' keys) and
     /// constraint 7 over the Environments that apply to it.
     Step5,
+    /// Step 6: each Environment's own `enableIf`.
+    Step6,
     /// Step 7: the checks of the values (constraint 6), and the checks
     /// over the Step's set, such as the single-layer rule.
     Step7,
+    /// Step 8: the `hostRequirements` of the Environments of the Job and
+    /// each Step's combination.
+    Step8,
 }
 
 /// The Step or position of an error that is about no single one.
@@ -191,12 +197,18 @@ mod tests {
         staged.at(Stage::Step7, 0, NO_SINGLE_INDEX).add(&[], "7/0");
         staged.at(Stage::Step5, 1, 0).add(&[], "5/1");
         staged.at(Stage::Step7, 1, 0).add(&[], "7/1");
+        staged.at(Stage::Step8, 0, 0).add(&[], "8/0");
+        staged.at(Stage::Step8, 1, NO_SINGLE_INDEX).add(&[], "8/1");
+        staged
+            .at(Stage::Step8, NO_SINGLE_INDEX, 0)
+            .add(&[], "8/any");
         staged
             .at(Stage::Step7, NO_SINGLE_INDEX, 0)
             .add(&[], "7/any");
         assert_eq!(
             messages(staged, "M"),
-            "Model validation error: 4 validation errors for M\nM: 2/0\nM: 5/1\nM: 7/1\nM: 7/any"
+            "Model validation error: 6 validation errors for M\nM: 2/0\nM: 5/1\nM: 7/1\nM: 7/any\n\
+             M: 8/1\nM: 8/any"
         );
     }
 }

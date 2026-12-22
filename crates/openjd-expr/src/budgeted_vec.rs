@@ -41,7 +41,22 @@ impl BudgetedVec {
         ctx: &mut dyn EvalContext,
         value: ExprValue,
     ) -> Result<(), ExpressionError> {
-        let value_bytes = self.value_bytes.saturating_add(value.memory_size());
+        let bytes = value.memory_size();
+        self.check_push(ctx, bytes)?;
+        self.push_checked(value, bytes);
+        Ok(())
+    }
+
+    /// Check, before the value is built, that pushing a value whose
+    /// [`ExprValue::memory_size`] is `bytes` (its slot and its heap) fits:
+    /// its bytes, those of the values already pushed, and the projected
+    /// capacity's empty slots.
+    pub(crate) fn check_push(
+        &self,
+        ctx: &mut dyn EvalContext,
+        bytes: usize,
+    ) -> Result<(), ExpressionError> {
+        let value_bytes = self.value_bytes.saturating_add(bytes);
         // Vec growth doubles a full allocation, with a minimum non-zero
         // capacity of four for ExprValue-sized elements.
         let projected_capacity = if self.values.len() == self.values.capacity() {
@@ -52,11 +67,36 @@ impl BudgetedVec {
         let slack = projected_capacity.saturating_sub(self.values.len() + 1);
         let projected_bytes =
             value_bytes.saturating_add(slack.saturating_mul(size_of::<ExprValue>()));
-        ctx.check_memory(projected_bytes)?;
+        ctx.check_memory(projected_bytes)
+    }
 
+    /// Push a value [`Self::check_push`] checked at `bytes`, which must be
+    /// at least its [`ExprValue::memory_size`].
+    pub(crate) fn push_checked(&mut self, value: ExprValue, bytes: usize) {
         self.values.push(value);
-        self.value_bytes = value_bytes;
+        self.value_bytes = self.value_bytes.saturating_add(bytes);
+    }
+
+    /// Push a copy of `s` as a string, checked before it is copied.
+    pub(crate) fn push_str(
+        &mut self,
+        ctx: &mut dyn EvalContext,
+        s: &str,
+    ) -> Result<(), ExpressionError> {
+        // A string's memory size: its slot, and its heap of exactly `len`
+        // bytes, which `to_string` allocates.
+        let bytes = size_of::<ExprValue>().saturating_add(s.len());
+        self.check_push(ctx, bytes)?;
+        self.push_checked(ExprValue::String(s.to_string()), bytes);
         Ok(())
+    }
+
+    /// The bytes the values pushed so far hold, as [`Self::check_push`]
+    /// charged them, and the vector's empty slots.
+    pub(crate) fn held_bytes(&self) -> usize {
+        let empty = self.values.capacity().saturating_sub(self.values.len());
+        self.value_bytes
+            .saturating_add(empty.saturating_mul(size_of::<ExprValue>()))
     }
 
     /// Consume the wrapper and return the collected values.

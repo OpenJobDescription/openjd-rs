@@ -22,6 +22,14 @@ A typical caller (e.g. the Deadline Cloud worker agent) flow is:
    (optionally) a cross-user [`SessionUser`].
 2. `Session::with_config(config)?` to create the session.
 3. For each job/step environment, `session.enter_environment(env, resolved_symtab, …).await?`.
+   With `ENV_PARAMS`, enter only the Job Environments the Step enters
+   (`job::Job::entered_job_environments`, in that order; for a Job from `create_job`, the
+   `job_environments` entries for which `job::Step::enters_job_environment` holds, in Job
+   order). For one that declares parameters, `job::Step::environment_parameters_for` gives
+   the Step's values, and pass as `resolved_symtab` their
+   `EnvironmentParameterValues::environment_symbol_table` on the Environment's own `resolved_symtab`
+   (which carries `Job.Name` and `Job.EnvNames` with `EXPR`); for one that declares none,
+   the Environment's own `resolved_symtab` or `None`.
 4. For each task, `session.run_task(script, task_params, resolved_symtab, …).await?`.
 5. For each environment in reverse LIFO order, `session.exit_environment(id, …).await?`.
 6. `session.cleanup()` when done.
@@ -171,11 +179,41 @@ impl Session {
     /// only the symbols this environment references. Passing it here is
     /// equivalent to setting `Environment::resolved_symtab`: the
     /// environment resolves against the argument when it is given and
-    /// against `env.resolved_symtab` otherwise, and the table used is
-    /// folded onto the stored environment, so later readers
+    /// against `env.resolved_symtab` otherwise, and the symbol table used
+    /// replaces the stored environment's, so later readers
     /// (`exit_environment`, the RFC 0008 wrap hooks) see it either way.
-    /// If both are supplied, the argument wins. With neither, the
+    /// If both are supplied, the argument replaces the Environment's own
+    /// symbol table; the two are not merged. With neither, the
     /// session builds the table from its job parameter values.
+    ///
+    /// ENV_PARAMS: the Environment's effective parameter values travel
+    /// in the symbol table as `Env.RawParam.<name>` for every value and
+    /// `Env.Param.<name>` for every value that is not a PATH or
+    /// LIST[PATH] (`openjd_model::job::EnvironmentParameterValues::environment_symbol_table`
+    /// writes them). The session takes them out of the symbol table and binds
+    /// `Env.RawParam.<name>` as sent, `Env.Param.<name>` as sent when it
+    /// is sent, and otherwise `Env.Param.<name>` as the PATH string (or
+    /// each LIST[PATH] string) path-mapped with the session's rules, as
+    /// a `path` (`list[path]`), for this Environment's `variables`,
+    /// script `let`, `onEnter`, `onExit`, embedded files, and its own
+    /// wrap hooks, and nothing else. The session stores them until
+    /// `exit_environment`, which reuses them. Values are not checked
+    /// against the parameter definitions. The session knows no
+    /// Environment parameter's type, so a caller that builds the symbol table
+    /// itself must send a PATH or LIST[PATH] value under `Env.RawParam`
+    /// only (under both names it is bound unmapped) and a STRING or
+    /// LIST[STRING] value under both (under `Env.RawParam` only it is
+    /// path-mapped); neither mistake can be detected.
+    ///
+    /// Fails with `SessionError::InvalidEnvironmentParameters`, before
+    /// any state is recorded, when those entries cannot be bound (among
+    /// them an `Env.Param.<name>` of type `path` or `list[path]`; see
+    /// session.md), and with `SessionError::Runtime`, also before any
+    /// state is recorded, when a PATH value or a LIST[PATH] element is
+    /// longer than path mapping's `MAX_PATH_LEN` (naming it as
+    /// `Env.Param.<name>` with a long name, not the whole symbol, cut to
+    /// its first and last 50 characters; `InvalidEnvironmentParameters`
+    /// cuts the whole symbol).
     ///
     /// `os_env_vars` supplements the session-level env var map for
     /// this action only.
@@ -187,9 +225,11 @@ impl Session {
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<String, SessionError>;
 
-    /// Same, but also returns the stdout captured from the onEnter
-    /// script. Use when the caller needs to inspect or log the full
-    /// output stream (e.g. openjd_cli's debug mode).
+    /// Same arguments, but also returns the
+    /// stdout captured from the onEnter script: empty without an
+    /// onEnter, and unless `SessionConfig.debug_collect_stdout` is true.
+    /// Use when the caller needs to inspect or log the full output
+    /// stream.
     pub async fn enter_environment_with_output(
         &mut self,
         env: &Environment,
@@ -219,6 +259,11 @@ impl Session {
     /// It never brings an ending-only session back to Ready, for example
     /// after an earlier action ended Failed, Canceled or Timeout;
     /// only `clear_ending_only` does that.
+    ///
+    /// ENV_PARAMS: the `onExit` binds the `Env.Param.*` /
+    /// `Env.RawParam.*` values the environment was entered with, and
+    /// ignores those entries of `resolved_symtab`; the session drops them
+    /// once the environment is exited.
     pub async fn exit_environment(
         &mut self,
         identifier: &EnvironmentIdentifier,
@@ -1169,6 +1214,16 @@ pub enum SessionError {
     /// permanent (a tokio token can't be reset), so the session can't be
     /// returned to Ready; only `exit_environment` and `cleanup` remain.
     SessionCanceled,
+
+    /// ENV_PARAMS: `enter_environment` or `enter_environment_with_output`
+    /// was given a symbol table whose `Env.RawParam.*` / `Env.Param.*` entries
+    /// cannot be bound (session.md lists the reasons). Raised before any
+    /// state is recorded; the session
+    /// stays Ready. `reason` quotes each name, type, value or
+    /// error text it repeats from the values whole when it has at most 100
+    /// characters, and otherwise as its first and last 50 characters with
+    /// `...` between (error-handling.md).
+    InvalidEnvironmentParameters { environment: String, reason: String },
 }
 ```
 

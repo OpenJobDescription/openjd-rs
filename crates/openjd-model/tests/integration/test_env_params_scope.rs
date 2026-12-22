@@ -350,7 +350,7 @@ environment:
   variables: {V: x}
 "#,
                 ),
-                &["jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tFailed to parse interpolation expression at [0, 18]. Cannot use '+' operator with string and int"],
+                &["jobEnvironments[0] -> envParameterDefinitions[0] -> default:\n\tcould not be resolved as a value of type STRING: Cannot use '+' operator with string and int"],
             ),
         ),
         (
@@ -391,7 +391,7 @@ steps:
   script: {actions: {onRun: {command: x}}}
 "#,
                 ),
-                &["jobEnvironments[0] -> envParameterDefinitions[2] -> default:\n\tFailed to parse interpolation expression at [0, 16]. Cannot coerce string to list[string]"],
+                &["jobEnvironments[0] -> envParameterDefinitions[2] -> default:\n\tcould not be resolved as a value of type LIST[STRING]: Cannot coerce string to list[string]"],
             ),
         ),
     ]);
@@ -470,8 +470,8 @@ steps:
 "#,
                 ),
                 &[
-                    "steps[0] -> dependencies[0] -> parameters -> I:\n\tFailed to parse interpolation expression at [0, 9]. Cannot coerce list[int] to int",
-                    "steps[0] -> dependencies[0] -> parameters -> M:\n\tFailed to parse interpolation expression at [0, 14]. Cannot coerce int to path",
+                    "steps[0] -> dependencies[0] -> parameters -> I:\n\tcould not be resolved as a value of type INT: Cannot coerce list[int] to int",
+                    "steps[0] -> dependencies[0] -> parameters -> M:\n\tcould not be resolved as a value of type LIST[PATH]: Cannot coerce int to path",
                 ],
             ),
         ),
@@ -771,7 +771,7 @@ steps:
 "#,
                 ),
                 &[
-                    "steps[0] -> dependencies[0] -> parameters -> A:\n\tFailed to parse interpolation expression at [0, 9]. Cannot coerce list[int] to int",
+                    "steps[0] -> dependencies[0] -> parameters -> A:\n\tcould not be resolved as a value of type INT: Cannot coerce list[int] to int",
                     "jobEnvironments[0] -> envParameterDefinitions[1]:\n\tduplicate parameter name: 'A'",
                 ],
             ),

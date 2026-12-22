@@ -677,7 +677,7 @@ fn create_chunked_job(template_json: &str) -> openjd_model::job::Job {
         },
     )
     .unwrap();
-    create_job(&jt, &processed, &jt.default_validation_context()).unwrap()
+    create_job(&jt, &[], &processed, &jt.default_validation_context()).unwrap()
 }
 
 /// The resolved `chunks` of a one-step job whose `CHUNK[INT]` parameter has
@@ -1095,7 +1095,7 @@ fn noncontiguous_chunk_beyond_the_run_cap_fails_job_creation() {
             },
         )
         .unwrap();
-        create_job(&jt, &processed, &jt.default_validation_context())
+        create_job(&jt, &[], &processed, &jt.default_validation_context())
     };
     let err = create(60_000).unwrap_err();
     assert_eq!(

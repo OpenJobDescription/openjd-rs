@@ -517,14 +517,17 @@ pub enum ModelExtension {
     /// `WRAP_ACTIONS` — enables `onWrapEnvEnter`, `onWrapTaskRun`, and
     /// `onWrapEnvExit` on `<EnvironmentActions>`. See RFC 0008.
     WrapActions,
-    /// `ENV_PARAMS` (RFC 0010), not yet fully implemented. Decoding
-    /// accepts a template that lists it only when the caller sets
-    /// [`CallerLimits::accept_unreleased_env_params`]; otherwise the name
-    /// is reported as unsupported, as for an unknown extension. It is not
-    /// in [`ALL`](Self::ALL), and [`FromStr`](std::str::FromStr) does not
-    /// parse it. A document that lists it must also list
-    /// [`Expr`](Self::Expr) (Template Schemas §1.1 item 3).
-    #[doc(hidden)]
+    /// `ENV_PARAMS` — enables `envParameterDefinitions`, `activation`,
+    /// `hostRequirements`, `enableIf` and `exclusiveGroup` on
+    /// `<Environment>`, the `step:` and `environment:` forms of
+    /// `<StepDependency>`, `Job.EnvNames`, the `Env.Param.*` /
+    /// `Env.RawParam.*` value references, and an attribute's `anyOf` or
+    /// `allOf` written as one list expression. In a document that lists it,
+    /// a host requirement that resolves to nothing is discarded, and a
+    /// RANGE_EXPR parameter's `minLength` and `maxLength` hold for both the
+    /// value as written and its canonical form. A document that lists it must also
+    /// list [`Expr`](Self::Expr) (Template Schemas §1.1 item 3). See
+    /// RFC 0010.
     EnvParams,
 }
 
@@ -538,6 +541,7 @@ impl ModelExtension {
         Self::FeatureBundle1,
         Self::Expr,
         Self::WrapActions,
+        Self::EnvParams,
     ];
 
     #[allow(
@@ -565,6 +569,7 @@ impl std::str::FromStr for ModelExtension {
             "FEATURE_BUNDLE_1" => Ok(Self::FeatureBundle1),
             "EXPR" => Ok(Self::Expr),
             "WRAP_ACTIONS" => Ok(Self::WrapActions),
+            "ENV_PARAMS" => Ok(Self::EnvParams),
             _ => Err(format!("Unknown extension: {s}")),
         }
     }
@@ -573,18 +578,17 @@ impl std::str::FromStr for ModelExtension {
 impl ModelProfile {
     /// The profile a template document declares: the revision of its
     /// `specificationVersion` and the extensions its `extensions` list
-    /// names ([`ModelExtension::from_listed_name`]), skipping names it does
-    /// not know. A Job Template and an Environment Template build their
-    /// profiles here (`JobTemplate::profile`, `EnvironmentTemplate::profile`).
+    /// names ([`ModelExtension`]'s [`FromStr`](std::str::FromStr)),
+    /// skipping names it does not know. A Job Template and an Environment
+    /// Template build their profiles here (`JobTemplate::profile`, `EnvironmentTemplate::profile`).
     /// A decoded template has a known version; an unknown one falls back
     /// to the first revision.
     ///
     /// The profile is what the document says, not what its decoder
-    /// accepted: a template that lists `ENV_PARAMS` and was deserialized
-    /// directly, without `decode_*` and so without
-    /// [`CallerLimits::accept_unreleased_env_params`], has
-    /// [`ModelExtension::EnvParams`] in its profile, so `create_job` needs a
-    /// context that enables `ENV_PARAMS` for it. Such a template was not
+    /// accepted: a template deserialized directly, without `decode_*` and
+    /// so without the caller's `supported_extensions`, has every extension
+    /// it lists that the library knows in its profile, so `create_job`
+    /// needs a context that enables them. Such a template was not
     /// validated either, so nothing protects it from other unvalidated input.
     pub(crate) fn of_document<'a>(
         specification_version: &str,
@@ -596,25 +600,9 @@ impl ModelProfile {
             .unwrap_or(SpecificationRevision::V2023_09);
         let exts = extensions
             .into_iter()
-            .filter_map(ModelExtension::from_listed_name)
+            .filter_map(|name| name.parse::<ModelExtension>().ok())
             .collect();
         Self::new(revision).with_extensions(exts)
-    }
-}
-
-impl ModelExtension {
-    /// The extension a template's `extensions` list names with `name`:
-    /// every name [`FromStr`](std::str::FromStr) parses, and `ENV_PARAMS`,
-    /// which only decoding with
-    /// [`CallerLimits::accept_unreleased_env_params`] accepts. Decoding
-    /// rejects any other document that lists `ENV_PARAMS`, so a decoded
-    /// template's profile can include [`EnvParams`](Self::EnvParams) only
-    /// when the caller opted in.
-    pub(crate) fn from_listed_name(name: &str) -> Option<Self> {
-        match name {
-            "ENV_PARAMS" => Some(Self::EnvParams),
-            _ => name.parse().ok(),
-        }
     }
 }
 
@@ -709,15 +697,6 @@ pub struct CallerLimits {
     /// ([`openjd_expr::DEFAULT_OPERATION_LIMIT`], 10 million). Applied at
     /// the same stages as [`max_eval_memory_bytes`](Self::max_eval_memory_bytes).
     pub max_eval_operations: Option<usize>,
-    /// Accept a template that lists `ENV_PARAMS` (RFC 0010), whose support
-    /// is not complete. Not a limit: an opt-in for this crate's own tests,
-    /// which may change or go away in any release. With the default
-    /// `false`, decoding reports `ENV_PARAMS` as an unsupported extension
-    /// name, as for an unknown one, even when `supported_extensions` lists
-    /// it. With `true`, `ENV_PARAMS` is accepted when `supported_extensions`
-    /// lists it.
-    #[doc(hidden)]
-    pub accept_unreleased_env_params: bool,
 }
 
 /// Model-side profile: the specification revision plus the set of

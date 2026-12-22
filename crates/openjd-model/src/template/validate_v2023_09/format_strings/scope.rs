@@ -14,6 +14,7 @@ use crate::template::*;
 use crate::types::{fixed_type, JobParameterType, ModelExtension, ValidationContext};
 
 use super::eval::FsEval;
+use super::helpers;
 use super::host_requirements::HostRequirementsStandards;
 use super::lets::{let_names, validate_let_bindings};
 
@@ -28,6 +29,8 @@ use super::lets::{let_names, validate_let_bindings};
 ///
 /// `prefix` is `""` for Job Parameters and `"Env."` for an Environment's
 /// own `envParameterDefinitions` (`ENV_PARAMS`, §4.5).
+/// Job creation binds an Environment parameter's value with these types
+/// ([`crate::job::bind_environment_parameter`]).
 pub(crate) fn add_params<'d>(
     symtab: &mut SymbolTable,
     prefix: &str,
@@ -87,21 +90,24 @@ fn add_session_symbols(symtab: &mut SymbolTable) {
 /// Add the `Job.*` symbols of the template and session scopes, for a
 /// caller that has checked the `EXPR` extension: `Job.Name`, and with
 /// `env_names_active` (`ENV_PARAMS`, which requires `EXPR`) `Job.EnvNames`,
-/// whose value is known only when the Job is created (Template Schemas
-/// §7.3.1, §7.4). Neither is in the scope of the Job Template's `name`, and
-/// an Environment parameter `default` has `Job.Name` only
-/// ([`FsCtx::env_default_scope`]).
-fn add_job_symbols(symtab: &mut SymbolTable, env_names_active: bool) {
+/// whose value is known only once the Environments of the Job are
+/// (Template Schemas §7.3.1, §7.4): `env_names` when it is given
+/// ([`FsCtx::env_names`]), else `unresolved`. Neither is in the scope of
+/// the Job Template's `name`, and an Environment parameter `default` has
+/// `Job.Name` only ([`FsCtx::env_default_scope`]).
+fn add_job_symbols(
+    symtab: &mut SymbolTable,
+    env_names_active: bool,
+    env_names: Option<&ExprValue>,
+) {
     symtab
         .set("Job.Name", ExprValue::unresolved(ExprType::STRING))
         .expect("symtab");
     if env_names_active {
-        symtab
-            .set(
-                "Job.EnvNames",
-                ExprValue::unresolved(fixed_type(ExprType::list(ExprType::STRING))),
-            )
-            .expect("symtab");
+        let value = env_names
+            .cloned()
+            .unwrap_or_else(|| ExprValue::unresolved(fixed_type(ExprType::list(ExprType::STRING))));
+        symtab.set("Job.EnvNames", value).expect("symtab");
     }
 }
 
@@ -109,14 +115,23 @@ fn add_job_symbols(symtab: &mut SymbolTable, env_names_active: bool) {
 /// embedded file of a script. A `filename` is a plain string, so a Session
 /// allocates the files before it evaluates the script's `let` bindings,
 /// and these are in their scope.
+///
+/// A name that fails the embedded file name check, such as `x.y`, is one
+/// structure validation reports. It is still bound, after every name that
+/// passes, and a binding that conflicts with an earlier one (`x.y` nests
+/// under the PATH `x` binds) is dropped. So with files `x` and `x.y`, in
+/// either order, `x` is bound, and a lone `x.y` is bound too. A reference
+/// to a dropped name is reported at the reference.
 fn add_files(symtab: &mut SymbolTable, prefix: &str, files: Option<&[EmbeddedFile]>) {
-    for f in files.into_iter().flatten() {
-        symtab
-            .set(
-                &format!("{prefix}File.{}", f.name),
-                ExprValue::unresolved(ExprType::PATH),
-            )
-            .expect("symtab");
+    let (valid, invalid): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .flatten()
+        .partition(|f| helpers::is_embedded_file_name(&f.name));
+    for f in valid.into_iter().chain(invalid) {
+        let _ = symtab.set(
+            &format!("{prefix}File.{}", f.name),
+            ExprValue::unresolved(ExprType::PATH),
+        );
     }
 }
 
@@ -259,6 +274,23 @@ pub(super) struct FsCtx<'a> {
     pub(super) field: ExprFieldEval,
     pub(super) limits: super::EffectiveLimits,
     pub(super) standards: HostRequirementsStandards,
+    /// `Job.EnvNames` when it is known: the combined Job's, for
+    /// `check_environment_templates`, which knows the Environments of the
+    /// Job (§7.4.1 step 1). `None` at template validation, where it is
+    /// `unresolved[list[string]]`.
+    pub(super) env_names: Option<ExprValue>,
+    /// `Step.Name` when it is known: the one Step's own name, for
+    /// `check_environment_templates`, which checks a Job Template of that
+    /// one Step. `None` at template validation, where it is
+    /// `unresolved[string]`.
+    pub(super) step_name: Option<String>,
+    /// Whether the fields `check_environment_templates` leaves to job
+    /// creation, whose errors it drops, go unchecked: every `enableIf`,
+    /// `hostRequirements` and `parameterSpace`, an `environment:` entry's
+    /// `parameters`, and an Environment's `envParameterDefinitions`
+    /// (`create_job::environment_templates::left_to_job_creation`). `false`
+    /// at template validation, which checks every field.
+    pub(super) job_creation_fields_skipped: bool,
 }
 
 impl<'a> FsCtx<'a> {
@@ -294,6 +326,9 @@ impl<'a> FsCtx<'a> {
                 attribute_names: attributes.iter().map(|(name, _)| *name).collect(),
                 attributes,
             },
+            env_names: None,
+            step_name: None,
+            job_creation_fields_skipped: false,
         }
     }
 
@@ -311,12 +346,12 @@ impl<'a> FsCtx<'a> {
     }
 
     /// The template scope and, with `EXPR`, `Job.Name` (and `Job.EnvNames`
-    /// with `ENV_PARAMS`): the scope of a Job Environment's fields that are
+    /// with `ENV_PARAMS`): the scope of a `jobEnvironments` entry's fields that are
     /// resolved when the Job is created, such as `timeout`.
     pub(super) fn job_scope(&self) -> SymbolTable {
         let mut symtab = self.template_scope();
         if self.expr {
-            add_job_symbols(&mut symtab, self.env_params);
+            add_job_symbols(&mut symtab, self.env_params, self.env_names.as_ref());
         }
         symtab
     }
@@ -327,10 +362,19 @@ impl<'a> FsCtx<'a> {
         let mut symtab = self.job_scope();
         if self.expr {
             symtab
-                .set("Step.Name", ExprValue::unresolved(ExprType::STRING))
+                .set("Step.Name", self.step_name_value())
                 .expect("symtab");
         }
         symtab
+    }
+
+    /// `Step.Name`'s value: [`step_name`](Self::step_name) when it is known,
+    /// else `unresolved[string]`.
+    fn step_name_value(&self) -> ExprValue {
+        self.step_name.as_ref().map_or_else(
+            || ExprValue::unresolved(ExprType::STRING),
+            |name| ExprValue::String(name.clone()),
+        )
     }
 
     /// A Step's template scope: [`step_base_scope`](Self::step_base_scope)
@@ -366,18 +410,18 @@ impl<'a> FsCtx<'a> {
     /// Parameters, and `Job.Name`. `Job.EnvNames` is not in it.
     pub(super) fn env_default_scope(&self) -> SymbolTable {
         let mut symtab = self.template_scope();
-        add_job_symbols(&mut symtab, false);
+        add_job_symbols(&mut symtab, false, None);
         symtab
     }
 
-    /// The scope of an Environment's `hostRequirements` and of a Job
-    /// Environment's or an Environment Template's `enableIf` (`ENV_PARAMS`,
+    /// The scope of an Environment's `hostRequirements` and of a `jobEnvironments`
+    /// entry's or an Environment Template's `enableIf` (`ENV_PARAMS`,
     /// §7.3.2): the template scope, `Job.Name`, `Job.EnvNames`, and the
     /// Environment's own `Env.RawParam.*` and non-PATH `Env.Param.*`. No
     /// `Step.Name`, `let` binding, `Session.*`, or `Env.File.*`.
     pub(super) fn env_host_requirements_scope(&self, env: &Environment) -> SymbolTable {
         let mut symtab = self.template_scope();
-        add_job_symbols(&mut symtab, true);
+        add_job_symbols(&mut symtab, true, self.env_names.as_ref());
         add_params(&mut symtab, "Env.", env_param_names_and_types(env), false);
         symtab
     }
@@ -395,10 +439,10 @@ impl<'a> FsCtx<'a> {
         );
         add_session_symbols(&mut symtab);
         if self.expr {
-            add_job_symbols(&mut symtab, self.env_params);
+            add_job_symbols(&mut symtab, self.env_params, self.env_names.as_ref());
             if step {
                 symtab
-                    .set("Step.Name", ExprValue::unresolved(ExprType::STRING))
+                    .set("Step.Name", self.step_name_value())
                     .expect("symtab");
             }
         }
@@ -496,7 +540,10 @@ impl<'a> FsCtx<'a> {
 ///   `null` for `TERMINATE` or when no `<Cancelation>` is defined)
 ///
 /// The caller has already cloned the session symtab, so we mutate in place.
+/// The scope is merged over the symtab, so it replaces a `let` binding
+/// named `WrappedAction`, a name the `<UserIdentifier>` rule rejects.
 pub(super) fn add_wrapped_action_scope(symtab: &mut SymbolTable) {
+    let mut scope = SymbolTable::new();
     for (name, ty) in [
         ("WrappedAction.Command", ExprType::STRING),
         (
@@ -520,24 +567,36 @@ pub(super) fn add_wrapped_action_scope(symtab: &mut SymbolTable) {
             fixed_type(ExprType::union(vec![ExprType::INT, ExprType::NULLTYPE])),
         ),
     ] {
-        symtab.set(name, ExprValue::unresolved(ty)).expect("symtab");
+        scope
+            .set(name, ExprValue::unresolved(ty))
+            .expect("the WrappedAction.* paths do not conflict with each other");
     }
+    symtab.merge_from(&scope);
 }
 
 /// Augment with `WrappedEnv.Name`, available only in `onWrapEnvEnter` and
-/// `onWrapEnvExit` (RFC 0008).
+/// `onWrapEnvExit` (RFC 0008). Merged over the symtab, as in
+/// [`add_wrapped_action_scope`].
 pub(super) fn add_wrapped_env_name_scope(symtab: &mut SymbolTable) {
-    symtab
-        .set("WrappedEnv.Name", ExprValue::unresolved(ExprType::STRING))
-        .expect("symtab");
+    add_wrap_name_scope(symtab, "WrappedEnv");
 }
 
 /// Augment with `WrappedStep.Name`, available only in `onWrapTaskRun`
-/// (RFC 0008).
+/// (RFC 0008). Merged over the symtab, as in [`add_wrapped_action_scope`].
 pub(super) fn add_wrapped_step_name_scope(symtab: &mut SymbolTable) {
-    symtab
-        .set("WrappedStep.Name", ExprValue::unresolved(ExprType::STRING))
-        .expect("symtab");
+    add_wrap_name_scope(symtab, "WrappedStep");
+}
+
+/// Merge `<root>.Name`, a string, over `symtab`, replacing any value bound
+/// at `root`.
+fn add_wrap_name_scope(symtab: &mut SymbolTable, root: &str) {
+    let mut names = SymbolTable::new();
+    names
+        .set("Name", ExprValue::unresolved(ExprType::STRING))
+        .expect("a fresh table has no conflicts");
+    let mut scope = SymbolTable::new();
+    scope.set_table(root, names);
+    symtab.merge_from(&scope);
 }
 
 /// Make every concrete value in `symtab` whose type contains `path`

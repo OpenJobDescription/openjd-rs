@@ -152,7 +152,7 @@ This mirrors the PyO3 pattern used in the Python bindings where `PyJobTemplate` 
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `decodeJobTemplate` | `(document: string, format?: DocumentType, limits?: CallerLimits, supportedExtensions?: string[]) → JobTemplate` | Parse + validate a job template from a string. `format` defaults to `DocumentType.Yaml` (YAML is a superset of JSON, so this accepts either). `limits` lets the host impose additional caps on top of the spec-defined limits; omit for spec-only behavior. `supportedExtensions` restricts which OpenJD extensions the template may declare; omit to allow all known extensions (see `getSupportedExtensions()`), or pass `[]` to disable every extension. Mirrors the Python binding `decode_job_template_str`. Throws on failure. |
+| `decodeJobTemplate` | `(document: string, format?: DocumentType, limits?: CallerLimits, supportedExtensions?: string[]) → JobTemplate` | Parse + validate a job template from a string. `format` defaults to `DocumentType.Yaml` (YAML is a superset of JSON, so this accepts either). `limits` lets the host impose additional caps on top of the spec-defined limits; omit for spec-only behavior. `supportedExtensions` restricts which OpenJD extensions the template may declare; omit to allow every extension `getSupportedExtensions()` lists (`openjd_model::ModelExtension::ALL`, which includes `ENV_PARAMS`), or pass `[]` to disable every extension. Mirrors the Python binding `decode_job_template_str`. Throws on failure. |
 | `decodeJobTemplateFromObject` | `(obj: object, limits?: CallerLimits, supportedExtensions?: string[]) → JobTemplate` | Parse + validate from a pre-parsed JS object, skipping string parsing. Mirrors the Python binding `decode_job_template_dict`. |
 | `decodeEnvironmentTemplate` | `(document: string, format?: DocumentType, limits?: CallerLimits, supportedExtensions?: string[]) → EnvironmentTemplate` | As above, for environment templates. Mirrors `decode_environment_template_str`. |
 | `decodeEnvironmentTemplateFromObject` | `(obj: object, limits?: CallerLimits, supportedExtensions?: string[]) → EnvironmentTemplate` | As above, for environment templates. Mirrors `decode_environment_template_dict`. |
@@ -167,6 +167,7 @@ Callers who want non-throwing validation use `try { decodeJobTemplate(...) } cat
 |-------|------|-------------|
 | `maxStepCount` | `number` | Max number of steps in a job template. |
 | `maxEnvCount` | `number` | Max number of environments (job + all step environments combined). |
+| `maxStepEnvironmentEntries` | `number` | Max number of `environment:` entries (`ENV_PARAMS`) in one Step's `dependencies`, counted as written: disabled and `required: false` entries count, `dependsOn` and `step` entries do not. Checked at template validation only, so `createJob` ignores it. |
 | `maxTaskCount` | `bigint` | Max total task count across all steps (checked after parameter spaces resolve). |
 | `maxStepScriptSize` | `number` | Max JSON-encoded size of a step script, in bytes. |
 | `maxEnvironmentSize` | `number` | Max JSON-encoded size of an environment, in bytes. |
@@ -182,13 +183,13 @@ Callers who want non-throwing validation use `try { decodeJobTemplate(...) } cat
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `getSupportedExtensions` | `() → string[]` | Return the full default extension allowlist, sourced from `openjd_model::KnownExtension::ALL`. The same set used when `supportedExtensions` is omitted. Useful for callers that want to start from the default and remove a specific extension. |
+| `getSupportedExtensions` | `() → string[]` | Return the full default extension allowlist, sourced from `openjd_model::ModelExtension::ALL`. The same set used when `supportedExtensions` is omitted. Useful for callers that want to start from the default and remove a specific extension. |
 
 #### Job Creation
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `createJob` | `(template: JobTemplate, params: Record<string, string>, pathOptions: PathParameterOptions, limits?: CallerLimits) → Job` | Create a fully resolved Job from a template and parameter values. Resolves all format strings, expands parameter spaces. `limits.maxTaskCount` is checked after expansion. |
+| `createJob` | `(template: JobTemplate, params: Record<string, string>, pathOptions: PathParameterOptions, limits?: CallerLimits) → Job` | Create a fully resolved Job from a template and parameter values. Resolves all format strings, expands parameter spaces. `limits.maxTaskCount` is checked after expansion. `pathOptions` applies to Job Parameters only: `ENV_PARAMS` Environment parameter values evaluate with POSIX semantics (Expression Language §1.2.1), and a PATH value of any form is used as given (Template Schemas §4.5 item 3). `createJob` takes no Environment Templates: it calls the Rust `create_job`, so an enabled `environment:` dependency naming no Job Environment is an error unless it has `required: false`, in which case it has no effect. |
 | `preprocessJobParameters` | `(template: JobTemplate, rawValues: Record<string, string>, pathOptions: PathParameterOptions) → Map<string, ExprValue>` | Coerce raw string parameter values to typed ExprValues per the parameter definitions. |
 | `mergeJobParameterDefinitions` | `(templates: (JobTemplate \| EnvironmentTemplate)[]) → JobParameterDefinition[]` | Merge parameter definitions from multiple templates per the spec's merging rules. |
 | `evaluateLetBindings` | `(bindings: string[], symbols: SymbolTable) → SymbolTable` | Evaluate `let` bindings and add results to the symbol table. |
@@ -257,23 +258,95 @@ Returned by `createJob`. All format strings are resolved.
 | `jobEnvironments` | `Environment[]` |
 | `parameters` | `Map<string, ExprValue>` |
 
+`Job.enteredJobEnvironments(stepIndex)` returns the Job Environments the Step at that 0-based index
+enters, as `{document, environment}[]` (see below). `stepIndex` is a `number`, checked before it
+is used: one that is not a whole number naming a Step (negative, fractional, `NaN`, `Infinity` or
+past the last Step) throws `step index <n> is out of range for a Job with <m> Steps`, and a value
+that is not a `number` (a `bigint` or a string included) throws `step index must be a number`.
+
+#### `Job.toJSON()` with `ENV_PARAMS`
+
+`Job.toJSON()` serializes the Rust `job::Job` with serde, so a Step carries the ENV_PARAMS fields
+of `job::Step` (see [job-types.md](../model/job-types.md#environment-parameter-values-env_params)):
+
+- `environmentParameters`, present only for a Step with effective Environment parameter values: a
+  list of `{document, environment, values}`, where `document` is `{kind: "JobTemplate"}` and
+  `values` is the transport symbol table, one entry per parameter. As for `resolvedSymTab`, each
+  `values` entry reaches JS as a `Map` with keys `name`, `type` and `value`, since
+  serde-wasm-bindgen delivers a JSON object held as `serde_json::Value` as a `Map`.
+- `environmentStatuses`, present exactly when the Job Template lists `ENV_PARAMS`, even for a Step
+  that considered no Environment: `{environments, optionalEntriesNotFound}`, where `environments`
+  lists every Environment the Step considered, in the Job's Environment order, as
+  `{document, environment, scope, status, exclusiveGroup, supersededBy}` (`scope` is `JOB` or
+  `STEP`, `status` is `ENTERED`, `DECLINED`, `DISABLED` or `SUPERSEDED`; `exclusiveGroup` and
+  `supersededBy` only when set), and `optionalEntriesNotFound` lists the `required: false`
+  `environment:` entries that named no Environment as
+  `{stepTemplateDependencyIndex, environment}`, where `stepTemplateDependencyIndex` indexes the
+  Step template's `dependencies`, left out when there are none. The statuses are the only record
+  of the Job Environments a Step enters:
+  `Job.enteredJobEnvironments(stepIndex)` lists them as `{document, environment}` objects, in the
+  Job's Environment order, every Job Environment for a Step without `environmentStatuses`, and
+  throws for an index that names no Step, as above (see [job-types.md](../model/job-types.md#environment-statuses-env_params)).
+- `discardedHostRequirements`, present only for a Step with host requirements that resolved to
+  nothing and were discarded (Template Schemas §3.3): a list of `{environment, kind, name}`, the
+  Step's own first (no `environment`), then each entered Environment's, with `kind` `AMOUNT` or
+  `ATTRIBUTE`.
+- `stepEnvironments` leaves out a Step Environment whose `enableIf` is `false` for its Step.
+- `hostRequirements` is the Step's combined host requirements (Template Schemas §3.3.3), in the
+  same `{amounts, attributes}` shape, `undefined` when none are left once the requirements that
+  resolve to nothing are discarded (§3.3). A conflict makes `createJob` throw.
+- `Job.EnvNames` is a `list[string]` entry of each `resolvedSymTab` that references it.
+
+`decodeJobTemplate` and `decodeEnvironmentTemplate` decode and validate the template-side fields
+(`envParameterDefinitions`, `activation`, `hostRequirements`, `enableIf` and `exclusiveGroup` on an
+Environment; `step`, `environment`, `required`, `enableIf` and `parameters` on a dependency) when
+`ENV_PARAMS` is supported, as it is by default. A document that lists `ENV_PARAMS` must also list
+`EXPR` (Template Schemas §1.1 item 3, §1.2 item 3). The `JobTemplate` wrapper has no getter for
+them. An `enableIf` is an expression field of type `bool` (§7.6): a template-validation error
+carries the field's path, and a list, a map, or an integer above `i64::MAX` that fits `u64` is a
+decode error that names `enableIf` and its path (`steps[0] -> dependencies[0] -> enableIf: enableIf
+must be ...`).
+
+`createJob` takes no Environment Templates and returns only the Job (see Job Creation), so the
+Environments an `enableIf` disables or a group supersedes are left out of
+`Job.enteredJobEnvironments(stepIndex)` and the Step's `stepEnvironments`, and its
+`environmentStatuses` says why.
+
 #### `Step`
+
+`Job.toJSON()` gives each Step these keys, and no others. A type ending in `| undefined` is that
+of a key whose value can be `undefined`; the others always have a value. Each row's type is its
+first code span: `string`; `Map` or `Map<...>`; `T[]`, an array of `T`; `{a, b: T}`, an object
+with no keys but those (`b` of type `T`); or a type named in this section, an object. A test
+(`js-tests/spec_tables.test.js`) reads this table and the `Environment` table, and checks each
+row's key, type and `| undefined` against `toJSON()`.
 
 | Property | Type |
 |----------|------|
 | `name` | `string` |
+| `description` | `string \| undefined` |
 | `script` | `StepScript` |
-| `taskCount` | `number` |
-| `dependencies` | `string[]` |
-| `environments` | `Environment[]` |
+| `stepEnvironments` | `Environment[] \| undefined` |
+| `parameterSpace` | `{taskParameterDefinitions: Map, combination} \| undefined` |
+| `hostRequirements` | `{amounts, attributes} \| undefined` (see above) |
+| `dependencies` | `StepDependency[] \| undefined` |
+| `resolvedSymTab` | `Map[]`: the transport symbol table, one `Map` per entry, with keys `name`, `type` and `value` |
+| `environmentParameters` | `{document, environment, values}[] \| undefined` (see above) |
+| `environmentStatuses` | `{environments, optionalEntriesNotFound} \| undefined` (see above) |
+| `discardedHostRequirements` | `{environment, kind, name}[] \| undefined` (see above) |
 
 #### `Environment`
 
+The keys of each Environment in a Step's `stepEnvironments` and a Job's `jobEnvironments`, as for
+`Step` above.
+
 | Property | Type |
 |----------|------|
 | `name` | `string` |
+| `description` | `string \| undefined` |
 | `script` | `EnvironmentScript \| undefined` |
-| `variables` | `Map<string, string>` |
+| `variables` | `Map<string, string> \| undefined` |
+| `resolvedSymTab` | `Map[] \| undefined`: as for `Step`, set for an Environment of the Job |
 
 #### `Action`
 

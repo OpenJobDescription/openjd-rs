@@ -137,7 +137,11 @@ The estimator is intentionally conservative — it sums `len * size_of::<ExprVal
 plus each element's `heap_size()`, which is an upper bound on the resulting
 list's own heap size regardless of which typed-list variant `make_list`
 ultimately produces. A false early rejection (estimator over-counts) is
-preferable to a late rejection (allocation already happened).
+preferable to a late rejection (allocation already happened). It also adds the
+elements' spare capacity, since the list is built in their buffer, and for a
+list of strings or paths the `len × size_of::<String>()` buffer it is shrunk
+into, and for a list of bools the buffer it is collected into, up to twice its
+length, each live beside the original while it is copied.
 
 See `crates/openjd-expr/src/value.rs`.
 
@@ -287,7 +291,8 @@ regardless of variant. The variable part is heap allocations:
 | ListBool | vec capacity |
 | ListInt | vec capacity × 8 |
 | ListFloat | vec capacity × 16 |
-| ListString, ListPath, ListList | cached `usize` field (sum of element heap sizes + vec buffer) |
+| ListString, ListPath | cached `usize` field (vec capacity × 24 + each string's capacity; the vec is shrunk to its length when built) |
+| ListList | cached `usize` field (sum of element heap sizes + vec buffer) |
 | RangeExpr | heap size of internal range vectors |
 
 The evaluator calls `_track(value)` after creating a value and `_release(value)` before
@@ -373,7 +378,8 @@ Comparisons decidable by length alone are decided in O(1) with no charge.
 
 Int↔Float equality is exact, matching Python: the float must be an integer
 exactly representable in i64 whose converted value equals the int
-(`float_as_exact_i64`). A widening comparison like `(i as f64) == v` would
+(`value::float_as_exact_i64`, public, and also the rule behind the
+`float → int` conversion and the `int()` function). A widening comparison like `(i as f64) == v` would
 round `i` first, making distinct integers near 2^63 compare equal to the
 same float (`float(2**63) == 2**63 - 1` is False in Python). The same rule
 drives `Hash` (an integral in-range float hashes as its integer) and
@@ -616,6 +622,11 @@ those too (see function-library.md). White space inside the number, or a string 
 white space, is still an error. Error messages quote the string as given:
 `Cannot convert ' 4 2 ' to int: invalid digit found in string`. The JSON transport
 decoder does not apply this rule (see [JSON Transport Format](#json-transport-format)).
+
+The `int` row is also a function of its own, `value::intstring_as_i64(s)`, for a
+caller that reads an integer string as an `i64` without building an `ExprValue`, as
+openjd-model's template decoders do. `from_str_coerce` with an `int` target calls the
+same code, so the two give the same value and the same message.
 
 `from_str_coerce` is not a subset of the target-type coercion table above, and the
 two are deliberately distinct: this is the entry point from outside the expression

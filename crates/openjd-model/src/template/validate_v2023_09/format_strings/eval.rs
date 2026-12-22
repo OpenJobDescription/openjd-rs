@@ -222,6 +222,14 @@ pub(super) fn validate_fs_with(
     }
 }
 
+/// The start of the message [`add_fs_validation_error`] reports, which the
+/// position, `s, e]. `, and the error follow. Two places reword the
+/// messages that start with it, and read it from here: job creation's
+/// `create_job::host_requirements` (`resolution_wording`), and template
+/// validation's check of an Environment parameter value in
+/// `env_params.rs`.
+pub(crate) const FS_ERROR_PREFIX: &str = "Failed to parse interpolation expression at [";
+
 /// Report a failed [`FormatString::validate_expressions`] at `path`, with
 /// one diagnostic span per sub-error (or one covering the interpolation).
 pub(super) fn add_fs_validation_error(
@@ -265,10 +273,7 @@ pub(super) fn add_fs_validation_error(
     let detail = crate::error::ErrorDetail { summary, spans };
     errors.add_with_detail(
         path,
-        format!(
-            "Failed to parse interpolation expression at [{}, {}]. {}",
-            e.start, e.end, e.message
-        ),
+        format!("{FS_ERROR_PREFIX}{}, {}]. {}", e.start, e.end, e.message),
         detail,
     );
 }

@@ -479,6 +479,70 @@ steps:
         assert_eq!(code, 0, ".ojdt summary should succeed. stderr: {stderr}");
         assert!(stdout.contains("OjdtJob"), "stdout: {stdout}");
     }
+
+    /// Embedded files named `x` and `x.y` in one step script: `check`
+    /// reports the invalid name and exits 1, rather than panicking (exit
+    /// 101) when `Task.File.x.y` meets the value `Task.File.x` binds.
+    #[test]
+    fn test_check_embedded_files_x_and_x_dot_y_reports_name_error() {
+        let mut f = NamedTempFile::with_suffix(".template.yaml").unwrap();
+        write!(
+            f,
+            r#"specificationVersion: jobtemplate-2023-09
+name: Test
+steps:
+- name: S
+  script:
+    actions: {{onRun: {{command: foo}}}}
+    embeddedFiles: [{{name: x, type: TEXT, data: a}}, {{name: x.y, type: TEXT, data: b}}]
+"#
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_cli(&["check", f.path().to_str().unwrap()]);
+        assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+        assert_eq!(
+            stderr,
+            "ERROR: Model validation error: 1 validation error for JobTemplate\n\
+             steps[0] -> script -> embeddedFiles[1] -> name:\n\t'x.y' is not a valid identifier.\n"
+        );
+    }
+
+    /// A `let` named `WrappedAction` in an Environment with wrap hooks:
+    /// `check` reports the invalid name and exits 1, rather than panicking
+    /// (exit 101) when the hook scope's `WrappedAction.*` meets the value
+    /// the binding holds.
+    #[test]
+    fn test_check_let_named_wrapped_action_reports_name_error() {
+        let mut f = NamedTempFile::with_suffix(".template.yaml").unwrap();
+        write!(
+            f,
+            r#"specificationVersion: jobtemplate-2023-09
+extensions: [EXPR, WRAP_ACTIONS]
+name: Test
+jobEnvironments:
+- name: E
+  script:
+    let: ["WrappedAction = 1"]
+    actions:
+      onWrapEnvEnter: {{command: echo}}
+      onWrapTaskRun: {{command: "{{{{WrappedAction.Command}}}}"}}
+      onWrapEnvExit: {{command: echo}}
+steps:
+- name: S
+  script:
+    actions: {{onRun: {{command: foo}}}}
+"#
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_cli(&["check", f.path().to_str().unwrap()]);
+        assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+        assert_eq!(
+            stderr,
+            "ERROR: Model validation error: 1 validation error for JobTemplate\n\
+             jobEnvironments[0] -> script -> let[0]:\n\t\
+             name 'WrappedAction' must start with lowercase letter or underscore.\n"
+        );
+    }
 }
 
 // ============================================================
@@ -908,6 +972,81 @@ mod run_with_env {
             stdout.contains("EnvWithParam Exit EnvParamValue"),
             "stdout: {stdout}"
         );
+    }
+
+    /// `run` and `summary` preprocess the Job Parameters with each
+    /// `--environment` template attached and labelled with its path, so a
+    /// conflict between two of them names each by its path, as job creation
+    /// does.
+    #[test]
+    fn test_a_parameter_conflict_between_environments_names_each_document() {
+        use std::io::Write;
+        use tempfile::NamedTempFile;
+        let env = |ty: &str| {
+            let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+            write!(
+                f,
+                "specificationVersion: environment-2023-09\n\
+                 parameterDefinitions: [{{name: N, type: {ty}}}]\n\
+                 environment: {{name: E, variables: {{V: v}}}}\n"
+            )
+            .unwrap();
+            f
+        };
+        let (a, b) = (env("INT"), env("STRING"));
+        let template = templates_dir().join("simple_with_j_param.yaml");
+        let (template, a, b) = (
+            template.to_str().unwrap(),
+            a.path().to_str().unwrap(),
+            b.path().to_str().unwrap(),
+        );
+        let expected = format!(
+            "Compatibility error: Parameter 'N' has conflicting types: 'INT' in {a} and 'STRING' \
+             in {b}"
+        );
+        for command in ["run", "summary"] {
+            let (code, _, stderr) = run_cli(&[
+                command, template, "-p", "J=j", "-p", "N=1", "--env", a, "--env", b,
+            ]);
+            assert_ne!(code, 0, "{command}: stderr: {stderr}");
+            assert!(stderr.contains(&expected), "{command}: stderr: {stderr}");
+        }
+    }
+
+    /// `run` and `summary` preprocess the Job Parameters with every
+    /// `--environment` template: a value for a parameter only the first one
+    /// defines and one only the second defines are both accepted.
+    #[test]
+    fn test_every_environment_reaches_preprocessing() {
+        use std::io::Write;
+        use tempfile::NamedTempFile;
+        let env = |definitions: &str| {
+            let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+            write!(
+                f,
+                "specificationVersion: environment-2023-09\n\
+                 {definitions}\
+                 environment: {{name: E, variables: {{V: v}}}}\n"
+            )
+            .unwrap();
+            f
+        };
+        let (a, b) = (
+            env("parameterDefinitions: [{name: L, type: INT}]\n"),
+            env("parameterDefinitions: [{name: M, type: INT}]\n"),
+        );
+        let template = templates_dir().join("simple_with_j_param.yaml");
+        let (template, a, b) = (
+            template.to_str().unwrap(),
+            a.path().to_str().unwrap(),
+            b.path().to_str().unwrap(),
+        );
+        for command in ["run", "summary"] {
+            let (code, _, stderr) = run_cli(&[
+                command, template, "-p", "J=j", "-p", "L=2", "-p", "M=3", "--env", a, "--env", b,
+            ]);
+            assert_eq!(code, 0, "{command}: stderr: {stderr}");
+        }
     }
 }
 
@@ -4538,10 +4677,10 @@ mod wrap_actions {
     }
 
     /// RFC 0008 review finding F8: the single-layer rule must hold across
-    /// separately-supplied environment templates. The model validator can
-    /// only see one template at a time, so the session rejects the second
-    /// wrap-defining environment at enter time, before running anything
-    /// under it.
+    /// separately-supplied environment templates. Template validation sees
+    /// one template at a time, so job creation rejects the second
+    /// wrap-defining environment over each Step's Environment set, before
+    /// any Session starts.
     #[test]
     fn test_run_two_wrap_env_templates_rejected() {
         let tdir = templates_dir();
@@ -4651,6 +4790,49 @@ steps:
         );
     }
 
+    /// `summary` and `run` create the Job with `common::submission_context`,
+    /// which carries the CLI's caller limits: an argument that only the Job
+    /// Parameter values make too long is rejected at job creation.
+    #[test]
+    fn summary_and_run_apply_the_cli_caller_limits_at_job_creation() {
+        let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+        write!(
+            f,
+            r#"specificationVersion: "jobtemplate-2023-09"
+extensions: [EXPR]
+name: test
+parameterDefinitions: [{{name: N, type: INT, default: 1}}]
+steps:
+  - name: s1
+    script:
+      actions:
+        onRun:
+          command: echo
+          args: ["{{{{ 'A' * Param.N }}}}"]
+"#
+        )
+        .unwrap();
+        let path = f.path().to_str().unwrap();
+        let (code, _stdout, stderr) = run_cli(&["summary", path, "-p", "N=40000"]);
+        assert_ne!(code, 0, "over-cap arg must fail summary");
+        let expected = format!(
+            "steps[0] -> script -> actions -> onRun -> args[0]:\n\tresolves to at least 40000 characters, exceeding the maximum of {DEFAULT_MAX_ARG_LEN}."
+        );
+        assert!(
+            stderr.contains(&expected),
+            "expected {expected:?} in stderr:\n{stderr}"
+        );
+        let (code, _stdout, stderr) = run_cli(&["summary", path, "-p", "N=4"]);
+        assert_eq!(code, 0, "{stderr}");
+        let (code, stdout, stderr) = run_cli(&["run", path, "-p", "N=40000"]);
+        assert_ne!(code, 0, "over-cap arg must fail run");
+        assert!(
+            stderr.contains(&expected),
+            "expected {expected:?} in stderr:\n{stderr}\nstdout:\n{stdout}"
+        );
+        assert!(!stdout.contains("Session start"), "{stdout}");
+    }
+
     #[test]
     fn check_accepts_arg_under_default_cap() {
         let f = template_with_arg("{{ 'A' * 1000 }}");
@@ -4729,54 +4911,456 @@ steps:
     }
 }
 
-// ============================================================
-// The ENV_PARAMS gate
-// ============================================================
-
-/// ENV_PARAMS (RFC 0010) is not supported yet. openjd-model accepts it only
-/// for a caller that sets `CallerLimits::accept_unreleased_env_params`,
-/// which the CLI never does, and its default allowlist,
-/// `ModelExtension::ALL`, does not name it. So `openjd check` rejects a
-/// Job Template or an Environment Template that lists it, with exactly the
-/// output of a CLI that does not know the name.
-mod env_params_gate {
+/// Every YAML document the CLI reads goes through openjd-model's YAML parser
+/// (specs/model/parsing.md, "Pass 1: Raw Parsing"): it takes an anchor
+/// aliased any number of times in job and environment templates for
+/// `check`, `summary`, `run` and `run --help`, and in job parameter files,
+/// and the depth budget of 128 levels in job parameter and `--tasks` files.
+/// `run::params`' unit tests cover `--tasks` files further.
+mod yaml_aliases {
     use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
 
-    #[test]
-    fn check_rejects_a_template_that_lists_env_params() {
-        for (file, model) in [
-            ("job.yaml", "JobTemplate"),
-            ("environment.yaml", "EnvironmentTemplate"),
-        ] {
-            let template = templates_dir().join("env_params_gate").join(file);
-            let (code, stdout, stderr) = run_cli(&["check", template.to_str().unwrap()]);
-            assert_eq!(code, 1, "{file}: stdout: {stdout}\nstderr: {stderr}");
-            assert_eq!(stdout, "", "{file}");
-            assert_eq!(
-                stderr,
-                format!(
-                    "ERROR: Model validation error: 1 validation error for {model}\n\
-                     extensions:\n\tUnsupported extension names: ENV_PARAMS\n"
-                ),
-                "{file}"
-            );
+    fn yaml_file(content: &str) -> NamedTempFile {
+        let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+        f.write_all(content.as_bytes()).unwrap();
+        f
+    }
+
+    /// The shape PyYAML `safe_dump` writes for openjd-rs#451: 200 steps
+    /// share one `stepEnvironments` list through one anchor and 199 aliases.
+    fn job_template_sharing_step_environments() -> NamedTempFile {
+        let mut doc = String::from("name: J\nspecificationVersion: jobtemplate-2023-09\nsteps:\n");
+        for i in 0..200 {
+            doc.push_str(&format!(
+                "- name: S{i}\n  script:\n    actions:\n      onRun:\n        command: 'true'\n"
+            ));
+            doc.push_str(if i == 0 {
+                "  stepEnvironments: &id001\n  - name: E\n    script:\n      actions:\n        \
+                 onEnter:\n          command: 'true'\n"
+            } else {
+                "  stepEnvironments: *id001\n"
+            });
         }
+        yaml_file(&doc)
+    }
+
+    /// One step that echoes `shared` 151 times: one anchored argument and 150
+    /// aliases of it.
+    fn job_template_echoing_aliased_args() -> NamedTempFile {
+        let mut doc = String::from(
+            "specificationVersion: jobtemplate-2023-09\nname: J\nsteps:\n- name: S\n  script:\n    \
+             actions:\n      onRun:\n        command: echo\n        args:\n        - &a shared\n",
+        );
+        for _ in 0..150 {
+            doc.push_str("        - *a\n");
+        }
+        yaml_file(&doc)
+    }
+
+    /// An environment template whose 151 variables share one anchored value.
+    fn environment_template_sharing_a_value() -> NamedTempFile {
+        let mut doc = String::from(
+            "specificationVersion: environment-2023-09\nenvironment:\n  name: E\n  variables:\n    \
+             V0: &v shared\n",
+        );
+        for i in 1..=150 {
+            doc.push_str(&format!("    V{i}: *v\n"));
+        }
+        yaml_file(&doc)
     }
 
     #[test]
-    fn check_rejects_env_params_in_extensions() {
-        let template = templates_dir().join("env_params_gate").join("job.yaml");
-        let (code, stdout, stderr) = run_cli(&[
-            "check",
-            template.to_str().unwrap(),
-            "--extensions",
-            "ENV_PARAMS,EXPR",
-        ]);
-        assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
-        assert_eq!(stdout, "");
+    fn check_accepts_a_job_template_with_one_anchor_aliased_by_199_steps() {
+        let template = job_template_sharing_step_environments();
+        let path = template.path().to_str().unwrap();
+        let (code, stdout, stderr) = run_cli(&["check", path]);
+        assert_eq!(code, 0, "stderr: {stderr}");
         assert_eq!(
-            stderr,
-            "ERROR: Unsupported Open Job Description extension(s): ENV_PARAMS\n"
+            stdout.trim(),
+            format!("Template at '{path}' passes validation checks.")
+        );
+    }
+
+    #[test]
+    fn check_accepts_an_environment_template_with_one_anchor_aliased_150_times() {
+        let template = environment_template_sharing_a_value();
+        let path = template.path().to_str().unwrap();
+        let (code, stdout, stderr) = run_cli(&["check", path]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert_eq!(
+            stdout.trim(),
+            format!("Template at '{path}' passes validation checks.")
+        );
+    }
+
+    #[test]
+    fn summary_accepts_aliased_job_and_environment_templates() {
+        let template = job_template_sharing_step_environments();
+        let env = environment_template_sharing_a_value();
+        let (code, stdout, stderr) = run_cli(&[
+            "summary",
+            template.path().to_str().unwrap(),
+            "--environment",
+            env.path().to_str().unwrap(),
+            "--output",
+            "json",
+        ]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let summary: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(summary["total_steps"], 200, "stdout: {stdout}");
+    }
+
+    #[test]
+    fn run_accepts_aliased_job_and_environment_templates() {
+        let template = job_template_echoing_aliased_args();
+        let env = environment_template_sharing_a_value();
+        let (code, stdout, stderr) = run_cli(&[
+            "run",
+            template.path().to_str().unwrap(),
+            "--environment",
+            env.path().to_str().unwrap(),
+        ]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let expected = vec!["shared"; 151].join(" ");
+        assert!(stdout.contains(&expected), "stdout: {stdout}");
+        assert!(
+            stdout.contains("Entering Environment: E"),
+            "stdout: {stdout}"
+        );
+    }
+
+    #[test]
+    fn run_help_accepts_an_aliased_job_template() {
+        let template = job_template_sharing_step_environments();
+        let (code, stdout, stderr) = run_cli(&["run", template.path().to_str().unwrap(), "--help"]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("\nJob: J\n"), "stdout: {stdout}");
+    }
+
+    /// A tasks file whose one task is built from 126 nested merge keys is 128
+    /// levels of YAML source, within the depth budget, and runs that task;
+    /// 127 merges breach the budget.
+    #[test]
+    fn run_tasks_file_with_nested_merge_keys_up_to_the_depth_budget() {
+        let template = yaml_file(
+            "specificationVersion: jobtemplate-2023-09\nname: T\nsteps:\n- name: S\n  \
+             parameterSpace:\n    taskParameterDefinitions:\n    - {name: Frame, type: INT, \
+             range: \"1\"}\n  script:\n    actions:\n      onRun: {command: echo, args: \
+             [\"F={{Task.Param.Frame}}\"]}\n",
+        );
+        let template = template.path().to_str().unwrap();
+        let tasks = |merges: usize| {
+            yaml_file(&format!(
+                "- {}{{Frame: 1}}{}\n",
+                "{<<: ".repeat(merges),
+                "}".repeat(merges)
+            ))
+        };
+        let within = tasks(126);
+        let arg = format!("file://{}", within.path().display());
+        let (code, stdout, stderr) = run_cli(&["run", template, "--tasks", &arg]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("F=1"), "stdout: {stdout}");
+
+        let past = tasks(127);
+        let arg = format!("file://{}", past.path().display());
+        let (code, _stdout, stderr) = run_cli(&["run", template, "--tasks", &arg]);
+        assert_ne!(code, 0);
+        let first_line = stderr.lines().next().unwrap_or_default();
+        assert_eq!(
+            first_line,
+            format!(
+                "ERROR: Tasks file '{}' is formatted incorrectly: Validation error: The document \
+                 is not a valid YAML document. error: line 1 column 638: budget breached: Depth \
+                 {{ depth: 129 }}",
+                past.path().display()
+            )
+        );
+    }
+
+    /// A job parameter file takes the templates' depth budget: its mapping
+    /// built from 127 nested merge keys is 128 levels and runs, and 128
+    /// merges breach the budget, which the CLI reports as a file that is not
+    /// a dictionary.
+    #[test]
+    fn run_job_parameter_file_with_nested_merge_keys_up_to_the_depth_budget() {
+        let template = templates_dir().join("simple_with_j_param.yaml");
+        let template = template.to_str().unwrap();
+        let params = |merges: usize| {
+            yaml_file(&format!(
+                "{}{{J: Merged}}{}\n",
+                "{<<: ".repeat(merges),
+                "}".repeat(merges)
+            ))
+        };
+        let within = params(127);
+        let arg = format!("file://{}", within.path().display());
+        let (code, stdout, stderr) = run_cli(&["run", template, "-p", &arg]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("DoTask Merged"), "stdout: {stdout}");
+
+        let past = params(128);
+        let arg = format!("file://{}", past.path().display());
+        let (code, _stdout, stderr) = run_cli(&["run", template, "-p", &arg]);
+        assert_ne!(code, 0);
+        assert_eq!(
+            stderr.trim(),
+            format!("ERROR: Job parameter file '{arg}' should contain a dictionary.")
+        );
+    }
+
+    #[test]
+    fn run_accepts_a_job_parameter_file_with_one_anchor_aliased_150_times() {
+        let template = yaml_file(
+            r#"specificationVersion: "jobtemplate-2023-09"
+extensions: [EXPR]
+name: test
+parameterDefinitions:
+  - {name: L, type: "LIST[STRING]"}
+steps:
+  - name: s1
+    script:
+      actions:
+        onRun:
+          command: echo
+          args: ["N={{ len(Param.L) }} L0={{ Param.L[0] }} L150={{ Param.L[150] }}"]
+"#,
+        );
+        let mut params = String::from("L:\n- &v shared\n");
+        for _ in 0..150 {
+            params.push_str("- *v\n");
+        }
+        let params = yaml_file(&params);
+        let params_arg = format!("file://{}", params.path().display());
+        let (code, stdout, stderr) =
+            run_cli(&["run", template.path().to_str().unwrap(), "-p", &params_arg]);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(
+            stdout.contains("N=151 L0=shared L150=shared"),
+            "stdout: {stdout}"
         );
     }
 }
+
+// ============================================================
+// Group: Async runtime (threads per command)
+// ============================================================
+
+/// `check` and `summary` start no runtime, `run` starts `RUN_WORKER_THREADS`
+/// workers unless `TOKIO_WORKER_THREADS` sets the count, and a runtime that
+/// cannot be built is a reported error. Threads are counted from
+/// `/proc/<pid>/task` while the process waits on a FIFO.
+#[cfg(target_os = "linux")]
+mod runtime_threads {
+    use super::*;
+    use std::path::Path;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const MINIMAL: &str = r#"specificationVersion: "jobtemplate-2023-09"
+name: Minimal
+steps:
+  - name: S
+    script:
+      actions:
+        onRun:
+          command: echo
+"#;
+
+    fn mkfifo(path: &Path) {
+        let status = Command::new("mkfifo").arg(path).status().expect("mkfifo");
+        assert!(status.success(), "mkfifo {}", path.display());
+    }
+
+    /// Runs `f` on a thread and fails the test as soon as `child` exits or
+    /// 30 s pass without `f` finishing, so a FIFO nobody opens cannot hang
+    /// the suite.
+    fn within<T: Send + 'static>(
+        child: &mut std::process::Child,
+        what: &str,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Ok(value) = rx.recv_timeout(Duration::from_millis(50)) {
+                return value;
+            }
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                panic!("openjd exited ({status}) before {what}");
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("timed out: {what}");
+            }
+        }
+    }
+
+    fn thread_names(pid: u32) -> Vec<String> {
+        std::fs::read_dir(format!("/proc/{pid}/task"))
+            .expect("read /proc/<pid>/task")
+            .map(|e| {
+                let comm = e.expect("task entry").path().join("comm");
+                std::fs::read_to_string(comm)
+                    .expect("read comm")
+                    .trim()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_check_and_summary_start_no_threads() {
+        for cmd in ["check", "summary"] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let fifo = dir.path().join("template.yaml");
+            mkfifo(&fifo);
+            let mut child = cli_command(&[cmd, fifo.to_str().unwrap()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn openjd");
+            // Opening the FIFO for writing returns once openjd has opened it
+            // to read the template, after any start-up threads exist.
+            let writer_path = fifo.clone();
+            let writer = within(&mut child, "openjd opening the template", move || {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(writer_path)
+                    .expect("open FIFO")
+            });
+            let names = thread_names(child.id());
+            drop(writer_with(writer, MINIMAL));
+            let status = child.wait().expect("wait");
+            assert_eq!(
+                names,
+                vec!["openjd".to_string()],
+                "{cmd}: threads {names:?}"
+            );
+            assert!(status.success(), "{cmd}: {status}");
+        }
+    }
+
+    fn writer_with(mut f: std::fs::File, text: &str) -> std::fs::File {
+        use std::io::Write;
+        f.write_all(text.as_bytes()).expect("write template");
+        f
+    }
+
+    /// Blocking-pool threads share the worker name; `run` starts none on
+    /// Linux, so the count is the workers. On a 2-core host one worker per
+    /// core also gives 2, so the unset case only tells the two apart on
+    /// other core counts.
+    #[test]
+    fn test_run_starts_two_workers_unless_tokio_worker_threads_is_set() {
+        for (setting, expected) in [(None, 2), (Some("3"), 3)] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let ready = dir.path().join("ready");
+            let release = dir.path().join("release");
+            mkfifo(&ready);
+            mkfifo(&release);
+            // The task signals on `ready`, then waits until `release` is opened.
+            let template = dir.path().join("t.yaml");
+            std::fs::write(
+                &template,
+                format!(
+                    r#"specificationVersion: "jobtemplate-2023-09"
+name: Wait
+steps:
+  - name: S
+    script:
+      actions:
+        onRun:
+          command: /bin/sh
+          args: ["-c", "printf x > '{}'; cat '{}' > /dev/null"]
+"#,
+                    ready.display(),
+                    release.display()
+                ),
+            )
+            .unwrap();
+            let mut cmd = cli_command(&["run", template.to_str().unwrap()]);
+            match setting {
+                Some(n) => cmd.env("TOKIO_WORKER_THREADS", n),
+                None => cmd.env_remove("TOKIO_WORKER_THREADS"),
+            };
+            let mut child = cmd
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn openjd");
+            let ready_path = ready.clone();
+            within(&mut child, "the task starting", move || {
+                std::fs::read(ready_path).expect("read ready FIFO")
+            });
+            let workers = thread_names(child.id())
+                .into_iter()
+                .filter(|n| n == "tokio-rt-worker")
+                .count();
+            let release_path = release.clone();
+            within(&mut child, "releasing the task", move || {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(release_path)
+                    .expect("open release FIFO")
+            });
+            let status = child.wait().expect("wait");
+            assert_eq!(workers, expected, "TOKIO_WORKER_THREADS={setting:?}");
+            assert!(status.success(), "{status}");
+        }
+    }
+
+    /// A runtime that cannot be built is reported as an error, not a panic.
+    /// Building it fails only when file descriptors run out, and the limit at
+    /// which that happens depends on how many the dynamic loader, libc and
+    /// tokio's drivers open: with too few the loader fails before `main`, and
+    /// with a few more tokio panics in its signal driver. So the test tries
+    /// each limit from 4 to 10 and checks every run that reaches the CLI's
+    /// error path. It passes, with a note, when no limit reaches it on this
+    /// host. Descriptors inherited from the test harness count against the
+    /// limit, so the shell closes them first.
+    #[test]
+    fn test_run_reports_a_runtime_that_cannot_be_built() {
+        const PREFIX: &str = "ERROR: Failed to start the async runtime: ";
+        let mut f = tempfile::NamedTempFile::with_suffix(".yaml").unwrap();
+        std::io::Write::write_all(&mut f, MINIMAL.as_bytes()).unwrap();
+        let mut reported = Vec::new();
+        for limit in 4..=10 {
+            let output = Command::new("bash")
+                .args([
+                    "-c",
+                    "for fd in $(ls /proc/$$/fd); do if [ \"$fd\" -gt 2 ]; then exec {fd}>&-; fi; done; \
+                     ulimit -n \"$2\" && exec \"$0\" run \"$1\"",
+                    openjd_bin().to_str().unwrap(),
+                    f.path().to_str().unwrap(),
+                    &limit.to_string(),
+                ])
+                .output()
+                .expect("run openjd");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            // A run that fails before `main` (the loader) or inside tokio (a
+            // panic in its signal driver) never reaches the CLI's error path.
+            if !stderr.contains("Failed to start the async runtime") {
+                continue;
+            }
+            assert_eq!(output.status.code(), Some(1), "limit {limit}: {output:?}");
+            assert!(
+                stderr.starts_with(PREFIX) && stderr.ends_with('\n') && stderr.lines().count() == 1,
+                "limit {limit}: stderr {stderr:?}"
+            );
+            reported.push(limit);
+        }
+        if reported.is_empty() {
+            eprintln!("no descriptor limit from 4 to 10 reached the runtime error path here");
+        }
+    }
+}
+
+/// `ENV_PARAMS` end to end; see the module.
+#[path = "cli_tests/env_params.rs"]
+mod env_params;

@@ -1036,7 +1036,9 @@ impl JobStringParameterDefinition {
 }
 
 /// An `i64` that deserializes from YAML integers, integer-valued floats (e.g. `42.0`), or
-/// numeric strings (e.g. `"42"`). Rejects booleans, nulls, and non-integer floats.
+/// numeric strings (e.g. `"42"`). Rejects booleans, nulls, non-integer floats, and any
+/// number outside the 64-bit signed range rather than saturating it (see
+/// `crate::numeric::json_number_as_i64` and `crate::numeric::decode_intstring_as_i64`).
 #[derive(Debug, Clone)]
 pub struct FlexInt(pub i64);
 
@@ -1044,26 +1046,12 @@ impl<'de> Deserialize<'de> for FlexInt {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let val = serde_json::Value::deserialize(deserializer)?;
         match &val {
-            serde_json::Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    Ok(FlexInt(i))
-                } else if let Some(f) = n.as_f64() {
-                    if f.fract() == 0.0 {
-                        Ok(FlexInt(f as i64))
-                    } else {
-                        Err(serde::de::Error::custom(format!(
-                            "Expected integer, got float: {f}"
-                        )))
-                    }
-                } else {
-                    Err(serde::de::Error::custom("Invalid number"))
-                }
-            }
-            serde_json::Value::String(s) => s
-                .trim()
-                .parse::<i64>()
+            serde_json::Value::Number(n) => crate::numeric::json_number_as_i64(n)
                 .map(FlexInt)
-                .map_err(|_| serde::de::Error::custom(format!("Cannot parse '{s}' as integer"))),
+                .map_err(serde::de::Error::custom),
+            serde_json::Value::String(s) => crate::numeric::decode_intstring_as_i64(s)
+                .map(FlexInt)
+                .map_err(serde::de::Error::custom),
             serde_json::Value::Bool(_) => {
                 Err(serde::de::Error::custom("Expected integer, got boolean"))
             }
@@ -1126,11 +1114,11 @@ impl<'de> Deserialize<'de> for FlexFloat {
 
 impl std::fmt::Display for FlexFloat {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Note: strict `<` on the upper bound because i64::MAX is not exactly representable
-        // as f64 — `i64::MAX as f64` rounds up to 9223372036854775808.0, and casting that
-        // back via `as i64` would saturate to i64::MAX, producing a wrong display value.
-        if self.0.fract() == 0.0 && self.0 >= i64::MIN as f64 && self.0 < i64::MAX as f64 {
-            write!(f, "{}", self.0 as i64)
+        // An integral float in the i64 range is written as that integer. The range test
+        // is openjd-expr's, which never saturates: `2^63`, the f64 nearest `i64::MAX`, is
+        // outside it and is written as a float.
+        if let Some(i) = openjd_expr::value::float_as_exact_i64(self.0) {
+            write!(f, "{i}")
         } else {
             write!(f, "{}", self.0)
         }

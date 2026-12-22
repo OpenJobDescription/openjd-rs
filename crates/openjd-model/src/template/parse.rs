@@ -30,30 +30,97 @@ pub enum DocumentType {
     Yaml,
 }
 
-/// Maximum structural nesting depth for YAML template documents.
+/// Maximum structural nesting depth for YAML documents.
 ///
 /// A valid OpenJD template reaches at most ~8 levels of nesting
 /// (e.g. `steps[0].script.embeddedFiles[0].data`). 128 is generous
 /// while preventing stack exhaustion from pathological inputs.
 ///
-/// [`document_string_to_object`] parses a YAML document nested up to 128
-/// containers deep, counting the top-level mapping, and fails on a deeper
-/// one. A JSON document has `serde_json`'s own recursion limit instead,
-/// which parses one up to 127 containers deep, so the two formats differ
-/// by one level. Parsing a YAML document at this limit takes up to about
-/// 3.25 MiB of stack in a debug build and up to 512 KiB in a release build,
-/// for nested mappings (measured on Linux aarch64); nested sequences take
-/// somewhat less.
+/// [`document_string_to_value`], and so [`document_string_to_object`],
+/// parses a YAML document nested up to 128 containers deep, counting the
+/// top-level mapping or sequence, and fails on a deeper one. A JSON
+/// document has `serde_json`'s own recursion limit instead, which parses
+/// one up to 127 containers deep, so the two formats differ by one level.
+/// Parsing a YAML document at this limit takes up to about 3.25 MiB of
+/// stack in a debug build and up to 512 KiB in a release build, for nested
+/// mappings (measured on Linux aarch64); nested sequences take somewhat
+/// less.
 pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
-/// Parse a string into a generic YAML/JSON object.
+/// Parse a JSON or YAML document into a [`serde_json::Value`] of any shape.
 ///
-/// When `caller_limits.max_template_size` is set, the document is rejected
-/// if its byte length exceeds the limit (checked before parsing).
+/// Templates and job parameter files are parsed with this parser through
+/// [`document_string_to_object`], and other documents whose top level may
+/// be a list, such as the CLI's `--tasks` files, with it directly.
+///
+/// JSON is parsed by `serde_json`, whose recursion limit lets a document
+/// nest 127 levels. YAML is parsed with strict booleans, non-finite floats
+/// kept as strings, a nesting budget of [`MAX_DOCUMENT_DEPTH`], and
+/// serde-saphyr's other default budgets. Aliases are expanded while the
+/// document is parsed, and the budgets on nodes (250,000), events
+/// (1,000,000), scalar text (64 MiB) and replayed alias events (1,000,000)
+/// are charged for the expanded document. The events and scalar bytes
+/// copied into open anchors are limited to 1,000,000 and 64 MiB in total
+/// for the document, each copy counted once per enclosing anchor; the
+/// aliases and anchors written in the text to 50,000 each; and merge keys,
+/// replayed ones included, to 10,000. An anchor may be aliased any number
+/// of times within these budgets. The full list is in
+/// `specs/model/parsing.md`, "Pass 1: Raw Parsing".
+///
+/// # Errors
+///
+/// * [`ModelError::ModelValidation`] when `caller_limits.max_template_size`
+///   is set and the document is longer than it, checked before parsing:
+///   `"Template document size (<N> bytes) exceeds caller limit of <M> bytes."`
+/// * [`ModelError::DecodeValidation`] when the document does not parse or
+///   breaches a budget: `"The document is not a valid JSON document. <error>"`
+///   or `"The document is not a valid YAML document. <error>"`.
+pub fn document_string_to_value(
+    document: &str,
+    doc_type: DocumentType,
+    caller_limits: &CallerLimits,
+) -> Result<serde_json::Value, ModelError> {
+    parse_document(document, doc_type, caller_limits, "")
+}
+
+/// Parse a JSON or YAML document whose top level is a mapping into a
+/// [`serde_json::Value`] object.
+///
+/// Parses as [`document_string_to_value`] does. The parse-error message
+/// says the document must consist of key-value pairs: `"The document is not
+/// a valid YAML document consisting of key-value pairs. <error>"`. A
+/// document that parses to anything other than a mapping is a
+/// [`ModelError::DecodeValidation`] error, `"The document is not a valid
+/// Yaml document consisting of key-value pairs."` (or `Json`).
 pub fn document_string_to_object(
     document: &str,
     doc_type: DocumentType,
     caller_limits: &CallerLimits,
+) -> Result<serde_json::Value, ModelError> {
+    let parsed = parse_document(
+        document,
+        doc_type,
+        caller_limits,
+        " consisting of key-value pairs",
+    )?;
+
+    if !parsed.is_object() {
+        return Err(ModelError::DecodeValidation(format!(
+            "The document is not a valid {doc_type:?} document consisting of key-value pairs."
+        )));
+    }
+
+    Ok(parsed)
+}
+
+/// The parser behind [`document_string_to_value`] and
+/// [`document_string_to_object`]. `expected_shape` is appended to the
+/// document kind in the parse-error message.
+fn parse_document(
+    document: &str,
+    doc_type: DocumentType,
+    caller_limits: &CallerLimits,
+    expected_shape: &str,
 ) -> Result<serde_json::Value, ModelError> {
     if let Some(max) = caller_limits.max_template_size {
         if document.len() > max {
@@ -66,45 +133,49 @@ pub fn document_string_to_object(
         }
     }
 
-    let parsed: serde_json::Value = match doc_type {
+    match doc_type {
         DocumentType::Json => serde_json::from_str(document).map_err(|e| {
             ModelError::DecodeValidation(format!(
-                "The document is not a valid JSON document consisting of key-value pairs. {e}"
+                "The document is not a valid JSON document{expected_shape}. {e}"
             ))
-        })?,
-        DocumentType::Yaml => {
-            let options = serde_saphyr::options! {
-                strict_booleans: true,
-                // Keep non-finite scalars as strings for field-specific model validation.
-                non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::AsString,
-                budget: serde_saphyr::budget! {
-                    max_depth: MAX_DOCUMENT_DEPTH,
-                },
-            };
-            serde_saphyr::from_str_with_options(document, options).map_err(|e| {
+        }),
+        DocumentType::Yaml => serde_saphyr::from_str_with_options(document, yaml_parser_options())
+            .map_err(|e| {
                 ModelError::DecodeValidation(format!(
-                    "The document is not a valid YAML document consisting of key-value pairs. {e}"
+                    "The document is not a valid YAML document{expected_shape}. {e}"
                 ))
-            })?
-        }
-    };
-
-    if !parsed.is_object() {
-        return Err(ModelError::DecodeValidation(format!(
-            "The document is not a valid {doc_type:?} document consisting of key-value pairs."
-        )));
+            }),
     }
+}
 
-    Ok(parsed)
+/// The YAML parser settings for every OpenJD document.
+///
+/// The budget is serde-saphyr's default with two changes. `max_depth` is
+/// [`MAX_DOCUMENT_DEPTH`]. `enforce_alias_anchor_ratio` is off, so an anchor
+/// can be aliased any number of times: that heuristic rejects a document
+/// with at least 100 aliases and more than ten per anchor only after the
+/// whole document has been parsed and expanded (serde-saphyr's
+/// `check_post_scan_heuristics`, called from `BudgetEnforcer::finalize`),
+/// so it limits no work, and
+/// YAML writers such as PyYAML's `safe_dump` emit one anchor for an object
+/// that many steps share. The absolute budgets, listed on
+/// [`document_string_to_value`], are charged while the document is parsed
+/// and its aliases expanded.
+fn yaml_parser_options() -> serde_saphyr::Options {
+    serde_saphyr::options! {
+        strict_booleans: true,
+        // Keep non-finite scalars as strings for field-specific model validation.
+        non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::AsString,
+        budget: serde_saphyr::budget! {
+            max_depth: MAX_DOCUMENT_DEPTH,
+            enforce_alias_anchor_ratio: false,
+        },
+    }
 }
 
 /// Validate a template's `extensions` list against the library's known
 /// set and the caller's allowlist, accumulating problems into
 /// `errors`.
-///
-/// `ENV_PARAMS` is recognized only when `accept_unreleased_env_params`
-/// (`CallerLimits::accept_unreleased_env_params`) is set; otherwise it is
-/// reported as unsupported, as an unknown name is.
 ///
 /// The returned [`Extensions`] contains every entry that was both
 /// recognized by [`ModelExtension`] and permitted by
@@ -128,7 +199,6 @@ pub fn document_string_to_object(
 fn validate_extensions_list(
     template_exts: Option<&[ExtensionName]>,
     supported_extensions: Option<&[&str]>,
-    accept_unreleased_env_params: bool,
     errors: &mut ValidationErrors,
 ) -> Extensions {
     let path = path_field(&[], "extensions");
@@ -177,12 +247,10 @@ fn validate_extensions_list(
     let mut unsupported: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for ext in exts {
         let name = ext.as_str();
-        // `ENV_PARAMS` is supported only for a caller that opts in
-        // (`CallerLimits::accept_unreleased_env_params`); for any other it
-        // is reported like an unknown name.
-        let known = ModelExtension::from_listed_name(name)
-            .filter(|known| *known != ModelExtension::EnvParams || accept_unreleased_env_params);
-        match (known, allowlist.contains(name)) {
+        match (
+            name.parse::<ModelExtension>().ok(),
+            allowlist.contains(name),
+        ) {
             (Some(known), true) => {
                 result.insert(known);
             }
@@ -394,12 +462,8 @@ pub fn decode_job_template(
     // (empty list, duplicates, unsupported names) are reported through
     // `errors` with path `extensions` and aggregated messages.
     let mut errors = ValidationErrors::default();
-    let extensions = validate_extensions_list(
-        jt.extensions.as_deref(),
-        supported_extensions,
-        caller_limits.accept_unreleased_env_params,
-        &mut errors,
-    );
+    let extensions =
+        validate_extensions_list(jt.extensions.as_deref(), supported_extensions, &mut errors);
     check_type_name_canonical_case(&job_type_names, &task_type_names, &extensions, &mut errors);
     errors.into_result("JobTemplate")?;
 
@@ -463,12 +527,8 @@ pub fn decode_environment_template(
     // Build extension set with collect-all error reporting. Same helper
     // as decode_job_template; the error model name is different.
     let mut errors = ValidationErrors::default();
-    let extensions = validate_extensions_list(
-        et.extensions.as_deref(),
-        supported_extensions,
-        caller_limits.accept_unreleased_env_params,
-        &mut errors,
-    );
+    let extensions =
+        validate_extensions_list(et.extensions.as_deref(), supported_extensions, &mut errors);
     check_type_name_canonical_case(&job_type_names, &task_type_names, &extensions, &mut errors);
     errors.into_result("EnvironmentTemplate")?;
 

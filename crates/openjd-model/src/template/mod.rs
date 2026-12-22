@@ -65,7 +65,9 @@ pub use expr_parameters::{
 // step
 pub use step::{SimpleAction, SimpleActionKind, StepDependency, StepScript, StepTemplate};
 // environment
-pub(crate) use environment::{DisabledEntryEffect, KnownApplicability, KnownEntry};
+pub(crate) use environment::{
+    decide_job_environments, DisabledEntryEffect, KnownApplicability, KnownEntry, KnownStatus,
+};
 pub use environment::{EmbeddedFile, Environment, EnvironmentActivation, EnvironmentScript};
 // env_parameters (ENV_PARAMS extension)
 pub use env_parameters::{
@@ -88,10 +90,9 @@ pub use task_parameters::{
     StringTaskParameterDefinition, TaskParameterDefinition,
 };
 // constrained_strings
-pub(crate) use constrained_strings::is_identifier;
 #[cfg(test)]
 pub use constrained_strings::Identifier;
-pub use constrained_strings::{Description, ExtensionName};
+pub use constrained_strings::{is_identifier, Description, ExtensionName};
 
 #[cfg(test)]
 pub(crate) mod test_support {

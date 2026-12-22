@@ -9,6 +9,7 @@
 
 pub mod error;
 pub mod job;
+mod numeric;
 pub mod template;
 pub use job::create_job;
 pub use job::step_dependency_graph;
@@ -29,9 +30,10 @@ pub use error::ModelError;
 pub use error::{DiagnosticSpan, ErrorDetail};
 pub use error::{PathElement, ValidationError, ValidationErrors};
 pub use job::create_job::{
-    build_symbol_table, convert_environment, convert_environment_with_symtab, create_job,
-    evaluate_let_bindings, merge_job_parameter_definitions, preprocess_job_parameters,
-    MergedParameterDefinition, PathParameterOptions,
+    build_symbol_table, check_environment_templates, convert_environment,
+    convert_environment_with_symtab, create_job, evaluate_let_bindings, known_environment_statuses,
+    merge_job_parameter_definitions, preprocess_job_parameters, AttachedEnvironmentTemplate,
+    MergedParameterDefinition, PathParameterOptions, SubmissionWarning,
 };
 pub use step_dependency_graph::StepDependencyGraph;
 pub use step_param_space::StepParameterSpaceIterator;

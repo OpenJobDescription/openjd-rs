@@ -16,7 +16,7 @@ pub struct Identifier(pub String);
 /// Whether `s` is an `<Identifier>` (Template Schemas §7.1),
 /// `[A-Za-z_][A-Za-z0-9_]*`: an ASCII letter or `_`, then ASCII letters,
 /// digits, or `_`, of any length.
-pub(crate) fn is_identifier(s: &str) -> bool {
+pub fn is_identifier(s: &str) -> bool {
     let mut chars = s.chars();
     chars
         .next()
@@ -795,7 +795,7 @@ mod tests {
     ];
 
     /// An empty description is refused in every job template field that is
-    /// a `<Description>`: the job, a step, a job environment, a step
+    /// a `<Description>`: the job, a step, a `jobEnvironments` entry, a step
     /// environment, and a parameter definition of each type.
     #[test]
     fn description_empty_in_every_job_template_field() {
@@ -817,7 +817,7 @@ mod tests {
                     .to_string(),
             ),
             (
-                "job environment",
+                "jobEnvironments entry",
                 "jobEnvironments[0] -> description",
                 format!(
                     "{{specificationVersion: jobtemplate-2023-09, name: T, \

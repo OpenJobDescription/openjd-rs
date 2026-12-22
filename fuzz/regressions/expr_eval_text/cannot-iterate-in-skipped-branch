@@ -1,0 +1,1 @@
+[x for x in Task.Param.N] if Param.X else [1]

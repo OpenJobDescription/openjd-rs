@@ -39,9 +39,12 @@ Table definitions (per CPython Objects/unicodectype.c semantics):
   i.e. general category C* or Z* excluding U+0020
 
 NONPRINTABLE backs `py_escape::is_non_printable`, the predicate deciding
-which code points repr_py emits as a numeric escape. Generating it here
-rather than reading a Unicode-property crate keeps the crate on one pinned
-Unicode version for every Python-parity decision it makes.
+which code points repr_py emits as a numeric escape, and its negation, the
+public `openjd_expr::is_printable`, which openjd-model's attachment-label
+rule uses, so a regeneration changes which labels it accepts too.
+Generating it here rather than reading a Unicode-property crate keeps the
+crate on one pinned Unicode version for every Python-parity decision it
+makes.
 
 IDENT_START/IDENT_CONTINUE back the regex capture-group-name validation:
 CPython's re module (sre_parse) checks group names with name.isidentifier(),

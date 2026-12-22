@@ -107,7 +107,7 @@ two streams and deciding which gets priority — merging avoids this complexity.
 ```rust
 let stdout = child.stdout.take().unwrap();
 let mut reader = BufReader::new(stdout);
-let mut line_buf = Vec::new();
+let mut pending_line = BoundedLine::default();
 let mut command_exit_status = None;   // the command's status once it has exited
 let mut stdout_done = false;          // EOF or read error on stdout
 
@@ -142,18 +142,16 @@ loop {
         }
 
         // Stdout processing: reads raw bytes, escapes undecodable ones
-        n = reader.read_until(b'\n', &mut line_buf), if !stdout_done => {
+        // (see "64KB Line Length Limit")
+        n = read_line_capped(&mut reader, &mut pending_line), if !stdout_done => {
             match n {
-                Ok(0) => {
-                    // EOF. Flush a newline-less final line; end the loop if the
-                    // command has exited, else arm the EOF grace deadline.
-                    stdout_done = true;
-                }
-                Ok(_) => {
-                    if line_buf.last() == Some(&b'\n') { line_buf.pop(); }
-                    let line = decode_backslashreplace(&line_buf);
-                    let line = truncate_line(&line).to_string();
-                    line_buf.clear();
+                // EOF with no line started. End the loop if the command has
+                // exited, else arm the EOF grace deadline.
+                Ok(false) => stdout_done = true,
+                Ok(true) => {
+                    // decoded and cut to 64KB, without its newline or a
+                    // Windows \r (see below)
+                    let line = take_text(&mut pending_line);
                     let (callbacks, pass_through, modified) = filter.filter_message(&line, session_id);
                     for cb in callbacks {
                         let msg = map_callback_to_message(cb);
@@ -174,10 +172,11 @@ The loop runs until the command has exited and its stdout is settled, so cancel 
 timeout stay selectable for the whole life of the action, including the bounded waits
 described under "5-Second Command/Output Grace Time". `Child::wait` is cancel-safe, so
 the pinned `command_wait` future survives other branches winning the select, and
-`read_until` keeps the bytes it buffered before another branch won, so a final
-newline-less line is emitted at whichever exit ends the loop: EOF, the command-exit
-drain deadline, or the cancel drain deadline (`STDOUT_DRAIN_AFTER_KILL`) when a
-descendant outside the process group still holds stdout.
+`read_line_capped` keeps the bytes it read in `pending_line` when another branch wins
+(see "64KB Line Length Limit"), so a final newline-less line is emitted at whichever
+exit ends the loop: EOF, the command-exit drain deadline, or the cancel drain deadline
+(`STDOUT_DRAIN_AFTER_KILL`) when a descendant outside the process group still holds
+stdout.
 
 ### Why `biased` in select!
 
@@ -193,8 +192,61 @@ random branch selection.
 
 ### 64KB Line Length Limit
 
-Lines longer than 64KB are truncated. This prevents a misbehaving subprocess from
-consuming unbounded memory. The Python library has the same limit.
+Lines longer than 64KB (`LOG_LINE_MAX_LENGTH`) are truncated, while they are read.
+`read_line_capped` reads the pipe through the `BufReader`'s buffer and keeps at most
+64KB of a line's bytes in a `BoundedLine`; once a line reaches that, the rest of it, up to
+its newline, is read and dropped, and the line is handed on once, at its newline (or at
+EOF), with the same timing as any other line. So a subprocess that writes a long run of
+output without a newline holds at most 64KB of it here, in a buffer that may have
+allocated up to twice that, plus the `BufReader`'s 8KB buffer
+(`read_line_capped_caps_the_line_while_reading`).
+
+`BoundedLine` (`helper/src/bounded_line.rs`, included here with `#[path]`) holds the cap
+rule, and the cross-user helper's line framer (`helper/src/framer.rs`) keeps each line in
+one too, so both readers keep the same bytes of a line; `LOG_LINE_MAX_LENGTH` is its
+`MAX_LINE_BYTES`. What happens to the bytes next differs: `kept_bytes` strips a trailing
+`\r` from a line that was not cut (a `\r` at a cut is not the line's end and stays), and
+from a cut line drops a UTF-8 character the cut split, while the framer keeps both
+(`session_lines_differ_from_the_helper_framer_only_in_cr_and_split_character`).
+
+The cap counts raw bytes. Dropping the split character means a line of valid UTF-8 decodes
+to the same text `truncate_line` gives for the whole line
+(`a_cut_line_of_multibyte_characters_matches_truncate_line`). The test is on the kept bytes
+alone (`utf8_complete_prefix_len`): a lead byte in the last three, followed only by fewer
+continuation bytes than it needs, is dropped even when the whole line shows the sequence
+is not valid UTF-8 (an overlong `E0 80`, a surrogate `ED A0`, or `E2` followed after the
+cut by `a`), where escaping the whole line would have left part of a `\xNN` escape.
+`take_text` decodes the kept bytes, cuts the text to 64KB again with
+`truncate_line`, since escaping can lengthen it (below), and empties the `BoundedLine`
+for the next line, keeping its buffer. `read_line_capped` finds the newline with
+`memchr`.
+
+The Python library splits a long line instead: it reads with `readline(64000)`, so a
+150,000-character line becomes lines of 64,000, 64,000 and 22,000 characters. This
+implementation keeps the first 64KB as one line and drops the rest.
+
+`read_line_capped` is cancel-safe, as the `select!` loop needs: its only await is
+`fill_buf`, and the bytes that returns are moved into the `BoundedLine` and consumed
+before the next await, so a call dropped for another branch loses nothing and the next
+call continues the line (`read_line_capped_is_cancel_safe`). So when a timeout or cancel
+stops the subprocess partway through a line, the part read is still handed on at EOF
+(`test_run_subprocess_timeout_keeps_a_partial_line`), as the cross-user helper's framer
+flushes it and as the Python library processes it. It is processed like any other line,
+including as an `openjd_*` directive (see [action-filter.md](action-filter.md)). Every
+directive kind takes effect with the text read before the stop, for example
+(`test_session.rs`, `*_mid_line_*`):
+
+- `openjd_fail: half` sets the action's failure message to `half`.
+- `openjd_env: FOO`, cut off before its `=`, is a malformed directive: it sets the
+  malformed-command failure message, and after a cancel ends the action Failed instead
+  of Canceled.
+- `openjd_env: FOO=trunc` sets `FOO` to `trunc`, the value read so far.
+- `openjd_redacted_env: TOK=supers` redacts `supers`, a prefix of the value the action
+  meant to set, and not the rest of it.
+
+When the loop ends without EOF at a drain deadline, after a cancel or after the command
+exited while a process that inherited the pipe still holds it, a line still being read is
+handed on then. A read error ends reading without handing that line on.
 
 ### Decoding Undecodable Output Bytes
 
@@ -216,8 +268,8 @@ emitting. CPython escapes each byte of an undecodable sequence individually, so 
 `subprocess.rs` pins the expected output against values generated by CPython.
 
 Escaping expands each undecodable byte from 1 byte to 4 characters, so a line
-consisting largely of undecodable bytes can grow up to fourfold before the 64KB
-truncation above is applied.
+consisting largely of undecodable bytes can grow up to fourfold before
+`truncate_line` cuts it to 64KB.
 
 ### 5-Second Command/Output Grace Time
 

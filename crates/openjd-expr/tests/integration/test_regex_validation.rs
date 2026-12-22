@@ -264,3 +264,44 @@ fn allow_dollar_end_anchor() {
         other => panic!("expected match, got: {:?}", other),
     }
 }
+
+// ── Group nesting ──
+
+fn nested(open: &str, depth: usize) -> String {
+    format!("{}a{}", open.repeat(depth), ")".repeat(depth))
+}
+
+fn search_nested(pattern: &str) -> Result<openjd_expr::ExprValue, openjd_expr::ExpressionError> {
+    let mut st = SymbolTable::new();
+    st.set("P", pattern).unwrap();
+    ParsedExpression::new("re_search('a', P)").and_then(|p| p.evaluate(&st))
+}
+
+#[test]
+fn groups_nest_at_most_64_deep() {
+    // Every kind of group counts toward the depth, and 64 is allowed.
+    for open in ["(?:", "(", "(?i:", "(?P<g>"] {
+        let open_64 = if open == "(?P<g>" {
+            // Group names must be distinct.
+            (0..64).map(|i| format!("(?P<g{i}>")).collect::<String>() + "a" + &")".repeat(64)
+        } else {
+            nested(open, 64)
+        };
+        assert!(search_nested(&open_64).is_ok(), "{open}");
+        let open_65 = format!("(?:{open_64})");
+        assert_eq!(
+            search_nested(&open_65).unwrap_err().message(),
+            "Unsupported regex feature: groups nested more than 64 deep",
+            "{open}"
+        );
+    }
+    // Groups side by side don't add up.
+    assert!(search_nested(&nested("(?:", 64).repeat(3)).is_ok());
+    // re_match's own wrapping group doesn't count against the pattern.
+    let mut st = SymbolTable::new();
+    st.set("P", nested("(?:", 64).as_str()).unwrap();
+    let v = ParsedExpression::new("re_match('a', P) != null")
+        .and_then(|p| p.evaluate(&st))
+        .unwrap();
+    assert_eq!(v.to_display_string(), "true");
+}

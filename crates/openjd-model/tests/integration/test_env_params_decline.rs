@@ -10,10 +10,13 @@
 //! Sessions do not enter it, so neither the value checks nor the
 //! single-layer rule count it.
 
+use openjd_model::job::Document;
+
 use crate::env_params_common::{
-    at, job_err, missing_entry, missing_parameters_message, not_allowed, table, two_wrap_layers,
-    undeclared, wrap_env, wrap_job, wrap_layers_for_steps, Created, Expect, Stages,
-    ValidationThenCreation, HEAD, RUN, WRAP_HEAD,
+    at, check_attached, check_attached_err_same_as_create, create_attached_ok, job_err, job_ok,
+    missing_entry, missing_parameters_message, not_allowed, table, two_wrap_layers, undeclared,
+    wrap_env, wrap_job, wrap_layers_for_steps, Created, Expect, Stages, ValidationThenCreation,
+    HEAD, RUN, WRAP_HEAD,
 };
 
 /// The rest of a Job Template with one Job Environment `Lic` of
@@ -65,9 +68,10 @@ const TYPED_AT_CREATION: &str = "steps[0] -> dependencies[0] -> parameters -> Pr
                                  not be resolved as a value of type INT: Cannot convert 'x' to \
                                  int: invalid digit found in string";
 
-/// Pass 8's error for `"{{ 'x' }}"` supplied to an INT parameter.
-const TYPED_ERROR: &str = "steps[0] -> dependencies[0] -> parameters -> Product:\n\tFailed to \
-                           parse interpolation expression at [0, 9]. Cannot convert 'x' to int: \
+/// Pass 8's error for `"{{ 'x' }}"` supplied to an INT parameter, in job
+/// creation's wording.
+const TYPED_ERROR: &str = "steps[0] -> dependencies[0] -> parameters -> Product:\n\tcould not \
+                           be resolved as a value of type INT: Cannot convert 'x' to int: \
                            invalid digit found in string";
 
 // ── §3.2 item 3.2: a disabled entry declines a BY_DEFAULT Environment ───
@@ -350,4 +354,81 @@ fn a_declined_wrapper_is_not_a_layer() {
         ],
         Stages::run,
     );
+}
+
+/// §3.2 item 3.2: Lic's own `enableIf` fails for a Step that takes the
+/// default Index 5; A declines Lic, so it is not evaluated for A, and B,
+/// which supplies Index 0, enters it. A Step that does not decline it
+/// evaluates it, and it fails.
+#[test]
+fn a_declined_environments_enable_if_is_not_evaluated() {
+    let src = [
+        HEAD,
+        "jobEnvironments:\n- name: Lic\n  envParameterDefinitions: [{name: Index, type: INT, \
+         default: 5}]\n  enableIf: \"[true][Env.Param.Index]\"\n  variables: {V: x}\n\
+         steps:\n- name: A\n  dependencies: [{environment: Lic, enableIf: false}]\n  ",
+        RUN,
+        "\n- name: B\n  dependencies: [{environment: Lic, parameters: {Index: 0}}]\n  ",
+        RUN,
+        "\n",
+    ]
+    .concat();
+    let job = crate::env_params_common::create_ok(&src, &[]);
+    assert!(!job.steps[0].enters_job_environment(&Document::JobTemplate, "Lic"));
+    assert!(job.steps[1].enters_job_environment(&Document::JobTemplate, "Lic"));
+    crate::env_params_common::create_err(
+        &src.replace(
+            "  dependencies: [{environment: Lic, enableIf: false}]\n",
+            "",
+        ),
+        &[],
+        &[
+            "jobEnvironments[0] -> enableIf:\n\tcould not be evaluated: Index 5 out of bounds for \
+           list of length 1. Evaluated for Step 'A'.",
+        ],
+    );
+}
+
+/// An attachment that lists `WRAP_ACTIONS` but not `ENV_PARAMS` behaves as
+/// `ALWAYS` (Template Schemas §4 item 4), so with the Job Environment W1
+/// every Step has two layers, whatever its entry for the attachment says.
+/// `check_environment_templates` knows it even for an entry whose
+/// `enableIf` is an expression, which job creation also rejects. With
+/// `ENV_PARAMS` listed, the attachment is `BY_DEFAULT` and an entry whose
+/// `enableIf` is `false` declines it.
+#[test]
+fn an_attached_wrapper_from_a_document_without_env_params_is_a_layer_whatever_the_entry_says() {
+    let attached = "specificationVersion: environment-2023-09\nextensions: [WRAP_ACTIONS, \
+                    EXPR]\nenvironment:\n  name: Docker\n  script:\n    actions:\n      \
+                    onWrapEnvEnter: {command: x}\n      onWrapTaskRun: {command: x}\n      \
+                    onWrapEnvExit: {command: x}\n";
+    let src = |entry: &str| {
+        wrap_job(
+            &[wrap_env("W1", "activation: BY_DEFAULT")],
+            &format!("- name: A\n{entry}  {RUN}\n"),
+        )
+    };
+    let two = two_wrap_layers(
+        "JobTemplate -> steps[0]",
+        &["'Docker' (EnvironmentTemplate[0])", "'W1'"],
+    );
+    for entry in [
+        "",
+        "  dependencies: [{environment: Docker, enableIf: false}]\n",
+        "  dependencies: [{environment: Docker, required: false, enableIf: false}]\n",
+        "  dependencies: [{environment: Docker, enableIf: \"Job.Name == 'J'\"}]\n",
+        "  dependencies: [{environment: Docker, enableIf: \"Job.Name == 'K'\"}]\n",
+        "  dependencies: [{environment: Docker}]\n",
+    ] {
+        let src = src(entry);
+        job_ok(&src);
+        check_attached_err_same_as_create(&src, &[attached], &[&two]);
+    }
+    let listed = attached.replace("[WRAP_ACTIONS, ", "[ENV_PARAMS, WRAP_ACTIONS, ");
+    let declined = src("  dependencies: [{environment: Docker, enableIf: false}]\n");
+    assert_eq!(
+        check_attached(&declined, &[&listed]).unwrap(),
+        Vec::<String>::new()
+    );
+    create_attached_ok(&declined, &[&listed], &[]);
 }

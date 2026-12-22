@@ -17,8 +17,8 @@ crate-type = ["cdylib", "rlib"]
 workspace = true
 
 [dependencies]
-openjd-model = { path = "../openjd-model", version = "0.18.0" }
-openjd-expr = { path = "../openjd-expr", version = "0.18.1" }
+openjd-model = { path = "../openjd-model", version = "0.19.0" }
+openjd-expr = { path = "../openjd-expr", version = "0.19.0" }
 wasm-bindgen = "0.2"
 serde = { workspace = true }
 serde_json = { workspace = true }
