@@ -363,10 +363,12 @@ Key details:
 - After output EOF, keeps polling stdin so a cancel still reaches a command that closed
   its output. EOF alone does not end the Action or kill the command; it keeps running
   until it exits, times out, or is canceled
-- Polls for at most 50 ms (100 ms after a kill; `poll_timeout_ms`), so the direct
-  command's exit is observed within that bound even while a descendant holds stdout
-  open or after output EOF, when the poll has no fd event to wake on, including while a
-  notify period is pending
+- Passes a 50 ms timeout to `poll(2)` normally (100 ms after a kill, or less
+  when a deadline is nearer; `poll_timeout_ms`), so the loop checks the direct command
+  regularly even while a descendant holds stdout open or after output EOF, when the
+  poll has no fd event to wake on. The helper sub-crate's
+  `poll_timeout_is_50_ms_capped_by_the_nearest_deadline` test pins the computed values;
+  the operating system can still resume the helper later under load
 - A cancel needs no knowledge of whether the command has already exited: a hard kill
   is followed by the reap-drain-return path either way, and a notify leaves the group
   its period either way, so an exit the loop had not yet polled for when the cancel
@@ -402,9 +404,10 @@ Key details:
 `runner_win::run_command` reads the workload's stdout and stderr on two threads that
 forward raw 8 KiB chunks over a bounded channel (`OUT_QUEUE_CHUNKS`); the runner
 thread frames them into lines, so a trailing newline-less line can be flushed when the
-action ends while a descendant still holds a pipe open. Its loop waits at most 50 ms
-for output on each iteration, services `cancel_rx` on every iteration, and ends the
-action by the rules below. Rules 1 to 4 are also the Unix runner's.
+action ends while a descendant still holds a pipe open. Its loop uses short receive
+and sleep intervals while it checks output and command exit, services `cancel_rx` on
+every iteration, and ends the action by the rules below. Rules 1 to 4 are also the Unix
+runner's.
 
 1. The loop's one `break` is taken after `child.try_wait()` has reported the direct
    command's exit, so the action ends with the command's exit code.

@@ -345,8 +345,8 @@ mod tests {
         }
     }
 
-    /// The loop wakes at least every 50 ms to poll the command, every 100 ms after a
-    /// hard kill, and sooner when a pending deadline is nearer.
+    /// The timeout passed to `poll(2)` is normally 50 ms, 100 ms after a hard
+    /// kill, and shorter when a pending deadline is nearer.
     #[test]
     fn poll_timeout_is_50_ms_capped_by_the_nearest_deadline() {
         let now = std::time::Instant::now();

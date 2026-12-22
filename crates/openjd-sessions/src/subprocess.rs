@@ -925,17 +925,7 @@ pub async fn run_subprocess(
     let exit_status = if command_exit_status.is_some() {
         command_exit_status
     } else if let Some(ref mut c) = child {
-        // If we already issued `send_terminate` from inside the read loop
-        // (timeout, urgent cancel, or Terminate cancel), the child should
-        // be dead and `c.wait()` just needs to reap it — a short bound
-        // is plenty. Otherwise give the full 5s to accommodate graceful
-        // shutdown (`NotifyThenTerminate`).
-        let grace = if terminate_sent {
-            STDOUT_GRACE_TIME_POST_TERMINATE
-        } else {
-            STDOUT_GRACE_TIME
-        };
-        match tokio::time::timeout(grace, c.wait()).await {
+        match tokio::time::timeout(final_wait_grace(terminate_sent), c.wait()).await {
             Ok(Ok(s)) => Some(s),
             Ok(Err(_)) => {
                 send_terminate(pid, root_identity);
@@ -994,6 +984,20 @@ pub async fn run_subprocess(
         exit_code,
         stdout: stdout_collected,
     })
+}
+
+/// How long the final wait of `run_subprocess` gives the command to exit before it is
+/// terminated. If the read loop already issued `send_terminate` (timeout, urgent
+/// cancel, or `Terminate` cancel), the child should be dead and only needs to be
+/// reaped, so the short `STDOUT_GRACE_TIME_POST_TERMINATE` is plenty. Otherwise the
+/// command gets `STDOUT_GRACE_TIME` to accommodate graceful shutdown
+/// (`NotifyThenTerminate`).
+fn final_wait_grace(terminate_sent: bool) -> Duration {
+    if terminate_sent {
+        STDOUT_GRACE_TIME_POST_TERMINATE
+    } else {
+        STDOUT_GRACE_TIME
+    }
 }
 
 pub(crate) fn process_line(
@@ -1867,8 +1871,8 @@ mod tests {
     /// group still holds stdout: the newline-less line buffered before the cancel is
     /// flushed at that exit too. The cancel waits until the descendant has left the
     /// group and the command has written the line. The deadline is one second after the
-    /// cancel; the bounds are literals, not `STDOUT_DRAIN_AFTER_KILL`, so that a
-    /// different value of the constant fails here.
+    /// cancel: a loop that ends sooner, or a second or more later, fails here.
+    /// `cancel_drain_and_final_wait_durations` pins the exact value.
     #[cfg(unix)]
     #[tokio::test]
     async fn test_run_subprocess_flushes_trailing_output_at_cancel_drain_deadline() {
@@ -2098,9 +2102,10 @@ mod tests {
     /// A command that ignores the notify signal is terminated by the final wait, before
     /// its 12-second notify period ends: the cancel's drain deadline ends the loop one
     /// second after the cancel, and the final wait terminates the command five seconds
-    /// later. The bounds are literals around those six seconds, not
-    /// `STDOUT_DRAIN_AFTER_KILL` and `STDOUT_GRACE_TIME`, so that a different value of
-    /// either constant fails here. The cancel waits until the command ignores SIGTERM.
+    /// later. An action that ends more than half a second before those six seconds, or
+    /// a second and a half or more after them, fails here;
+    /// `cancel_drain_and_final_wait_durations` pins the exact values. The cancel waits
+    /// until the command ignores SIGTERM.
     #[cfg(unix)]
     #[tokio::test]
     async fn test_run_subprocess_final_wait_terminates_command_that_ignores_notify() {
@@ -2122,6 +2127,16 @@ mod tests {
                 && since_cancel < Duration::from_millis(7500),
             "took {since_cancel:?} after the cancel"
         );
+    }
+
+    /// The exact durations that `specs/sessions/subprocess.md` gives for the drain after
+    /// a cancel or timeout and for the two arms of the final wait. The tests that run a
+    /// command check the same durations with a tolerance.
+    #[test]
+    fn cancel_drain_and_final_wait_durations() {
+        assert_eq!(STDOUT_DRAIN_AFTER_KILL, Duration::from_secs(1));
+        assert_eq!(final_wait_grace(true), Duration::from_secs(2));
+        assert_eq!(final_wait_grace(false), Duration::from_secs(5));
     }
 
     #[test]

@@ -994,25 +994,31 @@ fn test_helper_waits_for_command_that_closed_output() {
 /// command's exit soon after it happens. The command exits right after it has recorded
 /// that it closed its output, and the clock starts when the test sees that record. Runs
 /// on every platform: the POSIX runner polls the command at most 50 ms apart and the
-/// Windows runner sleeps 50 ms between its checks. The bound on Windows leaves room for
-/// PowerShell's own exit.
+/// Windows runner sleeps 50 ms between its checks.
+///
+/// On POSIX the fastest of eight runs must report the exit within 250 ms, which a
+/// loaded machine still meets and a poll interval of 300 ms or more does not. On
+/// Windows the command is a PowerShell script that takes seconds to start and whose
+/// own exit takes longer, so one run is checked against 4 seconds.
 #[test]
 fn test_helper_reports_exit_soon_after_command_that_closed_output_exits() {
     let mut h = Helper::spawn();
     let tempdir = tempfile::tempdir().unwrap();
-    let marker = tempdir.path().join("finished");
+    let (runs, bound_ms) = if cfg!(windows) { (1, 4000) } else { (8, 250) };
 
-    h.send(&closes_output_then_finishes_cmd(&marker, 9, 0));
-    wait_until_output_closed(&marker);
-    let closed = std::time::Instant::now();
-    let resp = h.read_until_done();
-    let elapsed = closed.elapsed();
-
-    assert_eq!(resp.last().unwrap()["exited"], 9, "responses: {resp:?}");
-    let bound = std::time::Duration::from_secs(if cfg!(windows) { 4 } else { 2 });
+    let mut fastest = std::time::Duration::MAX;
+    for run in 0..runs {
+        let marker = tempdir.path().join(format!("finished-{run}"));
+        h.send(&closes_output_then_finishes_cmd(&marker, 9, 0));
+        wait_until_output_closed(&marker);
+        let closed = std::time::Instant::now();
+        let resp = h.read_until_done();
+        fastest = fastest.min(closed.elapsed());
+        assert_eq!(resp.last().unwrap()["exited"], 9, "responses: {resp:?}");
+    }
     assert!(
-        elapsed < bound,
-        "the exit was reported {elapsed:?} after the command closed its output"
+        fastest < std::time::Duration::from_millis(bound_ms),
+        "the fastest of {runs} exits was reported {fastest:?} after the command closed its output"
     );
 
     assert!(h.shutdown().success());

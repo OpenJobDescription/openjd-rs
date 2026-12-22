@@ -317,7 +317,8 @@ and that deadline ends the loop whether or not the command has exited. When the 
 ends without the command's exit status, at that deadline or because waiting for the
 command returned an error, `run_subprocess` waits for the command once more. If the
 command has not exited when this final wait ends, or the wait fails, its process tree is
-terminated with `send_terminate`. The wait lasts:
+terminated with `send_terminate`. The wait lasts (`final_wait_grace`; the test
+`cancel_drain_and_final_wait_durations` pins these durations and the drain's):
 
 - 2 seconds (`STDOUT_GRACE_TIME_POST_TERMINATE`) when the loop already sent a terminate:
   after a timeout, a `Terminate` cancel, or a cancel with a time limit of zero. At the
