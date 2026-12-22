@@ -1411,7 +1411,7 @@ impl Session {
     /// Clean up the session: shut down the cross-user helper, if any, and
     /// delete the working directory. With
     /// [`SessionConfig::retain_working_dir`] set it does neither and only
-    /// ends the Session; the helper is left for the Session's drop.
+    /// ends the Session: it sends the cross-user helper nothing.
     pub fn cleanup(&mut self) {
         self.cleanup_with_delays(crate::tempdir::CLEANUP_RETRY_DELAYS);
     }

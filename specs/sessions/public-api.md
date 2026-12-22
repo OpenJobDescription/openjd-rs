@@ -359,9 +359,11 @@ impl Session {
 
     /// Shut down the cross-user helper, if any, and remove the working
     /// directory and associated temp files. With `retain_working_dir`
-    /// set it does neither, and the helper ends when the session is
-    /// dropped. Dropping the session without it removes the working
-    /// directory best-effort (session.md § Drop safety net), so callers
+    /// set it does neither and sends the helper nothing (session.md
+    /// § Drop safety net, item 4, says when the helper ends). Dropping
+    /// the session without it removes the working directory best-effort
+    /// unless `retain_working_dir` is set (session.md § Drop safety
+    /// net), so callers
     /// should call it explicitly at the end of a session to surface
     /// cleanup errors. On Windows it can block for 31 s or more per
     /// directory while it waits for other processes to release files

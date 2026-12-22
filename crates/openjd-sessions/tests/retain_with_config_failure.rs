@@ -2,8 +2,8 @@
 // Copyright by contributors to this project.
 // SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
-//! `Session::with_config` that fails after creating its directories removes
-//! them, with or without `retain_working_dir`.
+//! `Session::with_config` that fails after setting up its directories
+//! removes them, with or without `retain_working_dir`.
 //!
 //! The failure is the cross-user helper's spawn: the session user is not the
 //! process user, its group is the process's own group (so the directories'
@@ -25,7 +25,7 @@ fn entries(root: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
-fn with_config_failing_after_its_directories_exist_removes_them() {
+fn with_config_failing_after_setting_up_its_directories_removes_them() {
     let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
         .unwrap()
         .expect("the process's group has a name")

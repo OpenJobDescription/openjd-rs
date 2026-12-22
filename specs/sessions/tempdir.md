@@ -80,17 +80,18 @@ goes further: `cleanup()` is the primary API, but `TempDir` also implements `Dro
 safety net that performs a best-effort `remove_dir_all` if `cleanup()` was never called.
 Errors from the `Drop` path are silently ignored (no async, no error propagation).
 
+A `Session` with `retain_working_dir` set calls `TempDir::keep()` on its directories,
+which marks each so that neither `Drop` nor a later `cleanup()` removes it.
+
 Callers should still prefer explicit `cleanup()` because:
 
-1. `retain_working_dir` may be set — the `Session` then calls `TempDir::keep()`, which
-   marks the directory so that neither `Drop` nor a later `cleanup()` removes it
-2. Cross-user cleanup requires `sudo rm` before the normal removal — `Drop` can't do this
-3. The `Session` manages cleanup timing — it needs to exit environments before deleting
+1. Cross-user cleanup requires `sudo rm` before the normal removal — `Drop` can't do this
+2. The `Session` manages cleanup timing — it needs to exit environments before deleting
    the directory
 
 The `Session` struct's own `Drop` impl logs a warning if `Session::cleanup()` wasn't
-called, and also performs a best-effort directory removal, providing a safety net for
-debugging without silently leaking temp directories.
+called, and also performs a best-effort directory removal unless `retain_working_dir`
+is set, providing a safety net for debugging without silently leaking temp directories.
 
 ## Sticky Bit Validation
 
