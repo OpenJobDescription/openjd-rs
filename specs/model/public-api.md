@@ -822,7 +822,7 @@ pub struct job::Step {
     /// plus `RawParam.X` for each referenced PATH `Param.X`, in JSON transport format. The
     /// session deserializes this with `PathFormat::host()` and layers Session.* and Task.*
     /// values on top at runtime; it is the full symbol table of every Task of the Step.
-    /// Serde: required.
+    /// Serde: required, a JSON array.
     pub resolved_symtab: SerializedSymbolTable,
     /// The Step's effective values (§3.2.2), one entry per entered
     /// Environment of the Job that declares parameters. Serde: default, skipped when
@@ -1064,7 +1064,7 @@ pub struct job::Environment {
     pub variables: Option<HashMap<String, FormatString>>,
     /// Filtered symbol table with only the symbols this environment references,
     /// which job creation writes for every Environment, a Step Environment's
-    /// from its Step's scope. Serde: required.
+    /// from its Step's scope. Serde: required, a JSON array.
     pub resolved_symtab: SerializedSymbolTable,
 }
 
@@ -1261,6 +1261,9 @@ pub struct CallerLimits {
     pub max_step_environment_entries: Option<usize>,
     pub max_task_count: Option<u64>,
     pub max_step_script_size: Option<usize>,
+    /// JSON-encoded size of each `job::Environment` of the created Job,
+    /// its `resolved_symtab` included (for a Step Environment, the
+    /// Step-scope symbols it references).
     pub max_environment_size: Option<usize>,
     pub max_template_size: Option<usize>,
     /// Cap on any resolved string destined for a process argument: the

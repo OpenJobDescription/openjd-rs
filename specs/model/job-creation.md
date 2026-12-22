@@ -442,7 +442,9 @@ requirements](#step-8-combined-host-requirements)).
    its single-layer rule; see [Environments and their
    values](#environments-and-their-values-env_params)). Errors are filed by §7.4.1 step (see
    [Error order](#error-order))
-9. Drop the Step Environments step 6 disabled, and attach the resolved symbol table to the step
+9. Drop the Step Environments step 6 disabled, give each remaining Step Environment the
+   symbols of the step's scope it references as its own resolved symbol table, and attach
+   the step's resolved symbol table to the step
 10. Once every Step is decided, check the single-layer rule of §7.4.1 step 7 and build the
     result (see [The result](#the-result))
 

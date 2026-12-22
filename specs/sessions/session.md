@@ -529,11 +529,11 @@ its Tasks in this Session.
    it is absent, from the one stored on the environment at enter (§ Enter step 2). If the
    argument fails, for example because the symbol table can't be deserialized, it builds the
    symbol table from the stored one and logs the exit-time error as a warning after the
-   "Exiting Environment" banner. The `onExit` then runs with the enter-time table,
+   "Exiting Environment" banner. The `onExit` then runs with the enter-time symbol table,
    so whatever the `onEnter` started is still stopped: How Jobs Are Run says a Session
    exits every Environment it entered. The action and the call's result are the
-   `onExit`'s own; the warning is the only trace of the bad input. The stored table is
-   not tried when it is the same input as the one that failed. If it also fails, the
+   `onExit`'s own; the warning is the only trace of the bad input. The stored symbol table
+   is not tried when it is the same input as the one that failed. If it also fails, the
    exit-time error fails the action. That error, or any later failure before the
    `onExit` starts (writing the path mapping rules file, or seeding an outer
    environment's `onWrapEnvExit`), fails the action and the `onExit` does not run (see
@@ -580,12 +580,14 @@ When a wrap hook is dispatched, the borrow of the active environment stack is
 released by copying only the wrapper data needed for symbol seeding: its name,
 frozen resolved symbol table, script `let` bindings, its `Env.Param.*` /
 `Env.RawParam.*` symbols built from its stored values (ENV_PARAMS), and selected hook
-action. The hook's table starts from the wrapped entity's scope without that entity's
-own `Env.Param.*`, then layers the wrapper's frozen table, its Environment parameter
-symbols, and its `let` bindings, so the hook sees the wrapper's values only.
-The frozen table is read off the *stored* `Environment`, which is why §Enter
-folds the `resolved_symtab` argument onto it — a wrapper's own `Param.*` reaches
-its hooks regardless of which route the caller used to supply the table.
+action. The hook's symbol table starts from the wrapped entity's scope without that
+entity's own `Env.Param.*`, then layers the wrapper's frozen symbol table, its Environment
+parameter symbols, and its `let` bindings, so the hook sees the wrapper's values only. Each
+layer replaces the entries of the same name below it, so an entry of the wrapper's frozen
+symbol table replaces the mapped `Param.*` of a PATH Job Parameter of the same name (job
+creation writes no such entry). The frozen symbol table is read off the *stored*
+`Environment`, which is why §Enter stores the `resolved_symtab` argument on it: a
+wrapper's own `Param.*` reaches its hooks.
 The wrapper's embedded files are handled separately via a per-wrap-environment
 cache (see [embedded-files.md](embedded-files.md#wrap-environment-file-path-caching)):
 file paths are allocated once and reused across invocations; file contents are
@@ -701,8 +703,9 @@ It builds no other symbol. In particular it builds no `RawParam.*`, and no `Para
 Parameter that is not PATH or LIST[PATH], from `SessionConfig.job_parameter_values`: those
 come from `base`, and an action that reads one `base` lacks fails on an undefined variable.
 The PATH and LIST[PATH] `Param.*` values are left out of the symbol tables job creation writes
-because their values depend on the Session's path mapping rules; the Session sets them from
-its Job Parameter values whether or not `base` holds them.
+because their values depend on the Session's path mapping rules; `build_symbol_table` sets
+them from its Job Parameter values whether or not `base` holds them, replacing an entry of
+`base` of the same name.
 
 `Env.Param.<name>` and `Env.RawParam.<name>` (ENV_PARAMS) are not built here: `enter_environment`
 takes them out of the symbol table before it builds the rest, and `exit_environment` and
@@ -996,7 +999,7 @@ Read-only accessors on `Session`:
 pub async fn enter_environment_with_output(
     &mut self,
     env: &Environment,
-    resolved_symtab: Option<&SerializedSymbolTable>,
+    resolved_symtab: &SerializedSymbolTable,
     identifier: Option<&str>,
     os_env_vars: Option<&HashMap<String, String>>,
 ) -> Result<(String, String), SessionError>
@@ -1004,7 +1007,7 @@ pub async fn enter_environment_with_output(
 
 Variant of `enter_environment` that returns both the environment identifier and the
 captured stdout from the `onEnter` script as `(identifier, stdout)`. It takes the same
-arguments, and reads the Environment parameter values (ENV_PARAMS) from the symbol table the same
+arguments, the Environment's full symbol table included, and reads the Environment parameter values (ENV_PARAMS) from the symbol table the same
 way, so whether a caller passes values and whether it gets the stdout back are independent
 choices. The regular
 `enter_environment` wraps this and discards the stdout.

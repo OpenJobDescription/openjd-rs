@@ -189,3 +189,50 @@ fn step_and_environment_without_resolved_symtab_do_not_deserialize() {
         "missing field `resolvedSymTab` at line 1 column 12"
     );
 }
+
+/// `resolvedSymTab` must be a JSON array: `null` or another value on a Step,
+/// a Job Environment or a Step Environment nested in a Step fails to
+/// deserialize, naming the field and where it is.
+#[test]
+fn resolved_symtab_that_is_not_an_array_does_not_deserialize() {
+    let expected = "a JSON array of symbol table entries for `resolvedSymTab`";
+    for (value, got) in [
+        ("null", "null"),
+        ("\"x\"", "string \"x\""),
+        ("{}", "map"),
+        ("3", "a number"),
+    ] {
+        let err = serde_json::from_str::<Step>(&format!(
+            r#"{{"name":"S","resolvedSymTab":{value},"script":{{"actions":{{"onRun":{{"command":"echo"}}}}}}}}"#
+        ))
+        .expect_err("a Step");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "invalid type: {got}, expected {expected} at line 1 column {}",
+                29 + value.len()
+            )
+        );
+        let err = serde_json::from_str::<openjd_model::job::Environment>(&format!(
+            r#"{{"name":"E","resolvedSymTab":{value}}}"#
+        ))
+        .expect_err("an Environment");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "invalid type: {got}, expected {expected} at line 1 column {}",
+                30 + value.len()
+            )
+        );
+        let err = serde_json::from_str::<Step>(&format!(
+            r#"{{"name":"S","resolvedSymTab":[],"script":{{"actions":{{"onRun":{{"command":"echo"}}}}}},"stepEnvironments":[{{"name":"E","resolvedSymTab":{value}}}]}}"#
+        ))
+        .expect_err("a Step Environment");
+        assert!(
+            err.to_string().starts_with(&format!(
+                "invalid type: {got}, expected {expected} at line 1 column "
+            )),
+            "{err}"
+        );
+    }
+}

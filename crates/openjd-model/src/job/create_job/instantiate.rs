@@ -258,8 +258,9 @@ pub(super) fn instantiate_step<'a>(
 /// Finish a Step that [`instantiate_step`] built, once its Environments
 /// are decided (`state`): a Step Environment whose own `enableIf` is
 /// `false` (§4 item 6) is not entered by the Step's Sessions, so it is left
-/// out of the Job (with none left the Step has none), and the Step keeps
-/// the symbols of its template scope that its script, `let` bindings and
+/// out of the Job (with none left the Step has none). Each remaining Step
+/// Environment keeps the symbols of the Step's template scope that it
+/// references, and the Step keeps those that its script, `let` bindings and
 /// remaining Step Environments reference. The scope itself is dropped.
 pub(super) fn finish_step(step: &mut job::Step, state: &mut super::env_params::StepState<'_>) {
     // Job creation decides every one (`Some`).

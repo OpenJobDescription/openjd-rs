@@ -1666,8 +1666,13 @@ impl Session {
         // the *stored* `Environment` long after this call returns. Store it,
         // without its Environment parameter symbols, in place of our own
         // copy's symbol table, so there is exactly one place to read from.
-        let mut stored_env = env.clone();
-        stored_env.resolved_symtab = base_symtab;
+        let stored_env = Environment {
+            name: env.name.clone(),
+            description: env.description.clone(),
+            script: env.script.clone(),
+            variables: env.variables.clone(),
+            resolved_symtab: base_symtab,
+        };
         self.environments.insert(identifier.clone(), stored_env);
         if let Some(table) = env_param_table {
             self.environment_parameter_tables
@@ -3576,10 +3581,7 @@ impl Session {
     /// and mapped, which takes an empty list of any element type; a coerce
     /// error, an unresolved value, or a ListList whose elements don't match
     /// its element type hint fails, naming the parameter (see
-    /// [`Session::non_path_value_error`]). Both
-    /// branches of [`build_symbol_table`](Session::build_symbol_table) use
-    /// this, so a value maps the same way with or without a base symbol
-    /// table.
+    /// [`Session::non_path_value_error`]).
     fn map_list_path_param(
         &self,
         key: &str,
@@ -4636,7 +4638,7 @@ mod typed_param_seeding_tests {
         fs.resolve_string_with(symtab, &FormatStringOptions::default())
     }
 
-    // ── Job parameter matrix (12 types) ──
+    // ── PATH and LIST[PATH] job parameters ──
 
     #[test]
     fn job_path_unchanged() {
@@ -4977,12 +4979,11 @@ mod typed_param_seeding_tests {
         }
     }
 
-    // ── Bad values (must produce errors, not panics or silent passthrough) ──
-
     // ── A PATH parameter whose value is neither a string nor a path ──
     //
-    // Each of `build_symbol_table`'s three PATH arms must fail and name the
-    // parameter, rather than bind an empty path or keep an unmapped value.
+    // `build_symbol_table`'s PATH arms for job and task parameters must fail
+    // and name the parameter, rather than bind an empty path or keep an
+    // unmapped value.
 
     #[test]
     fn path_job_param_with_a_non_path_value_errors() {
@@ -5132,7 +5133,8 @@ mod typed_param_seeding_tests {
         );
     }
 
-    /// Build with a base symbol table: the re-apply over `Param.*`.
+    /// Build with a base symbol table holding the unmapped `RawParam.*` of
+    /// each parameter, as job creation writes it.
     fn build_symtab_with_base(
         params: Vec<(&str, JobParameterType, ExprValue)>,
     ) -> Result<openjd_model::symbol_table::SymbolTable, SessionError> {

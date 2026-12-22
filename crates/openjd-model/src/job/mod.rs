@@ -174,9 +174,12 @@ pub struct Step {
     /// PathFormat::host() and layers Session.* and Task.* values on top at
     /// runtime. Every Task of the Step runs with it
     /// (`Session::run_task`). Job creation always writes it, and a Job's
-    /// JSON must have it: a Step with no `resolvedSymTab` key does not
-    /// deserialize.
-    #[serde(rename = "resolvedSymTab")]
+    /// JSON must have it as a JSON array: a Step whose `resolvedSymTab` key
+    /// is missing, `null` or not an array does not deserialize.
+    #[serde(
+        rename = "resolvedSymTab",
+        deserialize_with = "deserialize_resolved_symtab"
+    )]
     pub resolved_symtab: SerializedSymbolTable,
     /// The effective Environment parameter values of this Step
     /// (`ENV_PARAMS`, Template Schemas §3.2.2): one entry for each
@@ -609,6 +612,30 @@ pub(crate) fn empty_symbol_table() -> SerializedSymbolTable {
     SerializedSymbolTable::from_value(serde_json::Value::Array(Vec::new()))
 }
 
+/// Deserialize the `resolvedSymTab` of a [`Step`] or [`Environment`], which
+/// must be a JSON array: `null` and other values are refused here, naming
+/// the field, rather than at the Session that reads the symbol table. Its
+/// entries are read when the symbol table is used.
+fn deserialize_resolved_symtab<'de, D>(deserializer: D) -> Result<SerializedSymbolTable, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{Error, Unexpected};
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let unexpected = match &value {
+        serde_json::Value::Array(_) => return Ok(SerializedSymbolTable::from_value(value)),
+        serde_json::Value::Null => Unexpected::Unit,
+        serde_json::Value::Bool(b) => Unexpected::Bool(*b),
+        serde_json::Value::Number(_) => Unexpected::Other("a number"),
+        serde_json::Value::String(s) => Unexpected::Str(s),
+        serde_json::Value::Object(_) => Unexpected::Map,
+    };
+    Err(D::Error::invalid_type(
+        unexpected,
+        &"a JSON array of symbol table entries for `resolvedSymTab`",
+    ))
+}
+
 /// Whether `name` is an Environment parameter symbol, `Env.Param.<...>` or
 /// `Env.RawParam.<...>`: the names
 /// [`EnvironmentParameterValues::environment_symbol_table`] writes and a
@@ -801,9 +828,13 @@ pub struct Environment {
     /// Session enters the Environment with; with them it is the `base` of
     /// [`EnvironmentParameterValues::environment_symbol_table`].
     /// [`convert_environment`](crate::job::create_job::convert_environment)
-    /// gives an empty symbol table. A Job's JSON must have it: an
-    /// Environment with no `resolvedSymTab` key does not deserialize.
-    #[serde(rename = "resolvedSymTab")]
+    /// gives an empty symbol table. A Job's JSON must have it as a JSON
+    /// array: an Environment whose `resolvedSymTab` key is missing, `null` or
+    /// not an array does not deserialize.
+    #[serde(
+        rename = "resolvedSymTab",
+        deserialize_with = "deserialize_resolved_symtab"
+    )]
     pub resolved_symtab: SerializedSymbolTable,
 }
 

@@ -656,7 +656,9 @@ pub struct CallerLimits {
     pub max_task_count: Option<u64>,
     /// Maximum JSON-encoded size of a step script, in bytes.
     pub max_step_script_size: Option<usize>,
-    /// Maximum JSON-encoded size of an environment, in bytes.
+    /// Maximum JSON-encoded size of an environment, in bytes, measured on
+    /// the created Job's `job::Environment`, whose `resolved_symtab`, for a
+    /// Step Environment the Step-scope symbols it references, counts.
     pub max_environment_size: Option<usize>,
     /// Maximum total template document size, in bytes.
     pub max_template_size: Option<usize>,

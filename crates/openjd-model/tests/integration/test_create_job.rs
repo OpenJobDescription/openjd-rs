@@ -2304,7 +2304,7 @@ fn step_env_resolved_symtab_includes_notify_period_refs() {
 /// Every Step Environment gets its own symbol table, from its Step's scope:
 /// exactly the symbols it references, the Step's `let` values and
 /// `Step.Name` included, and `RawParam.X` for a PATH `Param.X`. The Step's
-/// own symbol table still carries them too.
+/// own symbol table also carries them.
 #[test]
 fn step_env_has_its_own_resolved_symtab_from_the_step_scope() {
     let job = parse_and_create(

@@ -3148,7 +3148,7 @@ async fn test_list_path_parameter_value_is_path_mapped() {
 }
 
 #[test]
-fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
+fn test_list_path_parameter_values_of_every_form_are_mapped() {
     use openjd_expr::path_mapping::{PathFormat, PathMappingRule};
     use openjd_expr::{ExprType, ExprValue, SerializedSymbolTable, SymbolTable};
     use openjd_model::types::{JobParameterType, JobParameterValue};
@@ -3243,10 +3243,10 @@ fn test_list_path_parameter_maps_the_same_with_a_base_symbol_table() {
                 .to_display_string()
         })
     };
-    let with_base = values(s.build_symbol_table(None, &base).unwrap());
+    let mapped = values(s.build_symbol_table(None, &base).unwrap());
     // A list displays as JSON, which quotes and escapes like `{:?}` here.
     assert_eq!(
-        with_base,
+        mapped,
         [
             format!("[{:?}]", host("/dst/s")),
             format!("[{:?}]", host("/dst/a")),
@@ -3294,12 +3294,59 @@ fn test_path_parameter_given_as_a_path_value_is_mapped() {
         },
     );
     let base = SerializedSymbolTable::from_symtab(&SymbolTable::new());
-    {
-        let st = s.build_symbol_table(Some(&task), &base).unwrap();
-        let shown = |k: &str| st.get_value(k).unwrap().to_display_string();
-        assert_eq!(shown("Param.P"), host("/dst/p"));
-        assert_eq!(shown("Task.Param.F"), host("/dst/f"));
-    }
+    let st = s.build_symbol_table(Some(&task), &base).unwrap();
+    let shown = |k: &str| st.get_value(k).unwrap().to_display_string();
+    assert_eq!(shown("Param.P"), host("/dst/p"));
+    assert_eq!(shown("Task.Param.F"), host("/dst/f"));
+}
+
+/// The mapped `Param.*` of a PATH or LIST[PATH] Job Parameter comes from the
+/// Session's Job Parameter values even when the symbol table already holds
+/// an entry of that name: the unmapped entry is replaced.
+#[test]
+fn test_path_parameter_replaces_an_unmapped_entry_of_the_symbol_table() {
+    use openjd_expr::path_mapping::{PathFormat, PathMappingRule};
+    use openjd_expr::{ExprType, ExprValue, SerializedSymbolTable};
+    use openjd_model::types::{JobParameterType, JobParameterValue};
+
+    let tmp = TempDir::new().unwrap();
+    let mut config = config_in_root(tmp.path(), "test-path-replaces");
+    config.job_parameter_values = [
+        (
+            "P".to_string(),
+            JobParameterValue {
+                param_type: JobParameterType::Path,
+                value: ExprValue::String("/mnt/src/a".into()),
+            },
+        ),
+        (
+            "L".to_string(),
+            JobParameterValue {
+                param_type: JobParameterType::ListPath,
+                value: ExprValue::make_list(
+                    vec![ExprValue::String("/mnt/src/b".into())],
+                    ExprType::STRING,
+                )
+                .unwrap(),
+            },
+        ),
+    ]
+    .into_iter()
+    .collect();
+    config.path_mapping_rules = Some(vec![PathMappingRule {
+        source_path_format: PathFormat::Posix,
+        source_path: "/mnt/src".into(),
+        destination_path: "/dst".into(),
+    }]);
+    let s = Session::with_config(config).unwrap();
+    let base = SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "Param.L", "type": "list[path]", "value": ["/mnt/src/b"]},
+        {"name": "Param.P", "type": "path", "value": "/mnt/src/a"},
+    ]));
+    let st = s.build_symbol_table(None, &base).unwrap();
+    let shown = |k: &str| st.get_value(k).unwrap().to_display_string();
+    assert_eq!(shown("Param.P"), host("/dst/a"));
+    assert_eq!(shown("Param.L"), format!("[{:?}]", host("/dst/b")));
 }
 
 #[tokio::test]
