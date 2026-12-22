@@ -1819,8 +1819,10 @@ mod tests {
             "the command's own status is reported"
         );
         assert_eq!(result.stdout, "command_done\ndescendant_tail\n");
+        // The command exits as soon as it starts, and the output drain ends the action
+        // five seconds later: sooner, or a second or more later, fails here.
         assert!(
-            elapsed >= STDOUT_GRACE_TIME && elapsed < STDOUT_GRACE_TIME + Duration::from_secs(3),
+            elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(6),
             "took {elapsed:?}"
         );
         assert!(
@@ -1895,6 +1897,42 @@ mod tests {
             "took {since_cancel:?} after the cancel"
         );
         kill(pid);
+    }
+
+    /// An action timeout arms the same drain deadline as a cancel. The timeout kills the
+    /// command's process group while a descendant outside the group still holds stdout,
+    /// so the loop ends at the drain deadline one second after the timeout, with the
+    /// buffered newline-less line flushed. An action that ends sooner, or a second or
+    /// more later, fails here; `cancel_drain_and_final_wait_durations` pins the exact
+    /// value. The three-second timeout leaves `python3` time to start: a descendant
+    /// that had not left the group by then would be killed with it, and the action
+    /// would end at EOF, before the lower bound.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_timeout_drain_deadline_ends_loop_after_one_second() {
+        let timeout = Duration::from_secs(3);
+        let (result, elapsed, pid) = run_background_script(
+            &format!(
+                r#"{DETACHED_SLEEP} & echo $! > "$OPENJD_TEST_BG_PID_FILE"; {WAIT_UNTIL_DETACHED}; printf partial_line; sleep 30"#
+            ),
+            Some(timeout),
+            None,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+        // The timeout kills the command's group, not this descendant's new group.
+        kill(pid);
+
+        assert_eq!(result.state, ActionState::Timeout);
+        assert_eq!(
+            result.stdout, "partial_line\n",
+            "the buffered line is flushed when the timeout's drain deadline ends the loop"
+        );
+        assert!(
+            elapsed >= timeout + Duration::from_secs(1)
+                && elapsed < timeout + Duration::from_secs(2),
+            "took {elapsed:?}"
+        );
     }
 
     /// The same loop exit with nothing buffered: no empty line is emitted.
@@ -2103,7 +2141,7 @@ mod tests {
     /// its 12-second notify period ends: the cancel's drain deadline ends the loop one
     /// second after the cancel, and the final wait terminates the command five seconds
     /// later. An action that ends more than half a second before those six seconds, or
-    /// a second and a half or more after them, fails here;
+    /// a second or more after them, fails here;
     /// `cancel_drain_and_final_wait_durations` pins the exact values. The cancel waits
     /// until the command ignores SIGTERM.
     #[cfg(unix)]
@@ -2123,15 +2161,17 @@ mod tests {
             "the command is killed; it does not exit on its own"
         );
         assert!(
-            since_cancel >= Duration::from_millis(5500)
-                && since_cancel < Duration::from_millis(7500),
+            since_cancel >= Duration::from_millis(5500) && since_cancel < Duration::from_secs(7),
             "took {since_cancel:?} after the cancel"
         );
     }
 
     /// The exact durations that `specs/sessions/subprocess.md` gives for the drain after
-    /// a cancel or timeout and for the two arms of the final wait. The tests that run a
-    /// command check the same durations with a tolerance.
+    /// a cancel or timeout and for the two arms of the final wait. This checks the
+    /// constant and the selector only. The tests that run a command check where they
+    /// are used, with a tolerance: the drain after a cancel and after a timeout, and the
+    /// final wait after a notify cancel. No test reaches the final wait after a
+    /// terminate with a command that is still running.
     #[test]
     fn cancel_drain_and_final_wait_durations() {
         assert_eq!(STDOUT_DRAIN_AFTER_KILL, Duration::from_secs(1));

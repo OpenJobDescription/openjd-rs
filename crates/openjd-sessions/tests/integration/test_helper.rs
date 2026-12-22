@@ -531,9 +531,12 @@ fn test_helper_action_ends_when_command_exits_with_output_still_open() {
         7,
         "the command's own exit code is reported: {resp:?}"
     );
+    // The command exits as soon as it starts; the helper observes that within its poll
+    // interval and ends the action five seconds later. On Windows the command is a
+    // `cmd` script whose start adds to the time, so the upper bound is wider there.
+    let upper = std::time::Duration::from_secs(if cfg!(windows) { 10 } else { 6 });
     assert!(
-        elapsed >= std::time::Duration::from_secs(4)
-            && elapsed < std::time::Duration::from_secs(10),
+        elapsed >= std::time::Duration::from_secs(5) && elapsed < upper,
         "expected the five-second output drain, took {elapsed:?}"
     );
 
