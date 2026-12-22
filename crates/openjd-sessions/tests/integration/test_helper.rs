@@ -990,6 +990,34 @@ fn test_helper_waits_for_command_that_closed_output() {
     assert!(h.shutdown().success());
 }
 
+/// The helper keeps polling a command that closed its output, so it reports the
+/// command's exit soon after it happens. The command exits right after it has recorded
+/// that it closed its output, and the clock starts when the test sees that record. Runs
+/// on every platform: the POSIX runner polls the command at most 50 ms apart and the
+/// Windows runner sleeps 50 ms between its checks. The bound on Windows leaves room for
+/// PowerShell's own exit.
+#[test]
+fn test_helper_reports_exit_soon_after_command_that_closed_output_exits() {
+    let mut h = Helper::spawn();
+    let tempdir = tempfile::tempdir().unwrap();
+    let marker = tempdir.path().join("finished");
+
+    h.send(&closes_output_then_finishes_cmd(&marker, 9, 0));
+    wait_until_output_closed(&marker);
+    let closed = std::time::Instant::now();
+    let resp = h.read_until_done();
+    let elapsed = closed.elapsed();
+
+    assert_eq!(resp.last().unwrap()["exited"], 9, "responses: {resp:?}");
+    let bound = std::time::Duration::from_secs(if cfg!(windows) { 4 } else { 2 });
+    assert!(
+        elapsed < bound,
+        "the exit was reported {elapsed:?} after the command closed its output"
+    );
+
+    assert!(h.shutdown().success());
+}
+
 #[test]
 fn test_helper_sequential_commands() {
     let mut h = Helper::spawn();

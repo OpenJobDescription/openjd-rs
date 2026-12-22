@@ -97,21 +97,14 @@ pub fn run_command(
             }
         }
 
-        // Poll for at most 50 ms (100 ms after a kill), or until the nearest pending
-        // deadline. The direct command's exit produces no fd event while a descendant
-        // holds stdout, so the loop must wake periodically to poll it with try_wait.
-        let timeout = if child_killed {
-            PollTimeout::from(100u16)
-        } else {
-            let now = std::time::Instant::now();
-            let nearest = [escalation_deadline, command_exit_deadline]
-                .into_iter()
-                .flatten()
-                .map(|deadline| deadline.saturating_duration_since(now))
-                .min();
-            let ms = nearest.map_or(50, |remaining| remaining.as_millis().min(50) as u16);
-            PollTimeout::from(ms.max(1))
-        };
+        // The direct command's exit produces no fd event while a descendant holds
+        // stdout, or once stdout is done, so the loop must wake periodically to poll it
+        // with try_wait.
+        let timeout = PollTimeout::from(poll_timeout_ms(
+            child_killed,
+            [escalation_deadline, command_exit_deadline],
+            std::time::Instant::now(),
+        ));
 
         // Check if the BufReader already has buffered data from a previous
         // read in the main loop. If so, skip poll() — the data is in userspace
@@ -265,6 +258,27 @@ pub fn run_command(
     }
 }
 
+/// How long one pass of the runner's loop may block in `poll(2)`, in milliseconds: 100
+/// after a hard kill; otherwise 50, or the time left until the nearest of `deadlines`
+/// when that is shorter, and never less than 1.
+fn poll_timeout_ms(
+    child_killed: bool,
+    deadlines: [Option<std::time::Instant>; 2],
+    now: std::time::Instant,
+) -> u16 {
+    if child_killed {
+        return 100;
+    }
+    let nearest = deadlines
+        .into_iter()
+        .flatten()
+        .map(|deadline| deadline.saturating_duration_since(now))
+        .min();
+    nearest
+        .map_or(50, |remaining| remaining.as_millis().min(50) as u16)
+        .max(1)
+}
+
 /// SIGKILL the command's process group at `deadline` from a detached thread.
 ///
 /// Used when an action ends while a notify period is still pending: the remaining
@@ -329,6 +343,23 @@ mod tests {
                 _ => Ok(0),
             }
         }
+    }
+
+    /// The loop wakes at least every 50 ms to poll the command, every 100 ms after a
+    /// hard kill, and sooner when a pending deadline is nearer.
+    #[test]
+    fn poll_timeout_is_50_ms_capped_by_the_nearest_deadline() {
+        let now = std::time::Instant::now();
+        let after = |ms: u64| Some(now + std::time::Duration::from_millis(ms));
+
+        assert_eq!(poll_timeout_ms(false, [None, None], now), 50);
+        assert_eq!(poll_timeout_ms(false, [after(10_000), None], now), 50);
+        assert_eq!(poll_timeout_ms(false, [after(10_000), after(20)], now), 20);
+        assert_eq!(poll_timeout_ms(false, [after(7), after(20)], now), 7);
+        // A deadline that is due still polls for a millisecond.
+        assert_eq!(poll_timeout_ms(false, [Some(now), None], now), 1);
+        assert_eq!(poll_timeout_ms(true, [None, None], now), 100);
+        assert_eq!(poll_timeout_ms(true, [after(7), None], now), 100);
     }
 
     #[test]

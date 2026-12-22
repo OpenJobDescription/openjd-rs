@@ -330,8 +330,10 @@ terminated with `send_terminate`. The wait lasts:
 
 So on the same-user path a command that ignores the notify signal is terminated when
 its notify period ends or about 6 seconds after the `NotifyThenTerminate` cancel,
-whichever comes first. The cross-user helper runners and the Python reference have no
-such wait: there the command keeps its whole notify period
+whichever comes first
+(`test_run_subprocess_final_wait_terminates_command_that_ignores_notify`). The
+cross-user helper runners and the Python reference have no such wait: there the command
+keeps its whole notify period
 (`test_helper_notify_after_output_eof_keeps_notify_period` for the POSIX helper).
 
 ## Signal Delivery

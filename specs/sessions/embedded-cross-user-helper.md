@@ -363,9 +363,10 @@ Key details:
 - After output EOF, keeps polling stdin so a cancel still reaches a command that closed
   its output. EOF alone does not end the Action or kill the command; it keeps running
   until it exits, times out, or is canceled
-- Polls for at most 50 ms (100 ms after a kill), so the direct command's exit is
-  observed within that bound even while a descendant holds stdout open and the poll
-  has no fd event to wake on, including while a notify period is pending
+- Polls for at most 50 ms (100 ms after a kill; `poll_timeout_ms`), so the direct
+  command's exit is observed within that bound even while a descendant holds stdout
+  open or after output EOF, when the poll has no fd event to wake on, including while a
+  notify period is pending
 - A cancel needs no knowledge of whether the command has already exited: a hard kill
   is followed by the reap-drain-return path either way, and a notify leaves the group
   its period either way, so an exit the loop had not yet polled for when the cancel

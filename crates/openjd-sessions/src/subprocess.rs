@@ -1866,7 +1866,9 @@ mod tests {
     /// A cancel's drain deadline ends the loop while a descendant outside the process
     /// group still holds stdout: the newline-less line buffered before the cancel is
     /// flushed at that exit too. The cancel waits until the descendant has left the
-    /// group and the command has written the line.
+    /// group and the command has written the line. The deadline is one second after the
+    /// cancel; the bounds are literals, not `STDOUT_DRAIN_AFTER_KILL`, so that a
+    /// different value of the constant fails here.
     #[cfg(unix)]
     #[tokio::test]
     async fn test_run_subprocess_flushes_trailing_output_at_cancel_drain_deadline() {
@@ -1885,7 +1887,7 @@ mod tests {
             "the buffered line is flushed when the cancel drain deadline ends the loop"
         );
         assert!(
-            since_cancel >= STDOUT_DRAIN_AFTER_KILL && since_cancel < Duration::from_secs(4),
+            since_cancel >= Duration::from_secs(1) && since_cancel < Duration::from_secs(2),
             "took {since_cancel:?} after the cancel"
         );
         kill(pid);
@@ -2090,6 +2092,35 @@ mod tests {
         assert!(
             elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(8),
             "took {elapsed:?}"
+        );
+    }
+
+    /// A command that ignores the notify signal is terminated by the final wait, before
+    /// its 12-second notify period ends: the cancel's drain deadline ends the loop one
+    /// second after the cancel, and the final wait terminates the command five seconds
+    /// later. The bounds are literals around those six seconds, not
+    /// `STDOUT_DRAIN_AFTER_KILL` and `STDOUT_GRACE_TIME`, so that a different value of
+    /// either constant fails here. The cancel waits until the command ignores SIGTERM.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_final_wait_terminates_command_that_ignores_notify() {
+        let (result, since_cancel, _) = run_background_script_canceled_when_ready(
+            r#"exec python3 -c 'import os, pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(os.environ["OPENJD_TEST_BG_READY_FILE"]).touch(); time.sleep(30)'"#,
+            CancelMethod::NotifyThenTerminate {
+                terminate_delay: Duration::from_secs(12),
+            },
+        )
+        .await;
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert_eq!(
+            result.exit_code, None,
+            "the command is killed; it does not exit on its own"
+        );
+        assert!(
+            since_cancel >= Duration::from_millis(5500)
+                && since_cancel < Duration::from_millis(7500),
+            "took {since_cancel:?} after the cancel"
         );
     }
 
