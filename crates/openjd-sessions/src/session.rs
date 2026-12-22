@@ -5721,3 +5721,39 @@ mod helper_cancel_command_tests {
         assert!(s.clone_cancel_writer().is_none());
     }
 }
+
+#[cfg(test)]
+mod split_environment_parameter_symbols_tests {
+    use super::split_environment_parameter_symbols;
+    use std::borrow::Cow;
+
+    /// A symbol table with no `Env.Param.*` / `Env.RawParam.*` entry is
+    /// returned as it is, borrowed, so `run_task` copies nothing for a
+    /// Step's symbol table from `create_job`; one with such an entry is split
+    /// into a copy without it and the entries taken out.
+    #[test]
+    fn a_symbol_table_with_nothing_to_drop_is_borrowed() {
+        let plain = openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([
+            {"name": "Job.Name", "type": "string", "value": "J"},
+            {"name": "Env.ParamX", "type": "string", "value": "kept"},
+        ]));
+        let (rest, params) = split_environment_parameter_symbols(&plain);
+        assert!(matches!(rest, Cow::Borrowed(_)));
+        assert!(params.is_none());
+
+        let with_values = openjd_expr::SerializedSymbolTable::from_value(serde_json::json!([
+            {"name": "Job.Name", "type": "string", "value": "J"},
+            {"name": "Env.Param.T", "type": "string", "value": "t"},
+        ]));
+        let (rest, params) = split_environment_parameter_symbols(&with_values);
+        assert!(matches!(rest, Cow::Owned(_)));
+        assert_eq!(
+            rest.as_value(),
+            &serde_json::json!([{"name": "Job.Name", "type": "string", "value": "J"}])
+        );
+        assert_eq!(
+            params.unwrap().as_value(),
+            &serde_json::json!([{"name": "Env.Param.T", "type": "string", "value": "t"}])
+        );
+    }
+}

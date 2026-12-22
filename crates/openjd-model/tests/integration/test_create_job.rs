@@ -2314,7 +2314,7 @@ fn step_env_has_its_own_resolved_symtab_from_the_step_scope() {
         "name": "Test",
         "parameterDefinitions": [
             {"name": "N", "type": "INT", "default": 2},
-            {"name": "Dir", "type": "PATH", "default": "/d"},
+            {"name": "Dir", "type": "PATH", "default": "d"},
             {"name": "Unused", "type": "STRING", "default": "u"}
         ],
         "steps": [{
@@ -2331,13 +2331,26 @@ fn step_env_has_its_own_resolved_symtab_from_the_step_scope() {
     );
     let step = &job.steps[0];
     let envs = step.step_environments.as_ref().unwrap();
+    // The PATH default resolves against the host's template directory, so
+    // its value is compared with the Step's own entry.
+    let entries = |t: &openjd_expr::SerializedSymbolTable| t.as_value().as_array().unwrap().clone();
+    let env_entries = entries(&envs[0].resolved_symtab);
+    let names: Vec<&str> = env_entries
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["RawParam.Dir", "Step.Name", "twice"]);
+    let step_entries = entries(&step.resolved_symtab);
+    for entry in &env_entries {
+        assert!(step_entries.contains(entry), "{entry}");
+    }
+    assert_eq!(env_entries[0]["type"], "string");
     assert_eq!(
-        envs[0].resolved_symtab.as_value(),
-        &serde_json::json!([
-            {"name": "RawParam.Dir", "type": "string", "value": "/d"},
-            {"name": "Step.Name", "type": "string", "value": "S"},
-            {"name": "twice", "type": "int", "value": "4"},
-        ])
+        &env_entries[1..],
+        &[
+            serde_json::json!({"name": "Step.Name", "type": "string", "value": "S"}),
+            serde_json::json!({"name": "twice", "type": "int", "value": "4"}),
+        ]
     );
     assert_eq!(envs[1].resolved_symtab.as_value(), &serde_json::json!([]));
     let step_symtab = step

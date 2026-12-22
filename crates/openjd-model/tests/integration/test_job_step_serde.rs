@@ -258,13 +258,10 @@ fn created_steps_and_environments_round_trip_with_their_symbol_tables() {
     )
     .unwrap();
     let jt = decode_job_template(template, None, &CallerLimits::default()).unwrap();
-    let params = preprocess_job_parameters(
-        &jt,
-        &Default::default(),
-        &[],
-        &PathParameterOptions::new("/templates", "/work"),
-    )
-    .unwrap();
+    // POSIX paths, so the options hold on every host.
+    let mut options = PathParameterOptions::new("/templates", "/work");
+    options.path_format = openjd_expr::PathFormat::Posix;
+    let params = preprocess_job_parameters(&jt, &Default::default(), &[], &options).unwrap();
     let job = create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
     let step = &job.steps[0];
     let back: Step = serde_json::from_str(&serde_json::to_string(step).unwrap()).unwrap();
