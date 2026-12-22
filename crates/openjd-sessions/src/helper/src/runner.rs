@@ -228,12 +228,12 @@ pub fn run_command(
             continue;
         }
 
-        // After a hard kill (Terminate, the escalation, or the EOF-grace kill), poll for
-        // the child's exit even without fd events, then drain and return. An exit after
-        // a notify is recorded below like any other exit: the remaining group keeps its
-        // notify period, the loop head ends the action at EOF or the drain deadline,
-        // and the escalation fires at its deadline, in the loop or detached, as in the
-        // same-user path and the Windows runner.
+        // After a hard kill (Terminate or the escalation), poll for the child's exit
+        // even without fd events, then drain and return. An exit after a notify is
+        // recorded below like any other exit: the remaining group keeps its notify
+        // period, the loop head ends the action at EOF or the drain deadline, and the
+        // escalation fires at its deadline, in the loop or detached, as in the same-user
+        // path and the Windows runner.
         if command_exit_status.is_none() && child_killed {
             if let Ok(Some(status)) = child.try_wait() {
                 // Kill the child's process group first so write ends held by

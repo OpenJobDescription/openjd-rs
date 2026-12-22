@@ -281,6 +281,20 @@ fn wait_until_output_closed(marker: &std::path::Path) {
     }
 }
 
+/// Wait until `path` exists, for at most a minute.
+#[cfg(unix)]
+fn wait_until_exists(path: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !path.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} was not created",
+            path.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 /// The pid recorded by `background_inheriting_output_cmd` on POSIX.
 #[cfg(unix)]
 fn recorded_pid(pid_file: &std::path::Path) -> i32 {
@@ -810,15 +824,28 @@ fn cancel_after_unobserved_command_exit(
 #[test]
 fn test_helper_notify_after_output_eof_keeps_notify_period() {
     let mut h = Helper::spawn();
+    let tempdir = tempfile::tempdir().unwrap();
+    let ready = tempdir.path().join("ready");
 
-    // The command closes its output, then ignores SIGTERM and keeps running.
-    h.send(&format!(
-        r#"{{"token": "{TEST_TOKEN}", "command": "sh", "args": ["-c", "exec >/dev/null 2>&1; exec python3 -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)'"], "env": {{}}, "cwd": "{}"}}"#,
-        tmp_cwd()
-    ));
+    // The command closes its output, then ignores SIGTERM, creates the ready file, and
+    // keeps running. The cancel waits for that file, however long `python3` takes to
+    // start.
+    h.send(
+        &serde_json::json!({
+            "token": TEST_TOKEN,
+            "command": "sh",
+            "args": [
+                "-c",
+                r#"exec >/dev/null 2>&1; exec python3 -c 'import os, pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(os.environ["OPENJD_TEST_READY"]).touch(); time.sleep(30)'"#,
+            ],
+            "env": {"OPENJD_TEST_READY": ready.to_string_lossy()},
+            "cwd": tmp_cwd(),
+        })
+        .to_string(),
+    );
     let pid_resp = h.read_line();
     assert!(pid_resp.get("pid").is_some(), "got: {pid_resp:?}");
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    wait_until_exists(&ready);
 
     let start = std::time::Instant::now();
     h.send(&notify_cancel_msg(7));

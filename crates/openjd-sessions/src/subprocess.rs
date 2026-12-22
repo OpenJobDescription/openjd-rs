@@ -1579,16 +1579,82 @@ mod tests {
         cancel_after: Option<Duration>,
         cancel_method: CancelMethod,
     ) -> (SubprocessResult, Duration, Option<i32>) {
+        let run = run_background_script_canceled_at(
+            script,
+            timeout,
+            cancel_after.map(CancelAt::After),
+            cancel_method,
+        )
+        .await;
+        (run.result, run.elapsed, run.pid)
+    }
+
+    /// Runs `sh -c <script>` and cancels it once the script has created
+    /// `$OPENJD_TEST_BG_READY_FILE`, so the cancel finds the script's processes in the
+    /// state the test needs however long they took to start. Returns the result, the
+    /// time from the cancel to the end of the action, and the pid the script wrote to
+    /// `$OPENJD_TEST_BG_PID_FILE`.
+    #[cfg(unix)]
+    async fn run_background_script_canceled_when_ready(
+        script: &str,
+        cancel_method: CancelMethod,
+    ) -> (SubprocessResult, Duration, Option<i32>) {
+        let run =
+            run_background_script_canceled_at(script, None, Some(CancelAt::Ready), cancel_method)
+                .await;
+        let since_cancel = run
+            .since_cancel
+            .expect("the script signals that it is ready and is then canceled");
+        (run.result, since_cancel, run.pid)
+    }
+
+    /// When `run_background_script_canceled_at` cancels the action.
+    #[cfg(unix)]
+    enum CancelAt {
+        /// A fixed delay after the action starts.
+        After(Duration),
+        /// Once the script has created `$OPENJD_TEST_BG_READY_FILE`.
+        Ready,
+    }
+
+    /// What `run_background_script_canceled_at` observed.
+    #[cfg(unix)]
+    struct BackgroundRun {
+        result: SubprocessResult,
+        /// From the start of the action to its end.
+        elapsed: Duration,
+        /// From the cancel to the end of the action; `None` if the action ended first.
+        since_cancel: Option<Duration>,
+        /// The pid the script wrote to `$OPENJD_TEST_BG_PID_FILE`.
+        pid: Option<i32>,
+    }
+
+    /// Runs `sh -c <script>` with the given timeout and cancels it as `cancel_at` says.
+    /// `$OPENJD_TEST_BG_PID_FILE`, `$OPENJD_TEST_BG_READY_FILE` and
+    /// `$OPENJD_TEST_BG_DETACHED_FILE` name files the script can create in a temporary
+    /// directory.
+    #[cfg(unix)]
+    async fn run_background_script_canceled_at(
+        script: &str,
+        timeout: Option<Duration>,
+        cancel_at: Option<CancelAt>,
+        cancel_method: CancelMethod,
+    ) -> BackgroundRun {
         let (msg_tx, _) = mpsc::unbounded_channel();
         let mut filter = ActionFilter::new("test", true, false);
         let token = CancellationToken::new();
         let tempdir = tempfile::tempdir().unwrap();
         let pid_file = tempdir.path().join("background.pid");
+        let ready_file = tempdir.path().join("ready");
+        let detached_file = tempdir.path().join("detached");
         let mut env_vars = HashMap::new();
-        env_vars.insert(
-            "OPENJD_TEST_BG_PID_FILE".into(),
-            Some(pid_file.to_string_lossy().into_owned()),
-        );
+        for (name, path) in [
+            ("OPENJD_TEST_BG_PID_FILE", &pid_file),
+            ("OPENJD_TEST_BG_READY_FILE", &ready_file),
+            ("OPENJD_TEST_BG_DETACHED_FILE", &detached_file),
+        ] {
+            env_vars.insert(name.into(), Some(path.to_string_lossy().into_owned()));
+        }
         let config = SubprocessConfig {
             args: vec!["sh".into(), "-c".into(), script.into()],
             env_vars,
@@ -1599,13 +1665,21 @@ mod tests {
             cancel_request_rx: None,
             debug_collect_stdout: true,
         };
-        if let Some(delay) = cancel_after {
+        let cancel_task = cancel_at.map(|cancel_at| {
             let t = token.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(delay).await;
+                match cancel_at {
+                    CancelAt::After(delay) => tokio::time::sleep(delay).await,
+                    CancelAt::Ready => {
+                        while !ready_file.exists() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    }
+                }
                 t.cancel();
-            });
-        }
+                std::time::Instant::now()
+            })
+        });
 
         let start = std::time::Instant::now();
         let result = tokio::time::timeout(
@@ -1615,11 +1689,27 @@ mod tests {
         .await
         .expect("the action should finish within the test bound")
         .unwrap();
-        let elapsed = start.elapsed();
+        let end = std::time::Instant::now();
+        let since_cancel = match cancel_task {
+            Some(task) if task.is_finished() => task
+                .await
+                .ok()
+                .map(|canceled_at| end.saturating_duration_since(canceled_at)),
+            Some(task) => {
+                task.abort();
+                None
+            }
+            None => None,
+        };
         let pid = std::fs::read_to_string(pid_file)
             .ok()
             .and_then(|text| text.trim().parse::<i32>().ok());
-        (result, elapsed, pid)
+        BackgroundRun {
+            result,
+            elapsed: end.duration_since(start),
+            since_cancel,
+            pid,
+        }
     }
 
     /// Read the state field from `/proc/<pid>/stat` on Linux.
@@ -1690,11 +1780,20 @@ mod tests {
     }
 
     /// A 30-second sleep in its own session, so it survives the kill of the command's
-    /// process group and keeps the inherited stdout open. Uses Python's `os.setsid`
-    /// because macOS has no `setsid(1)`.
+    /// process group and keeps the inherited stdout open. It creates
+    /// `$OPENJD_TEST_BG_DETACHED_FILE` once it has left the group. Uses Python's
+    /// `os.setsid` because macOS has no `setsid(1)`.
     #[cfg(unix)]
-    const DETACHED_SLEEP: &str =
-        r#"python3 -c 'import os; os.setsid(); os.execvp("sleep", ["sleep", "30"])'"#;
+    const DETACHED_SLEEP: &str = r#"python3 -c 'import os, pathlib; os.setsid(); pathlib.Path(os.environ["OPENJD_TEST_BG_DETACHED_FILE"]).touch(); os.execvp("sleep", ["sleep", "30"])'"#;
+
+    /// Shell text that waits until `DETACHED_SLEEP` has left the command's process group.
+    #[cfg(unix)]
+    const WAIT_UNTIL_DETACHED: &str =
+        r#"while [ ! -e "$OPENJD_TEST_BG_DETACHED_FILE" ]; do sleep 0.01; done"#;
+
+    /// Shell text that tells `run_background_script_canceled_when_ready` to cancel.
+    #[cfg(unix)]
+    const SIGNAL_READY: &str = r#": > "$OPENJD_TEST_BG_READY_FILE""#;
 
     /// The command exits while a descendant holds stdout open: the action ends after
     /// the grace period with the command's own exit status and the descendant alive.
@@ -1746,18 +1845,36 @@ mod tests {
         terminate(pid);
     }
 
+    /// The same loop exit with nothing buffered: no empty line is emitted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_drain_deadline_emits_no_empty_line() {
+        let (result, elapsed, pid) = run_background_script(
+            r#"sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#,
+            None,
+            None,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Success);
+        assert_eq!(result.stdout, "command_done\n", "no spurious empty line");
+        assert!(elapsed >= STDOUT_GRACE_TIME, "took {elapsed:?}");
+        terminate(pid);
+    }
+
     /// A cancel's drain deadline ends the loop while a descendant outside the process
     /// group still holds stdout: the newline-less line buffered before the cancel is
-    /// flushed at that exit too.
+    /// flushed at that exit too. The cancel waits until the descendant has left the
+    /// group and the command has written the line.
     #[cfg(unix)]
     #[tokio::test]
     async fn test_run_subprocess_flushes_trailing_output_at_cancel_drain_deadline() {
-        let (result, elapsed, pid) = run_background_script(
+        let (result, since_cancel, pid) = run_background_script_canceled_when_ready(
             &format!(
-                r#"{DETACHED_SLEEP} & echo $! > "$OPENJD_TEST_BG_PID_FILE"; printf partial_line; sleep 30"#
+                r#"{DETACHED_SLEEP} & echo $! > "$OPENJD_TEST_BG_PID_FILE"; {WAIT_UNTIL_DETACHED}; printf partial_line; {SIGNAL_READY}; sleep 30"#
             ),
-            None,
-            Some(Duration::from_millis(500)),
+            CancelMethod::Terminate,
         )
         .await;
         let pid = pid.expect("the script records the descendant pid");
@@ -1768,8 +1885,8 @@ mod tests {
             "the buffered line is flushed when the cancel drain deadline ends the loop"
         );
         assert!(
-            elapsed >= STDOUT_DRAIN_AFTER_KILL && elapsed < Duration::from_secs(4),
-            "took {elapsed:?}"
+            since_cancel >= STDOUT_DRAIN_AFTER_KILL && since_cancel < Duration::from_secs(4),
+            "took {since_cancel:?} after the cancel"
         );
         kill(pid);
     }
@@ -1778,18 +1895,21 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn test_run_subprocess_cancel_drain_deadline_emits_no_empty_line() {
-        let (result, _, pid) = run_background_script(
+        let (result, since_cancel, pid) = run_background_script_canceled_when_ready(
             &format!(
-                r#"{DETACHED_SLEEP} & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo marker; sleep 30"#
+                r#"{DETACHED_SLEEP} & echo $! > "$OPENJD_TEST_BG_PID_FILE"; {WAIT_UNTIL_DETACHED}; echo marker; {SIGNAL_READY}; sleep 30"#
             ),
-            None,
-            Some(Duration::from_millis(500)),
+            CancelMethod::Terminate,
         )
         .await;
         let pid = pid.expect("the script records the descendant pid");
 
         assert_eq!(result.state, ActionState::Canceled);
         assert_eq!(result.stdout, "marker\n", "no spurious empty line");
+        assert!(
+            since_cancel >= STDOUT_DRAIN_AFTER_KILL,
+            "the cancel drain deadline ended the loop, took {since_cancel:?} after the cancel"
+        );
         kill(pid);
     }
 
@@ -1848,14 +1968,13 @@ mod tests {
     }
 
     /// A notify cancel that arrives during the post-exit drain reports Canceled and the
-    /// delayed terminate kills a descendant that ignored the notify signal.
+    /// delayed terminate kills a descendant that ignored the notify signal. The cancel
+    /// waits until the descendant ignores SIGTERM.
     #[cfg(unix)]
     #[tokio::test]
     async fn test_run_subprocess_notify_cancel_during_drain_kills_descendant_after_delay() {
-        let (result, elapsed, pid) = run_background_script_with(
-            r#"python3 -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)' & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#,
-            None,
-            Some(Duration::from_millis(500)),
+        let (result, since_cancel, pid) = run_background_script_canceled_when_ready(
+            r#"python3 -c 'import os, pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(os.environ["OPENJD_TEST_BG_READY_FILE"]).touch(); time.sleep(30)' & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#,
             CancelMethod::NotifyThenTerminate {
                 terminate_delay: Duration::from_secs(2),
             },
@@ -1864,7 +1983,10 @@ mod tests {
         let pid = pid.expect("the script records the descendant pid");
 
         assert_eq!(result.state, ActionState::Canceled);
-        assert!(elapsed < Duration::from_secs(6), "took {elapsed:?}");
+        assert!(
+            since_cancel < Duration::from_secs(6),
+            "took {since_cancel:?} after the cancel"
+        );
         // The delayed terminate fires two seconds after the cancel.
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(
@@ -1908,7 +2030,9 @@ mod tests {
     /// waits for it and ends with its own exit status. The command works for longer than
     /// `STDOUT_GRACE_TIME`, the bound that applies in the other order, and reports that
     /// it reached its end through `$OPENJD_TEST_BG_PID_FILE`. Unix only, like the other
-    /// tests here that run `sh`: the read loop has no platform branch.
+    /// tests here that run `sh`;
+    /// `test_run_subprocess_waits_for_command_that_redirected_its_output` in
+    /// `tests/integration/test_session.rs` covers this case on every platform.
     #[cfg(unix)]
     #[tokio::test]
     async fn test_run_subprocess_waits_for_command_that_closed_stdout() {
@@ -1930,20 +2054,25 @@ mod tests {
             "the command's own status is reported"
         );
         assert_eq!(finished, Some(1), "the command ran to its end");
+        // The action ends when the command exits. The upper bound is below
+        // `work + STDOUT_GRACE_TIME`, where an output drain started at that exit would
+        // end it.
         assert!(
-            elapsed >= work && elapsed < work + Duration::from_secs(6),
+            elapsed >= work && elapsed < work + STDOUT_GRACE_TIME - Duration::from_secs(1),
             "took {elapsed:?}"
         );
     }
 
     /// A notify cancel after the command closed stdout: the command exits on its own in
-    /// response to the notification, within its notify period, and the action reports
-    /// its exit code.
+    /// response to the notification and the action reports its exit code. The command
+    /// takes four seconds to exit, which is past the cancel's drain deadline
+    /// (`STDOUT_DRAIN_AFTER_KILL`) plus `STDOUT_GRACE_TIME_POST_TERMINATE`: the final
+    /// wait gives a notified command `STDOUT_GRACE_TIME`.
     #[cfg(unix)]
     #[tokio::test]
     async fn test_run_subprocess_notify_cancel_after_stdout_eof_lets_command_exit() {
         let (result, elapsed, _) = run_background_script_with(
-            "exec >/dev/null 2>&1; trap 'sleep 2; exit 3' TERM; while :; do sleep 0.1; done",
+            "exec >/dev/null 2>&1; trap 'sleep 4; exit 3' TERM; while :; do sleep 0.1; done",
             None,
             Some(Duration::from_millis(500)),
             CancelMethod::NotifyThenTerminate {
@@ -1959,7 +2088,7 @@ mod tests {
             "the notified command exits on its own"
         );
         assert!(
-            elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(6),
+            elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(8),
             "took {elapsed:?}"
         );
     }

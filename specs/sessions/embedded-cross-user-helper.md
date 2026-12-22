@@ -401,22 +401,38 @@ Key details:
 `runner_win::run_command` reads the workload's stdout and stderr on two threads that
 forward raw 8 KiB chunks over a bounded channel (`OUT_QUEUE_CHUNKS`); the runner
 thread frames them into lines, so a trailing newline-less line can be flushed when the
-action ends while a descendant still holds a pipe open. Its loop services `cancel_rx`
-on every iteration and applies the same two bounded waits as the Unix runner: after the
-direct command exits it drains output for at most `OUTPUT_DRAIN_AFTER_COMMAND_EXIT`
-and then returns the command's exit code, detaching reader threads still blocked on a
-descendant's pipe; after both pipes reach EOF it waits the same bound for the command
-to exit and then kills its process tree, unless a notify period is pending. A pending
-notify escalation is never dropped by the drain deadline and never holds the action
-open: the action ends when the notified tree closed its pipes or at the drain deadline,
-and an escalation still pending then runs on a detached thread that kills the tree when
-the notify period ends, if the helper is still running then (see the Unix list above
-for the shutdown case). By then `run_command` has dropped its `Child`, so nothing pins
-the PID; a `None` root identity (creation time unreadable at spawn) skips that kill
-rather than walk whatever process holds the PID, as the same-user
-`spawn_delayed_terminate` does. Every kill passes the
-command's creation time read at spawn as the root identity, so a kill issued after the
-command exited still reaches its descendants (see subprocess.md § Root identity).
+action ends while a descendant still holds a pipe open. Its loop waits at most 50 ms
+for output on each iteration, services `cancel_rx` on every iteration, and ends the
+action by the rules below. Rules 1 to 4 are also the Unix runner's.
+
+1. The loop's one `break` is taken after `child.try_wait()` has reported the direct
+   command's exit, so the action ends with the command's exit code.
+2. Both pipes reach EOF while the command is still running: the loop has nothing left
+   to read and keeps polling the command and `cancel_rx`. EOF alone neither ends the
+   action nor kills the command, which runs until it exits or a cancel arrives. The
+   parent sends a cancel when the action times out.
+3. The command exits after both pipes reached EOF: the action ends when the loop next
+   polls the command.
+4. The command exits while a pipe is still open, because a descendant inherited it:
+   output is drained for at most `OUTPUT_DRAIN_AFTER_COMMAND_EXIT`. The action ends
+   when both pipes reach EOF or at that deadline, whichever comes first, and reader
+   threads still blocked on the descendant's pipe are detached.
+5. A `TERMINATE` cancel kills the command's process tree. The loop then observes the
+   command's exit as in rules 3 and 4.
+6. A `NOTIFY_THEN_TERMINATE` cancel sends `CTRL_BREAK` and sets an escalation deadline
+   at the end of the notify period, or kills the tree at once if the signal cannot be
+   delivered. The loop kills the tree at the deadline if the action has not ended by
+   then. The pending escalation is never dropped by the drain deadline and never holds
+   the action open: when the action ends first, by rule 3 or 4, the escalation moves
+   to a detached thread that kills the tree when the notify period ends, if the helper
+   is still running then (see the Unix list above for the shutdown case). By then
+   `run_command` has dropped its `Child`, so nothing pins the PID; a `None` root
+   identity (creation time unreadable at spawn) skips that kill rather than walk
+   whatever process holds the PID, as the same-user `spawn_delayed_terminate` does.
+
+Every kill passes the command's creation time read at spawn as the root identity, so a
+kill issued after the command exited still reaches its descendants (see subprocess.md
+§ Root identity).
 
 ### Windows runner: Job Object kill-on-close
 
@@ -440,7 +456,7 @@ the kernel closes the helper's last handle to the job, which fires
 `KILL_ON_JOB_CLOSE` and terminates every workload still in the job.
 
 This is the cleanup path on Windows. The
-`kill_process_tree(child_pid, None)` walk in `runner_win::handle_cancel`
+`kill_process_tree(child_pid, root_identity)` walk in `runner_win::handle_cancel`
 handles the *cooperative* cancel case (`Cancel::Terminate` /
 `NotifyThenTerminate`) and exists primarily so the runner can return a
 prompt `exited` response to the session; the Job Object is what

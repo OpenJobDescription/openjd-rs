@@ -160,16 +160,19 @@ loop {
 }
 ```
 
-The loop runs until the command has exited and its stdout is settled, so cancel and
-timeout stay selectable for the whole life of the action. If stdout reaches EOF first,
-the loop keeps waiting for the command; EOF alone does not terminate it. If the command
-exits first, the bounded drain described under "Command Exit and Output Drain" settles
-stdout. `Child::wait` is cancel-safe, so the pinned `command_wait` future survives other
-branches winning the select, and `read_line_capped` keeps the bytes it read in
-`pending_line` when another branch wins (see "64KB Line Length Limit"), so a final
-newline-less line is emitted wherever reading stops: at EOF, at the command-exit drain
-deadline, or at the cancel drain deadline (`STDOUT_DRAIN_AFTER_KILL`) when a descendant
-outside the process group still holds stdout.
+The loop runs until the command has exited and its stdout is settled, or until the
+drain deadline that a cancel or a timeout arms ends it (`STDOUT_DRAIN_AFTER_KILL`, see
+"Final Wait After a Cancel or Timeout"). The cancel and the timeout stay selectable
+until one of them fires, whichever of the command and its stdout finishes first. If
+stdout reaches EOF first, the loop keeps waiting for the command; EOF alone does not
+terminate it. If the command exits first, the bounded drain described under "Command
+Exit and Output Drain" settles stdout. `Child::wait` is cancel-safe, so the pinned
+`command_wait` future survives other branches winning the select, and `read_line_capped`
+keeps the bytes it read in `pending_line` when another branch wins (see "64KB Line
+Length Limit"), so a final newline-less line is emitted at each exit that ends reading
+without a read error: at EOF, at the command-exit drain deadline, and at the cancel
+drain deadline when a descendant outside the process group still holds stdout. "64KB
+Line Length Limit" says what a read error does with that line.
 
 ### Why `biased` in select!
 
@@ -307,6 +310,30 @@ the notify signal to the remaining group; all of them kill that group at the not
 deadline when it falls before the Action ends, and the Rust runners also do so after the
 Action ended while their runtime or helper is still alive (see above).
 
+### Final Wait After a Cancel or Timeout
+
+A cancel or a timeout arms a drain deadline one second later (`STDOUT_DRAIN_AFTER_KILL`),
+and that deadline ends the loop whether or not the command has exited. When the loop
+ends without the command's exit status, at that deadline or because waiting for the
+command returned an error, `run_subprocess` waits for the command once more. If the
+command has not exited when this final wait ends, or the wait fails, its process tree is
+terminated with `send_terminate`. The wait lasts:
+
+- 2 seconds (`STDOUT_GRACE_TIME_POST_TERMINATE`) when the loop already sent a terminate:
+  after a timeout, a `Terminate` cancel, or a cancel with a time limit of zero. At the
+  drain deadline the tree was killed a second ago, so the wait only has to reap the
+  command.
+- 5 seconds (`STDOUT_GRACE_TIME`) otherwise, which is the case after a
+  `NotifyThenTerminate` cancel. A command that is shutting down in response to the
+  notify signal gets this long to exit with its own status
+  (`test_run_subprocess_notify_cancel_after_stdout_eof_lets_command_exit`).
+
+So on the same-user path a command that ignores the notify signal is terminated when
+its notify period ends or about 6 seconds after the `NotifyThenTerminate` cancel,
+whichever comes first. The cross-user helper runners and the Python reference have no
+such wait: there the command keeps its whole notify period
+(`test_helper_notify_after_output_eof_keeps_notify_period` for the POSIX helper).
+
 ## Signal Delivery
 
 ### Same-user
@@ -345,6 +372,9 @@ Immediate SIGKILL to the process group. Used for actions with `TerminateCancelMe
 2. Send SIGTERM to the process (or process group)
 3. Start a grace period timer (default: 120s for `onRun`, 30s for env scripts)
 4. If the process doesn't exit within the grace period, send SIGKILL
+
+On the same-user path the final wait can terminate the process before the grace period
+ends; see "Final Wait After a Cancel or Timeout".
 
 The `cancel_info.json` file allows the action script to read the deadline and perform
 graceful shutdown (save state, flush buffers, etc.).
