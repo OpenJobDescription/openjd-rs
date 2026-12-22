@@ -121,7 +121,7 @@ fires. The rejections are:
 | `enter_environment`, `enter_environment_with_output` | `InvalidState` (not `Ready`), `DuplicateEnvironment` (an explicit `identifier` already entered), `MultipleWrapEnvironments` (RFC 0008 single wrap layer) |
 | `enter_environment` and `enter_environment_with_output` with Environment parameter entries in the symbol table (ENV_PARAMS) | as above, and `InvalidEnvironmentParameters` (entries that cannot be bound) and `Runtime` for a PATH or `LIST[PATH]` element value over the path mapping limit (`MAX_PATH_LEN`). The Python library has no ENV_PARAMS, so these two are Rust-only |
 | `exit_environment` | `InvalidState` (not `Ready` or `ReadyEnding`), `UnknownEnvironment`, `LifoViolation` |
-| `run_task` | `InvalidState` (not `Ready`) |
+| `run_task` | `InvalidState` (not `Ready`), then `EnvironmentParameterInTaskSymbolTable` (an `Env.Param.*` or `Env.RawParam.*` entry in the symbol table, ENV_PARAMS; Rust-only, as the Python library has no ENV_PARAMS) |
 | `run_subprocess` | `InvalidState` (not `Ready`), and `Runtime` for an empty command or a zero timeout |
 
 These are the checks the Python library also makes before it touches the session, and
@@ -563,18 +563,25 @@ each Step (`job::Step::resolved_symtab`). As for [Enter](#enter), the Session bu
 job-scope symbol from its own Job Parameter values.
 
 1. Validates state is `Ready`; otherwise the call is rejected and changes nothing
-2. Sets state to `Running`
-3. Builds the symbol table from `resolved_symtab` without its `Env.Param.*` and
-   `Env.RawParam.*` entries (ENV_PARAMS), whatever their form: an Environment's parameter
-   values are never in a Task's scope (see
+2. Checks that `resolved_symtab` has no Environment parameter entry (ENV_PARAMS): an entry
+   named `Env.Param.<...>` or `Env.RawParam.<...>` (`job::is_environment_parameter_symbol`),
+   whatever the rest of the entry holds. A Task's symbol table must not contain one, because
+   an Environment's parameter values are bound only in that Environment's own scope, never a
+   Task's (see
    [Enter with Environment parameter values](#enter-with-environment-parameter-values-env_params)),
-   so a caller that reuses an Environment's symbol table for a Task binds none of them, as
-   [Exit](#exit) step 5 drops them. It adds `Task.Param.*` and `Task.RawParam.*`. A failure
-   here, or anywhere before the subprocess starts, fails the action (see
-   [Failures before an action starts](#failures-before-an-action-starts))
-4. Creates a `StepScriptRunner` and calls `run()` (runs `onRun` action)
-5. Processes `ActionMessage` values via `drive_action()`
-6. On completion: state → `Ready` or `ReadyEnding` based on result
+   so one is a caller's bug, such as reusing an Environment's symbol table for a Task. The
+   call is rejected with `SessionError::EnvironmentParameterInTaskSymbolTable`, naming the
+   first such entry in the symbol table's order, and changes nothing. The check reads entry
+   names only: an entry with no string `name`, and a symbol table that is not a JSON array,
+   are left to step 4 to report. Unlike this step, [Exit](#exit) step 5 ignores these entries,
+   because its caller normally passes the Environment's own symbol table, which carries them
+3. Sets state to `Running`
+4. Builds the symbol table from `resolved_symtab`, and adds `Task.Param.*` and
+   `Task.RawParam.*`. A failure here, or anywhere before the subprocess starts, fails the
+   action (see [Failures before an action starts](#failures-before-an-action-starts))
+5. Creates a `StepScriptRunner` and calls `run()` (runs `onRun` action)
+6. Processes `ActionMessage` values via `drive_action()`
+7. On completion: state → `Ready` or `ReadyEnding` based on result
 
 When a wrap hook is dispatched, the borrow of the active environment stack is
 released by copying only the wrapper data needed for symbol seeding: its name,
@@ -709,8 +716,9 @@ them from its Job Parameter values whether or not `base` holds them, replacing a
 `base` of the same name.
 
 `Env.Param.<name>` and `Env.RawParam.<name>` (ENV_PARAMS) are not built here: `enter_environment`
-takes them out of the symbol table before it builds the rest, and `exit_environment` and
-`run_task` drop them. They are layered onto one environment's own scopes from the values it
+takes them out of the symbol table before it builds the rest, `exit_environment` drops them,
+and `run_task` rejects a symbol table that has one ([Task Execution](#task-execution) step 2).
+They are layered onto one environment's own scopes from the values it
 was entered with; see
 [Enter with Environment parameter values](#enter-with-environment-parameter-values-env_params).
 

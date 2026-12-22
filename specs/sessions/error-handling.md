@@ -58,6 +58,10 @@ pub enum SessionError {
 
     #[error("Environment '{environment}': invalid Environment parameter values: {reason}")]
     InvalidEnvironmentParameters { environment: String, reason: String },
+
+    #[error("The symbol table for a Task contains the Environment parameter symbol '{symbol}'; \
+             a Task's symbol table must not contain Env.Param.* or Env.RawParam.* entries.")]
+    EnvironmentParameterInTaskSymbolTable { symbol: String },
 }
 ```
 
@@ -178,6 +182,23 @@ recorded, so it is a rejection and the session stays `Ready`. It is a distinct v
 not `Runtime`, because it reports a caller error in the values rather than a failure of the
 session.
 
+### EnvironmentParameterInTaskSymbolTable
+
+Returned by `run_task` (ENV_PARAMS) when the symbol table it is given has an entry named
+`Env.Param.<...>` or `Env.RawParam.<...>`, whatever the rest of the entry holds. A Task's
+symbol table must not contain one: an Environment's parameter values are bound only in that
+Environment's own scope, so such an entry is a caller's bug (see
+[session.md § Task Execution](session.md#task-execution) step 2). `symbol` is the first such
+entry's name in the symbol table's order, quoted whole when it has at most 100 characters,
+and otherwise as its first and last 50 characters with `...` between, as for
+`InvalidEnvironmentParameters`. The check runs after the state check and before the action
+starts, so it is a rejection and the session stays `Ready`. It is a distinct variant, not
+`Runtime`, for the reason `InvalidEnvironmentParameters` is: it reports a caller error in
+the symbol table rather than a failure of the session, and it names a different call than
+`InvalidEnvironmentParameters`, whose `environment` field it would have no value for.
+`exit_environment` ignores these entries instead (its caller normally passes the
+Environment's own symbol table, which carries them), and `enter_environment` binds them.
+
 ## Error Propagation Patterns
 
 ### Runner → Session
@@ -202,7 +223,8 @@ one of two kinds:
   `Runtime` argument checks, and, from `enter_environment` and
   `enter_environment_with_output` given Environment parameter entries (ENV_PARAMS),
   `InvalidEnvironmentParameters` and `Runtime` for a PATH value over the path mapping
-  limit. It changes nothing: the state, the entered environments and
+  limit, and, from `run_task` given Environment parameter entries,
+  `EnvironmentParameterInTaskSymbolTable`. It changes nothing: the state, the entered environments and
   the last action's status are as they were, and no callback fires.
 - **A failed action**, for any error once the call is accepted. For a failure before the
   subprocess starts (building the symbol table, resolving an environment's `variables`,

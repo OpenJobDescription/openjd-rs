@@ -100,6 +100,8 @@ pub openjd_sessions::error::SessionError::EmbeddedFilePath
 pub openjd_sessions::error::SessionError::EmbeddedFilePath::filename: alloc::string::String
 pub openjd_sessions::error::SessionError::EmbeddedFilePath::name: alloc::string::String
 pub openjd_sessions::error::SessionError::EmbeddedFilePath::reason: alloc::string::String
+pub openjd_sessions::error::SessionError::EnvironmentParameterInTaskSymbolTable
+pub openjd_sessions::error::SessionError::EnvironmentParameterInTaskSymbolTable::symbol: alloc::string::String
 pub openjd_sessions::error::SessionError::EnvironmentScriptFailed
 pub openjd_sessions::error::SessionError::EnvironmentScriptFailed::action: alloc::string::String
 pub openjd_sessions::error::SessionError::EnvironmentScriptFailed::name: alloc::string::String
@@ -563,6 +565,8 @@ pub openjd_sessions::SessionError::EmbeddedFilePath
 pub openjd_sessions::SessionError::EmbeddedFilePath::filename: alloc::string::String
 pub openjd_sessions::SessionError::EmbeddedFilePath::name: alloc::string::String
 pub openjd_sessions::SessionError::EmbeddedFilePath::reason: alloc::string::String
+pub openjd_sessions::SessionError::EnvironmentParameterInTaskSymbolTable
+pub openjd_sessions::SessionError::EnvironmentParameterInTaskSymbolTable::symbol: alloc::string::String
 pub openjd_sessions::SessionError::EnvironmentScriptFailed
 pub openjd_sessions::SessionError::EnvironmentScriptFailed::action: alloc::string::String
 pub openjd_sessions::SessionError::EnvironmentScriptFailed::name: alloc::string::String

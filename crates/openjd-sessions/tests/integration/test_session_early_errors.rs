@@ -1073,6 +1073,15 @@ async fn wrong_state_rejections_change_nothing() {
         Err(SessionError::InvalidState { .. })
     ));
     assert_unchanged(&s, &seen, &before);
+    let with_env_param = SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "Env.Param.X", "type": "string", "value": "x"}
+    ]));
+    assert!(matches!(
+        s.run_task("t", &step("echo"), None, &with_env_param, None)
+            .await,
+        Err(SessionError::InvalidState { .. })
+    ));
+    assert_unchanged(&s, &seen, &before);
     assert!(matches!(
         s.run_subprocess("echo", None, None, None, true, None).await,
         Err(SessionError::InvalidState { .. })
@@ -1087,6 +1096,118 @@ async fn wrong_state_rejections_change_nothing() {
         Err(SessionError::InvalidState { .. })
     ));
     assert_unchanged(&s, &seen, &before);
+}
+
+/// `ENV_PARAMS`: a Task's symbol table with an `Env.Param.*` or
+/// `Env.RawParam.*` entry, whatever its form, is a caller's bug that
+/// `run_task` rejects before the action starts, naming the first such
+/// symbol in the symbol table's order: no action runs, and the state, the
+/// last action's status and the callbacks are as they were. The check
+/// comes before the symbol table is deserialized, so it wins over a symbol
+/// table that would fail the action, and an entry with no string `name` is
+/// skipped. The same symbol table without those entries runs.
+#[tokio::test]
+async fn run_task_rejects_environment_parameter_entries_and_changes_nothing() {
+    let root = TempDir::new().unwrap();
+    let (mut s, seen) = session(&root, JobParameterValues::new());
+    let job_name = serde_json::json!({"name": "Job.Name", "type": "string", "value": "J"});
+    let runs = |s: &Session| s.working_directory().join("ran").exists();
+    // A previous action, so that the rejections are seen to keep its status.
+    let r = s
+        .run_task("t", &step("echo first"), None, &empty_symtab(), None)
+        .await
+        .unwrap();
+    assert_eq!(r.state, ActionState::Success);
+    let before = snapshot(&s, &seen);
+
+    let long = format!("Env.Param.{}", "N".repeat(150));
+    let long_quoted = format!("{}...{}", &long[..50], "N".repeat(50));
+    let cases: Vec<(&str, serde_json::Value, &str)> = vec![
+        (
+            "Env.Param",
+            serde_json::json!([job_name, {"name": "Env.Param.X", "type": "string", "value": "x"}]),
+            "Env.Param.X",
+        ),
+        (
+            "Env.RawParam",
+            serde_json::json!([job_name, {"name": "Env.RawParam.X", "type": "string", "value": "x"}]),
+            "Env.RawParam.X",
+        ),
+        (
+            "no type, and a dotted name",
+            serde_json::json!([job_name, {"name": "Env.RawParam.Tag.X", "value": "no type"}]),
+            "Env.RawParam.Tag.X",
+        ),
+        (
+            "an empty parameter name",
+            serde_json::json!([{"name": "Env.Param.", "type": "string", "value": "x"}]),
+            "Env.Param.",
+        ),
+        (
+            "a type that does not parse",
+            serde_json::json!([{"name": "Env.Param.X", "type": "no-such-type", "value": 1}]),
+            "Env.Param.X",
+        ),
+        (
+            "the first in the symbol table's order",
+            serde_json::json!([
+                job_name,
+                {"name": "Env.RawParam.B", "type": "string", "value": "b"},
+                {"name": "Env.Param.A", "type": "string", "value": "a"},
+            ]),
+            "Env.RawParam.B",
+        ),
+        (
+            "after an entry with no string name",
+            serde_json::json!([1, {"name": 2}, {"name": "Env.Param.X", "type": "int", "value": "1"}]),
+            "Env.Param.X",
+        ),
+        (
+            "a long name",
+            serde_json::json!([{"name": long, "type": "string", "value": "x"}]),
+            &long_quoted,
+        ),
+    ];
+    for (case, table, symbol) in &cases {
+        let table = SerializedSymbolTable::from_value(table.clone());
+        let err = s
+            .run_task("t", &step("echo ran > ran"), None, &table, None)
+            .await
+            .expect_err(case);
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "The symbol table for a Task contains the Environment parameter symbol \
+                 '{symbol}'; a Task's symbol table must not contain Env.Param.* or \
+                 Env.RawParam.* entries."
+            ),
+            "{case}"
+        );
+        match err {
+            SessionError::EnvironmentParameterInTaskSymbolTable { symbol: got } => {
+                assert_eq!(&got, symbol, "{case}")
+            }
+            other => {
+                panic!("{case}: expected EnvironmentParameterInTaskSymbolTable, got {other:?}")
+            }
+        }
+        assert_unchanged(&s, &seen, &before);
+        assert!(!runs(&s), "{case}: the action must not run");
+    }
+
+    // The same symbol table without the Environment parameter entries runs.
+    let table = SerializedSymbolTable::from_value(serde_json::json!([job_name]));
+    let r = s
+        .run_task("t", &step("echo {{Job.Name}} > ran"), None, &table, None)
+        .await
+        .unwrap();
+    assert_eq!(r.state, ActionState::Success);
+    assert_eq!(
+        std::fs::read_to_string(s.working_directory().join("ran"))
+            .unwrap()
+            .trim(),
+        "J"
+    );
 }
 
 /// `run_subprocess` has no failable step between its argument checks and

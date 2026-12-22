@@ -284,9 +284,11 @@ impl Session {
     /// symbol table, `Step::resolved_symtab` for a Step of a Job from
     /// `create_job` (the session layers the path-mapped `Param.*` of PATH
     /// and LIST[PATH] job parameters, Task.* and Session.* over this
-    /// base, and builds no other job-scope symbol). Its `Env.Param.*` and
-    /// `Env.RawParam.*` entries (ENV_PARAMS) are dropped, whatever their
-    /// form: an Environment's values are never in a Task's scope.
+    /// base, and builds no other job-scope symbol). It must not contain an
+    /// `Env.Param.*` or `Env.RawParam.*` entry (ENV_PARAMS), whatever its
+    /// form, because an Environment's values are never in a Task's scope:
+    /// the call fails with `SessionError::EnvironmentParameterInTaskSymbolTable`
+    /// naming the first one, before the action starts, and changes nothing.
     pub async fn run_task(
         &mut self,
         step_name: &str,
@@ -1233,6 +1235,13 @@ pub enum SessionError {
     /// characters, and otherwise as its first and last 50 characters with
     /// `...` between (error-handling.md).
     InvalidEnvironmentParameters { environment: String, reason: String },
+
+    /// ENV_PARAMS: `run_task` was given a symbol table with an
+    /// `Env.Param.*` or `Env.RawParam.*` entry, which a Task's symbol table
+    /// must not contain. `symbol` is the first such entry's name, cut as
+    /// `InvalidEnvironmentParameters` cuts a quoted input. Raised before
+    /// the action starts; the session stays Ready.
+    EnvironmentParameterInTaskSymbolTable { symbol: String },
 }
 ```
 

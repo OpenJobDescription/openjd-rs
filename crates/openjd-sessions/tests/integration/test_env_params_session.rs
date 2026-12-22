@@ -1477,14 +1477,14 @@ async fn no_other_scope_sees_an_environments_values() {
     an_inner_environment_does_not_see_an_active_wrappers_values().await;
 }
 
-/// A Task's own symbol table binds no Environment parameter symbols: every
-/// `Env.Param.*` and `Env.RawParam.*` entry of the symbol table `run_task`
-/// is given is dropped, whatever its form, as `exit_environment` drops
-/// them, and the rest of the symbol table is bound as usual. A caller that
-/// reuses an Environment's symbol table for a Task, values and all, puts
-/// none of them in the Task's scope.
+/// A caller that reuses an entered Environment's symbol table, values and
+/// all, for a Task is rejected naming the first Environment parameter
+/// symbol, and the Environment stays entered with its values. The Task then
+/// runs with the symbol table without those entries, and its scope has
+/// none of the Environment's values. `test_session_early_errors.rs` covers
+/// the other forms of the entries.
 #[tokio::test]
-async fn a_tasks_symbol_table_binds_no_environment_parameter_symbols() {
+async fn a_task_given_an_environments_symbol_table_is_rejected() {
     let a = env("A", on_enter(echo("A={{Env.Param.Tag}}")));
     let base = SerializedSymbolTable::from_value(serde_json::json!([
         {"name": "Job.Name", "type": "string", "value": "J"},
@@ -1492,38 +1492,40 @@ async fn a_tasks_symbol_table_binds_no_environment_parameter_symbols() {
     let reused = string_values("A", "Tag", "a")
         .environment_symbol_table(&base)
         .unwrap();
-    // A form `enter_environment` would reject is dropped the same way.
-    let malformed = SerializedSymbolTable::from_value(serde_json::json!([
-        {"name": "Env.Param.Tag", "type": "path", "value": "/a"},
-        {"name": "Env.RawParam.Tag.X", "value": "no type"},
-        {"name": "Job.Name", "type": "string", "value": "J"},
-    ]));
-    for (case, table) in [("reused", &reused), ("malformed", &malformed)] {
-        let (_tmp, mut session) = bare_session();
-        if case == "reused" {
-            session
-                .enter_environment(&a, &reused, None, None)
-                .await
-                .unwrap();
-        }
-        let result = session
-            .run_task("S", &task("{{Job.Name}}"), None, table, None)
+    let (_tmp, mut session) = bare_session();
+    let id = session
+        .enter_environment(&a, &reused, None, None)
+        .await
+        .unwrap();
+    let err = session
+        .run_task("S", &task("{{Job.Name}}"), None, &reused, None)
+        .await
+        .expect_err("an Environment's symbol table is not a Task's");
+    assert_eq!(
+        err.to_string(),
+        "The symbol table for a Task contains the Environment parameter symbol \
+         'Env.Param.Tag'; a Task's symbol table must not contain Env.Param.* or \
+         Env.RawParam.* entries."
+    );
+    assert_eq!(session.state(), SessionState::Ready);
+    assert_eq!(session.environments_entered(), [id]);
+
+    let result = session
+        .run_task("S", &task("{{Job.Name}}"), None, &base, None)
+        .await
+        .unwrap();
+    assert_eq!(result.stdout.trim(), "J");
+    for symbol in ["Env.Param.Tag", "Env.RawParam.Tag"] {
+        let err = session
+            .run_task("S", &task(&format!("{{{{{symbol}}}}}")), None, &base, None)
             .await
-            .unwrap_or_else(|e| panic!("{case}: {e}"));
-        assert_eq!(result.stdout.trim(), "J", "{case}");
-        for symbol in ["Env.Param.Tag", "Env.RawParam.Tag"] {
-            let err = session
-                .run_task("S", &task(&format!("{{{{{symbol}}}}}")), None, table, None)
-                .await
-                .expect_err("a Task must not see an Environment parameter symbol");
-            let caret = format!("{}^~~", "~".repeat(symbol.len() - 3));
-            assert_eq!(
-                format_error(err),
-                format!("argument: Undefined variable: '{symbol}'.\n  {symbol}\n  {caret}"),
-                "{case}"
-            );
-            session.clear_ending_only().unwrap();
-        }
+            .expect_err("a Task must not see an Environment parameter symbol");
+        let caret = format!("{}^~~", "~".repeat(symbol.len() - 3));
+        assert_eq!(
+            format_error(err),
+            format!("argument: Undefined variable: '{symbol}'.\n  {symbol}\n  {caret}")
+        );
+        session.clear_ending_only().unwrap();
     }
 }
 

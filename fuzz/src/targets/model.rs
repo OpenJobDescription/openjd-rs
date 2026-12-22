@@ -1206,6 +1206,22 @@ fn run_time_resolution(
             });
         }
     };
+    // `Session::run_task` rejects a Task symbol table with an Environment
+    // parameter entry, so job creation must write none into a Step's.
+    let environment_parameter_entry = step
+        .resolved_symtab
+        .as_value()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.get("name").and_then(serde_json::Value::as_str))
+        .find(|name| openjd_model::job::is_environment_parameter_symbol(name));
+    oracle!(
+        environment_parameter_entry.is_none(),
+        "step {:?}: create_job wrote the Environment parameter entry {:?} into resolved_symtab",
+        step.name,
+        environment_parameter_entry
+    );
     for task in tasks {
         let mut st = match session.build_symbol_table(Some(task), &step.resolved_symtab) {
             Ok(st) => st,

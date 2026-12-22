@@ -1995,7 +1995,10 @@ impl Session {
     /// [`enter_environment`](Self::enter_environment)). Either way it binds
     /// the Environment parameter values (`ENV_PARAMS`) the environment was
     /// entered with: any `Env.Param.*` or `Env.RawParam.*` entry of
-    /// `resolved_symtab` is ignored.
+    /// `resolved_symtab` is ignored. Such entries are expected, unlike in
+    /// [`run_task`](Self::run_task)'s symbol table: the caller normally
+    /// passes the Environment's own symbol table, the one it entered with,
+    /// which carries them.
     ///
     /// # Errors
     ///
@@ -2349,15 +2352,18 @@ impl Session {
     /// builds no job-scope symbol from its own Job Parameter values: it adds
     /// the path-mapped `Param.<name>` of each PATH and `LIST[PATH]` Job
     /// Parameter, `Session.*`, and `Task.Param.*` and `Task.RawParam.*` from
-    /// `task_parameter_values`. Its `Env.Param.*` and `Env.RawParam.*`
-    /// entries (`ENV_PARAMS`) are dropped, whatever their form, because an
+    /// `task_parameter_values`. It must not contain an `Env.Param.*` or
+    /// `Env.RawParam.*` entry (`ENV_PARAMS`), whatever its form: an
     /// Environment's parameter values are bound only in that Environment's
-    /// own scope, never a Task's.
+    /// own scope, never a Task's, so such an entry is a caller's bug and the
+    /// call is rejected.
     ///
     /// # Errors
     ///
-    /// [`SessionError::InvalidState`] if the session isn't `Ready`, which
-    /// changes nothing. Any other error is a failed action: the action
+    /// [`SessionError::InvalidState`] if the session isn't `Ready`, then
+    /// [`SessionError::EnvironmentParameterInTaskSymbolTable`] if
+    /// `resolved_symtab` has an `Env.Param.*` or `Env.RawParam.*` entry.
+    /// These change nothing. Any other error is a failed action: the action
     /// status is `Failed` with the error's message and the session is
     /// ending-only. That covers both a failure before the subprocess starts
     /// (an undeserializable `resolved_symtab`, a task parameter value that
@@ -2378,6 +2384,15 @@ impl Session {
                 current: self.state(),
             });
         }
+        // ENV_PARAMS: Environment parameter values are bound only in their
+        // Environment's own scope, never a Task's, so a Task's symbol table
+        // with one of their entries is a caller's bug, rejected before the
+        // action starts.
+        if let Some(symbol) = first_environment_parameter_symbol(resolved_symtab) {
+            return Err(SessionError::EnvironmentParameterInTaskSymbolTable {
+                symbol: shortened(symbol).into_owned(),
+            });
+        }
 
         self.action.reset();
         self.state = StoredState::Running;
@@ -2385,13 +2400,8 @@ impl Session {
 
         log_section_banner(&self.session_id, "Running Task");
 
-        // ENV_PARAMS: Environment parameter values are bound only in their
-        // Environment's own scope, never a Task's, so the Task's symbol
-        // table's `Env.Param.*` / `Env.RawParam.*` entries are dropped, as
-        // `exit_environment` drops them.
-        let (task_symtab, _) = split_environment_parameter_symbols(resolved_symtab);
         let symtab = self
-            .build_symbol_table(task_parameter_values, &task_symtab)
+            .build_symbol_table(task_parameter_values, resolved_symtab)
             .map_err(|e| self.fail_action_setup(e))?;
 
         let cancel_token = self.new_action_cancel_token();
@@ -3887,6 +3897,24 @@ fn with_layer<'a>(base: &'a SymbolTable, layer: Option<&SymbolTable>) -> Cow<'a,
         }
         None => Cow::Borrowed(base),
     }
+}
+
+/// `ENV_PARAMS`: the name of the first entry of `table`, in its order, that
+/// is an Environment parameter symbol (`Env.Param.<...>` or
+/// `Env.RawParam.<...>`, by
+/// [`is_environment_parameter_symbol`](openjd_model::job::is_environment_parameter_symbol)),
+/// whatever the rest of the entry holds. `None` when there is none. An entry
+/// with no string `name`, and a `table` that is not a JSON array, are left
+/// for the Session's deserialization of the symbol table to report. The
+/// scan reads names only and copies nothing, so it costs one pass over
+/// entries already in memory, however many there are.
+fn first_environment_parameter_symbol(table: &openjd_expr::SerializedSymbolTable) -> Option<&str> {
+    table
+        .as_value()
+        .as_array()?
+        .iter()
+        .filter_map(|entry| entry.get("name").and_then(serde_json::Value::as_str))
+        .find(|name| openjd_model::job::is_environment_parameter_symbol(name))
 }
 
 /// `ENV_PARAMS`: `table` without its Environment parameter symbols
