@@ -168,8 +168,10 @@ impl Session {
     //
     // An error from these methods is either a rejection from the
     // up-front checks (wrong state, an unknown or duplicate environment,
-    // LIFO order, the wrap-layer rule, run_subprocess's argument checks),
-    // which changes nothing, or a failed action, which makes the session
+    // LIFO order, the wrap-layer rule, run_subprocess's argument checks,
+    // and, with ENV_PARAMS, Environment parameter entries enter cannot
+    // bind or that a Task's symbol table has), which changes nothing, or
+    // a failed action, which makes the session
     // ending-only. For a failure before the subprocess starts the action
     // status is Failed with the error's message; for an onEnter/onExit
     // that runs and ends non-Success the error is EnvironmentScriptFailed

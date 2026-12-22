@@ -1207,7 +1207,9 @@ fn run_time_resolution(
         }
     };
     // `Session::run_task` rejects a Task symbol table with an Environment
-    // parameter entry, so job creation must write none into a Step's.
+    // parameter entry, so job creation must write none into a Step's. The
+    // scan is the one `run_task` makes (openjd-sessions'
+    // `first_environment_parameter_symbol`); change both together.
     let environment_parameter_entry = step
         .resolved_symtab
         .as_value()

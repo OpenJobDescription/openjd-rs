@@ -3907,7 +3907,9 @@ fn with_layer<'a>(base: &'a SymbolTable, layer: Option<&SymbolTable>) -> Cow<'a,
 /// with no string `name`, and a `table` that is not a JSON array, are left
 /// for the Session's deserialization of the symbol table to report. The
 /// scan reads names only and copies nothing, so it costs one pass over
-/// entries already in memory, however many there are.
+/// entries already in memory, however many there are. The fuzz model
+/// target's oracle that job creation writes no such entry into a Step's
+/// `resolved_symtab` scans the same way; change both together.
 fn first_environment_parameter_symbol(table: &openjd_expr::SerializedSymbolTable) -> Option<&str> {
     table
         .as_value()

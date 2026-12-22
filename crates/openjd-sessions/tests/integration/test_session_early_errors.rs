@@ -15,7 +15,11 @@
 //!
 //! The up-front checks (wrong state, unknown or duplicate environment, LIFO
 //! order, wrap-layer rule, `run_subprocess` argument checks) stay plain
-//! errors that change nothing, as Python's do.
+//! errors that change nothing, as Python's do. So do the `ENV_PARAMS`
+//! checks, which the Python library does not have: Environment parameter
+//! entries that `enter_environment` cannot bind, and any in a Task's symbol
+//! table given to `run_task`
+//! (`run_task_rejects_environment_parameter_entries_and_changes_nothing`).
 
 use openjd_expr::format_string::FormatString;
 use openjd_expr::{ExprValue, SerializedSymbolTable};
