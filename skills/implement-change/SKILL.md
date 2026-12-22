@@ -123,8 +123,9 @@ current behavior follow quality-criteria §3: cite `file:line`, or run it.
   replace a copy with a link to the one home of the rule (Q8, Q11).
 - Bound every size that input can set: a cap checked before the value is
   built and the same budget charging on every path (Q14), and checked
-  arithmetic and conversions on those sizes (Q6). Keep failures visible
-  (Q15).
+  arithmetic and conversions on those sizes (Q6). For state kept per
+  element, measure its cost on every path before choosing the cap (step 7,
+  "Per-element state and its cap"). Keep failures visible (Q15).
 - Give behavior that differs by platform a test on every platform that has
   it, and keep each test independent of the host's defaults (Q17), so that
   CI's Linux, macOS, and Windows jobs catch a difference on the first push.
@@ -199,11 +200,15 @@ auditor shares the tree yet, and cargo-mutants edits only its copies of the
 tree. The copies hold the working tree, so the script refuses to run while it
 has untracked or unstaged files: move scratch files out first. Keep the run
 directory, because later audit rounds cite it. Run it once, before the
-implement commit; the audit rounds' mutation runs cover the fix commits.
-Quality-criteria §6 "Mutation testing" says how to read a run that stops
-early and when `-j 2` is allowed.
+implement commit. Audit round 1 builds on it rather than repeating it: it
+reruns the run's `MISSED` and untested mutants by name and mutates only the
+code changed since the run, and later rounds mutate their fix commits
+(quality-criteria §6 "Mutation testing"). Section 6 also says how to read a
+run that stops early and when `-j 2` is allowed.
 Add a test for each `MISSED` mutant, or say in the implement commit's body why
-the mutant is equivalent. If `cargo mutants --version` fails, say so there and
+the mutant is equivalent. Say there too whether the commit changes anything
+but new tests since the run, because when it does, round 1 mutates the whole
+change again. If `cargo mutants --version` fails, say so there and
 in the audit inputs, as for any check that cannot run locally.
 
 If a check cannot run locally (no Docker, no test user, no S3 bucket), say so
@@ -251,13 +256,16 @@ Give the auditor these inputs:
    target branch in place of `origin/main` if it differs);
 3. the gate results from step 4;
 4. `docs/dev/quality-criteria.md`, which the auditor MUST read;
-5. from round 2 on, the commit the previous round audited and the
-   cargo-mutants results of the implementer's run and of every earlier round
-   (each run's `summary.md`, `still-missed.txt`, `untested.txt` and
-   `not-generated.txt` from `scripts/mutants.py`), and the untested items
-   (mutants, hand mutations and stress probes) that a time budget left, which §6 "Mutation testing" carries forward; in round 1
-   of a rebase audit (§6 "Mutation testing"), the previous head, the old and
-   new base, and the same results from the previous head's loop instead;
+5. except in round 1 of a restarted loop (step 7), the cargo-mutants
+   results of the implementer's run (its run directory's `summary.md`,
+   `still-missed.txt`, `untested.txt` and `not-generated.txt` from
+   `scripts/mutants.py`) and the commit round 1's diff starts from (§6
+   "Mutation testing"); from round 2 on, also the commit the previous
+   round audited, the same results of every earlier round, and the untested
+   items (mutants, hand mutations and stress probes) that a time budget
+   left, which §6 carries forward; in round 1 of a rebase audit (§6), the
+   previous head, the old and new base, and the same results from the
+   previous head's loop instead;
 6. from round 2 on, in round 1 of a restarted loop (step 7), and in round 1
    of a rebase audit (from the previous head's loop), the record of
    every earlier finding, taken from the fix commits and, for a round that
@@ -315,9 +323,19 @@ Instruct the auditor to:
 - not report again a finding in the record of earlier findings (input 6)
   unless it has new evidence that contradicts what was done with it, and then
   say what the new evidence is;
-- from round 2 on, keep its mutation and stress checks within the time
-  budget §6 "Mutation testing" sets, starting with the untested items of
-  earlier rounds (input 5), and report the ones it leaves;
+- in round 1, when the implementer's run covers the change, not mutate the
+  whole change again: rerun that run's `MISSED` and untested mutants by name
+  and mutate the code changed since it
+  (`scripts/mutants.py run --since <commit> --missed <run>/still-missed.txt
+  --untested <run>/untested.txt`), unless a condition in §6 "Mutation
+  testing" requires the whole change's diff;
+- keep its mutation checks, and from round 2 on its stress checks, within
+  the time budget §6 "Mutation testing" sets, starting with the reruns and
+  untested items of input 5, and report the ones it leaves;
+- run the branch's standing differential tests (step 7, named in the record
+  of earlier findings) rather than write a new probe for a comparison one of
+  them already makes. To add cases, copy the test to an `audit_probe_*` file
+  and quote the added cases in the finding;
 - in round 1 of a rebase audit, the audit of a restack, rebase or merge
   that moves an audited branch onto a newer base, scope its mutation checks
   to the conflict-resolution diff and cap them at 20 minutes
@@ -399,10 +417,12 @@ a round confirms a high whose class an earlier round's high already had, do
 not patch it case by case. Before the next fix, write a design note that
 gives the invariant, every path where it must hold (each entry point, copy,
 sibling shape, source and stage, Q11–Q13) and whether the branch holds it
-there, and the change that makes it hold on all of them. Take the note to the
-user, and go on only when the user agrees with it, after a fresh-context
-review if the user asks for one. Put the note in the fix commit's body. This
-stop is separate from the round limits below, and the rounds still count.
+there, the per-element cost table when the invariant bounds per-element
+state (below), and the change that makes it hold on all of them. Take the
+note to the user, and go on only when the user agrees with it, after a
+fresh-context review if the user asks for one. Put the note in the fix
+commit's body. This stop is separate from the round limits below, and the
+rounds still count.
 
 **A high in fixed code.** When a round confirms a high in code that an
 earlier round's fix changed, start the next fix with one table-driven test
@@ -411,6 +431,40 @@ over every path that reaches that code and every kind of value it handles
 resolved, unresolved, empty, and a list with an unknown member. Check that
 the test fails without the fix (step 3). When the high also repeats a class,
 the table's paths are the design note's paths.
+
+**Per-element state and its cap.** A change that adds state kept per
+element (per Task, per Step, per item) measures that state's real cost on
+every path it travels before it chooses a cap or limit for it (step 3, Q14).
+The paths are each in-memory copy, each serialized form and each output,
+such as the CLI's JSON results. On each path, measure its size in bytes at
+two element counts (heap use for an in-memory copy, byte length for a
+serialized form or output) and take the cost per element from the
+difference, rather than from the unit a budget charges. Charge each element
+its measured worst cost, and set the cap as a total in bytes or as an
+element count derived from that total. When a round confirms a repeated high
+in such state, the design note (above) carries a per-element cost table: one
+row per path, the measured cost per element, and the cap's unit. For
+example, a per-Task record of which Tasks failed was capped at 1 byte a
+flag, what the expression memory budget charges for each element of a
+`list[bool]`, while a flag cost up to 289 bytes on one path, so each audit
+round found another path over the cap.
+
+**A high from a differential probe.** When a round confirms a high that the
+auditor found with a differential probe, one that runs the same inputs
+through two implementations or two paths and compares the results (such as
+template validation against job creation, partial against full evaluation,
+or openjd-rs against CPython or the Python reference), the fix commits that
+probe as a standing test, starting from the source the finding quotes
+(quality-criteria §6 "Verifier capability"). Put it in the crate's `tests/`
+under a name that says what it compares, not `audit_probe_*`, sized so
+that `cargo test --workspace` runs it, and check that it fails without the
+fix (step 3). When `cargo test` cannot run the other side, such as CPython,
+record that side's outputs in the test as expected values, and say in a
+comment how they were produced, with that implementation's version
+(quality-criteria §3). The fix commit names the test, so the record of
+earlier findings (step 5, input 6) carries it. Later rounds run it instead of
+building the comparison again, and the implementer adds the cases an auditor
+quotes (step 5).
 
 An `ENVIRONMENT FAILURE` verdict is never clean, and it does not count toward
 the round limits below. Stop the loop and report the auditor's diagnosis to the

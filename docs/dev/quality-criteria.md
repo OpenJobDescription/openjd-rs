@@ -264,6 +264,11 @@ enclosing construct that absorbs errors would then continue past the limit.
 For example, a string function's output size is checked before the string is
 built (#284), and a memory or operation limit error stays one through
 `eval_attribute`, which replaces other errors with friendlier ones (#418).
+A cap on state kept per element (per Task, per Step, per item) MUST charge
+each element its measured worst cost in bytes across every path the state
+travels (each in-memory copy, serialized form and output), not the unit a
+budget charges, and the change measures that cost before it chooses the cap
+(`implement-change` step 7, "Per-element state and its cap").
 
 **Q15. Failures stay visible.** Code MUST NOT discard a failure it cannot
 handle, and MUST NOT report success for work that failed. Where code drops a
@@ -424,7 +429,11 @@ Scratch files from the probe and from later exploratory probes are named
 `audit_probe_*`. They live under a crate's `tests/` directory or outside
 `crates/` (such as a temp directory), and are removed before the verifier
 returns. Report findings by quoting a probe's source and output, not by
-leaving the file behind.
+leaving the file behind. When a differential probe finds a confirmed high,
+the implementer commits it as a standing test from that quoted source
+(`implement-change` step 7), and later verifiers run that test rather than
+write the comparison again. A verifier that adds cases to it does so in an
+`audit_probe_*` copy, and quotes the added cases in its finding.
 
 ### Verifier rules
 1. When several verifiers run, they MUST get disjoint slices and different
@@ -485,17 +494,43 @@ working tree:
   `cargo mutants --version` fails, say so and fall back to hand mutations.
 - Each round mutates one diff:
   1. The implementer's run before the implement commit (`implement-change`
-     step 4) and the first audit round use the whole change's diff.
-  2. From the second round on, the verifier uses that round's fix diff, from
-     the commit the previous round audited (`<audited>`) to the head. The
-     earlier diff is the whole change up to `<audited>`, from
-     `git merge-base <audited> <target>`, where `<target>` is the PR's target
-     branch. For code the fix diff does not touch, the earlier outcomes (the
-     implementer's run and every earlier round's) carry forward: cite the run
-     they come from and quote each `MISSED` line.
-  3. Round 1 of a rebase audit (below) uses the conflict-resolution diff.
-- A second or later round runs the whole change's diff instead of the fix
-  diff when any of these holds:
+     step 4) uses the whole change's diff.
+  2. The first audit round uses the diff since the implementer's run, from
+     `<audited>` to the head. Here `<audited>` is the implement commit for a
+     `--staged` run, or the commit named in the run's `summary.md` for a run
+     made at a commit. A `--staged` run's `summary.md` gives its diff as
+     `staged change`, and the commit it names is the implement commit's
+     parent, not `<audited>`. The round first reruns by name the run's
+     `MISSED` and untested mutants (below), which checks the tests added
+     for them. When the implement commit adds only new tests to what a
+     `--staged` run mutated, the diff is empty at the implement commit, and
+     the reruns are the whole check.
+  3. From the second round on, the verifier uses the diff from the commit
+     the previous round audited (`<audited>`) to the head.
+  4. Round 1 of a rebase audit (below) uses the conflict-resolution diff.
+
+  In items 2 and 3, the diff from `<audited>` to the head is the round's fix
+  diff, and the earlier diff is the whole change up to `<audited>`, from
+  `git merge-base <audited> <target>`, where `<target>` is the PR's target
+  branch. For code the fix diff does not touch, the earlier outcomes (the
+  implementer's run and every earlier round's) carry forward: cite the run
+  they come from and quote each `MISSED` line.
+- The first round mutates the whole change's diff, as the implementer's run
+  does, when no implementer's run covers the change (`implement-change`
+  step 4 did not run it, or `cargo mutants --version` failed), and in
+  round 1 of a restarted loop (`implement-change` step 7), whose auditors do
+  not get earlier mutation results.
+- A round that uses a fix diff runs the whole change's diff instead when any
+  of these holds:
+  - In the first round after a `--staged` run, the implement commit changes
+    more than new tests since the run: the run's `selection.diff` differs,
+    in code other than added tests, from
+    `git diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <base> <implement commit>`,
+    where `<base>` is `git merge-base <implement commit> <target>`. Those
+    options are the ones the script writes `selection.diff` with, so equal
+    trees give equal diffs whatever the user's git settings. The implement
+    commit's body says whether they differ (`implement-change` step 4), and
+    the verifier checks it.
   - Target commits entered the branch after `<audited>`, by a merge or a
     rebase: `git merge-base HEAD <target>` differs from
     `git merge-base <audited> <target>`. The script refuses the fix diff then.
@@ -509,8 +544,9 @@ working tree:
     a function inside the earlier hunks does not require it, and its callers'
     outcomes carry forward as they are.
 
-  The whole-change rerun keeps the round's time budget (below):
-  `--whole --budget 30`.
+  From the second round on, the whole-change rerun keeps the round's time
+  budget (below): `--whole --budget 30`. In the first round it is not
+  time-boxed: `--whole`.
 - An earlier `MISSED` mutant stays missed until a run shows it caught, so
   each round reruns by name the ones its fix claims to cover. A mutant's name
   is its file and mutation text, not its line number, which a fix can move.
@@ -548,11 +584,13 @@ working tree:
   forward, and one that was not is new evidence. Its stress probes cover the
   input boundaries the diff touches. Later rounds follow the second-round
   rules.
-- Time budgets. The implementer's run and the first round are not
-  time-boxed, except round 1 of a rebase audit, whose mutation checks
-  (cargo-mutants runs and hand mutations) get 20 minutes; its stress probes
-  fall outside them. From the second round on, each auditor's mutation and
-  stress checks together get 30 minutes of wall-clock time: its
+- Time budgets. The implementer's run is not time-boxed, and neither is a
+  first round that mutates the whole change's diff, for any of the reasons
+  above. In a first round that uses the diff since the implementer's run,
+  each auditor's mutation checks (cargo-mutants runs and hand mutations) get
+  30 minutes, and in round 1 of a rebase audit they get 20; in both, the
+  stress probes fall outside them. From the second round on, each auditor's
+  mutation and stress checks together get 30 minutes of wall-clock time: its
   cargo-mutants runs, its hand mutations, and its probes that generate many
   inputs or large ones. Parallel auditors in one round still take about 30
   minutes. The first round probes every input boundary the scope statement
@@ -562,11 +600,15 @@ working tree:
 - A budgeted round spends its time in this order, and stops when the time
   runs out:
   1. reruns by name of the earlier `MISSED` mutants the fix claims to cover
-     and of the mutants an earlier round left untested;
+     (in the first round, every `MISSED` mutant of the implementer's run)
+     and of the mutants an earlier run left untested;
   2. the diff the round needs, leaving about 10 minutes for step 3;
   3. the hand mutations and stress probes an earlier round left undone, then
-     the hand mutations this diff needs (see below), then this round's stress
-     probes.
+     the hand mutations this diff needs (see below; in the first round, those
+     the whole change needs, since the implementer's run makes none), then
+     this round's stress probes. In a first round and in round 1 of a rebase
+     audit, the stress probes fall outside the budget: they run after it,
+     however long the mutation checks took.
 
   One `scripts/mutants.py run` call does steps 1 and 2 (`--missed`,
   `--untested`), with a budget of 30 minutes for `--since` and 20 for
