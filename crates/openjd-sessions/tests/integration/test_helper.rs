@@ -155,7 +155,10 @@ fn background_inheriting_output_cmd(
         serde_json::json!({
             "token": TEST_TOKEN,
             "command": "cmd",
-            "args": ["/d", "/c", format!("call \"{}\"", direct_script.display())],
+            // `call` and the path are separate arguments. A single `call "<path>"`
+            // argument would reach cmd.exe with its quotes escaped as `\"`, which
+            // cmd.exe does not understand.
+            "args": ["/d", "/c", "call", direct_script.to_string_lossy()],
             "env": {},
             "cwd": tmp_cwd(),
         })
@@ -239,22 +242,36 @@ fn wait_until_zombie(pid: u32) {
     panic!("command {pid} did not exit while its parent was stopped");
 }
 
-/// Whether `pid` is running. A container's PID 1 may leave a killed orphan as a
-/// zombie, so Linux treats `Z` as exited instead of waiting for the pid to disappear.
+/// Whether `pid` is running at this moment. A container's PID 1 may leave a killed
+/// orphan as a zombie, so Linux treats `Z` as exited instead of waiting for the pid to
+/// disappear.
 #[cfg(unix)]
-fn process_is_alive(pid: i32) -> bool {
-    let nix_pid = nix::unistd::Pid::from_raw(pid);
-    for _ in 0..40 {
-        if nix::sys::signal::kill(nix_pid, None).is_err() {
-            return false;
-        }
-        #[cfg(target_os = "linux")]
-        if linux_process_state(pid as u32) == Some('Z') {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+fn process_is_running(pid: i32) -> bool {
+    if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if linux_process_state(pid as u32) == Some('Z') {
+        return false;
     }
     true
+}
+
+/// Wait for `pid` to exit, for at most five seconds, and return whether it did. The
+/// bound is a deadline rather than a count of sleeps, so a runner that oversleeps does
+/// not stretch it into a later step of the test.
+#[cfg(unix)]
+fn process_exits(pid: i32) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if !process_is_running(pid) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
 }
 
 #[cfg(unix)]
@@ -413,7 +430,7 @@ fn test_helper_action_ends_when_command_exits_with_output_still_open() {
     {
         let pid = recorded_pid(&pid_file);
         assert!(
-            process_is_alive(pid),
+            process_is_running(pid),
             "a descendant that outlives the command is left running"
         );
         terminate(pid);
@@ -488,7 +505,7 @@ fn test_helper_cancel_during_output_drain_kills_descendant() {
 
     #[cfg(unix)]
     assert!(
-        !process_is_alive(recorded_pid(&pid_file)),
+        process_exits(recorded_pid(&pid_file)),
         "TERMINATE kills the descendant's process group"
     );
 }
@@ -514,7 +531,7 @@ fn test_helper_notify_cancel_during_output_drain_waits_for_notify_period() {
     std::thread::sleep(std::time::Duration::from_millis(500));
     let pid = recorded_pid(&pid_file);
     assert!(
-        process_is_alive(pid),
+        process_is_running(pid),
         "the descendant is alive before the cancel"
     );
 
@@ -534,7 +551,7 @@ fn test_helper_notify_cancel_during_output_drain_waits_for_notify_period() {
         "the action should end at the notify deadline, took {elapsed:?}"
     );
     assert!(
-        !process_is_alive(pid),
+        process_exits(pid),
         "the escalation kills the descendant that ignored SIGTERM"
     );
 
@@ -570,7 +587,7 @@ fn test_helper_notify_cancel_outlasting_output_drain_escalates_after_action_ends
         "the action should end at the output drain deadline, took {elapsed:?}"
     );
     assert!(
-        process_is_alive(pid),
+        process_is_running(pid),
         "the descendant keeps its notify period after the action ended"
     );
 
@@ -580,7 +597,7 @@ fn test_helper_notify_cancel_outlasting_output_drain_escalates_after_action_ends
             .saturating_duration_since(std::time::Instant::now()),
     );
     assert!(
-        !process_is_alive(pid),
+        process_exits(pid),
         "the helper kills the descendant when the notify period ends"
     );
 
@@ -607,7 +624,7 @@ fn test_helper_notify_cancel_after_unobserved_command_exit_keeps_notify_period()
         "the remaining group should keep its notify period, took {elapsed:?}"
     );
     assert!(
-        !process_is_alive(descendant),
+        process_exits(descendant),
         "the escalation kills the descendant that ignored SIGTERM"
     );
 
@@ -635,7 +652,7 @@ fn test_helper_notify_cancel_after_unobserved_command_exit_ends_at_drain_deadlin
         "the action should end at the output drain deadline, took {elapsed:?}"
     );
     assert!(
-        process_is_alive(descendant),
+        process_is_running(descendant),
         "the descendant keeps its notify period after the action ended"
     );
 
@@ -645,7 +662,7 @@ fn test_helper_notify_cancel_after_unobserved_command_exit_ends_at_drain_deadlin
             .saturating_duration_since(std::time::Instant::now()),
     );
     assert!(
-        !process_is_alive(descendant),
+        process_exits(descendant),
         "the helper kills the descendant when the notify period ends"
     );
 
@@ -754,7 +771,7 @@ fn test_helper_notify_cancel_observes_command_exit_with_output_still_open() {
         "the action should end at the output drain deadline after the command's exit, took {elapsed:?}"
     );
     assert!(
-        process_is_alive(pid),
+        process_is_running(pid),
         "the rest of the notified group keeps its notify period after the command exits"
     );
 
@@ -764,7 +781,7 @@ fn test_helper_notify_cancel_observes_command_exit_with_output_still_open() {
             .saturating_duration_since(std::time::Instant::now()),
     );
     assert!(
-        !process_is_alive(pid),
+        process_exits(pid),
         "the helper kills the rest of the group when the notify period ends"
     );
 
