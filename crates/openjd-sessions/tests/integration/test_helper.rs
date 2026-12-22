@@ -360,14 +360,10 @@ fn wait_until_zombie(pid: u32) {
 /// disappear.
 #[cfg(unix)]
 fn process_is_running(pid: i32) -> bool {
-    if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
-        return false;
-    }
+    let running = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
     #[cfg(target_os = "linux")]
-    if linux_process_state(pid as u32) == Some('Z') {
-        return false;
-    }
-    true
+    let running = running && linux_process_state(pid as u32) != Some('Z');
+    running
 }
 
 /// Wait for `pid` to exit, for at most five seconds, and return whether it did. The
