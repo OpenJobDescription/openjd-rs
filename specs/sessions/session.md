@@ -584,8 +584,9 @@ action. The hook's symbol table starts from the wrapped entity's scope without t
 entity's own `Env.Param.*`, then layers the wrapper's frozen symbol table, its Environment
 parameter symbols, and its `let` bindings, so the hook sees the wrapper's values only. Each
 layer replaces the entries of the same name below it, so an entry of the wrapper's frozen
-symbol table replaces the mapped `Param.*` of a PATH Job Parameter of the same name (job
-creation writes no such entry). The frozen symbol table is read off the *stored*
+symbol table replaces the mapped `Param.*` of a PATH Job Parameter of the same name
+(`openjd_model::build_symbol_table`, which job creation's symbol tables come from, writes no
+`Param.*` entry for a PATH or LIST[PATH] Job Parameter). The frozen symbol table is read off the *stored*
 `Environment`, which is why §Enter stores the `resolved_symtab` argument on it: a
 wrapper's own `Param.*` reaches its hooks.
 The wrapper's embedded files are handled separately via a per-wrap-environment

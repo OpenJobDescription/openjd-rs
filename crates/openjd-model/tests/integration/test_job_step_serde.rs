@@ -201,6 +201,8 @@ fn resolved_symtab_that_is_not_an_array_does_not_deserialize() {
         ("\"x\"", "string \"x\""),
         ("{}", "map"),
         ("3", "a number"),
+        ("true", "boolean `true`"),
+        ("false", "boolean `false`"),
     ] {
         let err = serde_json::from_str::<Step>(&format!(
             r#"{{"name":"S","resolvedSymTab":{value},"script":{{"actions":{{"onRun":{{"command":"echo"}}}}}}}}"#

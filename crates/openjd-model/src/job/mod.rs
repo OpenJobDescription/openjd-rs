@@ -173,9 +173,9 @@ pub struct Step {
     /// PATH `Param.X`. The session deserializes this with
     /// PathFormat::host() and layers Session.* and Task.* values on top at
     /// runtime. Every Task of the Step runs with it
-    /// (`Session::run_task`). Job creation always writes it, and a Job's
-    /// JSON must have it as a JSON array: a Step whose `resolvedSymTab` key
-    /// is missing, `null` or not an array does not deserialize.
+    /// (`Session::run_task`). Job creation always writes it, and a Step
+    /// whose `resolvedSymTab` key is missing, `null` or not a JSON array
+    /// does not deserialize.
     #[serde(
         rename = "resolvedSymTab",
         deserialize_with = "deserialize_resolved_symtab"
@@ -828,9 +828,8 @@ pub struct Environment {
     /// Session enters the Environment with; with them it is the `base` of
     /// [`EnvironmentParameterValues::environment_symbol_table`].
     /// [`convert_environment`](crate::job::create_job::convert_environment)
-    /// gives an empty symbol table. A Job's JSON must have it as a JSON
-    /// array: an Environment whose `resolvedSymTab` key is missing, `null` or
-    /// not an array does not deserialize.
+    /// gives an empty symbol table. An Environment whose `resolvedSymTab` key
+    /// is missing, `null` or not a JSON array does not deserialize.
     #[serde(
         rename = "resolvedSymTab",
         deserialize_with = "deserialize_resolved_symtab"

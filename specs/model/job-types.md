@@ -118,8 +118,9 @@ Contents include `RawParam.*`, non-PATH `Param.*` values, `Job.Name`, `Job.EnvNa
 (ENV_PARAMS), `Step.Name`, and let bindings. PATH-typed `Param.*` entries and any `apply_path_mapping` results are excluded
 because path mapping rules aren't available until session time. The session layers these
 plus `Session.*` and `Task.*` values on top at runtime, and builds no other job-scope symbol, so
-the symbol table is required: job creation writes it for every Step, and a Step in a Job's JSON
-whose `resolvedSymTab` is missing, `null` or not a JSON array does not deserialize.
+the symbol table is required: job creation writes it for every Step, and a `Step` whose
+`resolvedSymTab` is missing, `null` or not a JSON array does not deserialize (`job::Job` itself is
+serialize-only).
 
 The type is `SerializedSymbolTable` (not `SymbolTable`) — a wire-format type serialized as
 `[{"name": str, "value": ..., "type": str}]` for cross-host transfer in a Python-compatible
@@ -408,7 +409,7 @@ included instead. Job creation writes it for every Environment: a Job Environmen
 the Job's scope, and a Step Environment's from its Step's scope, so a Step Environment's
 holds the Step's `let` values and `Step.Name` it references. The step's `resolved_symtab`
 also carries the symbols its step environments reference, collected from the same fields.
-An Environment in a Job's JSON whose `resolvedSymTab` is missing, `null` or not a JSON array does not deserialize.
+An `Environment` whose `resolvedSymTab` is missing, `null` or not a JSON array does not deserialize.
 
 ### EmbeddedFile, CancelationMode
 
