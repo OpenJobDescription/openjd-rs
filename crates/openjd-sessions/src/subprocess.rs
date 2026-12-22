@@ -25,12 +25,19 @@ use crate::session_log;
 use crate::session_user::SessionUser;
 use std::sync::Arc;
 
-/// Grace time to wait for `c.wait()` to reap the child when the stdout
-/// read loop exited through a non-kill path (natural EOF, read error) or
-/// after a `NotifyThenTerminate` cancellation where the process may still
-/// be winding down gracefully in response to the notify signal. Used
-/// when no terminate has been issued yet from inside the stdout-read
-/// loop.
+/// Grace time to drain the command's output after the command exits.
+///
+/// A descendant may inherit the stream and keep it open, so command exit starts a
+/// bounded output drain. Output reaching EOF first does not start a command-exit timer:
+/// the command keeps running until it exits, times out, or is canceled.
+///
+/// The same value bounds the final wait for the command when the read loop ended without
+/// its exit status and without a terminate having been sent: at the drain deadline of a
+/// `NotifyThenTerminate` cancel, or on an error waiting for the command. The command is
+/// terminated after that wait.
+///
+/// Mirrors `helper/src/runner_common.rs::OUTPUT_DRAIN_AFTER_COMMAND_EXIT`; the
+/// `helper_output_drain_grace_matches_subprocess` test pins the crate-local copies together.
 const STDOUT_GRACE_TIME: Duration = Duration::from_secs(5);
 
 /// Grace time to wait for `c.wait()` to reap the child after we have
@@ -274,18 +281,28 @@ mod platform {
         .map_err(std::io::Error::other)
     }
 
+    /// The pinned identity of the command process. POSIX kills address the process
+    /// group, which `setsid` gave the command, so there is nothing to pin.
+    #[derive(Clone, Copy)]
+    pub struct RootIdentity;
+
+    /// Pin the command's identity right after spawn. A no-op on POSIX.
+    pub fn pin_root_identity(_pid: i32) -> RootIdentity {
+        RootIdentity
+    }
+
     /// Send SIGKILL to the process group.
-    pub fn send_terminate(pid: i32) {
+    pub fn send_terminate(pid: i32, _root_identity: RootIdentity) {
         let _ = terminate_process_group(pid);
     }
 
     /// Send SIGTERM to the process group.
-    pub fn send_notify(pid: i32) {
+    pub fn send_notify(pid: i32, _root_identity: RootIdentity) {
         let _ = notify_process_group(pid);
     }
 
     /// Spawn a delayed SIGKILL after a grace period.
-    pub fn spawn_delayed_terminate(pid: i32, delay: Duration) {
+    pub fn spawn_delayed_terminate(pid: i32, delay: Duration, _root_identity: RootIdentity) {
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
             let _ = terminate_process_group(pid);
@@ -400,40 +417,48 @@ mod platform {
         }
     }
 
+    /// The command's creation time, read right after spawn while the live `Child`
+    /// pins its PID. Tree kills pass it as the root identity so they still find the
+    /// command's descendants after the command has exited and been reaped (a reaped
+    /// `tokio::process::Child` no longer holds the process handle). `None` means the
+    /// query was denied, for example for a protected process. See
+    /// specs/sessions/subprocess.md § Root identity.
+    pub type RootIdentity = Option<u64>;
+
+    /// Pin the command's identity right after spawn.
+    pub fn pin_root_identity(pid: i32) -> RootIdentity {
+        super::process_tree_win::process_creation_time(pid as u32)
+    }
+
     /// Terminate: kill the entire process tree.
-    pub fn send_terminate(pid: i32) {
-        // The caller's live `Child` pins the root's PID, so pass no identity.
-        kill_process_tree(pid as u32, None);
+    pub fn send_terminate(pid: i32, root_identity: RootIdentity) {
+        kill_process_tree(pid as u32, root_identity);
     }
 
     /// Notify: send CTRL_BREAK_EVENT for graceful shutdown.
-    pub fn send_notify(pid: i32) {
+    pub fn send_notify(pid: i32, root_identity: RootIdentity) {
         if !send_ctrl_break(pid as u32) {
             log::warn!(target: "openjd.sessions", "Failed to send CTRL_BREAK to pid {pid}, falling back to terminate");
-            send_terminate(pid);
+            send_terminate(pid, root_identity);
         }
     }
 
-    /// Delayed terminate: kill the process tree after a grace period.
-    ///
-    /// Reads the root's creation time now, while the caller's live `Child`
-    /// pins the PID, and passes it to the kill as the pinned identity. See
-    /// specs/sessions/subprocess.md § Root identity.
-    pub fn spawn_delayed_terminate(pid: i32, delay: Duration) {
-        let root_identity = super::process_tree_win::process_creation_time(pid as u32);
+    /// Delayed terminate: kill the process tree after a grace period, validated
+    /// against the identity pinned at spawn so a PID recycled during the grace
+    /// period is never walked.
+    pub fn spawn_delayed_terminate(pid: i32, delay: Duration, root_identity: RootIdentity) {
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
             match root_identity {
                 Some(ct) => {
                     // collect_tree_validated re-reads the root and walks
-                    // nothing unless it still reports `ct`.
+                    // nothing unless it still reports `ct`, or seeds the walk
+                    // with `ct` when the root has exited.
                     kill_process_tree(pid as u32, Some(ct));
                 }
                 None => {
-                    // The held `Child` keeps the creation time readable, so
-                    // `None` means the query was denied. With nothing to pin,
-                    // don't walk the tree.
-                    log::warn!(target: "openjd.sessions", "Delayed terminate for pid {pid}: root creation time could not be queried at schedule time (access denied?); no identity to validate against, so the tree will not be walked after the grace period");
+                    // With nothing to pin, don't walk the tree.
+                    log::warn!(target: "openjd.sessions", "Delayed terminate for pid {pid}: root creation time could not be queried at spawn (access denied?); no identity to validate against, so the tree will not be walked after the grace period");
                 }
             }
         });
@@ -577,9 +602,12 @@ pub(crate) fn format_command_for_log(args: &[String]) -> String {
 /// Run a subprocess asynchronously with real-time stdout streaming through an ActionFilter.
 ///
 /// Spawns the process with merged environment variables, streams stdout line-by-line
-/// through the ActionFilter, supports cancellation and timeout, uses process groups
-/// (setsid) for proper signal delivery, and handles stdout grace time for detached
-/// grandchild processes.
+/// through the ActionFilter, supports cancellation and timeout, and uses process groups
+/// (setsid) for proper signal delivery. The command's exit decides the action's status.
+/// After that exit, stdout is drained for at most `STDOUT_GRACE_TIME` before this
+/// function returns the result, so a descendant that inherited stdout cannot hold the
+/// action open. If stdout reaches EOF first, the command keeps running until it exits,
+/// times out, or is canceled.
 ///
 /// Parsed `ActionMessage` values are sent through `message_tx` in real-time as
 /// stdout lines are processed.
@@ -701,6 +729,8 @@ pub async fn run_subprocess(
         (Some(c), p, stdout)
     };
 
+    let root_identity = pin_root_identity(pid);
+
     session_log!(
         info,
         session_id,
@@ -732,6 +762,7 @@ pub async fn run_subprocess(
     let mut terminate_sent = false;
     let mut stdout_collected = String::new();
     let mut saw_fail = false;
+    let mut command_exit_status = None;
 
     if let Some(stdout) = stdout_for_reading {
         let mut reader = BufReader::new(stdout);
@@ -753,11 +784,48 @@ pub async fn run_subprocess(
         let drain_deadline = tokio::time::sleep(Duration::MAX);
         tokio::pin!(drain_deadline);
 
+        // The loop ends after the command has exited and its output is settled. If the
+        // command exits first, `command_exit_drain_deadline` bounds how long output is
+        // drained from descendants that inherited the stream. If stdout reaches EOF
+        // first, the loop keeps waiting for command exit while cancel and timeout remain
+        // selectable. `Child::wait` is cancel-safe, so the pinned future survives other
+        // branches winning the select.
+        let have_child = child.is_some();
+        let command_wait = async {
+            match child.as_mut() {
+                Some(command) => command.wait().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(command_wait);
+        let command_exit_drain_deadline = tokio::time::sleep(Duration::MAX);
+        tokio::pin!(command_exit_drain_deadline);
+        let mut stdout_done = false;
+
+        let mut process_buffered_line = |pending_line: &mut BoundedLine| {
+            // `take_text` drops the newline or a Windows `\r` and empties the line.
+            let line = take_text(pending_line);
+            let (display, pass_through) =
+                process_line(&line, filter, session_id, &message_tx, &mut saw_fail);
+            if pass_through && filter.min_log_level() <= 20 {
+                session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
+            }
+            if config.debug_collect_stdout {
+                stdout_collected.push_str(&display);
+                stdout_collected.push('\n');
+            }
+        };
+
         loop {
             tokio::select! {
                 biased;
 
                 _ = &mut drain_deadline, if cancel_requested => {
+                    // A descendant outside the process group can still hold stdout
+                    // here; flush the newline-less final line like the other exits.
+                    if pending_line.is_started() {
+                        process_buffered_line(&mut pending_line);
+                    }
                     session_log!(info, session_id, LogContent::PROCESS_CONTROL,
                         "Stdout drain grace period expired, stopping read loop");
                     break;
@@ -772,12 +840,12 @@ pub async fn run_subprocess(
                     match (&config.cancel_method, time_limit) {
                         (_, Some(limit)) if limit.is_zero() => {
                             session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Urgent cancel (time_limit=0), sending SIGKILL to process group {}", pid);
-                            send_terminate(pid);
+                            send_terminate(pid, root_identity);
                             terminate_sent = true;
                         }
                         (CancelMethod::Terminate, _) => {
                             session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Sending SIGKILL to process group {}", pid);
-                            send_terminate(pid);
+                            send_terminate(pid, root_identity);
                             terminate_sent = true;
                         }
                         (CancelMethod::NotifyThenTerminate { terminate_delay }, _) => {
@@ -789,8 +857,8 @@ pub async fn run_subprocess(
                                 write_cancel_info(dir, delay);
                             }
                             session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Sending SIGTERM to process group {} (grace period: {:?})", pid, delay);
-                            send_notify(pid);
-                            spawn_delayed_terminate(pid, delay);
+                            send_notify(pid, root_identity);
+                            spawn_delayed_terminate(pid, delay, root_identity);
                             // Deliberately do NOT set terminate_sent here —
                             // the terminate is only scheduled (via
                             // `spawn_delayed_terminate`), not yet delivered.
@@ -807,51 +875,65 @@ pub async fn run_subprocess(
                     cancel_requested = true;
                     drain_deadline.as_mut().reset(tokio::time::Instant::now() + STDOUT_DRAIN_AFTER_KILL);
                     session_log!(info, session_id, LogContent::PROCESS_CONTROL, "Action timed out, sending SIGKILL to process group");
-                    send_terminate(pid);
+                    send_terminate(pid, root_identity);
                     terminate_sent = true;
                 }
 
-                n = read_line_capped(&mut reader, &mut pending_line) => {
-                    match n {
-                        Ok(false) => break, // EOF
-                        Ok(true) => {
-                            let line = take_text(&mut pending_line);
-                            let (display, pass_through) = process_line(&line, filter, session_id, &message_tx, &mut saw_fail);
-                            if pass_through && filter.min_log_level() <= 20 {
-                                session_log!(info, session_id, LogContent::COMMAND_OUTPUT, "{}", display);
+                status = &mut command_wait, if command_exit_status.is_none() => {
+                    match status {
+                        Ok(status) => {
+                            command_exit_status = Some(status);
+                            if stdout_done {
+                                break;
                             }
-                            if config.debug_collect_stdout {
-                                stdout_collected.push_str(&display);
-                                stdout_collected.push('\n');
-                            }
+                            command_exit_drain_deadline.as_mut().reset(
+                                tokio::time::Instant::now() + STDOUT_GRACE_TIME,
+                            );
                         }
                         Err(_) => break,
+                    }
+                }
+
+                _ = &mut command_exit_drain_deadline, if command_exit_status.is_some() => {
+                    if pending_line.is_started() {
+                        process_buffered_line(&mut pending_line);
+                    }
+                    session_log!(warn, session_id, LogContent::PROCESS_CONTROL,
+                        "Command exited but stdout is still open after {:?}; ending action",
+                        STDOUT_GRACE_TIME);
+                    break;
+                }
+
+                n = read_line_capped(&mut reader, &mut pending_line), if !stdout_done => {
+                    match n {
+                        // A line: one that ended with a newline, or the final,
+                        // newline-less one at EOF.
+                        Ok(true) => process_buffered_line(&mut pending_line),
+                        // EOF with no line started.
+                        Ok(false) => stdout_done = true,
+                        Err(_) => stdout_done = true,
+                    }
+                    if stdout_done && (command_exit_status.is_some() || !have_child) {
+                        break;
                     }
                 }
             }
         }
     }
 
-    // Wait for process to exit
-    let exit_status = if let Some(ref mut c) = child {
-        // If we already issued `send_terminate` from inside the read loop
-        // (timeout, urgent cancel, or Terminate cancel), the child should
-        // be dead and `c.wait()` just needs to reap it — a short bound
-        // is plenty. Otherwise give the full 5s to accommodate graceful
-        // shutdown (natural EOF or `NotifyThenTerminate`).
-        let grace = if terminate_sent {
-            STDOUT_GRACE_TIME_POST_TERMINATE
-        } else {
-            STDOUT_GRACE_TIME
-        };
-        match tokio::time::timeout(grace, c.wait()).await {
+    // The loop above returns the command's status unless it ended early on a wait error
+    // or a cancelation drain deadline. Reap the command here in those cases.
+    let exit_status = if command_exit_status.is_some() {
+        command_exit_status
+    } else if let Some(ref mut c) = child {
+        match tokio::time::timeout(final_wait_grace(terminate_sent), c.wait()).await {
             Ok(Ok(s)) => Some(s),
             Ok(Err(_)) => {
-                send_terminate(pid);
+                send_terminate(pid, root_identity);
                 None
             }
             Err(_) => {
-                send_terminate(pid);
+                send_terminate(pid, root_identity);
                 c.wait().await.ok()
             }
         }
@@ -903,6 +985,20 @@ pub async fn run_subprocess(
         exit_code,
         stdout: stdout_collected,
     })
+}
+
+/// How long the final wait of `run_subprocess` gives the command to exit before it is
+/// terminated. If the read loop already issued `send_terminate` (timeout, urgent
+/// cancel, or `Terminate` cancel), the child should be dead and only needs to be
+/// reaped, so the short `STDOUT_GRACE_TIME_POST_TERMINATE` is plenty. Otherwise the
+/// command gets `STDOUT_GRACE_TIME` to accommodate graceful shutdown
+/// (`NotifyThenTerminate`).
+fn final_wait_grace(terminate_sent: bool) -> Duration {
+    if terminate_sent {
+        STDOUT_GRACE_TIME_POST_TERMINATE
+    } else {
+        STDOUT_GRACE_TIME
+    }
 }
 
 pub(crate) fn process_line(
@@ -1468,6 +1564,628 @@ mod tests {
             }
             (result, msgs)
         })
+    }
+
+    /// Runs `sh -c <script>` with the given timeout and a cancel hook, returning the
+    /// result, the elapsed time, and the pid the script wrote to `$OPENJD_TEST_BG_PID_FILE`.
+    #[cfg(unix)]
+    async fn run_background_script(
+        script: &str,
+        timeout: Option<Duration>,
+        cancel_after: Option<Duration>,
+    ) -> (SubprocessResult, Duration, Option<i32>) {
+        run_background_script_with(script, timeout, cancel_after, CancelMethod::Terminate).await
+    }
+
+    #[cfg(unix)]
+    async fn run_background_script_with(
+        script: &str,
+        timeout: Option<Duration>,
+        cancel_after: Option<Duration>,
+        cancel_method: CancelMethod,
+    ) -> (SubprocessResult, Duration, Option<i32>) {
+        let run = run_background_script_canceled_at(
+            script,
+            timeout,
+            cancel_after.map(CancelAt::After),
+            cancel_method,
+        )
+        .await;
+        (run.result, run.elapsed, run.pid)
+    }
+
+    /// Runs `sh -c <script>` and cancels it once the script has created
+    /// `$OPENJD_TEST_BG_READY_FILE`, so the cancel finds the script's processes in the
+    /// state the test needs however long they took to start. Returns the result, the
+    /// time from the cancel to the end of the action, and the pid the script wrote to
+    /// `$OPENJD_TEST_BG_PID_FILE`.
+    #[cfg(unix)]
+    async fn run_background_script_canceled_when_ready(
+        script: &str,
+        cancel_method: CancelMethod,
+    ) -> (SubprocessResult, Duration, Option<i32>) {
+        let run =
+            run_background_script_canceled_at(script, None, Some(CancelAt::Ready), cancel_method)
+                .await;
+        let since_cancel = run
+            .since_cancel
+            .expect("the script signals that it is ready and is then canceled");
+        (run.result, since_cancel, run.pid)
+    }
+
+    /// When `run_background_script_canceled_at` cancels the action.
+    #[cfg(unix)]
+    enum CancelAt {
+        /// A fixed delay after the action starts.
+        After(Duration),
+        /// Once the script has created `$OPENJD_TEST_BG_READY_FILE`.
+        Ready,
+    }
+
+    /// What `run_background_script_canceled_at` observed.
+    #[cfg(unix)]
+    struct BackgroundRun {
+        result: SubprocessResult,
+        /// From the start of the action to its end.
+        elapsed: Duration,
+        /// From the cancel to the end of the action; `None` if the action ended first.
+        since_cancel: Option<Duration>,
+        /// The pid the script wrote to `$OPENJD_TEST_BG_PID_FILE`.
+        pid: Option<i32>,
+    }
+
+    /// Runs `sh -c <script>` with the given timeout and cancels it as `cancel_at` says.
+    /// `$OPENJD_TEST_BG_PID_FILE`, `$OPENJD_TEST_BG_READY_FILE` and
+    /// `$OPENJD_TEST_BG_DETACHED_FILE` name files the script can create in a temporary
+    /// directory.
+    #[cfg(unix)]
+    async fn run_background_script_canceled_at(
+        script: &str,
+        timeout: Option<Duration>,
+        cancel_at: Option<CancelAt>,
+        cancel_method: CancelMethod,
+    ) -> BackgroundRun {
+        let (msg_tx, _) = mpsc::unbounded_channel();
+        let mut filter = ActionFilter::new("test", true, false);
+        let token = CancellationToken::new();
+        let tempdir = tempfile::tempdir().unwrap();
+        let pid_file = tempdir.path().join("background.pid");
+        let ready_file = tempdir.path().join("ready");
+        let detached_file = tempdir.path().join("detached");
+        let mut env_vars = HashMap::new();
+        for (name, path) in [
+            ("OPENJD_TEST_BG_PID_FILE", &pid_file),
+            ("OPENJD_TEST_BG_READY_FILE", &ready_file),
+            ("OPENJD_TEST_BG_DETACHED_FILE", &detached_file),
+        ] {
+            env_vars.insert(name.into(), Some(path.to_string_lossy().into_owned()));
+        }
+        let config = SubprocessConfig {
+            args: vec!["sh".into(), "-c".into(), script.into()],
+            env_vars,
+            working_dir: None,
+            timeout,
+            user: None,
+            cancel_method,
+            cancel_request_rx: None,
+            debug_collect_stdout: true,
+        };
+        let cancel_task = cancel_at.map(|cancel_at| {
+            let t = token.clone();
+            tokio::spawn(async move {
+                match cancel_at {
+                    CancelAt::After(delay) => tokio::time::sleep(delay).await,
+                    CancelAt::Ready => {
+                        while !ready_file.exists() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    }
+                }
+                t.cancel();
+                std::time::Instant::now()
+            })
+        });
+
+        let start = std::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            run_subprocess(config, &mut filter, "test", msg_tx, token),
+        )
+        .await
+        .expect("the action should finish within the test bound")
+        .unwrap();
+        let end = std::time::Instant::now();
+        let since_cancel = match cancel_task {
+            Some(task) if task.is_finished() => task
+                .await
+                .ok()
+                .map(|canceled_at| end.saturating_duration_since(canceled_at)),
+            Some(task) => {
+                task.abort();
+                None
+            }
+            None => None,
+        };
+        let pid = std::fs::read_to_string(pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok());
+        BackgroundRun {
+            result,
+            elapsed: end.duration_since(start),
+            since_cancel,
+            pid,
+        }
+    }
+
+    /// Read the state field from `/proc/<pid>/stat` on Linux.
+    #[cfg(target_os = "linux")]
+    fn linux_process_state(pid: i32) -> Option<char> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // "pid (comm) S ...": read after ')' because comm can contain spaces.
+        stat.rsplit(')')
+            .next()
+            .and_then(|rest| rest.trim_start().chars().next())
+    }
+
+    /// Whether `pid` is running. A container's PID 1 may leave a killed orphan as a
+    /// zombie, so Linux treats `Z` as exited instead of waiting for the pid to disappear.
+    #[cfg(unix)]
+    fn process_is_alive(pid: i32) -> bool {
+        let nix_pid = nix::unistd::Pid::from_raw(pid);
+        for _ in 0..40 {
+            if nix::sys::signal::kill(nix_pid, None).is_err() {
+                return false;
+            }
+            #[cfg(target_os = "linux")]
+            if linux_process_state(pid) == Some('Z') {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+
+    /// A zombie still responds to signal 0 but is not running; this is the state a
+    /// container can leave a killed orphan in when PID 1 does not reap promptly.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_process_is_alive_treats_zombie_as_exited() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawn child");
+        let pid = child.id() as i32;
+        for _ in 0..100 {
+            if linux_process_state(pid) == Some('Z') {
+                assert!(!process_is_alive(pid));
+                child.wait().expect("reap child");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = child.wait();
+        panic!("child {pid} did not become a zombie before being reaped");
+    }
+
+    #[cfg(unix)]
+    fn terminate(pid: i32) {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGTERM,
+        );
+    }
+
+    /// SIGKILL a descendant the action left running outside the command's process group.
+    #[cfg(unix)]
+    fn kill(pid: i32) {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+
+    /// A 30-second sleep in its own session, so it survives the kill of the command's
+    /// process group and keeps the inherited stdout open. It creates
+    /// `$OPENJD_TEST_BG_DETACHED_FILE` once it has left the group. Uses Python's
+    /// `os.setsid` because macOS has no `setsid(1)`.
+    #[cfg(unix)]
+    const DETACHED_SLEEP: &str = r#"python3 -c 'import os, pathlib; os.setsid(); pathlib.Path(os.environ["OPENJD_TEST_BG_DETACHED_FILE"]).touch(); os.execvp("sleep", ["sleep", "30"])'"#;
+
+    /// Shell text that waits until `DETACHED_SLEEP` has left the command's process group.
+    #[cfg(unix)]
+    const WAIT_UNTIL_DETACHED: &str =
+        r#"while [ ! -e "$OPENJD_TEST_BG_DETACHED_FILE" ]; do sleep 0.01; done"#;
+
+    /// Shell text that tells `run_background_script_canceled_when_ready` to cancel.
+    #[cfg(unix)]
+    const SIGNAL_READY: &str = r#": > "$OPENJD_TEST_BG_READY_FILE""#;
+
+    /// The command exits while a descendant holds stdout open: the action ends after
+    /// the grace period with the command's own exit status and the descendant alive.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_ends_when_command_exits_with_stdout_still_open() {
+        let (result, elapsed, pid) = run_background_script(
+            r#"(sleep 1; printf descendant_tail; sleep 30) & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done; exit 7"#,
+            Some(Duration::from_secs(12)),
+            None,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Failed);
+        assert_eq!(
+            result.exit_code,
+            Some(7),
+            "the command's own status is reported"
+        );
+        assert_eq!(result.stdout, "command_done\ndescendant_tail\n");
+        // The command exits as soon as it starts, and the output drain ends the action
+        // five seconds later: sooner, or a second or more later, fails here.
+        assert!(
+            elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(6),
+            "took {elapsed:?}"
+        );
+        assert!(
+            process_is_alive(pid),
+            "a descendant that outlives the command is left running"
+        );
+        terminate(pid);
+    }
+
+    /// The command writes a newline-less line and exits while a descendant holds stdout;
+    /// the line is flushed when the drain deadline ends the action.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_flushes_trailing_output_at_drain_deadline() {
+        let (result, elapsed, pid) = run_background_script(
+            r#"sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; printf command_done"#,
+            None,
+            None,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Success);
+        assert_eq!(result.stdout, "command_done\n");
+        assert!(elapsed >= STDOUT_GRACE_TIME, "took {elapsed:?}");
+        terminate(pid);
+    }
+
+    /// The same loop exit with nothing buffered: no empty line is emitted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_drain_deadline_emits_no_empty_line() {
+        let (result, elapsed, pid) = run_background_script(
+            r#"sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#,
+            None,
+            None,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Success);
+        assert_eq!(result.stdout, "command_done\n", "no spurious empty line");
+        assert!(elapsed >= STDOUT_GRACE_TIME, "took {elapsed:?}");
+        terminate(pid);
+    }
+
+    /// A cancel's drain deadline ends the loop while a descendant outside the process
+    /// group still holds stdout: the newline-less line buffered before the cancel is
+    /// flushed at that exit too. The cancel waits until the descendant has left the
+    /// group and the command has written the line. The deadline is one second after the
+    /// cancel: a loop that ends sooner, or a second or more later, fails here.
+    /// `cancel_drain_and_final_wait_durations` pins the exact value.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_flushes_trailing_output_at_cancel_drain_deadline() {
+        let (result, since_cancel, pid) = run_background_script_canceled_when_ready(
+            &format!(
+                r#"{DETACHED_SLEEP} & echo $! > "$OPENJD_TEST_BG_PID_FILE"; {WAIT_UNTIL_DETACHED}; printf partial_line; {SIGNAL_READY}; sleep 30"#
+            ),
+            CancelMethod::Terminate,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert_eq!(
+            result.stdout, "partial_line\n",
+            "the buffered line is flushed when the cancel drain deadline ends the loop"
+        );
+        assert!(
+            since_cancel >= Duration::from_secs(1) && since_cancel < Duration::from_secs(2),
+            "took {since_cancel:?} after the cancel"
+        );
+        kill(pid);
+    }
+
+    /// An action timeout arms the same drain deadline as a cancel. The timeout kills the
+    /// command's process group while a descendant outside the group still holds stdout,
+    /// so the loop ends at the drain deadline one second after the timeout, with the
+    /// buffered newline-less line flushed. An action that ends sooner, or a second or
+    /// more later, fails here; `cancel_drain_and_final_wait_durations` pins the exact
+    /// value. The three-second timeout leaves `python3` time to start: a descendant
+    /// that had not left the group by then would be killed with it, and the action
+    /// would end at EOF, before the lower bound.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_timeout_drain_deadline_ends_loop_after_one_second() {
+        let timeout = Duration::from_secs(3);
+        let (result, elapsed, pid) = run_background_script(
+            &format!(
+                r#"{DETACHED_SLEEP} & echo $! > "$OPENJD_TEST_BG_PID_FILE"; {WAIT_UNTIL_DETACHED}; printf partial_line; sleep 30"#
+            ),
+            Some(timeout),
+            None,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+        // The timeout kills the command's group, not this descendant's new group.
+        kill(pid);
+
+        assert_eq!(result.state, ActionState::Timeout);
+        assert_eq!(
+            result.stdout, "partial_line\n",
+            "the buffered line is flushed when the timeout's drain deadline ends the loop"
+        );
+        assert!(
+            elapsed >= timeout + Duration::from_secs(1)
+                && elapsed < timeout + Duration::from_secs(2),
+            "took {elapsed:?}"
+        );
+    }
+
+    /// The same loop exit with nothing buffered: no empty line is emitted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_cancel_drain_deadline_emits_no_empty_line() {
+        let (result, since_cancel, pid) = run_background_script_canceled_when_ready(
+            &format!(
+                r#"{DETACHED_SLEEP} & echo $! > "$OPENJD_TEST_BG_PID_FILE"; {WAIT_UNTIL_DETACHED}; echo marker; {SIGNAL_READY}; sleep 30"#
+            ),
+            CancelMethod::Terminate,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert_eq!(result.stdout, "marker\n", "no spurious empty line");
+        assert!(
+            since_cancel >= STDOUT_DRAIN_AFTER_KILL,
+            "the cancel drain deadline ended the loop, took {since_cancel:?} after the cancel"
+        );
+        kill(pid);
+    }
+
+    /// The descendant closes stdout within the grace period: the newline-less line that
+    /// `read_line_capped` had buffered when the command-exit branch won is handed on at
+    /// EOF, and the action ends at EOF rather than at the drain deadline.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_flushes_trailing_output_at_eof_after_command_exit() {
+        let (result, elapsed, _) =
+            run_background_script("sleep 1 & printf command_done", None, None).await;
+
+        assert_eq!(result.state, ActionState::Success);
+        assert_eq!(result.stdout, "command_done\n");
+        assert!(
+            elapsed >= Duration::from_millis(900) && elapsed < STDOUT_GRACE_TIME,
+            "took {elapsed:?}"
+        );
+    }
+
+    /// A timeout that fires during the post-exit drain still terminates the descendant
+    /// and reports Timeout.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_timeout_during_drain_kills_descendant() {
+        let (result, elapsed, pid) = run_background_script(
+            r#"sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#,
+            Some(Duration::from_secs(1)),
+            None,
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Timeout);
+        assert!(result.stdout.contains("command_done"));
+        assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
+        assert!(!process_is_alive(pid), "timeout kills the process group");
+    }
+
+    /// A cancel that arrives during the post-exit drain still terminates the descendant
+    /// and reports Canceled.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_cancel_during_drain_kills_descendant() {
+        let (result, elapsed, pid) = run_background_script(
+            r#"sleep 30 & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#,
+            None,
+            Some(Duration::from_millis(500)),
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
+        assert!(!process_is_alive(pid), "cancel kills the process group");
+    }
+
+    /// A notify cancel that arrives during the post-exit drain reports Canceled and the
+    /// delayed terminate kills a descendant that ignored the notify signal. The cancel
+    /// waits until the descendant ignores SIGTERM.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_notify_cancel_during_drain_kills_descendant_after_delay() {
+        let (result, since_cancel, pid) = run_background_script_canceled_when_ready(
+            r#"python3 -c 'import os, pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(os.environ["OPENJD_TEST_BG_READY_FILE"]).touch(); time.sleep(30)' & echo $! > "$OPENJD_TEST_BG_PID_FILE"; echo command_done"#,
+            CancelMethod::NotifyThenTerminate {
+                terminate_delay: Duration::from_secs(2),
+            },
+        )
+        .await;
+        let pid = pid.expect("the script records the descendant pid");
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert!(
+            since_cancel < Duration::from_secs(6),
+            "took {since_cancel:?} after the cancel"
+        );
+        // The delayed terminate fires two seconds after the cancel.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(
+            !process_is_alive(pid),
+            "the delayed terminate kills the descendant that ignored SIGTERM"
+        );
+    }
+
+    /// The command closes stdout and keeps running: the timeout still applies while the
+    /// runtime waits for it to exit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_timeout_still_applies_after_stdout_eof() {
+        let (result, elapsed, _) = run_background_script(
+            "exec >/dev/null 2>&1; sleep 30",
+            Some(Duration::from_secs(1)),
+            None,
+        )
+        .await;
+
+        assert_eq!(result.state, ActionState::Timeout);
+        assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
+    }
+
+    /// The command closes stdout and keeps running: a cancel is still acted on at once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_cancel_still_applies_after_stdout_eof() {
+        let (result, elapsed, _) = run_background_script(
+            "exec >/dev/null 2>&1; sleep 30",
+            None,
+            Some(Duration::from_millis(500)),
+        )
+        .await;
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
+    }
+
+    /// The command closes stdout and keeps working, with no timeout or cancel: the action
+    /// waits for it and ends with its own exit status. The command works for longer than
+    /// `STDOUT_GRACE_TIME`, the bound that applies in the other order, and reports that
+    /// it reached its end through `$OPENJD_TEST_BG_PID_FILE`. Unix only, like the other
+    /// tests here that run `sh`;
+    /// `test_run_subprocess_waits_for_command_that_redirected_its_output` in
+    /// `tests/integration/test_session.rs` covers this case on every platform.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_waits_for_command_that_closed_stdout() {
+        let work = STDOUT_GRACE_TIME + Duration::from_secs(1);
+        let (result, elapsed, finished) = run_background_script(
+            &format!(
+                r#"exec >/dev/null 2>&1; sleep {}; echo 1 > "$OPENJD_TEST_BG_PID_FILE"; exit 7"#,
+                work.as_secs()
+            ),
+            None,
+            None,
+        )
+        .await;
+
+        assert_eq!(result.state, ActionState::Failed);
+        assert_eq!(
+            result.exit_code,
+            Some(7),
+            "the command's own status is reported"
+        );
+        assert_eq!(finished, Some(1), "the command ran to its end");
+        // The action ends when the command exits. The upper bound is below
+        // `work + STDOUT_GRACE_TIME`, where an output drain started at that exit would
+        // end it.
+        assert!(
+            elapsed >= work && elapsed < work + STDOUT_GRACE_TIME - Duration::from_secs(1),
+            "took {elapsed:?}"
+        );
+    }
+
+    /// A notify cancel after the command closed stdout: the command exits on its own in
+    /// response to the notification and the action reports its exit code. The command
+    /// takes four seconds to exit, which is past the cancel's drain deadline
+    /// (`STDOUT_DRAIN_AFTER_KILL`) plus `STDOUT_GRACE_TIME_POST_TERMINATE`: the final
+    /// wait gives a notified command `STDOUT_GRACE_TIME`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_notify_cancel_after_stdout_eof_lets_command_exit() {
+        let (result, elapsed, _) = run_background_script_with(
+            "exec >/dev/null 2>&1; trap 'sleep 4; exit 3' TERM; while :; do sleep 0.1; done",
+            None,
+            Some(Duration::from_millis(500)),
+            CancelMethod::NotifyThenTerminate {
+                terminate_delay: Duration::from_secs(20),
+            },
+        )
+        .await;
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert_eq!(
+            result.exit_code,
+            Some(3),
+            "the notified command exits on its own"
+        );
+        assert!(
+            elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(8),
+            "took {elapsed:?}"
+        );
+    }
+
+    /// A command that ignores the notify signal is terminated by the final wait, before
+    /// its 12-second notify period ends: the cancel's drain deadline ends the loop one
+    /// second after the cancel, and the final wait terminates the command five seconds
+    /// later. An action that ends more than half a second before those six seconds, or
+    /// a second or more after them, fails here;
+    /// `cancel_drain_and_final_wait_durations` pins the exact values. The cancel waits
+    /// until the command ignores SIGTERM.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_subprocess_final_wait_terminates_command_that_ignores_notify() {
+        let (result, since_cancel, _) = run_background_script_canceled_when_ready(
+            r#"exec python3 -c 'import os, pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(os.environ["OPENJD_TEST_BG_READY_FILE"]).touch(); time.sleep(30)'"#,
+            CancelMethod::NotifyThenTerminate {
+                terminate_delay: Duration::from_secs(12),
+            },
+        )
+        .await;
+
+        assert_eq!(result.state, ActionState::Canceled);
+        assert_eq!(
+            result.exit_code, None,
+            "the command is killed; it does not exit on its own"
+        );
+        assert!(
+            since_cancel >= Duration::from_millis(5500) && since_cancel < Duration::from_secs(7),
+            "took {since_cancel:?} after the cancel"
+        );
+    }
+
+    /// The exact durations that `specs/sessions/subprocess.md` gives for the drain after
+    /// a cancel or timeout and for the two arms of the final wait. This checks the
+    /// constant and the selector only. The tests that run a command check where they
+    /// are used, with a tolerance: the drain after a cancel and after a timeout, and the
+    /// final wait after a notify cancel. No test reaches the final wait after a
+    /// terminate with a command that is still running.
+    #[test]
+    fn cancel_drain_and_final_wait_durations() {
+        assert_eq!(STDOUT_DRAIN_AFTER_KILL, Duration::from_secs(1));
+        assert_eq!(final_wait_grace(true), Duration::from_secs(2));
+        assert_eq!(final_wait_grace(false), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn helper_output_drain_grace_matches_subprocess() {
+        assert_eq!(
+            crate::helper_runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT,
+            STDOUT_GRACE_TIME
+        );
     }
 
     #[cfg(unix)]

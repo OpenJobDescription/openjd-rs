@@ -1482,6 +1482,54 @@ async fn test_run_subprocess_includes_constructor_env_vars() {
     assert!(r.stdout.contains("CTOR_VAR=ctor_value"));
 }
 
+/// A command that redirects its output and keeps working is waited for: the action ends
+/// with the command's own exit status, after the command has written its file. The
+/// command works for six seconds, which is longer than the five seconds that output is
+/// drained for after a command exits. Runs on every platform, through the same-user
+/// path. The upper time bound only guards against a hang; the unit tests of
+/// `subprocess::run_subprocess` bound how soon the action ends, and cover a timeout and
+/// a cancel in that state, on Unix.
+#[tokio::test]
+async fn test_run_subprocess_waits_for_command_that_redirected_its_output() {
+    let tmp = TempDir::new().unwrap();
+    let mut s = Session::new_for_test(tmp.path().to_path_buf());
+    let work = std::time::Duration::from_secs(6);
+
+    let start = std::time::Instant::now();
+    let r = s
+        .run_subprocess(
+            "sh",
+            Some(&[
+                "-c".into(),
+                format!(
+                    "exec >/dev/null 2>&1; sleep {}; printf finished > command-finished; exit 7",
+                    work.as_secs()
+                ),
+            ]),
+            None,
+            None,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    let elapsed = start.elapsed();
+
+    assert_eq!(r.state, ActionState::Failed);
+    assert_eq!(r.exit_code, Some(7), "the command's own status is reported");
+    // The command's working directory is the session working directory.
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("command-finished"))
+            .expect("read the file the command writes last"),
+        "finished",
+        "the command ran to its end"
+    );
+    assert!(
+        elapsed >= work && elapsed < work + std::time::Duration::from_secs(20),
+        "took {elapsed:?}"
+    );
+}
+
 #[tokio::test]
 async fn test_run_subprocess_empty_command_fails() {
     let tmp = TempDir::new().unwrap();
