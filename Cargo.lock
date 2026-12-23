@@ -2206,6 +2206,7 @@ dependencies = [
 name = "openjd-expr"
 version = "0.19.1"
 dependencies = [
+ "libc",
  "regex",
  "regex-automata",
  "regex-syntax",
