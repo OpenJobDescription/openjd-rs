@@ -912,18 +912,14 @@ If `cleanup()` is never called, `Session`'s `Drop` impl:
       until the `Session` is dropped; a `SessionCancelHandle`; a `clone_cancel_writer()`
       dup; or a copy inherited by a process that this process started while the
       `Session` or one of its `SessionCancelHandle`s was alive.
-   4. Unix: a helper running an action keeps running until its runner ends the action,
-      as embedded-cross-user-helper.md § Runner: poll(2) for concurrent stdin + child
-      stdout describes. Then case 2 or 3 applies. The runner ends an action in one of
-      two ways:
-      1. With no hard kill: at the command's exit, then after at most
-         `OUTPUT_DRAIN_AFTER_COMMAND_EXIT` (5 s) while a process the command started
-         still holds its output open. That process is not killed.
-      2. After a hard kill (a `TERMINATE` cancel, or a `NOTIFY_THEN_TERMINATE` notify
-         period that escalates): at the command's exit it kills the command's process
-         group with SIGKILL, then drains the output with no deadline. A descendant that
-         left the group and still holds the output keeps the helper in the action until
-         that descendant exits or closes it.
+   4. Unix: a helper running an action keeps running it until its runner finishes that
+      action. embedded-cross-user-helper.md § Runner: poll(2) for concurrent stdin +
+      child stdout says when that is. Then case 2 or 3 applies.
+
+   If the process exits without dropping the `Session` (for example through
+   `std::process::exit`), no `Drop` runs. The helper's stdin then reaches end of file
+   once no process holds a write end of it (case 3 lists them), and the helper exits
+   when it is not running an action, on Windows as on Unix.
 
    The Unix cases hold when `sudo` runs the helper without a pseudo-terminal, as it does
    when it has no controlling terminal.
