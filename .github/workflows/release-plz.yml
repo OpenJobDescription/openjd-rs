@@ -103,9 +103,9 @@ jobs:
             gh release upload "$tag" THIRD-PARTY-LICENSES --clobber
           done
       # Wake the OpenJD release train (release_train.yml in OpenJobDescription/.github) so it moves
-      # openjd-model to the new crates now instead of at its next 10-minute poll. Needs the CI_TOKEN secret with
-      # permission to run workflows in the train's repository; without it this logs a notice and the train still
-      # runs on its poll. The variable RELEASE_TRAIN_REPO points it at another repository. A failed wake is a
+      # openjd-model to the new crates now instead of at its next 10-minute poll. Uses the release environment's
+      # CI_TOKEN secret (this job's environment), which needs permission to run workflows in the train's
+      # repository; without it this logs a notice and the train still runs on its poll. The variable RELEASE_TRAIN_REPO points it at another repository. A failed wake is a
       # warning: the crates are already published.
       - name: Wake the release train
         if: ${{ steps.release-plz.outputs.releases_created == 'true' }}
