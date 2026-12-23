@@ -146,6 +146,7 @@ SessionConfig ──► Session::with_config()
                       │
                       ▼
                  cleanup()  ──► TempDir::cleanup() + cross-user sudo rm
+                                (nothing when retain_working_dir is set)
 ```
 
 ## Key Design Decisions

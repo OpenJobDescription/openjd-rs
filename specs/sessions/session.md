@@ -898,10 +898,10 @@ If `cleanup()` is never called, `Session`'s `Drop` impl:
 2. Performs a best-effort `remove_dir_all` on the working directory
 3. Does **not** perform cross-user cleanup (no async, no sudo)
 4. Does **not** shut down the cross-user helper; nor does `cleanup()` of a retained
-   Session, which sends the helper nothing. The helper's own `Drop` ends it. That runs
-   when the `Session` is dropped, or earlier, when the future of an environment or Task
-   action is dropped mid-run, because that action holds the helper while it runs. The
-   cases, smallest first:
+   Session, which sends the helper nothing. The helper's own `Drop` runs when the
+   `Session` is dropped, or earlier, when the future of an environment or Task action
+   is dropped mid-run, because that action holds the helper while it runs. What it
+   does, and when the helper then ends:
    1. Windows: it terminates the helper, whatever handles to its stdin are open. If the
       helper set up its job object when it started (it continues without one when that
       fails), the job object then ends the action's processes.
@@ -910,7 +910,7 @@ If `cleanup()` is never called, `Session`'s `Drop` impl:
    3. Unix: its stdin stays open while any write end of it is open: the `Session`'s own,
       until the `Session` is dropped; a `SessionCancelHandle`; a `clone_cancel_writer()`
       dup; or a copy inherited by a process that this process started while the
-      `Session` was alive.
+      `Session` or one of its `SessionCancelHandle`s was alive.
    4. Unix: a helper running an action keeps running it until the action's process, and
       every process holding its output, has exited. Then case 2 or 3 applies.
 
@@ -932,10 +932,10 @@ before it returns the `Session`, so neither `TempDir`'s own `Drop` removes them.
 nothing, and § Drop safety net, item 4, says when the helper ends. The caller removes
 the directory when it is done with it. In a cross-user session, files the session user
 wrote there may be removable only as that user (for example with `sudo -u <user> rm
--rf`), as the non-retained `cleanup()` does. This is used for debugging — the operator can inspect the working
-directory contents after the session.
+-rf`), as the non-retained `cleanup()` does. This is used for debugging — the operator
+can inspect the working directory contents after the session.
 
-The cases where the directories go or stay, smallest first:
+The cases where the directories go or stay:
 
 1. `with_config` fails after setting up the directories (creating them and setting
    their ownership and permissions), for example when the cross-user helper cannot be
