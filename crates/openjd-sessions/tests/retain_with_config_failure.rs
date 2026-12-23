@@ -26,10 +26,11 @@ fn entries(root: &std::path::Path) -> Vec<String> {
 
 #[test]
 fn with_config_failing_after_setting_up_its_directories_removes_them() {
-    let group = nix::unistd::Group::from_gid(nix::unistd::getegid())
-        .unwrap()
-        .expect("the process's group has a name")
-        .name;
+    let Some(group) = nix::unistd::Group::from_gid(nix::unistd::getegid()).unwrap() else {
+        eprintln!("skipped: the process's effective group has no group entry");
+        return;
+    };
+    let group = group.name;
     let saved_path = std::env::var_os("PATH");
     // SAFETY: this binary runs this one test, and no other thread reads
     // the environment while it runs.

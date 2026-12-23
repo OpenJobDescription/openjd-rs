@@ -312,7 +312,7 @@ impl TempDir {
     /// [`cleanup()`](TempDir::cleanup) removes it. For a Session that retains
     /// its working directory.
     pub(crate) fn keep(&mut self) {
-        self.cleaned_up = true;
+        self.mark_cleaned_up();
     }
 }
 

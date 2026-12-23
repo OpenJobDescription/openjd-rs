@@ -861,8 +861,8 @@ See [Session Lifecycle Contract](#session-lifecycle-contract) for the full clean
 and teardown guarantees.
 
 `cleanup()` must be called after all environments have been exited. Calling `cleanup()`
-while environments are still entered will remove the working directory but leave the
-session in an inconsistent state — the environments' `onExit` scripts will not have run.
+while environments are still entered will remove the working directory (unless
+`retain_working_dir` is set) but leave the session in an inconsistent state — the environments' `onExit` scripts will not have run.
 
 ## Session Lifecycle Contract
 
