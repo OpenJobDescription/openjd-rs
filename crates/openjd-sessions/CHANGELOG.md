@@ -5,6 +5,20 @@ All notable changes to this crate are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-sessions-v0.13.0...openjd-sessions-v0.14.0) - 2026-12-23
+
+### Bug fixes
+
+- Finish actions when their command exits ([#649](https://github.com/OpenJobDescription/openjd-rs/pull/649)) ([#649](https://github.com/OpenJobDescription/openjd-rs/pull/649))
+
+
+### Features
+
+- [**breaking**] Require the full symbol table to enter an Environment or run a Task ([#692](https://github.com/OpenJobDescription/openjd-rs/pull/692)) ([#692](https://github.com/OpenJobDescription/openjd-rs/pull/692))
+
+- [**breaking**] Environment parameter values travel in the symbol table as Env.RawParam ([#689](https://github.com/OpenJobDescription/openjd-rs/pull/689)) ([#689](https://github.com/OpenJobDescription/openjd-rs/pull/689))
+
+
 ## [0.13.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-sessions-v0.12.1...openjd-sessions-v0.13.0) - 2026-12-18
 
 ### Bug fixes
