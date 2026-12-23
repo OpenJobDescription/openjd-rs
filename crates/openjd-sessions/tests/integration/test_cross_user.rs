@@ -351,6 +351,102 @@ async fn test_cross_user_session_cleanup() {
     assert!(!working_dir.exists(), "Working directory should be deleted");
 }
 
+fn make_retained_session(user: Arc<PosixSessionUser>, root: &std::path::Path) -> Session {
+    let config = SessionConfig {
+        limits: Default::default(),
+        session_id: "cross-user-retain".into(),
+        job_parameter_values: HashMap::new(),
+        path_mapping_rules: None,
+        retain_working_dir: true,
+        callback: None,
+        os_env_vars: None,
+        session_root_directory: Some(root.to_path_buf()),
+        user: Some(user),
+        profile: None,
+        cancel_token: None,
+        debug_collect_stdout: true,
+        echo_openjd_directives: true,
+        sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+    };
+    Session::with_config(config).unwrap()
+}
+
+/// Remove `path`, which the session user owns, as that user.
+fn remove_as(user: &PosixSessionUser, path: &std::path::Path) {
+    let _ = std::process::Command::new("sudo")
+        .args(["-u", &user.user, "-i", "rm", "-rf", "--"])
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .status();
+}
+
+/// With `retain_working_dir`, `cleanup()` and the drop after it keep the
+/// working directory and a file the session user wrote there.
+#[tokio::test]
+#[ignore]
+async fn test_cross_user_session_cleanup_retains_working_dir() {
+    let user = require_target_user();
+    let root = tempfile::TempDir::new().unwrap();
+    let mut session = make_retained_session(user.clone(), root.path());
+    let working_dir = session.working_directory().to_path_buf();
+    let file = working_dir.join("by_user.txt");
+    let r = session
+        .run_subprocess(
+            "sh",
+            Some(&[
+                "-c".to_string(),
+                format!("echo kept > '{}'", file.display()),
+            ]),
+            None,
+            None,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.state, ActionState::Success, "stdout: {}", r.stdout);
+
+    session.cleanup();
+    drop(session);
+
+    assert!(working_dir.is_dir(), "working directory was removed");
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "kept");
+    remove_as(&user, &file);
+}
+
+/// A retained Session's `cleanup()` returns at once after an action whose
+/// future was dropped mid-run: it does not wait on the helper, which is
+/// still running that action's subprocess.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn test_cross_user_retained_cleanup_after_abandoned_action_returns() {
+    let user = require_target_user();
+    let root = tempfile::TempDir::new().unwrap();
+    let mut session = make_retained_session(user.clone(), root.path());
+    let working_dir = session.working_directory().to_path_buf();
+    let args = ["-c".to_string(), "sleep 20".to_string()];
+    let run = session.run_subprocess("sh", Some(&args), None, None, true, None);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), run)
+            .await
+            .is_err(),
+        "the action finished before it was abandoned"
+    );
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let ender = std::thread::spawn(move || {
+        session.cleanup();
+        drop(session);
+        let _ = done_tx.send(());
+    });
+    assert!(
+        done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "cleanup() and drop of a retained Session did not return within 10 s"
+    );
+    ender.join().unwrap();
+    assert!(working_dir.is_dir(), "working directory was removed");
+}
+
 // === Cross-user Session::run_subprocess identity test ===
 
 /// Verify Session::run_subprocess runs as the configured target user.

@@ -481,6 +481,51 @@ async fn test_session_drop_without_cleanup_warns() {
     });
 }
 
+// === retain_working_dir ===
+
+/// Every way a Session ends (`cleanup()` then drop, or drop alone) keeps
+/// the working directory, the embedded files directory and the files in
+/// them when `retain_working_dir` is set, and removes the working directory
+/// when it is not.
+#[tokio::test]
+async fn test_retain_working_dir_on_every_end() {
+    for retain in [true, false] {
+        for call_cleanup in [true, false] {
+            let case = format!("retain={retain} cleanup={call_cleanup}");
+            let tmp = TempDir::new().unwrap();
+            let mut config = config_in_root(tmp.path(), "test-retain");
+            config.retain_working_dir = retain;
+            let mut session = Session::with_config(config).unwrap();
+            let working_dir = session.working_directory().to_path_buf();
+            let files_dir = session.files_directory().to_path_buf();
+            std::fs::write(working_dir.join("marker.txt"), "w").unwrap();
+            std::fs::write(files_dir.join("embedded.txt"), "f").unwrap();
+            if call_cleanup {
+                session.cleanup();
+                assert_eq!(session.state(), SessionState::Ended, "{case}");
+            }
+            drop(session);
+
+            if retain {
+                assert!(working_dir.is_dir(), "{case}: working dir removed");
+                assert!(files_dir.is_dir(), "{case}: files dir removed");
+                assert_eq!(
+                    std::fs::read_to_string(working_dir.join("marker.txt")).unwrap(),
+                    "w",
+                    "{case}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(files_dir.join("embedded.txt")).unwrap(),
+                    "f",
+                    "{case}"
+                );
+            } else {
+                assert!(!working_dir.exists(), "{case}: working dir kept");
+            }
+        }
+    }
+}
+
 // === TestSessionRunTask_2023_09 ===
 
 #[tokio::test]

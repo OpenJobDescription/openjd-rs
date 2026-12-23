@@ -128,7 +128,8 @@ provided and is not the process user, permissions become 0o770
 
 ### Cleanup
 
-`Session::cleanup()` for cross-user sessions:
+`Session::cleanup()` for cross-user sessions, unless `retain_working_dir` is set (then
+it removes nothing; see session.md § retain_working_dir):
 1. `sudo rm -rf <working_dir>` as the session user — removes files owned by that user
 2. `std::fs::remove_dir_all()` as the process user — removes any remaining files
 

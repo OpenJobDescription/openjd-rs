@@ -45,7 +45,7 @@ drove the API design:
 3. Actions (`enter_environment`, `exit_environment`, `run_task`) are async — the agent
    awaits them or can cancel via `cancel_action()`.
 4. During cleanup, environments are exited in reverse order, then `session.cleanup()`
-   deletes the working directory.
+   deletes the working directory, unless `retain_working_dir` is set.
 
 ## Relationship to the Python Library
 

@@ -1198,7 +1198,7 @@ mod redacted_env {
 mod run_command {
     use super::*;
     use std::io::Write;
-    use tempfile::NamedTempFile;
+    use tempfile::{NamedTempFile, TempDir};
 
     /// The session's own errors reach stdout, not only command output: here
     /// the "Action failed to run" error for a command that cannot start.
@@ -1395,8 +1395,22 @@ steps:
         }}"#
         )
         .unwrap();
-        let (code, stdout, stderr) = run_cli(&["run", f.path().to_str().unwrap(), "--preserve"]);
-        assert_eq!(code, 0, "stderr: {stderr}");
+        // The kept directory goes in a root this test owns, so a failing
+        // run leaves nothing behind.
+        let root = TempDir::new().unwrap();
+        let mut cmd = cli_command(&["run", f.path().to_str().unwrap(), "--preserve"]);
+        cmd.env(
+            if cfg!(windows) {
+                "PROGRAMDATA"
+            } else {
+                "TMPDIR"
+            },
+            root.path(),
+        );
+        let output = cmd.output().expect("failed to execute openjd");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
         assert!(
             stdout.contains("Working directory preserved at"),
             "stdout: {stdout}"
@@ -3380,23 +3394,122 @@ steps:
         assert!(stdout.contains("HelloJSON"), "stdout: {stdout}");
     }
 
-    #[test]
-    fn test_run_preserve_shows_working_dir() {
-        let tdir = templates_dir();
-        let (code, stdout, stderr) = run_cli(&[
-            "run",
-            tdir.join("job_with_test_steps.yaml").to_str().unwrap(),
-            "--step",
-            "BareStep",
-            "--preserve",
-            "--extensions",
-            "",
-        ]);
-        assert_eq!(code, 0, "stderr: {stderr}");
-        assert!(
-            stdout.contains("Working directory preserved at:"),
-            "stdout: {stdout}"
+    /// The text after `prefix` on the first stdout line that contains it.
+    fn value_after<'a>(stdout: &'a str, prefix: &str) -> &'a str {
+        let line = stdout
+            .lines()
+            .find(|l| l.contains(prefix))
+            .unwrap_or_else(|| panic!("no line with {prefix:?}, stdout: {stdout}"));
+        line.split_once(prefix).unwrap().1.trim()
+    }
+
+    /// Step `S` of the `--preserve` jobs: it writes `marker.txt` in the
+    /// Session working directory, prints the path of its embedded file `F`
+    /// as `EMBEDDED=<path>`, and exits with `EXIT`.
+    const PRESERVE_STEP_S: &str = r#"- name: S
+  script:
+    embeddedFiles:
+    - name: F
+      type: TEXT
+      data: kept
+    actions:
+      onRun:
+        command: python
+        args:
+        - -c
+        - "import sys; open(r'{{Session.WorkingDirectory}}/marker.txt', 'w').write('x'); print('EMBEDDED=' + r'{{Task.File.F}}'); sys.exit(EXIT)"
+"#;
+
+    /// Run the job whose steps are `steps` with `--preserve` and `extra`
+    /// arguments. The Session root is a temporary directory (`TMPDIR` on
+    /// POSIX, `PROGRAMDATA` on Windows), returned so nothing is left behind.
+    /// Returns the exit code, stdout and the printed working directory,
+    /// after checking that directory lies under that root.
+    fn run_preserved(steps: &str, extra: &[&str]) -> (i32, String, PathBuf, tempfile::TempDir) {
+        let root = tempfile::TempDir::new().unwrap();
+        let mut f = NamedTempFile::with_suffix(".yaml").unwrap();
+        let template =
+            format!("specificationVersion: jobtemplate-2023-09\nname: Preserve\nsteps:\n{steps}");
+        f.write_all(template.as_bytes()).unwrap();
+        let mut args = vec!["run", f.path().to_str().unwrap(), "--preserve"];
+        args.extend_from_slice(extra);
+        let mut cmd = cli_command(&args);
+        if cfg!(windows) {
+            cmd.env("PROGRAMDATA", root.path());
+        } else {
+            cmd.env("TMPDIR", root.path());
+        }
+        let output = cmd.output().expect("failed to execute openjd");
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        let code = output.status.code().unwrap_or(-1);
+        let prefix = "Working directory preserved at: ";
+        let printed: Vec<&str> = stdout
+            .lines()
+            .filter_map(|l| l.strip_prefix(prefix))
+            .collect();
+        assert_eq!(
+            printed.len(),
+            1,
+            "want one {prefix:?} line, stdout: {stdout}, stderr: {stderr}"
         );
+        let dir = PathBuf::from(printed[0].trim());
+        let canonical_root = std::fs::canonicalize(root.path()).unwrap();
+        assert!(
+            dir.starts_with(root.path()) || dir.starts_with(&canonical_root),
+            "{} is not under the session root {}, stdout: {stdout}, stderr: {stderr}",
+            dir.display(),
+            root.path().display()
+        );
+        (code, stdout, dir, root)
+    }
+
+    /// `--preserve` keeps the working directory it prints, with the file a
+    /// Task wrote there and the Task's embedded file, on each way a run ends:
+    /// success, a failed Task, and an error after Step `S` ran but before the
+    /// summary (Step `B`'s Task parameter value is out of range).
+    #[test]
+    fn test_run_preserve_keeps_working_dir() {
+        let step_b = r#"- name: B
+  dependencies: [{dependsOn: S}]
+  parameterSpace:
+    taskParameterDefinitions: [{name: T, type: INT, range: "1-2"}]
+  script: {actions: {onRun: {command: python, args: ["-c", "print('B')"]}}}
+"#;
+        let error_steps = format!("{}{step_b}", PRESERVE_STEP_S.replace("EXIT", "0"));
+        let cases: [(&str, String, &[&str], i32); 3] = [
+            ("success", PRESERVE_STEP_S.replace("EXIT", "0"), &[], 0),
+            ("failed task", PRESERVE_STEP_S.replace("EXIT", "1"), &[], 1),
+            (
+                "error before summary",
+                error_steps,
+                &["--step", "B", "--run-dependencies", "--task-param", "T=9"],
+                1,
+            ),
+        ];
+        for (case, steps, extra, want_code) in cases {
+            let (code, stdout, dir, _root) = run_preserved(&steps, extra);
+            assert_eq!(code, want_code, "{case}: stdout: {stdout}");
+            assert!(dir.is_dir(), "{case}: preserved {} is gone", dir.display());
+            assert!(
+                dir.join("marker.txt").is_file(),
+                "{case}: marker.txt is gone from {}",
+                dir.display()
+            );
+            let embedded = PathBuf::from(value_after(&stdout, "EMBEDDED="));
+            assert!(
+                embedded.starts_with(&dir),
+                "{case}: {} is not in {}",
+                embedded.display(),
+                dir.display()
+            );
+            assert_eq!(
+                std::fs::read_to_string(&embedded).unwrap_or_default(),
+                "kept",
+                "{case}: embedded file {} is gone",
+                embedded.display()
+            );
+        }
     }
 
     #[test]

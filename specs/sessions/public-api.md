@@ -357,8 +357,13 @@ impl Session {
     /// session's state (session.md § Brittle Sessions).
     pub fn clear_ending_only(&mut self) -> Result<(), SessionError>;
 
-    /// Remove the working directory and associated temp files.
-    /// Called automatically on drop as a safety net, but callers
+    /// Shut down the cross-user helper, if any, and remove the working
+    /// directory and associated temp files. With `retain_working_dir`
+    /// set it does neither and sends the helper nothing (session.md
+    /// § Drop safety net, item 4, says when the helper ends). Dropping
+    /// the session without it removes the working directory best-effort
+    /// unless `retain_working_dir` is set (session.md § Drop safety
+    /// net), so callers
     /// should call it explicitly at the end of a session to surface
     /// cleanup errors. On Windows it can block for 31 s or more per
     /// directory while it waits for other processes to release files
@@ -479,8 +484,10 @@ pub struct SessionConfig {
     /// `SessionError::InvalidPathMappingRule` when a rule is invalid (a relative source path, or a path longer than 32 KiB) or the rules' trie would pass its size limit.
     pub path_mapping_rules: Option<Vec<PathMappingRule>>,
 
-    /// If true, `cleanup()` skips the working-directory removal —
-    /// useful for post-mortem debugging of a failed job.
+    /// If true, the working directory and the embedded files directory
+    /// in it are kept when the session ends, by `cleanup()` or by drop —
+    /// useful for post-mortem debugging of a failed job. The caller
+    /// removes them (session.md § retain_working_dir).
     pub retain_working_dir: bool,
 
     /// Invoked on every action state transition (Running, Success,

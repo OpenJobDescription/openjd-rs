@@ -53,6 +53,9 @@ session.cancel_action(...)       ─── cancel_writer (+token) ──→ help
 session.cleanup()                ─── {"shutdown":true, "token":...} ──→ helper exits
 ```
 
+With `retain_working_dir` set, `session.cleanup()` sends nothing; session.md
+§ Drop safety net, item 4, says when the helper then ends.
+
 ## Embedded Binary
 
 The helper is a small Rust binary (~425KB) compiled for the target platform

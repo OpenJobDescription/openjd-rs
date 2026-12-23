@@ -1061,6 +1061,53 @@ async fn test_cross_user_session_cleanup() {
     assert!(!working_dir.exists(), "Working directory should be deleted");
 }
 
+/// With `retain_working_dir`, `cleanup()` and the drop after it keep the
+/// working directory and a file the target user wrote there.
+/// Mirrors: Linux test_cross_user_session_cleanup_retains_working_dir
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn test_cross_user_session_cleanup_retains_working_dir() {
+    let user = require_windows_user();
+    let config = SessionConfig {
+        limits: Default::default(),
+        session_id: "cross-user-win-retain".into(),
+        job_parameter_values: HashMap::new(),
+        path_mapping_rules: None,
+        retain_working_dir: true,
+        callback: None,
+        os_env_vars: None,
+        session_root_directory: Some(test_session_root()),
+        user: Some(user),
+        profile: None,
+        cancel_token: None,
+        debug_collect_stdout: true,
+        echo_openjd_directives: true,
+        sticky_bit_policy: openjd_sessions::StickyBitPolicy::Disabled,
+    };
+    let mut session = Session::with_config(config).unwrap();
+    let working_dir = session.working_directory().to_path_buf();
+    let file = working_dir.join("by_user.txt");
+    let r = session
+        .run_subprocess(
+            "cmd",
+            Some(&["/c".into(), format!("echo kept> {}", file.display())]),
+            None,
+            None,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.state, ActionState::Success);
+
+    session.cleanup();
+    drop(session);
+
+    assert!(working_dir.is_dir(), "working directory was removed");
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "kept");
+    let _ = std::fs::remove_dir_all(&working_dir);
+}
+
 // === Cross-user helper: process tree termination ===
 
 /// Terminate a process that has spawned children — both parent and children should die.

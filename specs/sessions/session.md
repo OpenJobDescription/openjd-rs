@@ -861,8 +861,9 @@ See [Session Lifecycle Contract](#session-lifecycle-contract) for the full clean
 and teardown guarantees.
 
 `cleanup()` must be called after all environments have been exited. Calling `cleanup()`
-while environments are still entered will remove the working directory but leave the
-session in an inconsistent state — the environments' `onExit` scripts will not have run.
+while environments are still entered will remove the working directory (unless
+`retain_working_dir` is set) but leave the session in an inconsistent state — the
+environments' `onExit` scripts will not have run.
 
 ## Session Lifecycle Contract
 
@@ -876,17 +877,19 @@ collects the cleanup and teardown guarantees in one place.
 ### Explicit cleanup via `cleanup()`
 
 `cleanup()` is the primary teardown API. It:
-1. Shuts down the cross-user helper (if active) via the `"shutdown"` protocol message
-2. For cross-user sessions: runs `sudo rm -rf` as the session user to remove files
+1. When `retain_working_dir` is `true`, goes straight to step 5: it removes nothing and
+   sends the cross-user helper nothing (§ Drop safety net, item 4, says when the helper
+   ends)
+2. Shuts down the cross-user helper (if active) via the `"shutdown"` protocol message
+3. For cross-user sessions: runs `sudo rm -rf` as the session user to remove files
    owned by that user, then `TempDir::cleanup()` as the process user for any
-   remainder, as in step 3
-3. For same-user sessions: `TempDir::cleanup()` on the working directory, which
+   remainder, as in step 4
+4. For same-user sessions: `TempDir::cleanup()` on the working directory, which
    also removes the embedded files directory inside it. On Windows this can block
    for at least about 31 s while it waits for open files to be released, logging a
    warning after each failed pass (see tempdir.md "Cleanup retries on Windows").
    If it still fails, logs the path and reason at error level and continues
-4. Sets state to `Ended`
-5. Skips directory removal if `retain_working_dir` is `true`
+5. Sets state to `Ended`
 
 ### Drop safety net
 
@@ -895,7 +898,31 @@ If `cleanup()` is never called, `Session`'s `Drop` impl:
    directory may not have been cleaned up.")
 2. Performs a best-effort `remove_dir_all` on the working directory
 3. Does **not** perform cross-user cleanup (no async, no sudo)
-4. Does **not** shut down the cross-user helper
+4. Does **not** shut down the cross-user helper; nor does `cleanup()` of a retained
+   Session, which sends the helper nothing. The helper's own `Drop` runs when the
+   `Session` is dropped, or earlier, when the future of an environment or Task action
+   is dropped mid-run, because that action holds the helper while it runs. What it
+   does, and when the helper then ends:
+   1. Windows: it terminates the helper, whatever handles to its stdin are open. If the
+      helper set up its job object when it started (it continues without one when that
+      fails), the job object then ends the action's processes.
+   2. Unix: it kills the `sudo` process that started the helper. The helper exits when
+      its stdin reaches end of file while it is not running an action.
+   3. Unix: its stdin stays open while any write end of it is open: the `Session`'s own,
+      until the `Session` is dropped; a `SessionCancelHandle`; a `clone_cancel_writer()`
+      dup; or a copy inherited by a process that this process started while the
+      `Session` or one of its `SessionCancelHandle`s was alive.
+   4. Unix: a helper running an action keeps running it until its runner finishes that
+      action. embedded-cross-user-helper.md § Runner: poll(2) for concurrent stdin +
+      child stdout says when that is. Then case 2 or 3 applies.
+
+   If the process exits without dropping the `Session` (for example through
+   `std::process::exit`), no `Drop` runs. The helper's stdin then reaches end of file
+   once no process holds a write end of it (case 3 lists them), and the helper exits
+   when it is not running an action, on Windows as on Unix.
+
+   The Unix cases hold when `sudo` runs the helper without a pseudo-terminal, as it does
+   when it has no controlling terminal.
 5. Skips removal if `retain_working_dir` is `true`
 
 Callers should always call `cleanup()` explicitly. The `Drop` safety net exists only
@@ -903,9 +930,28 @@ to prevent leaked temp directories during development and debugging.
 
 ### retain_working_dir
 
-When `SessionConfig.retain_working_dir` is `true`, both `cleanup()` and `Drop` skip
-directory removal. The session still transitions to `Ended` state. This is used for
-debugging — the operator can inspect the working directory contents after the session.
+When `SessionConfig.retain_working_dir` is `true`, the working directory, the
+embedded files directory inside it and everything in them stay on disk however the
+session ends: `cleanup()`, a drop without `cleanup()`, or an unwind. `with_config`
+calls `TempDir::keep()` on both directories after its last step that can fail, just
+before it returns the `Session`, so neither `TempDir`'s own `Drop` removes them.
+`cleanup()` still transitions the session to `Ended`; it sends the cross-user helper
+nothing, and § Drop safety net, item 4, says when the helper ends. The caller removes
+the directory when it is done with it. In a cross-user session, files the session user
+wrote there may be removable only as that user (for example with `sudo -u <user> rm
+-rf`), as the non-retained `cleanup()` does. This is used for debugging — the operator
+can inspect the working directory contents after the session.
+
+The cases where the directories go or stay:
+
+1. `with_config` fails after setting up the directories (creating them and setting
+   their ownership and permissions), for example when the cross-user helper cannot be
+   started: it returns no `Session` and removes them, whatever `retain_working_dir`
+   says.
+2. `with_config` returns a retained `Session`: from then on the directories stay,
+   including when a consuming builder such as `with_path_mapping` returns an error and
+   drops the `Session`. The path is in the "Session Working Directory" log line that
+   `with_config` writes.
 
 ## drive_action
 
