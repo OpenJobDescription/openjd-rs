@@ -47,7 +47,7 @@ serde = { version = "1", features = ["derive"] }
 # exact value to be written as CPython's `repr` writes it.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 ryu = "1"
-serde-saphyr = "2"
+serde-saphyr = "3"
 thiserror = "2"
 regex = "1"
 # Minimum versions. openjd-expr's literal-prefilter charge and search cost
