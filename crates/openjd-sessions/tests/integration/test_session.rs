@@ -1093,7 +1093,9 @@ async fn test_run_task_passes_non_unicode_host_env_through() {
             vars.insert(HOST_ENV_ROLE.to_string(), fs("task"));
             vars.insert(HOST_ENV_CASE_SESSION.to_string(), fs("session"));
             let env = env_with_vars("env1", vars);
-            s.enter_environment(&env, None, None, None).await.unwrap();
+            s.enter_environment(&env, &env.resolved_symtab, None, None)
+                .await
+                .unwrap();
             let unset = Environment {
                 name: "env2".into(),
                 description: None,
@@ -1118,9 +1120,11 @@ async fn test_run_task_passes_non_unicode_host_env_through() {
                     embedded_files: None,
                 }),
                 variables: None,
-                resolved_symtab: None,
+                resolved_symtab: crate::symbol_tables::empty_symbol_table(),
             };
-            s.enter_environment(&unset, None, None, None).await.unwrap();
+            s.enter_environment(&unset, &unset.resolved_symtab, None, None)
+                .await
+                .unwrap();
             let exe = std::env::current_exe().unwrap();
             let exe = exe.to_str().unwrap();
             let r = s
@@ -1131,7 +1135,7 @@ async fn test_run_task_passes_non_unicode_host_env_through() {
                         vec!["--exact", HOST_ENV_TEST, "--nocapture", "--test-threads=1"],
                     ),
                     None,
-                    None,
+                    &crate::symbol_tables::empty_symbol_table(),
                     None,
                 )
                 .await
@@ -1143,7 +1147,7 @@ async fn test_run_task_passes_non_unicode_host_env_through() {
                     "test_step",
                     &step("sh", vec!["-c", "echo HOST_ENV_PATH_OK"]),
                     None,
-                    None,
+                    &crate::symbol_tables::empty_symbol_table(),
                     None,
                 )
                 .await
