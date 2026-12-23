@@ -160,6 +160,24 @@ pub enum SessionError {
     /// characters with `...` between.
     #[error("Environment '{environment}': invalid Environment parameter values: {reason}")]
     InvalidEnvironmentParameters { environment: String, reason: String },
+
+    /// `ENV_PARAMS`: the symbol table passed to
+    /// [`Session::run_task`](crate::session::Session::run_task) has an
+    /// Environment parameter entry, one named `Env.Param.<...>` or
+    /// `Env.RawParam.<...>`
+    /// ([`is_environment_parameter_symbol`](openjd_model::job::is_environment_parameter_symbol)).
+    /// A Task's symbol table must not contain these entries: an
+    /// Environment's parameter values are bound only in that Environment's
+    /// own scope (Template Schemas §4.5). `symbol` is the name of the first
+    /// such entry in the symbol table's order, whole when it has at most 100
+    /// characters, and otherwise as its first and last 50 characters with
+    /// `...` between. Raised before the action starts, so the call changes
+    /// nothing and the Session stays `Ready`.
+    #[error(
+        "The symbol table for a Task contains the Environment parameter symbol '{symbol}'; \
+         a Task's symbol table must not contain Env.Param.* or Env.RawParam.* entries."
+    )]
+    EnvironmentParameterInTaskSymbolTable { symbol: String },
 }
 
 fn format_expected(states: &[SessionState]) -> String {

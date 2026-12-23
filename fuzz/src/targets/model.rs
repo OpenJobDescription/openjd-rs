@@ -789,7 +789,8 @@ fn check_environment_parameter_table(
     step: &openjd_model::job::Step,
     values: &openjd_model::job::EnvironmentParameterValues,
 ) {
-    let table = values.environment_symbol_table(None).unwrap_or_else(|e| {
+    let empty = SerializedSymbolTable::from_value(serde_json::Value::Array(Vec::new()));
+    let table = values.environment_symbol_table(&empty).unwrap_or_else(|e| {
         panic!(
             "ORACLE VIOLATION: step {:?}: environment_symbol_table refuses create_job's values for {:?}: {e}",
             step.name, values.environment
@@ -831,7 +832,7 @@ fn check_environment_parameter_table(
                     .unwrap_or_default()
                     == values.document
         })
-        .and_then(|(_, env)| env.resolved_symtab.as_ref());
+        .map_or(&empty, |(_, env)| &env.resolved_symtab);
     let on_own = values.environment_symbol_table(own).unwrap_or_else(|e| {
         panic!(
             "ORACLE VIOLATION: step {:?}: environment_symbol_table refuses {:?}'s own symbol table: {e}",
@@ -852,7 +853,7 @@ fn check_environment_parameter_table(
             .cloned()
             .collect()
     };
-    let mut kept = own.map(|t| split(t, false)).unwrap_or_default();
+    let mut kept = split(own, false);
     kept.sort_by_cached_key(|e| {
         e.get("name")
             .and_then(serde_json::Value::as_str)
@@ -1205,8 +1206,26 @@ fn run_time_resolution(
             });
         }
     };
+    // `Session::run_task` rejects a Task symbol table with an Environment
+    // parameter entry, so job creation must write none into a Step's. The
+    // scan is the one `run_task` makes (openjd-sessions'
+    // `first_environment_parameter_symbol`); change both together.
+    let environment_parameter_entry = step
+        .resolved_symtab
+        .as_value()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.get("name").and_then(serde_json::Value::as_str))
+        .find(|name| openjd_model::job::is_environment_parameter_symbol(name));
+    oracle!(
+        environment_parameter_entry.is_none(),
+        "step {:?}: create_job wrote the Environment parameter entry {:?} into resolved_symtab",
+        step.name,
+        environment_parameter_entry
+    );
     for task in tasks {
-        let mut st = match session.build_symbol_table(Some(task), step.resolved_symtab.as_ref()) {
+        let mut st = match session.build_symbol_table(Some(task), &step.resolved_symtab) {
             Ok(st) => st,
             Err(e) => {
                 oracle!(
@@ -1440,12 +1459,10 @@ pub fn env_gen(data: &[u8]) {
         let _ = st.set(&format!("Param.{}", p.name), v);
     }
     let env = openjd_model::convert_environment_with_symtab(t.environment(), Some(&st));
-    if let Some(rs) = &env.resolved_symtab {
-        oracle!(
-            rs.to_symtab(PathFormat::Posix).is_ok(),
-            "convert_environment_with_symtab produced an undecodable resolved_symtab"
-        );
-    }
+    oracle!(
+        env.resolved_symtab.to_symtab(PathFormat::Posix).is_ok(),
+        "convert_environment_with_symtab produced an undecodable resolved_symtab"
+    );
     let jg = job_template(&mut u);
     let jdoc = jg.doc.to_string();
     if let Ok(jt) = decode_job_template(jg.doc, Some(&exts), &lim) {

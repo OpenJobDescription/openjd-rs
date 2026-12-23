@@ -21,7 +21,10 @@ A typical caller (e.g. the Deadline Cloud worker agent) flow is:
 1. Build a [`SessionConfig`] with the job parameters, path-mapping rules, and
    (optionally) a cross-user [`SessionUser`].
 2. `Session::with_config(config)?` to create the session.
-3. For each job/step environment, `session.enter_environment(env, resolved_symtab, …).await?`.
+3. For each job/step environment, `session.enter_environment(env, resolved_symtab, …).await?`,
+   where `resolved_symtab` is the Environment's full symbol table: for an Environment of a
+   Job from `create_job`, its own `resolved_symtab`. The session builds no job-scope symbol
+   from its job parameter values.
    With `ENV_PARAMS`, enter only the Job Environments the Step enters
    (`job::Job::entered_job_environments`, in that order; for a Job from `create_job`, the
    `job_environments` entries for which `job::Step::enters_job_environment` holds, in Job
@@ -29,8 +32,11 @@ A typical caller (e.g. the Deadline Cloud worker agent) flow is:
    the Step's values, and pass as `resolved_symtab` their
    `EnvironmentParameterValues::environment_symbol_table` on the Environment's own `resolved_symtab`
    (which carries `Job.Name` and `Job.EnvNames` with `EXPR`); for one that declares none,
-   the Environment's own `resolved_symtab` or `None`.
-4. For each task, `session.run_task(script, task_params, resolved_symtab, …).await?`.
+   the Environment's own `resolved_symtab`. A caller that keeps a Session between Steps
+   records the values it entered each Environment with, to check that a later Step's
+   values equal them (`EnvironmentParameterValues::values_equal`).
+4. For each task, `session.run_task(step_name, script, task_params, resolved_symtab, …).await?`,
+   where `resolved_symtab` is the Step's `resolved_symtab`.
 5. For each environment in reverse LIFO order, `session.exit_environment(id, …).await?`.
 6. `session.cleanup()` when done.
 
@@ -162,8 +168,10 @@ impl Session {
     //
     // An error from these methods is either a rejection from the
     // up-front checks (wrong state, an unknown or duplicate environment,
-    // LIFO order, the wrap-layer rule, run_subprocess's argument checks),
-    // which changes nothing, or a failed action, which makes the session
+    // LIFO order, the wrap-layer rule, run_subprocess's argument checks,
+    // and, with ENV_PARAMS, Environment parameter entries enter cannot
+    // bind or that a Task's symbol table has), which changes nothing, or
+    // a failed action, which makes the session
     // ending-only. For a failure before the subprocess starts the action
     // status is Failed with the error's message; for an onEnter/onExit
     // that runs and ends non-Success the error is EnvironmentScriptFailed
@@ -174,17 +182,16 @@ impl Session {
     /// Enter an environment (runs its `onEnter` action, if any).
     /// Returns the identifier used to later `exit_environment`.
     ///
-    /// `resolved_symtab` is the filtered symbol table produced by
-    /// `openjd_model::convert_environment_with_symtab`; it carries
-    /// only the symbols this environment references. Passing it here is
-    /// equivalent to setting `Environment::resolved_symtab`: the
-    /// environment resolves against the argument when it is given and
-    /// against `env.resolved_symtab` otherwise, and the symbol table used
-    /// replaces the stored environment's, so later readers
-    /// (`exit_environment`, the RFC 0008 wrap hooks) see it either way.
-    /// If both are supplied, the argument replaces the Environment's own
-    /// symbol table; the two are not merged. With neither, the
-    /// session builds the table from its job parameter values.
+    /// `resolved_symtab` is the Environment's full symbol table: the
+    /// symbols it references, as job creation writes them in
+    /// `Environment::resolved_symtab`, with its parameter values added
+    /// when it has them. The session builds no job-scope symbol from its
+    /// job parameter values; it adds only the path-mapped `Param.*` of
+    /// PATH and LIST[PATH] job parameters and `Session.*`, so a symbol the
+    /// Environment reads that the symbol table lacks is undefined.
+    /// `env.resolved_symtab` is not read: the argument replaces it on the
+    /// stored environment, so later readers (`exit_environment`, the RFC
+    /// 0008 wrap hooks) see the same symbol table.
     ///
     /// ENV_PARAMS: the Environment's effective parameter values travel
     /// in the symbol table as `Env.RawParam.<name>` for every value and
@@ -220,7 +227,7 @@ impl Session {
     pub async fn enter_environment(
         &mut self,
         env: &Environment,
-        resolved_symtab: Option<&SerializedSymbolTable>,
+        resolved_symtab: &SerializedSymbolTable,
         identifier: Option<&str>,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<String, SessionError>;
@@ -233,7 +240,7 @@ impl Session {
     pub async fn enter_environment_with_output(
         &mut self,
         env: &Environment,
-        resolved_symtab: Option<&SerializedSymbolTable>,
+        resolved_symtab: &SerializedSymbolTable,
         identifier: Option<&str>,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<(String, String), SessionError>;
@@ -251,10 +258,10 @@ impl Session {
     /// symbol table, path mapping, wrap-hook setup) or with an `onExit`
     /// that ends Failed, Canceled or Timeout — like any other action.
     /// The `onExit` resolves against `resolved_symtab` when it is given
-    /// and against the table the environment was entered with when it is
-    /// `None`. A `resolved_symtab` that can't build the symbol table
-    /// doesn't fail the exit while the table the environment was entered
-    /// with still builds: the `onExit` runs with that one and the session
+    /// and against the symbol table the environment was entered with when
+    /// it is `None`. A `resolved_symtab` that can't build the symbol table
+    /// doesn't fail the exit while the symbol table the environment was
+    /// entered with still builds: the `onExit` runs with that one and the session
     /// log records a warning (session.md § Exit).
     /// It never brings an ending-only session back to Ready, for example
     /// after an earlier action ended Failed, Canceled or Timeout;
@@ -275,14 +282,21 @@ impl Session {
     /// Run a step's `onRun` action.
     ///
     /// `task_parameter_values` supplies `Task.Param.*` / `Task.RawParam.*`
-    /// for this task's symbol table. `resolved_symtab` is the step-scope
-    /// symbol table from `Step::resolved_symtab` (the session layers
-    /// Task.* and Session.* over this base).
+    /// for this task's symbol table. `resolved_symtab` is the task's full
+    /// symbol table, `Step::resolved_symtab` for a Step of a Job from
+    /// `create_job` (the session layers the path-mapped `Param.*` of PATH
+    /// and LIST[PATH] job parameters, Task.* and Session.* over this
+    /// base, and builds no other job-scope symbol). It must not contain an
+    /// `Env.Param.*` or `Env.RawParam.*` entry (ENV_PARAMS), whatever its
+    /// form, because an Environment's values are never in a Task's scope:
+    /// the call fails with `SessionError::EnvironmentParameterInTaskSymbolTable`
+    /// naming the first one, before the action starts, and changes nothing.
     pub async fn run_task(
         &mut self,
+        step_name: &str,
         script: &StepScript,
         task_parameter_values: Option<&TaskParameterSet>,
-        resolved_symtab: Option<&SerializedSymbolTable>,
+        resolved_symtab: &SerializedSymbolTable,
         os_env_vars: Option<&HashMap<String, String>>,
     ) -> Result<ActionResult, SessionError>;
 
@@ -395,23 +409,21 @@ impl Session {
         extra: Option<&HashMap<String, String>>,
     ) -> HashMap<String, Option<String>>;
 
-    /// Build the action-time symbol table: Param.*, RawParam.*,
-    /// Task.Param.*, Task.RawParam.*, Session.WorkingDirectory, and
-    /// (if base is provided) everything already in the resolved
-    /// step-scope symbol table. Fails with `SessionError::Runtime` when
-    /// `base` cannot be deserialized; when, with no base, a job parameter
-    /// value cannot be coerced to its declared type (a LIST[PATH] value may
-    /// also be a single path); when a task parameter
-    /// value other than CHUNK[INT] cannot be coerced to its declared type;
-    /// when a PATH value, with or without a base, is not a string or path,
-    /// or a LIST[PATH] value is not a list of them or a single path (see
-    /// session.md); when a path is longer than
+    /// Build the action-time symbol table: everything in `base`, the
+    /// action's full symbol table, plus the path-mapped `Param.*` of the
+    /// PATH and LIST[PATH] job parameters, Task.Param.*, Task.RawParam.*
+    /// and Session.WorkingDirectory. It builds no other job-scope symbol.
+    /// Fails with `SessionError::Runtime` when `base` cannot be
+    /// deserialized; when a task parameter value other than CHUNK[INT]
+    /// cannot be coerced to its declared type; when a PATH value is not a
+    /// string or path, or a LIST[PATH] value is not a list of them or a
+    /// single path (see session.md); when a path is longer than
     /// `openjd_expr::path_mapping::MAX_PATH_LEN`; or when two keys
     /// conflict. Every error but the first names the symbol key.
     pub fn build_symbol_table(
         &self,
         task_parameter_values: Option<&TaskParameterSet>,
-        base: Option<&SerializedSymbolTable>,
+        base: &SerializedSymbolTable,
     ) -> Result<SymbolTable, SessionError>;
 }
 ```
@@ -455,9 +467,10 @@ pub struct SessionConfig {
     /// structurally meaningful to the session runtime.
     pub session_id: String,
 
-    /// Resolved job parameter values. These become `Param.*` in the
-    /// session's symbol table. Produce this via
-    /// `openjd_model::preprocess_job_parameters`.
+    /// Resolved job parameter values. The session reads only the PATH
+    /// and LIST[PATH] ones, to bind their path-mapped `Param.*`, which
+    /// job creation leaves out of the symbol tables it writes. Produce
+    /// this via `openjd_model::preprocess_job_parameters`.
     pub job_parameter_values: JobParameterValues,
 
     /// Path-mapping rules from the spec's Path Mapping JSON object, in
@@ -1224,6 +1237,13 @@ pub enum SessionError {
     /// characters, and otherwise as its first and last 50 characters with
     /// `...` between (error-handling.md).
     InvalidEnvironmentParameters { environment: String, reason: String },
+
+    /// ENV_PARAMS: `run_task` was given a symbol table with an
+    /// `Env.Param.*` or `Env.RawParam.*` entry, which a Task's symbol table
+    /// must not contain. `symbol` is the first such entry's name, cut as
+    /// `InvalidEnvironmentParameters` cuts a quoted input. Raised before
+    /// the action starts; the session stays Ready.
+    EnvironmentParameterInTaskSymbolTable { symbol: String },
 }
 ```
 

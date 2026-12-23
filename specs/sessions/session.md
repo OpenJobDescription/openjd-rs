@@ -121,7 +121,7 @@ fires. The rejections are:
 | `enter_environment`, `enter_environment_with_output` | `InvalidState` (not `Ready`), `DuplicateEnvironment` (an explicit `identifier` already entered), `MultipleWrapEnvironments` (RFC 0008 single wrap layer) |
 | `enter_environment` and `enter_environment_with_output` with Environment parameter entries in the symbol table (ENV_PARAMS) | as above, and `InvalidEnvironmentParameters` (entries that cannot be bound) and `Runtime` for a PATH or `LIST[PATH]` element value over the path mapping limit (`MAX_PATH_LEN`). The Python library has no ENV_PARAMS, so these two are Rust-only |
 | `exit_environment` | `InvalidState` (not `Ready` or `ReadyEnding`), `UnknownEnvironment`, `LifoViolation` |
-| `run_task` | `InvalidState` (not `Ready`) |
+| `run_task` | `InvalidState` (not `Ready`), then `EnvironmentParameterInTaskSymbolTable` (an `Env.Param.*` or `Env.RawParam.*` entry in the symbol table, ENV_PARAMS; Rust-only, as the Python library has no ENV_PARAMS) |
 | `run_subprocess` | `InvalidState` (not `Ready`), and `Runtime` for an empty command or a zero timeout |
 
 These are the checks the Python library also makes before it touches the session, and
@@ -134,9 +134,8 @@ status becomes `Failed`, with the error's message as its `fail_message` and no e
 the callback reports it; and the session settles through `settle_after_action(Failed)`,
 so it is ending-only (`ReadyEnding`). Two of these run before the action is reported
 `Running`, so they occur even for an environment with no `onEnter`/`onExit`: building the
-symbol table (an undeserializable `resolved_symtab`, a job parameter value that can't be
-coerced to its declared type, a `PATH` or `LIST[PATH]` value with no path to map or over
-the path mapping limit)
+symbol table (an undeserializable `resolved_symtab`, a `PATH` or `LIST[PATH]` job parameter
+value with no path to map or over the path mapping limit)
 and resolving an environment's `variables`. The rest run after `Running`: writing the path mapping rules file and resolving or
 writing an RFC 0008 wrap hook's symbols and embedded files (in the `onEnter`/`onExit`
 action branch), and, in `run_task` only, building the symbol table and coercing task
@@ -338,9 +337,17 @@ set to `true`. Production code should always use `Session::with_config`.
 ### Enter
 
 `enter_environment(env, resolved_symtab, identifier, os_env_vars) -> Result<String, SessionError>`,
-where `resolved_symtab`, `identifier` and `os_env_vars` are all optional. The
-Environment's parameter values (ENV_PARAMS) travel in the symbol table as `Env.RawParam.*` and
-`Env.Param.*` entries (see
+where `resolved_symtab` is required and `identifier` and `os_env_vars` are optional.
+`resolved_symtab` is the Environment's full symbol table: every symbol its `variables`,
+script `let` bindings and actions read. The Session builds no job-scope symbol from its own
+Job Parameter values; it adds only the path-mapped `Param.*` of PATH and `LIST[PATH]` Job
+Parameters, which job creation leaves out, and `Session.*` (see
+[Symbol Table Construction](#symbol-table-construction)). A symbol the Environment reads
+that the symbol table lacks is undefined. For an Environment of a Job from `create_job`, the
+caller passes the Environment's own `job::Environment::resolved_symtab`, or, when the Step has
+values for it, the symbol table `EnvironmentParameterValues::environment_symbol_table` writes
+on it. The Environment's parameter values (ENV_PARAMS) travel in the symbol table as
+`Env.RawParam.*` and `Env.Param.*` entries (see
 [Enter with Environment parameter values](#enter-with-environment-parameter-values-env_params));
 a symbol table with none binds no Environment parameter symbols.
 [`enter_environment_with_output`](#enter_environment_with_output) takes the same arguments
@@ -352,20 +359,16 @@ and does the same, and also returns the `onEnter` stdout:
    environment's `Env.Param.*` / `Env.RawParam.*` symbols (see below). A call
    that fails these is rejected and changes nothing (see
    [Failures before an action starts](#failures-before-an-action-starts))
-2. Stores the environment, with the `resolved_symtab` argument, when given, replacing the
-   stored copy's `Environment::resolved_symtab` field. A caller may supply an environment's resolved
-   symbol table either way, and the two are equivalent: this call and the readers that
-   run after it returns — `exit_environment` when it is given no table, and the RFC 0008
-   wrap hooks, which resolve a wrap environment's own scope off the stored
-   `Environment` — use the same symbol table whichever route was used. When a caller supplies both, the argument replaces the
-   Environment's own symbol table, being the more specific input for this entry; the two are not merged. An Environment of the Job from `create_job` carries its
-   own symbol table, so it needs no argument unless it has Environment parameter values. The
-   stored symbol table has no Environment parameter entries; they are stored with the environment
-   on their own (ENV_PARAMS).
+2. Stores the environment, with the `resolved_symtab` argument replacing the stored copy's
+   `Environment::resolved_symtab` field, which this call does not read. This call and the
+   readers that run after it returns — `exit_environment` when it is given no symbol table,
+   and the RFC 0008 wrap hooks, which resolve a wrap environment's own scope off the stored
+   `Environment` — use that symbol table. The stored symbol table has no Environment parameter
+   entries; they are stored with the environment on their own (ENV_PARAMS).
 3. Pushes the environment onto `environments_entered` (LIFO stack). From here on, a
    failure fails the action and leaves the environment on the stack
-4. Builds the symbol table from the stored copy's `resolved_symtab`, or from scratch when
-   it has none (see [Symbol Table Construction](#symbol-table-construction))
+4. Builds the symbol table from the stored copy's `resolved_symtab` (see
+   [Symbol Table Construction](#symbol-table-construction))
 5. Resolves environment `variables` format strings against that symbol table plus this
    environment's `Env.Param.*` / `Env.RawParam.*` (ENV_PARAMS),
    with target type `string` for whole-field expressions (Expression Language §1.3.2),
@@ -410,8 +413,7 @@ Environment's `hostRequirements`; job creation combined them into
 ### Enter with Environment parameter values (ENV_PARAMS)
 
 An Environment's parameter values travel in the symbol table it is entered with (the
-`resolved_symtab` argument, or the Environment's own `resolved_symtab` when there is none),
-as transport entries, by the rule the symbol table already follows for Job Parameters (`RawParam.X`
+`resolved_symtab` argument), as transport entries, by the rule the symbol table already follows for Job Parameters (`RawParam.X`
 for every Job Parameter and `Param.X` for every one that is not PATH or LIST[PATH]; the
 Session adds the mapped `Param.X`, see [Symbol Table Construction](#symbol-table-construction)):
 
@@ -524,15 +526,14 @@ its Tasks in this Session.
    which reads the current rules, and it fails only on the unmapped value's length.
 5. Builds the symbol table from the `resolved_symtab` argument without its Environment
    parameter entries (ENV_PARAMS: the `onExit` binds the stored values instead), or, when
-   it is absent, from the one stored on the environment at enter (§ Enter step 2), or from
-   scratch when neither exists. If the argument fails, for example because the symbol table can't be
-   deserialized, it builds the symbol table from the stored one (or from scratch when none was
-   stored) and logs the exit-time error as a warning after the "Exiting Environment"
-   banner. The `onExit` then runs with the enter-time table,
+   it is absent, from the one stored on the environment at enter (§ Enter step 2). If the
+   argument fails, for example because the symbol table can't be deserialized, it builds the
+   symbol table from the stored one and logs the exit-time error as a warning after the
+   "Exiting Environment" banner. The `onExit` then runs with the enter-time symbol table,
    so whatever the `onEnter` started is still stopped: How Jobs Are Run says a Session
    exits every Environment it entered. The action and the call's result are the
-   `onExit`'s own; the warning is the only trace of the bad input. The stored table is
-   not tried when it is the same input as the one that failed. If it also fails, the
+   `onExit`'s own; the warning is the only trace of the bad input. The stored symbol table
+   is not tried when it is the same input as the one that failed. If it also fails, the
    exit-time error fails the action. That error, or any later failure before the
    `onExit` starts (writing the path mapping rules file, or seeding an outer
    environment's `onWrapEnvExit`), fails the action and the `onExit` does not run (see
@@ -556,27 +557,45 @@ in an inconsistent state. The Python library enforces this, and the Rust crate m
 
 ## Task Execution
 
-`run_task(script, task_parameter_values, resolved_symtab, os_env_vars)`:
+`run_task(step_name, script, task_parameter_values, resolved_symtab, os_env_vars)`, where
+`resolved_symtab` is required: the Task's full symbol table, as job creation writes it for
+each Step (`job::Step::resolved_symtab`). As for [Enter](#enter), the Session builds no
+job-scope symbol from its own Job Parameter values.
 
 1. Validates state is `Ready`; otherwise the call is rejected and changes nothing
-2. Sets state to `Running`
-3. Builds the symbol table, including `Task.Param.*` and `Task.RawParam.*`. A failure
-   here, or anywhere before the subprocess starts, fails the action (see
-   [Failures before an action starts](#failures-before-an-action-starts))
-4. Creates a `StepScriptRunner` and calls `run()` (runs `onRun` action)
-5. Processes `ActionMessage` values via `drive_action()`
-6. On completion: state → `Ready` or `ReadyEnding` based on result
+2. Checks that `resolved_symtab` has no Environment parameter entry (ENV_PARAMS): an entry
+   named `Env.Param.<...>` or `Env.RawParam.<...>` (`job::is_environment_parameter_symbol`),
+   whatever the rest of the entry holds. A Task's symbol table must not contain one, because
+   an Environment's parameter values are bound only in that Environment's own scope, never a
+   Task's (see
+   [Enter with Environment parameter values](#enter-with-environment-parameter-values-env_params)),
+   so one is a caller's bug, such as reusing an Environment's symbol table for a Task. The
+   call is rejected with `SessionError::EnvironmentParameterInTaskSymbolTable`, naming the
+   first such entry in the symbol table's order, and changes nothing. The check reads entry
+   names only: an entry with no string `name`, and a symbol table that is not a JSON array,
+   are left to step 4 to report. Unlike this step, [Exit](#exit) step 5 ignores these entries,
+   because its caller normally passes the Environment's own symbol table, which carries them
+3. Sets state to `Running`
+4. Builds the symbol table from `resolved_symtab`, and adds `Task.Param.*` and
+   `Task.RawParam.*`. A failure here, or anywhere before the subprocess starts, fails the
+   action (see [Failures before an action starts](#failures-before-an-action-starts))
+5. Creates a `StepScriptRunner` and calls `run()` (runs `onRun` action)
+6. Processes `ActionMessage` values via `drive_action()`
+7. On completion: state → `Ready` or `ReadyEnding` based on result
 
 When a wrap hook is dispatched, the borrow of the active environment stack is
 released by copying only the wrapper data needed for symbol seeding: its name,
 frozen resolved symbol table, script `let` bindings, its `Env.Param.*` /
 `Env.RawParam.*` symbols built from its stored values (ENV_PARAMS), and selected hook
-action. The hook's table starts from the wrapped entity's scope without that entity's
-own `Env.Param.*`, then layers the wrapper's frozen table, its Environment parameter
-symbols, and its `let` bindings, so the hook sees the wrapper's values only.
-The frozen table is read off the *stored* `Environment`, which is why §Enter
-folds the `resolved_symtab` argument onto it — a wrapper's own `Param.*` reaches
-its hooks regardless of which route the caller used to supply the table.
+action. The hook's symbol table starts from the wrapped entity's scope without that
+entity's own `Env.Param.*`, then layers the wrapper's frozen symbol table, its Environment
+parameter symbols, and its `let` bindings, so the hook sees the wrapper's values only. Each
+layer replaces the entries of the same name below it, so an entry of the wrapper's frozen
+symbol table replaces the mapped `Param.*` of a PATH Job Parameter of the same name
+(`openjd_model::build_symbol_table`, which job creation's symbol tables come from, writes no
+`Param.*` entry for a PATH or LIST[PATH] Job Parameter). The frozen symbol table is read off the *stored*
+`Environment`, which is why §Enter stores the `resolved_symtab` argument on it: a
+wrapper's own `Param.*` reaches its hooks.
 The wrapper's embedded files are handled separately via a per-wrap-environment
 cache (see [embedded-files.md](embedded-files.md#wrap-environment-file-path-caching)):
 file paths are allocated once and reused across invocations; file contents are
@@ -668,96 +687,87 @@ session creation (e.g., from job attachment manifests).
 pub fn build_symbol_table(
     &self,
     task_parameter_values: Option<&TaskParameterSet>,
-    base: Option<&SerializedSymbolTable>,
+    base: &SerializedSymbolTable,
 ) -> Result<SymbolTable, SessionError>
 ```
 
-Populates a `SymbolTable` with:
+`base` is the full symbol table the caller gives the action (`resolved_symtab` of
+`enter_environment`, `exit_environment` or `run_task`), normally from `create_job`: it already
+holds `RawParam.*`, `Param.*` for Job Parameters other than PATH and LIST[PATH], `Job.Name`,
+`Step.Name` and `let` bindings. The method deserializes it via
+`base.to_symtab(PathFormat::host())`, which converts path values from the template's storage
+format (Posix) to the host's native path format, and adds:
 
 | Symbol | Value | Source |
 |--------|-------|--------|
 | `Session.WorkingDirectory` | Working dir path (path-mapped) | Session creation |
 | `Session.HasPathMappingRules` | `"true"` or `"false"` (bool with EXPR) | Path mapping config |
 | `Session.PathMappingRulesFile` | Path to JSON rules file | `materialize_path_mapping()` |
-| `Param.<name>` | Job parameter value (path-mapped for PATH types) | `SessionConfig.job_parameter_values` |
-| `RawParam.<name>` | Job parameter value (no path mapping) | `SessionConfig.job_parameter_values` |
+| `Param.<name>` of a PATH or LIST[PATH] Job Parameter | The value, path-mapped | `SessionConfig.job_parameter_values` |
 | `Task.Param.<name>` | Task parameter value (path-mapped) | `run_task()` call |
 | `Task.RawParam.<name>` | Task parameter value (no path mapping) | `run_task()` call |
 
+It builds no other symbol. In particular it builds no `RawParam.*`, and no `Param.*` of a Job
+Parameter that is not PATH or LIST[PATH], from `SessionConfig.job_parameter_values`: those
+come from `base`, and an action that reads one `base` lacks fails on an undefined variable.
+The PATH and LIST[PATH] `Param.*` values are left out of the symbol tables job creation writes
+because their values depend on the Session's path mapping rules; `build_symbol_table` sets
+them from its Job Parameter values whether or not `base` holds them, replacing an entry of
+`base` of the same name.
+
 `Env.Param.<name>` and `Env.RawParam.<name>` (ENV_PARAMS) are not built here: `enter_environment`
-takes them out of the symbol table before it builds the rest. They are layered onto one
-environment's own scopes from the values it was entered with; see
+takes them out of the symbol table before it builds the rest, `exit_environment` drops them,
+and `run_task` rejects a symbol table that has one ([Task Execution](#task-execution) step 2).
+They are layered onto one environment's own scopes from the values it
+was entered with; see
 [Enter with Environment parameter values](#enter-with-environment-parameter-values-env_params).
 
 PATH-type parameters have path mapping rules applied. A PATH value is a string or a path;
-any other value, for `Param.*` (with or without a base symbol table) or `Task.Param.*`,
-fails symbol table construction with `SessionError::Runtime`: `Failed to coerce parameter
-'<key>': <message>`, where the message is `ExprValue::coerce`'s for the value and the
-target `path` (for example `Cannot coerce int to path`). LIST_PATH parameters have rules
-applied to each element, whether the value is a list of strings, a list of paths, or a
-single path, and the same way whether or not a base symbol table (`resolved_symtab`)
-is given. Any other resolved value that `ExprValue::coerce` takes to `list[path]`, such
-as an empty list of another element type (the Python bindings give `[]` as an empty
-`list[nulltype]`), is mapped the same way. Any other LIST_PATH value fails in the same
-form, with coerce's message for the target `list[path]` (for example `Cannot coerce int
-to list[path]`, or `Cannot coerce int to path` for a list of ints). An unresolved value
-that coerce accepts has no path to map, so for either type it fails with `Cannot coerce
-<value type> to <target>`, the value type as `ExprType` displays it (such as
-`unresolved[string]`). A `ListList` built directly with elements that don't match its
-element type hint, which `make_list` and the Python bindings never produce, also fails,
-naming the parameter. Job parameters are
-seeded first, then task parameters, each in byte-wise name order, so when several values are
-invalid the error names the same one every time. Values `preprocess_job_parameters`
-produces always pass these type checks: PATH values are strings and LIST_PATH values lists
-of strings.
-`create_job` copies the values it is given into `Job.parameters` unchanged, so a job created
-from other forms (such as LIST_PATH given as JSON text, or a single string) fails here. A PATH or LIST_PATH value longer than 32 KiB
+any other value, for `Param.*` or `Task.Param.*`, fails symbol table construction with
+`SessionError::Runtime`: `Failed to coerce parameter '<key>': <message>`, where the message
+is `ExprValue::coerce`'s for the value and the target `path` (for example `Cannot coerce int
+to path`). LIST_PATH parameters have rules applied to each element, whether the value is a
+list of strings, a list of paths, or a single path. Any other resolved value that
+`ExprValue::coerce` takes to `list[path]`, such as an empty list of another element type (the
+Python bindings give `[]` as an empty `list[nulltype]`), is mapped the same way. Any other
+LIST_PATH value fails in the same form, with coerce's message for the target `list[path]`
+(for example `Cannot coerce int to list[path]`, or `Cannot coerce int to path` for a list of
+ints). An unresolved value that coerce accepts has no path to map, so for either type it
+fails with `Cannot coerce <value type> to <target>`, the value type as `ExprType` displays it
+(such as `unresolved[string]`). A `ListList` built directly with elements that don't match
+its element type hint, which `make_list` and the Python bindings never produce, also fails,
+naming the parameter. Job parameters are seeded first, then task parameters, each in
+byte-wise name order, so when several values are invalid the error names the same one every
+time. Values `preprocess_job_parameters` produces always pass these type checks: PATH values
+are strings and LIST_PATH values lists of strings. `create_job` copies the values it is given
+into `Job.parameters` unchanged, so a job created from other forms (such as LIST_PATH given
+as JSON text, or a single string) fails here. A PATH or LIST_PATH value longer than 32 KiB
 (`openjd_expr::path_mapping::MAX_PATH_LEN`) fails symbol table construction with
-`SessionError::Runtime`: `Failed to apply path mapping to <key>: the path is <n>
-bytes long, more than the limit of 32768 bytes`, as `apply_path_mapping` does. The
-session's path mapping trie is limited by `SessionLimits::max_path_mapping_trie_bytes`
-(default 30 MiB). All other parameter values are coerced to their declared
-parameter type when seeded, for `Param.*`, `RawParam.*`, `Task.Param.*`, and
-`Task.RawParam.*` alike: values cross the language boundary as strings (an INT parameter
-arrives as `"5"`), and typed expression evaluation requires typed symbols, so the value
-is converted via `ExprValue::coerce` (`"5"` → `Int(5)`, including element-wise coercion
-for list types). The string-to-`int` and string-to-`float` coercion ignores white space
-around the number (Expression Language §1.2.3, as for the numeric strings of Template
-Schemas §7.5): `" 5 "` → `Int(5)`, and
-`" 2.50 "` → a float that renders `2.50`. **Divergence from openjd-sessions-for-python:**
-Python does not parse parameter values, so it renders `" 5 "` as given.
-`Task.RawParam.*` of a PATH task parameter is coerced to a string (its
-`TaskParameterType::raw_expr_type`, the type template validation checks it
-against), so it is the unmapped string whether the value arrives as a string or as
-a path, as the CLI's `--task-param` passes it. A `CHUNK_INT` value is bound to both
-symbols as a `range_expr`, its `expr_type`: a `range_expr` value as given, and a
-string parsed and written in canonical form, except that a string written `<N>-<M>`
-is marked contiguous, as a `CONTIGUOUS` chunk is, and keeps that form (`"5-6"` is
-written `5-6`; `"5,6"` and `"5-6:1"` are written `5,6`). A string that is not a range
-expression, or any other value (an int, a list, a path), fails, naming the parameter.
-**Divergence from openjd-sessions-for-python:** Python binds a `CHUNK_INT` value as
-a string, so an expression template validation accepts, such as
-`{{ Task.Param.Frames[0] + 1 }}`, fails there at run time. A value that cannot be coerced to its declared type
-(e.g. INT `"abc"`) fails symbol table construction with a `SessionError::Runtime` naming
-the parameter.
+`SessionError::Runtime`: `Failed to apply path mapping to <key>: the path is <n> bytes long,
+more than the limit of 32768 bytes`, as `apply_path_mapping` does. The session's path mapping
+trie is limited by `SessionLimits::max_path_mapping_trie_bytes` (default 30 MiB).
 
-### Pre-resolved symbol table path
-
-When the `base` parameter is provided (a `SerializedSymbolTable` from `create_job`), the
-method skips building `Param.*`, `RawParam.*`, `Job.Name`, `Step.Name`, and let bindings
-from scratch. Instead it deserializes the pre-resolved symbol table via
-`base.to_symtab(PathFormat::host())`, which converts path values from the template's
-storage format (Posix) to the host's native path format.
-
-The worker agent uses this path when it receives a `resolved_symtab` from `create_job` —
-the job creation phase has already resolved template-scope format strings, evaluated let
-bindings, and populated `Job.Name`/`Step.Name`. The session then layers `Session.*` and
-`Task.*` symbols on top.
-
-PATH and LIST_PATH `Param.*` values are excluded from the base symtab — they are omitted
-in template scope because their concrete values depend on session-time path mapping. The
-session populates these from `self.job_parameter_values` with the session's path mapping
-rules applied.
+Task parameter values other than PATH are coerced to their declared parameter type when
+seeded, for `Task.Param.*` and `Task.RawParam.*` alike: values cross the language boundary as
+strings (an INT parameter arrives as `"5"`), and typed expression evaluation requires typed
+symbols, so the value is converted via `ExprValue::coerce` (`"5"` → `Int(5)`, including
+element-wise coercion for list types). The string-to-`int` and string-to-`float` coercion
+ignores white space around the number (Expression Language §1.2.3, as for the numeric strings
+of Template Schemas §7.5): `" 5 "` → `Int(5)`, and `" 2.50 "` → a float that renders `2.50`.
+**Divergence from openjd-sessions-for-python:** Python does not parse parameter values, so it
+renders `" 5 "` as given. `Task.RawParam.*` of a PATH task parameter is coerced to a string
+(its `TaskParameterType::raw_expr_type`, the type template validation checks it against), so
+it is the unmapped string whether the value arrives as a string or as a path, as the CLI's
+`--task-param` passes it. A `CHUNK_INT` value is bound to both symbols as a `range_expr`, its
+`expr_type`: a `range_expr` value as given, and a string parsed and written in canonical
+form, except that a string written `<N>-<M>` is marked contiguous, as a `CONTIGUOUS` chunk
+is, and keeps that form (`"5-6"` is written `5-6`; `"5,6"` and `"5-6:1"` are written `5,6`).
+A string that is not a range expression, or any other value (an int, a list, a path), fails,
+naming the parameter. **Divergence from openjd-sessions-for-python:** Python binds a
+`CHUNK_INT` value as a string, so an expression template validation accepts, such as
+`{{ Task.Param.Frames[0] + 1 }}`, fails there at run time. A value that cannot be coerced to
+its declared type (e.g. INT `"abc"`) fails symbol table construction with a
+`SessionError::Runtime` naming the parameter.
 
 ## Path Mapping Materialization
 
@@ -998,7 +1008,7 @@ Read-only accessors on `Session`:
 pub async fn enter_environment_with_output(
     &mut self,
     env: &Environment,
-    resolved_symtab: Option<&SerializedSymbolTable>,
+    resolved_symtab: &SerializedSymbolTable,
     identifier: Option<&str>,
     os_env_vars: Option<&HashMap<String, String>>,
 ) -> Result<(String, String), SessionError>
@@ -1006,7 +1016,7 @@ pub async fn enter_environment_with_output(
 
 Variant of `enter_environment` that returns both the environment identifier and the
 captured stdout from the `onEnter` script as `(identifier, stdout)`. It takes the same
-arguments, and reads the Environment parameter values (ENV_PARAMS) from the symbol table the same
+arguments, the Environment's full symbol table included, and reads the Environment parameter values (ENV_PARAMS) from the symbol table the same
 way, so whether a caller passes values and whether it gets the stdout back are independent
 choices. The regular
 `enter_environment` wraps this and discards the stdout.

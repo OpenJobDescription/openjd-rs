@@ -96,7 +96,7 @@ pub struct Step {
     pub parameter_space: Option<StepParameterSpace>,
     pub host_requirements: Option<HostRequirements>,     // Combined (§3.3.3)
     pub dependencies: Option<Vec<StepDependency>>,
-    pub resolved_symtab: Option<SerializedSymbolTable>,
+    pub resolved_symtab: SerializedSymbolTable,
     pub environment_parameters: Option<Vec<EnvironmentParameterValues>>, // ENV_PARAMS
     pub environment_statuses: Option<StepEnvironmentStatuses>,            // ENV_PARAMS
     pub discarded_host_requirements: Vec<DiscardedHostRequirement>,       // ENV_PARAMS
@@ -117,7 +117,10 @@ worker, referencing only the job-creation-stage symbols carried in `resolved_sym
 Contents include `RawParam.*`, non-PATH `Param.*` values, `Job.Name`, `Job.EnvNames`
 (ENV_PARAMS), `Step.Name`, and let bindings. PATH-typed `Param.*` entries and any `apply_path_mapping` results are excluded
 because path mapping rules aren't available until session time. The session layers these
-plus `Session.*` and `Task.*` values on top at runtime.
+plus `Session.*` and `Task.*` values on top at runtime, and builds no other job-scope symbol, so
+the symbol table is required: job creation writes it for every Step, and a `Step` whose
+`resolvedSymTab` is missing, `null` or not a JSON array does not deserialize (`job::Job` itself is
+serialize-only).
 
 The type is `SerializedSymbolTable` (not `SymbolTable`) — a wire-format type serialized as
 `[{"name": str, "value": ..., "type": str}]` for cross-host transfer in a Python-compatible
@@ -382,7 +385,7 @@ pub struct Environment {
     pub description: Option<String>,
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,  // Session-scope
-    pub resolved_symtab: Option<SerializedSymbolTable>,
+    pub resolved_symtab: SerializedSymbolTable,
 }
 
 pub struct EnvironmentScript {
@@ -402,9 +405,11 @@ symbol values to the worker host. It is filtered to contain only the symbols ref
 by this environment's worker-resolved format strings — its variables, script actions
 (including their timeouts), embedded files, and script-level let bindings. The same `RawParam` fallback applies:
 if a format string references `Param.X` for a PATH-typed parameter, `RawParam.X` is
-included instead. A step environment has no `resolved_symtab` of its own; the step's
-`resolved_symtab` carries the symbols its step environments reference, collected from the
-same fields.
+included instead. Job creation writes it for every Environment: a Job Environment's from
+the Job's scope, and a Step Environment's from its Step's scope, so a Step Environment's
+holds the Step's `let` values and `Step.Name` it references. The step's `resolved_symtab`
+also carries the symbols its step environments reference, collected from the same fields.
+An `Environment` whose `resolvedSymTab` is missing, `null` or not a JSON array does not deserialize.
 
 ### EmbeddedFile, CancelationMode
 
@@ -581,7 +586,7 @@ pub struct StepDependency {
 | Template Type | Job Type | Key Differences |
 |--------------|----------|----------------|
 | `template::JobTemplate` | `job::Job` | `name` is `String` not `FormatString`; parameters carry resolved values; `parameters` is `IndexMap` |
-| `template::StepTemplate` | `job::Step` | `name` resolved; `host_requirements` values resolved; carries `resolved_symtab: Option<SerializedSymbolTable>`; `environment:` dependency entries become `environment_parameters` / `environment_statuses` |
+| `template::StepTemplate` | `job::Step` | `name` resolved; `host_requirements` values resolved; carries `resolved_symtab: SerializedSymbolTable`; `environment:` dependency entries become `environment_parameters` / `environment_statuses` |
 | `template::StepScript` | `job::StepScript` | Structurally identical; action fields remain `FormatString` |
 | `template::Environment` | `job::Environment` | `variables` values remain `FormatString` (session-scope); adds `resolved_symtab` |
 | `template::HostRequirements` | `job::HostRequirements` | `min`/`max` are `f64`; `any_of`/`all_of` are `Vec<String>` |

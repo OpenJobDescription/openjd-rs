@@ -442,7 +442,9 @@ requirements](#step-8-combined-host-requirements)).
    its single-layer rule; see [Environments and their
    values](#environments-and-their-values-env_params)). Errors are filed by §7.4.1 step (see
    [Error order](#error-order))
-9. Drop the Step Environments step 6 disabled, and attach the resolved symbol table to the step
+9. Drop the Step Environments step 6 disabled, give each remaining Step Environment the
+   symbols of the step's scope it references as its own resolved symbol table, and attach
+   the step's resolved symbol table to the step
 10. Once every Step is decided, check the single-layer rule of §7.4.1 step 7 and build the
     result (see [The result](#the-result))
 
@@ -1547,11 +1549,13 @@ against the operation or memory budget, which job creation, with the value concr
 pub fn convert_environment(env: &template::Environment) -> job::Environment
 ```
 
-Converts a template environment to a resolved `job::Environment`. Takes 1 argument and is
-infallible. Environment variables and script fields remain as FormatString (session-scope).
+Converts a template environment to a resolved `job::Environment` with an empty
+`resolved_symtab`. Takes 1 argument and is infallible. Environment variables and script fields
+remain as FormatString (session-scope).
 
 A separate `convert_environment_with_symtab` function accepts an optional `&SymbolTable`
-to filter the symbol table to only symbols referenced by the environment's format strings.
+and sets `resolved_symtab` to the symbols of it that the environment's format strings
+reference, or to an empty symbol table for `None`.
 
 ### evaluate_let_bindings
 

@@ -1039,9 +1039,7 @@ environment:
 
     let converted =
         openjd_model::convert_environment_with_symtab(&env_template.environment, Some(&full));
-    let frozen = converted
-        .resolved_symtab
-        .expect("conversion with a symtab must produce a frozen resolved_symtab");
+    let frozen = converted.resolved_symtab;
     let st = frozen
         .to_symtab(openjd_expr::path_mapping::PathFormat::host())
         .expect("frozen symtab should deserialize");
@@ -1128,9 +1126,7 @@ environment:
 
     let converted =
         openjd_model::convert_environment_with_symtab(&env_template.environment, Some(&full));
-    let frozen = converted
-        .resolved_symtab
-        .expect("conversion with a symtab must produce a frozen resolved_symtab");
+    let frozen = converted.resolved_symtab;
     let st = frozen
         .to_symtab(openjd_expr::path_mapping::PathFormat::host())
         .expect("frozen symtab should deserialize");

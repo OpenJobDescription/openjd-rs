@@ -411,8 +411,8 @@ assemble symbol tables outside the `create_job` flow — for example,
 to resolve a single format string during template editing.
 
 [`convert_environment`] maps a template-time [`template::Environment`]
-to its resolved [`job::Environment`] counterpart without running the
-full `create_job` pipeline. This is used by the session runtime when
+to its resolved [`job::Environment`] counterpart, with an empty
+`resolved_symtab`, without running the full `create_job` pipeline. This is used by the session runtime when
 it needs a resolved environment shape for an environment template
 that's being entered directly without a parent job.
 
@@ -821,8 +821,9 @@ pub struct job::Step {
     /// host-side format strings of the Step, its script and its Step Environments reference,
     /// plus `RawParam.X` for each referenced PATH `Param.X`, in JSON transport format. The
     /// session deserializes this with `PathFormat::host()` and layers Session.* and Task.*
-    /// values on top at runtime.
-    pub resolved_symtab: Option<SerializedSymbolTable>,
+    /// values on top at runtime; it is the full symbol table of every Task of the Step.
+    /// Serde: required, a JSON array.
+    pub resolved_symtab: SerializedSymbolTable,
     /// The Step's effective values (§3.2.2), one entry per entered
     /// Environment of the Job that declares parameters. Serde: default, skipped when
     /// `None`.
@@ -875,9 +876,8 @@ impl job::EnvironmentParameterValues {
     /// §3.2.2 equality of `values`, ignoring `document` and `environment`.
     #[must_use] pub fn values_equal(&self, other: &job::EnvironmentParameterValues) -> bool;
     /// The symbol table a Session enters the Environment with (§4.5): `base`
-    /// (normally the Environment's `resolved_symtab`, whose other symbols
-    /// `None` loses, since the symbol table given to a Session replaces the
-    /// Environment's own) without its
+    /// (normally the Environment's `resolved_symtab`, which carries its
+    /// other symbols; the Session builds none of them) without its
     /// `Env.Param.*` / `Env.RawParam.*` entries, plus `Env.RawParam.<name>`
     /// for every value and `Env.Param.<name>` for every value that is not
     /// a PATH or LIST[PATH], in name order. A PATH value is a `string` and
@@ -888,7 +888,7 @@ impl job::EnvironmentParameterValues {
     /// (base's kept entries counted before any is copied, each added entry
     /// as it is added). Writes, in transport form,
     /// what `bind_environment_parameter` binds with no `map_path`.
-    pub fn environment_symbol_table(&self, base: Option<&SerializedSymbolTable>)
+    pub fn environment_symbol_table(&self, base: &SerializedSymbolTable)
         -> Result<SerializedSymbolTable, SerializedSymbolTableError>;
 }
 /// Whether `name` starts `Env.Param.` or `Env.RawParam.`: the names
@@ -1062,10 +1062,10 @@ pub struct job::Environment {
     pub description: Option<String>,
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
-    /// Filtered symbol table with only the symbols this environment references.
-    /// `None` for a step environment, whose symbols are carried in the
-    /// step's `Step::resolved_symtab`.
-    pub resolved_symtab: Option<SerializedSymbolTable>,
+    /// Filtered symbol table with only the symbols this environment references,
+    /// which job creation writes for every Environment, a Step Environment's
+    /// from its Step's scope. Serde: required, a JSON array.
+    pub resolved_symtab: SerializedSymbolTable,
 }
 
 pub struct job::EnvironmentScript {
@@ -1261,6 +1261,9 @@ pub struct CallerLimits {
     pub max_step_environment_entries: Option<usize>,
     pub max_task_count: Option<u64>,
     pub max_step_script_size: Option<usize>,
+    /// JSON-encoded size of each `job::Environment` of the created Job,
+    /// its `resolved_symtab` included (for a Step Environment, the
+    /// Step-scope symbols it references).
     pub max_environment_size: Option<usize>,
     pub max_template_size: Option<usize>,
     /// Cap on any resolved string destined for a process argument: the
@@ -1678,12 +1681,11 @@ Re-exported at the crate root (see
 also available via the `create_job::` module path:
 
 ```rust
-/// Convert a template Environment to a `job::Environment`, optionally
-/// filtering the symbol table to only the symbols this environment
-/// references. When `symtab` is `Some`, the returned Environment's
-/// `resolved_symtab` field carries the filtered table so that the
-/// session side can reconstruct this environment's context without
-/// the whole job's state.
+/// Convert a template Environment to a `job::Environment` whose
+/// `resolved_symtab` is the symbols of `symtab` this environment
+/// references, or empty when `symtab` is `None`, so that the session
+/// side can reconstruct this environment's context without the whole
+/// job's state.
 pub fn convert_environment_with_symtab(
     env: &template::Environment,
     symtab: Option<&SymbolTable>,

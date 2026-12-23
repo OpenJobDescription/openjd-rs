@@ -100,6 +100,8 @@ pub openjd_sessions::error::SessionError::EmbeddedFilePath
 pub openjd_sessions::error::SessionError::EmbeddedFilePath::filename: alloc::string::String
 pub openjd_sessions::error::SessionError::EmbeddedFilePath::name: alloc::string::String
 pub openjd_sessions::error::SessionError::EmbeddedFilePath::reason: alloc::string::String
+pub openjd_sessions::error::SessionError::EnvironmentParameterInTaskSymbolTable
+pub openjd_sessions::error::SessionError::EnvironmentParameterInTaskSymbolTable::symbol: alloc::string::String
 pub openjd_sessions::error::SessionError::EnvironmentScriptFailed
 pub openjd_sessions::error::SessionError::EnvironmentScriptFailed::action: alloc::string::String
 pub openjd_sessions::error::SessionError::EnvironmentScriptFailed::name: alloc::string::String
@@ -345,14 +347,14 @@ impl core::marker::StructuralPartialEq for openjd_sessions::session::SessionStat
 pub struct openjd_sessions::session::Session
 impl openjd_sessions::session::Session
 pub fn openjd_sessions::session::Session::action_status(&self) -> core::option::Option<openjd_sessions::action_status::ActionStatus>
-pub fn openjd_sessions::session::Session::build_symbol_table(&self, core::option::Option<&openjd_model::types::TaskParameterSet>, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_sessions::error::SessionError>
+pub fn openjd_sessions::session::Session::build_symbol_table(&self, core::option::Option<&openjd_model::types::TaskParameterSet>, &openjd_expr::symbol_table::SerializedSymbolTable) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::cancel_action(&mut self, core::option::Option<core::time::Duration>, bool) -> core::result::Result<(), openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::cancel_handle(&self) -> openjd_sessions::session::SessionCancelHandle
 pub fn openjd_sessions::session::Session::cleanup(&mut self)
 pub fn openjd_sessions::session::Session::clear_ending_only(&mut self) -> core::result::Result<(), openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::clone_cancel_writer(&self) -> core::option::Option<std::fs::File>
-pub async fn openjd_sessions::session::Session::enter_environment(&mut self, &openjd_model::job::Environment, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<alloc::string::String, openjd_sessions::error::SessionError>
-pub async fn openjd_sessions::session::Session::enter_environment_with_output(&mut self, &openjd_model::job::Environment, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<(alloc::string::String, alloc::string::String), openjd_sessions::error::SessionError>
+pub async fn openjd_sessions::session::Session::enter_environment(&mut self, &openjd_model::job::Environment, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<alloc::string::String, openjd_sessions::error::SessionError>
+pub async fn openjd_sessions::session::Session::enter_environment_with_output(&mut self, &openjd_model::job::Environment, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<(alloc::string::String, alloc::string::String), openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::environments_entered(&self) -> &[openjd_sessions::session::EnvironmentIdentifier]
 pub fn openjd_sessions::session::Session::evaluate_env_vars(&self, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> std::collections::hash::map::HashMap<alloc::string::String, core::option::Option<alloc::string::String>>
 pub async fn openjd_sessions::session::Session::exit_environment(&mut self, &openjd_sessions::session::EnvironmentIdentifier, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>, bool, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<alloc::string::String, openjd_sessions::error::SessionError>
@@ -364,7 +366,7 @@ pub fn openjd_sessions::session::Session::override_action_state(&mut self, openj
 pub fn openjd_sessions::session::Session::path_mapping_rules(&self) -> &[openjd_expr::path_mapping::PathMappingRule]
 pub fn openjd_sessions::session::Session::redact(&self, &str) -> alloc::string::String
 pub async fn openjd_sessions::session::Session::run_subprocess(&mut self, &str, core::option::Option<&[alloc::string::String]>, core::option::Option<core::time::Duration>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>, bool, core::option::Option<&str>) -> core::result::Result<openjd_sessions::SubprocessResult, openjd_sessions::error::SessionError>
-pub async fn openjd_sessions::session::Session::run_task(&mut self, &str, &openjd_model::job::StepScript, core::option::Option<&openjd_model::types::TaskParameterSet>, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<openjd_sessions::action::ActionResult, openjd_sessions::error::SessionError>
+pub async fn openjd_sessions::session::Session::run_task(&mut self, &str, &openjd_model::job::StepScript, core::option::Option<&openjd_model::types::TaskParameterSet>, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<openjd_sessions::action::ActionResult, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::session_id(&self) -> &str
 pub fn openjd_sessions::session::Session::state(&self) -> openjd_sessions::session::SessionState
 pub fn openjd_sessions::session::Session::with_config(openjd_sessions::session::SessionConfig) -> core::result::Result<Self, openjd_sessions::error::SessionError>
@@ -563,6 +565,8 @@ pub openjd_sessions::SessionError::EmbeddedFilePath
 pub openjd_sessions::SessionError::EmbeddedFilePath::filename: alloc::string::String
 pub openjd_sessions::SessionError::EmbeddedFilePath::name: alloc::string::String
 pub openjd_sessions::SessionError::EmbeddedFilePath::reason: alloc::string::String
+pub openjd_sessions::SessionError::EnvironmentParameterInTaskSymbolTable
+pub openjd_sessions::SessionError::EnvironmentParameterInTaskSymbolTable::symbol: alloc::string::String
 pub openjd_sessions::SessionError::EnvironmentScriptFailed
 pub openjd_sessions::SessionError::EnvironmentScriptFailed::action: alloc::string::String
 pub openjd_sessions::SessionError::EnvironmentScriptFailed::name: alloc::string::String
@@ -756,14 +760,14 @@ pub fn openjd_sessions::logging::LogContent::to_value(&self) -> log::kv::value::
 pub struct openjd_sessions::Session
 impl openjd_sessions::session::Session
 pub fn openjd_sessions::session::Session::action_status(&self) -> core::option::Option<openjd_sessions::action_status::ActionStatus>
-pub fn openjd_sessions::session::Session::build_symbol_table(&self, core::option::Option<&openjd_model::types::TaskParameterSet>, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_sessions::error::SessionError>
+pub fn openjd_sessions::session::Session::build_symbol_table(&self, core::option::Option<&openjd_model::types::TaskParameterSet>, &openjd_expr::symbol_table::SerializedSymbolTable) -> core::result::Result<openjd_expr::symbol_table::SymbolTable, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::cancel_action(&mut self, core::option::Option<core::time::Duration>, bool) -> core::result::Result<(), openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::cancel_handle(&self) -> openjd_sessions::session::SessionCancelHandle
 pub fn openjd_sessions::session::Session::cleanup(&mut self)
 pub fn openjd_sessions::session::Session::clear_ending_only(&mut self) -> core::result::Result<(), openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::clone_cancel_writer(&self) -> core::option::Option<std::fs::File>
-pub async fn openjd_sessions::session::Session::enter_environment(&mut self, &openjd_model::job::Environment, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<alloc::string::String, openjd_sessions::error::SessionError>
-pub async fn openjd_sessions::session::Session::enter_environment_with_output(&mut self, &openjd_model::job::Environment, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<(alloc::string::String, alloc::string::String), openjd_sessions::error::SessionError>
+pub async fn openjd_sessions::session::Session::enter_environment(&mut self, &openjd_model::job::Environment, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<alloc::string::String, openjd_sessions::error::SessionError>
+pub async fn openjd_sessions::session::Session::enter_environment_with_output(&mut self, &openjd_model::job::Environment, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&str>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<(alloc::string::String, alloc::string::String), openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::environments_entered(&self) -> &[openjd_sessions::session::EnvironmentIdentifier]
 pub fn openjd_sessions::session::Session::evaluate_env_vars(&self, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> std::collections::hash::map::HashMap<alloc::string::String, core::option::Option<alloc::string::String>>
 pub async fn openjd_sessions::session::Session::exit_environment(&mut self, &openjd_sessions::session::EnvironmentIdentifier, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>, bool, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<alloc::string::String, openjd_sessions::error::SessionError>
@@ -775,7 +779,7 @@ pub fn openjd_sessions::session::Session::override_action_state(&mut self, openj
 pub fn openjd_sessions::session::Session::path_mapping_rules(&self) -> &[openjd_expr::path_mapping::PathMappingRule]
 pub fn openjd_sessions::session::Session::redact(&self, &str) -> alloc::string::String
 pub async fn openjd_sessions::session::Session::run_subprocess(&mut self, &str, core::option::Option<&[alloc::string::String]>, core::option::Option<core::time::Duration>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>, bool, core::option::Option<&str>) -> core::result::Result<openjd_sessions::SubprocessResult, openjd_sessions::error::SessionError>
-pub async fn openjd_sessions::session::Session::run_task(&mut self, &str, &openjd_model::job::StepScript, core::option::Option<&openjd_model::types::TaskParameterSet>, core::option::Option<&openjd_expr::symbol_table::SerializedSymbolTable>, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<openjd_sessions::action::ActionResult, openjd_sessions::error::SessionError>
+pub async fn openjd_sessions::session::Session::run_task(&mut self, &str, &openjd_model::job::StepScript, core::option::Option<&openjd_model::types::TaskParameterSet>, &openjd_expr::symbol_table::SerializedSymbolTable, core::option::Option<&std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>>) -> core::result::Result<openjd_sessions::action::ActionResult, openjd_sessions::error::SessionError>
 pub fn openjd_sessions::session::Session::session_id(&self) -> &str
 pub fn openjd_sessions::session::Session::state(&self) -> openjd_sessions::session::SessionState
 pub fn openjd_sessions::session::Session::with_config(openjd_sessions::session::SessionConfig) -> core::result::Result<Self, openjd_sessions::error::SessionError>

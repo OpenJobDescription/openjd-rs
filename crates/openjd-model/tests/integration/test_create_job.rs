@@ -2222,8 +2222,6 @@ fn test_create_job_resolved_symtab_populated() {
     );
     let symtab = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .expect("should have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     assert_eq!(
@@ -2262,8 +2260,6 @@ fn env_resolved_symtab_includes_notify_period_refs() {
     );
     let symtab = job.job_environments.as_ref().unwrap()[0]
         .resolved_symtab
-        .as_ref()
-        .expect("should have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     assert_eq!(
@@ -2296,14 +2292,74 @@ fn step_env_resolved_symtab_includes_notify_period_refs() {
     );
     let symtab = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .expect("should have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     assert_eq!(
         symtab.get_value("Param.Period"),
         Some(&openjd_expr::ExprValue::Int(10)),
         "Param.Period is referenced by the step env action's notifyPeriodInSeconds"
+    );
+}
+
+/// Every Step Environment gets its own symbol table, from its Step's scope:
+/// exactly the symbols it references, the Step's `let` values and
+/// `Step.Name` included, and `RawParam.X` for a PATH `Param.X`. The Step's
+/// own symbol table also carries them.
+#[test]
+fn step_env_has_its_own_resolved_symtab_from_the_step_scope() {
+    let job = parse_and_create(
+        r#"{
+        "specificationVersion": "jobtemplate-2023-09",
+        "extensions": ["EXPR"],
+        "name": "Test",
+        "parameterDefinitions": [
+            {"name": "N", "type": "INT", "default": 2},
+            {"name": "Dir", "type": "PATH", "default": "d"},
+            {"name": "Unused", "type": "STRING", "default": "u"}
+        ],
+        "steps": [{
+            "name": "S",
+            "let": ["twice = Param.N * 2"],
+            "stepEnvironments": [
+                {"name": "E", "variables": {"V": "{{twice}} {{Step.Name}} {{Param.Dir}}"}},
+                {"name": "F", "variables": {"W": "plain"}}
+            ],
+            "script": {"actions": {"onRun": {"command": "echo"}}}
+        }]
+    }"#,
+        &[],
+    );
+    let step = &job.steps[0];
+    let envs = step.step_environments.as_ref().unwrap();
+    // The PATH default resolves against the host's template directory, so
+    // its value is compared with the Step's own entry.
+    let entries = |t: &openjd_expr::SerializedSymbolTable| t.as_value().as_array().unwrap().clone();
+    let env_entries = entries(&envs[0].resolved_symtab);
+    let names: Vec<&str> = env_entries
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["RawParam.Dir", "Step.Name", "twice"]);
+    let step_entries = entries(&step.resolved_symtab);
+    for entry in &env_entries {
+        assert!(step_entries.contains(entry), "{entry}");
+    }
+    assert_eq!(env_entries[0]["type"], "string");
+    assert_eq!(
+        &env_entries[1..],
+        &[
+            serde_json::json!({"name": "Step.Name", "type": "string", "value": "S"}),
+            serde_json::json!({"name": "twice", "type": "int", "value": "4"}),
+        ]
+    );
+    assert_eq!(envs[1].resolved_symtab.as_value(), &serde_json::json!([]));
+    let step_symtab = step
+        .resolved_symtab
+        .to_symtab(openjd_expr::PathFormat::Posix)
+        .unwrap();
+    assert_eq!(
+        step_symtab.get_value("twice"),
+        Some(&openjd_expr::ExprValue::Int(4))
     );
 }
 
@@ -2326,8 +2382,6 @@ fn env_resolved_symtab_includes_timeout_refs() {
     );
     let symtab = job.job_environments.as_ref().unwrap()[0]
         .resolved_symtab
-        .as_ref()
-        .expect("should have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     assert_eq!(
@@ -2349,8 +2403,6 @@ fn test_create_job_resolved_symtab_always_present() {
     );
     let symtab = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .expect("should always have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     assert_eq!(symtab.get_value("Step.Name"), None); // No EXPR extension, so no Step.Name
@@ -5548,8 +5600,6 @@ fn resolved_symtab_includes_raw_param_for_referenced_path_param() {
     let job = create_job(&jt, &[], &processed, &jt.default_validation_context()).unwrap();
     let symtab = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .expect("should have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     // RawParam.Foo should be included because Param.Foo is referenced in host context
@@ -5624,8 +5674,6 @@ fn resolved_symtab_includes_raw_param_for_referenced_list_path_param() {
     );
     let symtab = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .expect("should have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     assert!(
@@ -5739,8 +5787,6 @@ fn resolved_symtab_excludes_raw_param_for_unreferenced_path_param() {
     );
     let symtab = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .expect("should have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     // RawParam.Foo should NOT be included — Param.Foo is not referenced anywhere
@@ -5764,8 +5810,6 @@ fn resolved_symtab_does_not_add_raw_param_for_referenced_string_param() {
     );
     let symtab = job.steps[0]
         .resolved_symtab
-        .as_ref()
-        .expect("should have resolved_symtab")
         .to_symtab(openjd_expr::PathFormat::Posix)
         .unwrap();
     // Param.Msg IS in the template-scope symtab (STRING, not PATH), so it gets

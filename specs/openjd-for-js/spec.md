@@ -170,7 +170,7 @@ Callers who want non-throwing validation use `try { decodeJobTemplate(...) } cat
 | `maxStepEnvironmentEntries` | `number` | Max number of `environment:` entries (`ENV_PARAMS`) in one Step's `dependencies`, counted as written: disabled and `required: false` entries count, `dependsOn` and `step` entries do not. Checked at template validation only, so `createJob` ignores it. |
 | `maxTaskCount` | `bigint` | Max total task count across all steps (checked after parameter spaces resolve). |
 | `maxStepScriptSize` | `number` | Max JSON-encoded size of a step script, in bytes. |
-| `maxEnvironmentSize` | `number` | Max JSON-encoded size of an environment, in bytes. |
+| `maxEnvironmentSize` | `number` | Max JSON-encoded size of an environment of the created Job, in bytes, its `resolvedSymTab` included. |
 | `maxTemplateSize` | `number` | Max total template document size, in bytes. Checked before parsing begins. |
 | `maxResolvedArgLen` | `number` | Opt-in cap on any resolved string destined for a process argument (action `command`, each argv entry an `args` element produces). §5.1/§5.2 set no spec maximum. |
 | `maxResolvedDataLen` | `number` | Opt-in cap on each resolved embedded-file `data` value (§6.1.2 sets no spec limit). |
@@ -346,7 +346,7 @@ The keys of each Environment in a Step's `stepEnvironments` and a Job's `jobEnvi
 | `description` | `string \| undefined` |
 | `script` | `EnvironmentScript \| undefined` |
 | `variables` | `Map<string, string> \| undefined` |
-| `resolvedSymTab` | `Map[] \| undefined`: as for `Step`, set for an Environment of the Job |
+| `resolvedSymTab` | `Map[]`: as for `Step` |
 
 #### `Action`
 

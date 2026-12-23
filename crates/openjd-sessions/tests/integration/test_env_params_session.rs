@@ -166,20 +166,14 @@ async fn run_step(sub: &Submitted, step_name: &str, rules: Vec<PathMappingRule>)
     {
         let values = step.environment_parameters_for(doc, &env.name);
         let (id, stdout) = session
-            .enter_environment_with_output(env, entry_table(env, None, values).as_ref(), None, None)
+            .enter_environment_with_output(env, &entry_table(env, None, values), None, None)
             .await
             .unwrap_or_else(|e| panic!("entering '{}' failed: {e}", env.name));
         out.push(stdout);
         ids.push(id);
     }
     let result = session
-        .run_task(
-            &step.name,
-            &step.script,
-            None,
-            step.resolved_symtab.as_ref(),
-            None,
-        )
+        .run_task(&step.name, &step.script, None, &step.resolved_symtab, None)
         .await
         .unwrap();
     out.push(result.stdout);
@@ -347,7 +341,7 @@ fn env(name: &str, actions: EnvironmentActions) -> Environment {
             embedded_files: None,
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     }
 }
 
@@ -391,18 +385,19 @@ async fn neither_a_task_nor_another_environment_sees_an_environments_values() {
     let a = env("A", on_enter(echo("A={{Env.Param.Tag}}")));
     let values = string_values("A", "Tag", "a");
     let (_, out) = session
-        .enter_environment_with_output(
-            &a,
-            entry_table(&a, None, Some(&values)).as_ref(),
-            None,
-            None,
-        )
+        .enter_environment_with_output(&a, &entry_table(&a, None, Some(&values)), None, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "A=a");
 
     let err = session
-        .run_task("S", &task("{{Env.Param.Tag}}"), None, None, None)
+        .run_task(
+            "S",
+            &task("{{Env.Param.Tag}}"),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect_err("a Task must not see Env.Param.*");
     assert_eq!(format_error(err), TAG_UNDEFINED);
@@ -410,7 +405,7 @@ async fn neither_a_task_nor_another_environment_sees_an_environments_values() {
 
     let b = env("B", on_enter(echo("{{Env.RawParam.Tag}}")));
     let err = session
-        .enter_environment(&b, None, None, None)
+        .enter_environment(&b, &b.resolved_symtab, None, None)
         .await
         .expect_err("another Environment must not see A's Env.RawParam.*");
     assert_eq!(
@@ -428,7 +423,7 @@ async fn a_wrap_hook_does_not_see_the_wrapped_environments_values() {
         actions(None, Some(echo("hook {{Env.Param.Tag}}")), None, None, None),
     );
     session
-        .enter_environment(&wrap, None, None, None)
+        .enter_environment(&wrap, &wrap.resolved_symtab, None, None)
         .await
         .unwrap();
     let inner = env("Inner", on_enter(echo("inner {{Env.Param.Tag}}")));
@@ -436,7 +431,7 @@ async fn a_wrap_hook_does_not_see_the_wrapped_environments_values() {
     let err = session
         .enter_environment(
             &inner,
-            entry_table(&inner, None, Some(&values)).as_ref(),
+            &entry_table(&inner, None, Some(&values)),
             None,
             None,
         )
@@ -453,7 +448,7 @@ async fn enter_err(table: serde_json::Value) -> String {
     let err = session
         .enter_environment(
             &e,
-            Some(&SerializedSymbolTable::from_value(table)),
+            &SerializedSymbolTable::from_value(table),
             Some("e"),
             None,
         )
@@ -473,7 +468,9 @@ async fn enter_err(table: serde_json::Value) -> String {
 /// The identifier `e` is not recorded: entering `env` under it again
 /// without values succeeds.
 async fn assert_identifier_is_free(session: &mut Session, env: &Environment, case: &str) {
-    let again = session.enter_environment(env, None, Some("e"), None).await;
+    let again = session
+        .enter_environment(env, &env.resolved_symtab, Some("e"), None)
+        .await;
     assert!(again.is_ok(), "{case}: re-entering under 'e': {again:?}");
 }
 
@@ -492,7 +489,7 @@ async fn the_task_and_exit_wrap_hooks_do_not_see_the_wrapped_environments_values
         ),
     );
     session
-        .enter_environment(&wrap, None, None, None)
+        .enter_environment(&wrap, &wrap.resolved_symtab, None, None)
         .await
         .unwrap();
     let mut inner = env("Inner", on_enter(echo("inner {{Env.Param.Tag}}")));
@@ -501,7 +498,7 @@ async fn the_task_and_exit_wrap_hooks_do_not_see_the_wrapped_environments_values
     let (inner_id, out) = session
         .enter_environment_with_output(
             &inner,
-            entry_table(&inner, None, Some(&values)).as_ref(),
+            &entry_table(&inner, None, Some(&values)),
             None,
             None,
         )
@@ -510,7 +507,13 @@ async fn the_task_and_exit_wrap_hooks_do_not_see_the_wrapped_environments_values
     assert_eq!(out.trim(), "inner t");
 
     let err = session
-        .run_task("S", &task("task"), None, None, None)
+        .run_task(
+            "S",
+            &task("task"),
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .expect_err("onWrapTaskRun must not see Inner's Env.Param.Tag");
     assert_eq!(format_error(err), TAG_UNDEFINED);
@@ -554,12 +557,7 @@ async fn enter_wrapper(session: &mut Session, hooks: EnvironmentActions) {
     let w = env("W", hooks);
     let values = string_values("W", "Mode", "w");
     session
-        .enter_environment(
-            &w,
-            entry_table(&w, None, Some(&values)).as_ref(),
-            None,
-            None,
-        )
+        .enter_environment(&w, &entry_table(&w, None, Some(&values)), None, None)
         .await
         .unwrap();
 }
@@ -599,7 +597,13 @@ async fn a_task_does_not_see_an_active_wrappers_values() {
         let (_tmp, mut session) = bare_session();
         enter_wrapper(&mut session, hooks).await;
         let err = session
-            .run_task("S", &task("{{Env.Param.Mode}}"), None, None, None)
+            .run_task(
+                "S",
+                &task("{{Env.Param.Mode}}"),
+                None,
+                &crate::symbol_tables::empty_symbol_table(),
+                None,
+            )
             .await
             .expect_err("a Task must not see W's Env.Param.Mode");
         assert_eq!(err.to_string(), format!("{prefix}{MODE_UNDEFINED}"));
@@ -636,7 +640,7 @@ async fn an_inner_environment_does_not_see_an_active_wrappers_values() {
         let err = session
             .enter_environment(
                 &inner,
-                entry_table(&inner, None, Some(&inner_values)).as_ref(),
+                &entry_table(&inner, None, Some(&inner_values)),
                 None,
                 None,
             )
@@ -671,7 +675,7 @@ async fn an_inner_environment_does_not_see_an_active_wrappers_values() {
         let (id, _) = session
             .enter_environment_with_output(
                 &inner,
-                entry_table(&inner, None, Some(&inner_values)).as_ref(),
+                &entry_table(&inner, None, Some(&inner_values)),
                 None,
                 None,
             )
@@ -699,7 +703,7 @@ async fn an_inner_environment_does_not_see_an_active_wrappers_values() {
     let err = session
         .enter_environment(
             &inner,
-            entry_table(&inner, None, Some(&inner_values)).as_ref(),
+            &entry_table(&inner, None, Some(&inner_values)),
             None,
             None,
         )
@@ -758,18 +762,12 @@ async fn one_session_reenters_an_environment_with_each_steps_values() {
     for step in [first, second, first] {
         let values = step.environment_parameters_for(&sub.documents[0], &env.name);
         let (id, stdout) = session
-            .enter_environment_with_output(env, entry_table(env, None, values).as_ref(), None, None)
+            .enter_environment_with_output(env, &entry_table(env, None, values), None, None)
             .await
             .unwrap();
         out.push(stdout);
         let result = session
-            .run_task(
-                &step.name,
-                &step.script,
-                None,
-                step.resolved_symtab.as_ref(),
-                None,
-            )
+            .run_task(&step.name, &step.script, None, &step.resolved_symtab, None)
             .await
             .unwrap();
         out.push(result.stdout);
@@ -811,12 +809,7 @@ async fn on_exit_reuses_the_values_stored_at_entry() {
     let values =
         step(&sub.job, "Override").environment_parameters_for(&Document::JobTemplate, "License");
     let (id, _) = session
-        .enter_environment_with_output(
-            env,
-            entry_table(env, None, values).as_ref(),
-            Some("lic"),
-            None,
-        )
+        .enter_environment_with_output(env, &entry_table(env, None, values), Some("lic"), None)
         .await
         .unwrap();
     assert_eq!(id, "lic");
@@ -847,12 +840,7 @@ async fn on_exit_ignores_the_environment_parameter_symbols_of_the_exit_symbol_ta
     );
     let values = string_values("E", "Tag", "entered");
     session
-        .enter_environment(
-            &e,
-            entry_table(&e, None, Some(&values)).as_ref(),
-            Some("e"),
-            None,
-        )
+        .enter_environment(&e, &entry_table(&e, None, Some(&values)), Some("e"), None)
         .await
         .unwrap();
     let exit_table = SerializedSymbolTable::from_value(serde_json::json!([
@@ -888,9 +876,13 @@ async fn on_exit_does_not_bind_an_environment_parameter_symbol_of_the_exit_symbo
             ),
         );
         let values = string_values("E", "Tag", "t");
-        let table = entered.then(|| entry_table(&e, None, Some(&values)).unwrap());
+        let table = if entered {
+            entry_table(&e, None, Some(&values))
+        } else {
+            e.resolved_symtab.clone()
+        };
         session
-            .enter_environment(&e, table.as_ref(), Some("e"), None)
+            .enter_environment(&e, &table, Some("e"), None)
             .await
             .unwrap();
         let exit_table = SerializedSymbolTable::from_value(serde_json::json!([
@@ -924,12 +916,7 @@ async fn an_identifier_entered_again_without_values_binds_none() {
     );
     let values = string_values("E", "Tag", "t");
     session
-        .enter_environment(
-            &e,
-            entry_table(&e, None, Some(&values)).as_ref(),
-            Some("e"),
-            None,
-        )
+        .enter_environment(&e, &entry_table(&e, None, Some(&values)), Some("e"), None)
         .await
         .unwrap();
     let out = session
@@ -938,7 +925,7 @@ async fn an_identifier_entered_again_without_values_binds_none() {
         .unwrap();
     assert_eq!(out.trim(), "exit t");
     session
-        .enter_environment(&e, None, Some("e"), None)
+        .enter_environment(&e, &e.resolved_symtab, Some("e"), None)
         .await
         .unwrap();
     let err = session
@@ -963,12 +950,7 @@ async fn an_environment_with_no_parameters_binds_none_and_keeps_the_others_value
     );
     let values = string_values("A", "Tag", "a");
     session
-        .enter_environment(
-            &a,
-            entry_table(&a, None, Some(&values)).as_ref(),
-            Some("a"),
-            None,
-        )
+        .enter_environment(&a, &entry_table(&a, None, Some(&values)), Some("a"), None)
         .await
         .unwrap();
     let plain = env(
@@ -979,12 +961,12 @@ async fn an_environment_with_no_parameters_binds_none_and_keeps_the_others_value
         {"name": "Job.Name", "type": "string", "value": "J"},
     ]));
     session
-        .enter_environment(&plain, Some(&job_table), Some("plain"), None)
+        .enter_environment(&plain, &job_table, Some("plain"), None)
         .await
         .unwrap();
     let uses = env("Uses", on_enter(echo("{{Env.RawParam.Tag}}")));
     let err = session
-        .enter_environment(&uses, Some(&job_table), None, None)
+        .enter_environment(&uses, &job_table, None, None)
         .await
         .expect_err("no Environment parameter symbols are bound");
     assert_eq!(
@@ -1027,12 +1009,7 @@ async fn after_a_failed_on_enter_the_on_exit_still_binds_the_values() {
     );
     let values = string_values("E", "Tag", "t");
     let err = session
-        .enter_environment(
-            &e,
-            entry_table(&e, None, Some(&values)).as_ref(),
-            Some("e"),
-            None,
-        )
+        .enter_environment(&e, &entry_table(&e, None, Some(&values)), Some("e"), None)
         .await
         .expect_err("onEnter fails");
     assert!(
@@ -1071,7 +1048,7 @@ async fn after_a_bad_symbol_table_the_on_exit_still_binds_the_values() {
     let err = session
         .enter_environment(
             &e,
-            entry_table(&e, Some(&bad_symtab), Some(&values)).as_ref(),
+            &entry_table(&e, Some(&bad_symtab), Some(&values)),
             Some("e"),
             None,
         )
@@ -1104,12 +1081,7 @@ async fn stored_values_follow_the_environment_through_failures() {
     );
     let values = string_values("E", "Tag", "t");
     session
-        .enter_environment(
-            &e,
-            entry_table(&e, None, Some(&values)).as_ref(),
-            Some("e"),
-            None,
-        )
+        .enter_environment(&e, &entry_table(&e, None, Some(&values)), Some("e"), None)
         .await
         .unwrap();
     session
@@ -1126,12 +1098,7 @@ async fn stored_values_follow_the_environment_through_failures() {
     )]));
     let values = string_values("V", "Tag", "t");
     let err = session
-        .enter_environment(
-            &v,
-            entry_table(&v, None, Some(&values)).as_ref(),
-            Some("v"),
-            None,
-        )
+        .enter_environment(&v, &entry_table(&v, None, Some(&values)), Some("v"), None)
         .await
         .expect_err("variables fail");
     assert_eq!(
@@ -1154,18 +1121,18 @@ async fn entering_without_values_binds_no_env_param_symbols() {
     let (_tmp, mut session) = bare_session();
     let plain = env("Plain", on_enter(echo("plain")));
     session
-        .enter_environment(&plain, None, None, None)
+        .enter_environment(&plain, &plain.resolved_symtab, None, None)
         .await
         .unwrap();
     let (_, out) = session
-        .enter_environment_with_output(&plain, None, None, None)
+        .enter_environment_with_output(&plain, &plain.resolved_symtab, None, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "plain");
 
     let uses = env("Uses", on_enter(echo("{{Env.Param.X}}")));
     let err = session
-        .enter_environment(&uses, None, None, None)
+        .enter_environment(&uses, &uses.resolved_symtab, None, None)
         .await
         .expect_err("Env.Param.X is unbound without values");
     assert_eq!(
@@ -1198,7 +1165,7 @@ async fn both_enter_functions_bind_the_values_and_only_with_output_returns_stdou
     let (_, out) = session
         .enter_environment_with_output(
             &with_output,
-            entry_table(&with_output, None, Some(&with_output_values)).as_ref(),
+            &entry_table(&with_output, None, Some(&with_output_values)),
             None,
             None,
         )
@@ -1211,7 +1178,7 @@ async fn both_enter_functions_bind_the_values_and_only_with_output_returns_stdou
     session
         .enter_environment(
             &plain,
-            entry_table(&plain, None, Some(&plain_values)).as_ref(),
+            &entry_table(&plain, None, Some(&plain_values)),
             None,
             None,
         )
@@ -1337,12 +1304,7 @@ async fn path_mapping_uses_the_rules_current_at_each_use() {
         serde_json::json!([{"name": "D", "type": "path", "value": "/src/x"}]),
     );
     let (id, out) = session
-        .enter_environment_with_output(
-            &e,
-            entry_table(&e, None, Some(&values)).as_ref(),
-            None,
-            None,
-        )
+        .enter_environment_with_output(&e, &entry_table(&e, None, Some(&values)), None, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter /src/x /src/x");
@@ -1427,12 +1389,11 @@ async fn a_path_value_is_mapped_or_bound_as_given() {
         let (_, out) = session
             .enter_environment_with_output(
                 &env("E", on_enter(echo(text))),
-                entry_table(
+                &entry_table(
                     &env("E", on_enter(echo(text))),
                     None,
                     Some(&values("E", table)),
-                )
-                .as_ref(),
+                ),
                 None,
                 None,
             )
@@ -1514,6 +1475,58 @@ async fn no_other_scope_sees_an_environments_values() {
     the_task_and_exit_wrap_hooks_do_not_see_the_wrapped_environments_values().await;
     a_task_does_not_see_an_active_wrappers_values().await;
     an_inner_environment_does_not_see_an_active_wrappers_values().await;
+}
+
+/// A caller that reuses an entered Environment's symbol table, values and
+/// all, for a Task is rejected naming the first Environment parameter
+/// symbol, and the Environment stays entered with its values. The Task then
+/// runs with the symbol table without those entries, and its scope has
+/// none of the Environment's values. `test_session_early_errors.rs` covers
+/// the other forms of the entries.
+#[tokio::test]
+async fn a_task_given_an_environments_symbol_table_is_rejected() {
+    let a = env("A", on_enter(echo("A={{Env.Param.Tag}}")));
+    let base = SerializedSymbolTable::from_value(serde_json::json!([
+        {"name": "Job.Name", "type": "string", "value": "J"},
+    ]));
+    let reused = string_values("A", "Tag", "a")
+        .environment_symbol_table(&base)
+        .unwrap();
+    let (_tmp, mut session) = bare_session();
+    let id = session
+        .enter_environment(&a, &reused, None, None)
+        .await
+        .unwrap();
+    let err = session
+        .run_task("S", &task("{{Job.Name}}"), None, &reused, None)
+        .await
+        .expect_err("an Environment's symbol table is not a Task's");
+    assert_eq!(
+        err.to_string(),
+        "The symbol table for a Task contains the Environment parameter symbol \
+         'Env.Param.Tag'; a Task's symbol table must not contain Env.Param.* or \
+         Env.RawParam.* entries."
+    );
+    assert_eq!(session.state(), SessionState::Ready);
+    assert_eq!(session.environments_entered(), [id]);
+
+    let result = session
+        .run_task("S", &task("{{Job.Name}}"), None, &base, None)
+        .await
+        .unwrap();
+    assert_eq!(result.stdout.trim(), "J");
+    for symbol in ["Env.Param.Tag", "Env.RawParam.Tag"] {
+        let err = session
+            .run_task("S", &task(&format!("{{{{{symbol}}}}}")), None, &base, None)
+            .await
+            .expect_err("a Task must not see an Environment parameter symbol");
+        let caret = format!("{}^~~", "~".repeat(symbol.len() - 3));
+        assert_eq!(
+            format_error(err),
+            format!("argument: Undefined variable: '{symbol}'.\n  {symbol}\n  {caret}")
+        );
+        session.clear_ending_only().unwrap();
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -1600,7 +1613,7 @@ async fn wrap_hooks_bind_the_wrappers_values_past_an_intermediate_environment() 
     session
         .enter_environment(
             &wrap,
-            entry_table(&wrap, None, Some(&string_values("W", "Tag", "w"))).as_ref(),
+            &entry_table(&wrap, None, Some(&string_values("W", "Tag", "w"))),
             None,
             None,
         )
@@ -1610,7 +1623,7 @@ async fn wrap_hooks_bind_the_wrappers_values_past_an_intermediate_environment() 
     let (_, out) = session
         .enter_environment_with_output(
             &a,
-            entry_table(&a, None, Some(&string_values("A", "Tag", "a"))).as_ref(),
+            &entry_table(&a, None, Some(&string_values("A", "Tag", "a"))),
             None,
             None,
         )
@@ -1622,7 +1635,7 @@ async fn wrap_hooks_bind_the_wrappers_values_past_an_intermediate_environment() 
         actions(Some(echo("b")), None, None, None, Some(echo("b-exit"))),
     );
     let (b_id, out) = session
-        .enter_environment_with_output(&b, None, None, None)
+        .enter_environment_with_output(&b, &b.resolved_symtab, None, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter-hook w");
@@ -1646,7 +1659,7 @@ async fn a_wrap_environments_let_bindings_read_its_values_in_its_hooks() {
     session
         .enter_environment(
             &wrap,
-            entry_table(&wrap, None, Some(&string_values("W", "Mode", "w"))).as_ref(),
+            &entry_table(&wrap, None, Some(&string_values("W", "Mode", "w"))),
             None,
             None,
         )
@@ -1654,7 +1667,7 @@ async fn a_wrap_environments_let_bindings_read_its_values_in_its_hooks() {
         .unwrap();
     let inner = env("Inner", on_enter(echo("inner")));
     let (_, out) = session
-        .enter_environment_with_output(&inner, None, None, None)
+        .enter_environment_with_output(&inner, &inner.resolved_symtab, None, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "hook w");
@@ -1684,7 +1697,7 @@ async fn a_wrapped_environments_let_and_embedded_files_read_its_values() {
         ),
     );
     session
-        .enter_environment(&wrap, None, None, None)
+        .enter_environment(&wrap, &wrap.resolved_symtab, None, None)
         .await
         .unwrap();
     let mut inner = env(
@@ -1712,12 +1725,7 @@ async fn a_wrapped_environments_let_and_embedded_files_read_its_values() {
         serde_json::json!([{"name": "N", "type": "int", "value": "21"}]),
     );
     let (id, out) = session
-        .enter_environment_with_output(
-            &inner,
-            entry_table(&inner, None, Some(&n)).as_ref(),
-            None,
-            None,
-        )
+        .enter_environment_with_output(&inner, &entry_table(&inner, None, Some(&n)), None, None)
         .await
         .unwrap();
     assert_eq!(out.trim(), "enter file=21 let=42");
@@ -1740,7 +1748,7 @@ async fn names_with_underscores_and_digits_are_accepted() {
         let (_, out) = session
             .enter_environment_with_output(
                 &e,
-                entry_table(&e, None, Some(&string_values("E", name, "u"))).as_ref(),
+                &entry_table(&e, None, Some(&string_values("E", name, "u"))),
                 None,
                 None,
             )
@@ -2199,7 +2207,7 @@ async fn a_symbol_table_with_a_nameless_entry_is_not_split() {
             param
         ]));
         let err = session
-            .enter_environment(&e, Some(&table), Some("e"), None)
+            .enter_environment(&e, &table, Some("e"), None)
             .await
             .expect_err(case);
         assert_eq!(
@@ -2230,9 +2238,7 @@ async fn the_entry_cap_counts_the_whole_symbol_table() {
     let err = session
         .enter_environment(
             &e,
-            Some(&SerializedSymbolTable::from_value(
-                serde_json::Value::Array(entries),
-            )),
+            &SerializedSymbolTable::from_value(serde_json::Value::Array(entries)),
             Some("e"),
             None,
         )
@@ -2268,9 +2274,7 @@ async fn a_symbol_table_at_the_entry_cap_is_bound() {
     let (_, out) = session
         .enter_environment_with_output(
             &e,
-            Some(&SerializedSymbolTable::from_value(
-                serde_json::Value::Array(entries),
-            )),
+            &SerializedSymbolTable::from_value(serde_json::Value::Array(entries)),
             Some("e"),
             None,
         )
@@ -2300,12 +2304,7 @@ async fn a_path_value_over_the_path_mapping_limit_is_rejected() {
         let e = env("E", on_enter(echo("x")));
         let v = values("E", table);
         let err = session
-            .enter_environment(
-                &e,
-                entry_table(&e, None, Some(&v)).as_ref(),
-                Some("e"),
-                None,
-            )
+            .enter_environment(&e, &entry_table(&e, None, Some(&v)), Some("e"), None)
             .await
             .expect_err("expected the value to be rejected");
         assert_eq!(
@@ -2341,12 +2340,7 @@ async fn the_path_length_error_shortens_a_long_name() {
         serde_json::json!([{"name": name, "type": "path", "value": format!("/{}", "p".repeat(max))}]),
     );
     let err = session
-        .enter_environment(
-            &e,
-            entry_table(&e, None, Some(&v)).as_ref(),
-            Some("e"),
-            None,
-        )
+        .enter_environment(&e, &entry_table(&e, None, Some(&v)), Some("e"), None)
         .await
         .expect_err("expected the value to be rejected");
     assert_eq!(
@@ -2380,7 +2374,7 @@ async fn a_rejection_comes_before_a_failed_action_and_a_duplicate_before_bad_val
         {"name": "Param.N", "type": "int", "value": "x"},
     ]));
     let err = session
-        .enter_environment(&e, Some(&bad_symtab), Some("e"), None)
+        .enter_environment(&e, &bad_symtab, Some("e"), None)
         .await
         .expect_err("the values are rejected");
     assert!(
@@ -2391,11 +2385,11 @@ async fn a_rejection_comes_before_a_failed_action_and_a_duplicate_before_bad_val
     assert!(session.environments_entered().is_empty());
 
     session
-        .enter_environment(&e, None, Some("e"), None)
+        .enter_environment(&e, &e.resolved_symtab, Some("e"), None)
         .await
         .unwrap();
     let err = session
-        .enter_environment(&e, Some(&bad_values), Some("e"), None)
+        .enter_environment(&e, &bad_values, Some("e"), None)
         .await
         .expect_err("the identifier is in use");
     assert!(

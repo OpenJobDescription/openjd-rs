@@ -349,7 +349,8 @@ async fn execute_step(
             if ctx.is_stopping() {
                 break;
             }
-            ctx.enter_environment(env, &env.name, step.resolved_symtab.clone(), None)
+            // A Step Environment's own symbol table, from the Step's scope.
+            ctx.enter_environment(env, &env.name, env.resolved_symtab.clone(), None)
                 .await;
         }
     }

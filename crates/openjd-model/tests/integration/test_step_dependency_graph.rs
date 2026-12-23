@@ -47,7 +47,9 @@ fn make_job(steps: Vec<(&str, Vec<&str>)>) -> Job {
                             .collect(),
                     )
                 },
-                resolved_symtab: None,
+                resolved_symtab: openjd_expr::SerializedSymbolTable::from_value(serde_json::json!(
+                    []
+                )),
                 environment_parameters: None,
                 environment_statuses: None,
                 discarded_host_requirements: Vec::new(),

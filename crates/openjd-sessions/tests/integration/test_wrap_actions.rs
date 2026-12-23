@@ -56,7 +56,7 @@ fn plain_env(name: &str, on_enter: Option<Action>, on_exit: Option<Action>) -> E
             embedded_files: None,
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     }
 }
 
@@ -90,7 +90,7 @@ fn wrap_env(
             embedded_files: None,
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     }
 }
 
@@ -123,7 +123,13 @@ async fn baseline_task_runs_unwrapped_when_no_wrap_env() {
     let cmd = format!("echo task-direct >> '{}'", trace.display());
     let s = step("sh", vec!["-c", &cmd]);
     let result = session
-        .run_task("test_step", &s, None, None, None)
+        .run_task(
+            "test_step",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -176,14 +182,20 @@ async fn task_run_wrapped_by_active_wrap_env() {
         None,
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let task_cmd = format!("echo task-inner >> '{}'", trace.display());
     let s = step("sh", vec!["-c", &task_cmd]);
     let result = session
-        .run_task("test_step", &s, None, None, None)
+        .run_task(
+            "test_step",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -231,7 +243,7 @@ async fn wrap_env_enter_intercepts_inner_on_enter() {
         None,
     );
     session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -243,7 +255,7 @@ async fn wrap_env_enter_intercepts_inner_on_enter() {
         None,
     );
     session
-        .enter_environment(&inner, None, None, None)
+        .enter_environment(&inner, &inner.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -289,7 +301,7 @@ async fn wrap_env_enter_does_not_wrap_outer_env_itself() {
         None,
     );
     session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -331,7 +343,7 @@ async fn wrap_env_exit_intercepts_inner_on_exit() {
         Some(wrap_env_exit),
     );
     session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -342,7 +354,7 @@ async fn wrap_env_exit_intercepts_inner_on_exit() {
         Some(action_with_command("sh", vec!["-c", &inner_exit_cmd])),
     );
     let inner_id = session
-        .enter_environment(&inner, None, None, None)
+        .enter_environment(&inner, &inner.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -410,7 +422,7 @@ async fn full_cycle_wraps_every_inner_action() {
         Some(wrap_env_exit),
     );
     session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -427,14 +439,20 @@ async fn full_cycle_wraps_every_inner_action() {
         )),
     );
     let id = session
-        .enter_environment(&inner, None, None, None)
+        .enter_environment(&inner, &inner.resolved_symtab, None, None)
         .await
         .unwrap();
 
     // Run a wrapped task.
     let task_script = step("bash", vec!["-c", &mark("task-body")]);
     session
-        .run_task("test_step", &task_script, None, None, None)
+        .run_task(
+            "test_step",
+            &task_script,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
 
@@ -514,7 +532,7 @@ async fn wrapped_action_visible_in_wrap_env_enter_and_wrap_env_exit() {
         Some(wrap_env_exit),
     );
     session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -527,7 +545,7 @@ async fn wrapped_action_visible_in_wrap_env_enter_and_wrap_env_exit() {
         Some(action_with_command("inner-exit-cmd", vec![])),
     );
     let id = session
-        .enter_environment(&inner, None, None, None)
+        .enter_environment(&inner, &inner.resolved_symtab, None, None)
         .await
         .unwrap();
     session
@@ -589,7 +607,7 @@ async fn wrap_task_run_forwards_cancelation_mode_terminate() {
         None,
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -597,7 +615,13 @@ async fn wrap_task_run_forwards_cancelation_mode_terminate() {
     inner_step.actions.on_run.cancelation = Some(openjd_model::job::CancelationMode::Terminate);
 
     let result = session
-        .run_task("test_step", &inner_step, None, None, None)
+        .run_task(
+            "test_step",
+            &inner_step,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -629,7 +653,7 @@ async fn wrap_task_run_forwards_cancelation_mode_notify_then_terminate_with_peri
         None,
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -640,7 +664,13 @@ async fn wrap_task_run_forwards_cancelation_mode_notify_then_terminate_with_peri
         });
 
     let result = session
-        .run_task("test_step", &inner_step, None, None, None)
+        .run_task(
+            "test_step",
+            &inner_step,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -677,7 +707,7 @@ async fn wrap_task_run_cancelation_null_when_no_cancelation() {
         None,
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -686,7 +716,13 @@ async fn wrap_task_run_cancelation_null_when_no_cancelation() {
     assert!(inner_step.actions.on_run.cancelation.is_none());
 
     let result = session
-        .run_task("test_step", &inner_step, None, None, None)
+        .run_task(
+            "test_step",
+            &inner_step,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -725,7 +761,7 @@ async fn wrap_task_run_notify_period_defaults_to_120_when_task_omits_period() {
         None,
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -736,7 +772,13 @@ async fn wrap_task_run_notify_period_defaults_to_120_when_task_omits_period() {
         });
 
     let result = session
-        .run_task("test_step", &inner_step, None, None, None)
+        .run_task(
+            "test_step",
+            &inner_step,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -774,7 +816,7 @@ async fn wrap_env_enter_notify_period_defaults_to_30_when_env_omits_period() {
         Some(action_with_command("true", vec![])),
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -790,7 +832,7 @@ async fn wrap_env_enter_notify_period_defaults_to_30_when_env_omits_period() {
     let inner_env = plain_env("InnerEnv", Some(inner_on_enter), None);
 
     session
-        .enter_environment(&inner_env, None, None, None)
+        .enter_environment(&inner_env, &inner_env.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -841,7 +883,7 @@ async fn entering_second_wrap_env_rejected_and_session_stays_usable() {
         Some(wrap_task("[a-exit]")),
     );
     let a_id = session
-        .enter_environment(&wrap_a, None, None, None)
+        .enter_environment(&wrap_a, &wrap_a.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -853,7 +895,7 @@ async fn entering_second_wrap_env_rejected_and_session_stays_usable() {
         Some(wrap_task("[b-exit]")),
     );
     let err = session
-        .enter_environment(&wrap_b, None, None, None)
+        .enter_environment(&wrap_b, &wrap_b.resolved_symtab, None, None)
         .await
         .expect_err("entering a second wrap-defining environment must be rejected");
     let msg = err.to_string();
@@ -872,7 +914,13 @@ async fn entering_second_wrap_env_rejected_and_session_stays_usable() {
     assert_eq!(session.environments_entered().len(), 1);
     let task = step("bash", vec!["-c", &mark("task-body")]);
     let result = session
-        .run_task("test_step", &task, None, None, None)
+        .run_task(
+            "test_step",
+            &task,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -912,10 +960,10 @@ async fn wrap_env_resolved_symtab_params_available_in_wrap_hooks() {
     // The wrap env's own parameter, frozen at conversion time — exactly
     // what openjd-cli now produces via convert_environment_with_symtab.
     let mut env = wrap_env_echoing_prefix(&trace);
-    env.resolved_symtab = Some(prefix_symtab("FROM_ENV_PARAM"));
+    env.resolved_symtab = prefix_symtab("FROM_ENV_PARAM");
 
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -923,7 +971,13 @@ async fn wrap_env_resolved_symtab_params_available_in_wrap_hooks() {
     // no task parameters and no resolved symtab, mirroring a plain job.
     let task = step("true", vec![]);
     let result = session
-        .run_task("test_step", &task, None, None, None)
+        .run_task(
+            "test_step",
+            &task,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -983,17 +1037,26 @@ async fn wrap_env_argument_symtab_params_available_in_wrap_hooks() {
     let mut session = Session::new_for_test(tmp.path().to_path_buf());
 
     let env = wrap_env_echoing_prefix(&trace);
-    // Deliberately NOT set on the struct: env.resolved_symtab stays None.
-    assert!(env.resolved_symtab.is_none());
+    // Deliberately NOT set on the struct: env.resolved_symtab stays empty.
+    assert_eq!(
+        env.resolved_symtab,
+        crate::symbol_tables::empty_symbol_table()
+    );
 
     session
-        .enter_environment(&env, Some(&prefix_symtab("FROM_ENV_PARAM")), None, None)
+        .enter_environment(&env, &prefix_symtab("FROM_ENV_PARAM"), None, None)
         .await
         .unwrap();
 
     let task = step("true", vec![]);
     let result = session
-        .run_task("test_step", &task, None, None, None)
+        .run_task(
+            "test_step",
+            &task,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -1017,16 +1080,22 @@ async fn wrap_env_argument_symtab_takes_precedence_over_the_field() {
     let mut session = Session::new_for_test(tmp.path().to_path_buf());
 
     let mut env = wrap_env_echoing_prefix(&trace);
-    env.resolved_symtab = Some(prefix_symtab("FROM_THE_FIELD"));
+    env.resolved_symtab = prefix_symtab("FROM_THE_FIELD");
 
     session
-        .enter_environment(&env, Some(&prefix_symtab("FROM_THE_ARGUMENT")), None, None)
+        .enter_environment(&env, &prefix_symtab("FROM_THE_ARGUMENT"), None, None)
         .await
         .unwrap();
 
     let task = step("true", vec![]);
     let result = session
-        .run_task("test_step", &task, None, None, None)
+        .run_task(
+            "test_step",
+            &task,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -1070,13 +1139,19 @@ async fn wrap_env_let_bindings_available_in_wrap_hooks() {
     env.script.as_mut().unwrap().let_bindings = Some(vec!["greeting = 'FROM_ENV_LET'".to_string()]);
 
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let task = step("true", vec![]);
     let result = session
-        .run_task("test_step", &task, None, None, None)
+        .run_task(
+            "test_step",
+            &task,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -1120,7 +1195,7 @@ async fn wrapper_and_wrapped_let_scopes_are_separate() {
     );
     env.script.as_mut().unwrap().let_bindings = Some(vec!["who = 'WRAPPER'".to_string()]);
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -1128,7 +1203,13 @@ async fn wrapper_and_wrapped_let_scopes_are_separate() {
     let mut task = step("echo", vec!["{{who}}"]);
     task.let_bindings = Some(vec!["who = 'STEP'".to_string()]);
     let result = session
-        .run_task("test_step", &task, None, None, None)
+        .run_task(
+            "test_step",
+            &task,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -1171,7 +1252,7 @@ async fn wrapped_action_environment_includes_variables_map_and_openjd_env() {
         None,
     );
     session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -1186,13 +1267,19 @@ async fn wrapped_action_environment_includes_variables_map_and_openjd_env() {
     );
     inner.variables = Some(fs_map(&[("STATIC_VAR", "hello")]));
     session
-        .enter_environment(&inner, None, None, None)
+        .enter_environment(&inner, &inner.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let task = step("true", vec![]);
     let result = session
-        .run_task("test_step", &task, None, None, None)
+        .run_task(
+            "test_step",
+            &task,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -1245,7 +1332,7 @@ async fn exited_env_vars_absent_from_later_wrapped_action_environment() {
         None,
     );
     session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -1260,14 +1347,20 @@ async fn exited_env_vars_absent_from_later_wrapped_action_environment() {
     );
     inner.variables = Some(fs_map(&[("STATIC_SECRET", "static_canary")]));
     let inner_id = session
-        .enter_environment(&inner, None, None, None)
+        .enter_environment(&inner, &inner.resolved_symtab, None, None)
         .await
         .unwrap();
 
     // Run a task while SecretEnv is live — both vars should appear.
     let task1 = step("true", vec![]);
     let result1 = session
-        .run_task("step_with_env", &task1, None, None, None)
+        .run_task(
+            "step_with_env",
+            &task1,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result1.state, ActionState::Success);
@@ -1294,7 +1387,13 @@ async fn exited_env_vars_absent_from_later_wrapped_action_environment() {
     // Run another task — SecretEnv's variables must NOT appear.
     let task2 = step("true", vec![]);
     let result2 = session
-        .run_task("step_after_exit", &task2, None, None, None)
+        .run_task(
+            "step_after_exit",
+            &task2,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result2.state, ActionState::Success);
@@ -1393,7 +1492,7 @@ fn wrap_env_with_files(
             embedded_files: Some(embedded_files),
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     }
 }
 
@@ -1427,14 +1526,20 @@ async fn wrap_task_run_resolves_env_file_without_on_enter() {
     };
     let env = wrap_env_with_files("Wrapper", None, None, Some(wrap_task), None, vec![embedded]);
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let task_cmd = format!("echo task-ran >> '{}'", trace.display());
     let s = step("sh", vec!["-c", &task_cmd]);
     let result = session
-        .run_task("test_step", &s, None, None, None)
+        .run_task(
+            "test_step",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -1489,14 +1594,20 @@ async fn wrap_task_run_resolves_env_file_with_on_enter() {
         vec![embedded],
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let task_cmd = format!("echo task-ran >> '{}'", trace.display());
     let s = step("sh", vec!["-c", &task_cmd]);
     let result = session
-        .run_task("test_step", &s, None, None, None)
+        .run_task(
+            "test_step",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -1558,7 +1669,7 @@ async fn env_file_resolves_in_wrap_env_enter_and_exit() {
         vec![embedded],
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -1569,7 +1680,7 @@ async fn env_file_resolves_in_wrap_env_enter_and_exit() {
         Some(action_with_command("true", vec![])),
     );
     let inner_id = session
-        .enter_environment(&inner, None, None, None)
+        .enter_environment(&inner, &inner.resolved_symtab, None, None)
         .await
         .unwrap();
     // Exit the inner env so onWrapEnvExit fires
@@ -1629,18 +1740,30 @@ async fn env_file_path_stable_across_task_invocations() {
         vec![embedded],
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     // Run two tasks
     let s = step("true", vec![]);
     session
-        .run_task("step1", &s, None, None, None)
+        .run_task(
+            "step1",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     session
-        .run_task("step2", &s, None, None, None)
+        .run_task(
+            "step2",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
 
@@ -1701,13 +1824,19 @@ async fn wrap_env_let_can_reference_env_file() {
     // file paths are registered BEFORE let evaluation in the seed call.
     env.script.as_mut().unwrap().let_bindings = Some(vec!["mypath = Env.File.script".to_string()]);
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let s = step("true", vec![]);
     let result = session
-        .run_task("test_step", &s, None, None, None)
+        .run_task(
+            "test_step",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -1762,18 +1891,30 @@ async fn unnamed_env_file_path_stable_across_task_invocations() {
         vec![embedded],
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     // Run two tasks under the same wrap env
     let s = step("true", vec![]);
     session
-        .run_task("step1", &s, None, None, None)
+        .run_task(
+            "step1",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     session
-        .run_task("step2", &s, None, None, None)
+        .run_task(
+            "step2",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
 
@@ -1849,13 +1990,19 @@ echo "UNNAMED={{{{Env.File.unnamed_scratch}}}}" >> '{path}'"#,
         vec![named_file, unnamed_file],
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let s = step("true", vec![]);
     let result = session
-        .run_task("test_step", &s, None, None, None)
+        .run_task(
+            "test_step",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -1925,13 +2072,19 @@ async fn wrap_hook_succeeds_when_embedded_files_not_referenced() {
         vec![embedded],
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let s = step("true", vec![]);
     let result = session
-        .run_task("test_step", &s, None, None, None)
+        .run_task(
+            "test_step",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.state, ActionState::Success);
@@ -1992,17 +2145,29 @@ echo "U={{{{Env.File.unnamed_f}}}}" >> '{path}'"#,
         vec![named_file, unnamed_file],
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
     let s = step("true", vec![]);
     session
-        .run_task("step1", &s, None, None, None)
+        .run_task(
+            "step1",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
     session
-        .run_task("step2", &s, None, None, None)
+        .run_task(
+            "step2",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
 
@@ -2081,7 +2246,7 @@ async fn wrap_env_file_same_name_inner_shadows_correctly() {
         vec![wrap_embedded],
     );
     session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -2117,10 +2282,10 @@ async fn wrap_env_file_same_name_inner_shadows_correctly() {
             embedded_files: Some(vec![inner_embedded]),
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
     session
-        .enter_environment(&inner, None, None, None)
+        .enter_environment(&inner, &inner.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -2178,7 +2343,7 @@ async fn wrap_env_file_different_name_inner_cannot_reference_wrapper_file() {
         vec![wrap_embedded],
     );
     session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -2206,9 +2371,11 @@ async fn wrap_env_file_different_name_inner_cannot_reference_wrapper_file() {
             embedded_files: None,
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
-    let result = session.enter_environment(&inner, None, None, None).await;
+    let result = session
+        .enter_environment(&inner, &inner.resolved_symtab, None, None)
+        .await;
     assert!(
         result.is_err(),
         "referencing Env.File.wrapper_only from the inner env must fail; \
@@ -2264,13 +2431,19 @@ async fn wrap_env_file_eviction_on_exit_gives_fresh_path() {
     // First enter + task → record path. Use a stable identifier so both
     // enters share the same cache key — without this, the test is vacuous.
     let env_id = session
-        .enter_environment(&env, None, Some("env-1"), None)
+        .enter_environment(&env, &env.resolved_symtab, Some("env-1"), None)
         .await
         .unwrap();
     let task_cmd = format!("echo first >> '{}'", trace.display());
     let s = step("sh", vec!["-c", &task_cmd]);
     session
-        .run_task("step1", &s, None, None, None)
+        .run_task(
+            "step1",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
 
@@ -2283,7 +2456,7 @@ async fn wrap_env_file_eviction_on_exit_gives_fresh_path() {
     // Re-enter the same wrap env with the same identifier → new allocation
     // because exit evicted the cached paths.
     let env_id2 = session
-        .enter_environment(&env, None, Some("env-1"), None)
+        .enter_environment(&env, &env.resolved_symtab, Some("env-1"), None)
         .await
         .unwrap();
     // The returned ids must be equal — proving the same cache key was used.
@@ -2294,7 +2467,13 @@ async fn wrap_env_file_eviction_on_exit_gives_fresh_path() {
     let task_cmd2 = format!("echo second >> '{}'", trace.display());
     let s2 = step("sh", vec!["-c", &task_cmd2]);
     session
-        .run_task("step2", &s2, None, None, None)
+        .run_task(
+            "step2",
+            &s2,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
 
@@ -2367,7 +2546,7 @@ async fn wrap_hook_reads_authored_file_content() {
         vec![named, unnamed],
     );
     session
-        .enter_environment(&env, None, None, None)
+        .enter_environment(&env, &env.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -2375,7 +2554,13 @@ async fn wrap_hook_reads_authored_file_content() {
     let task_cmd = format!("echo task >> '{}'", trace.display());
     let s = step("sh", vec!["-c", &task_cmd]);
     session
-        .run_task("step", &s, None, None, None)
+        .run_task(
+            "step",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
         .await
         .unwrap();
 
@@ -2428,13 +2613,21 @@ async fn wrap_env_file_does_not_leak_into_wrapped_step_scope() {
         vec![wrap_embedded],
     );
     session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
 
     // Step whose onRun references the wrapper's embedded file — must fail.
     let s = step("bash", vec!["-c", "cat {{Env.File.wrapper_only}}"]);
-    let result = session.run_task("step", &s, None, None, None).await;
+    let result = session
+        .run_task(
+            "step",
+            &s,
+            None,
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+        )
+        .await;
     assert!(
         result.is_err(),
         "referencing Env.File.wrapper_only from the step must fail; \
@@ -2486,7 +2679,7 @@ async fn wrap_env_file_does_not_leak_into_wrapped_inner_exit_scope() {
         vec![wrap_embedded],
     );
     session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -2512,10 +2705,10 @@ async fn wrap_env_file_does_not_leak_into_wrapped_inner_exit_scope() {
             embedded_files: None,
         }),
         variables: None,
-        resolved_symtab: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
     };
     let inner_id = session
-        .enter_environment(&inner, None, None, None)
+        .enter_environment(&inner, &inner.resolved_symtab, None, None)
         .await
         .unwrap();
 
@@ -2553,7 +2746,7 @@ async fn wrap_env_exit_seeding_failure_skips_the_hook() {
         Some(action_with_command("rm", vec![&m])),
     );
     let outer_id = session
-        .enter_environment(&outer, None, None, None)
+        .enter_environment(&outer, &outer.resolved_symtab, None, None)
         .await
         .unwrap();
     let inner = plain_env(
@@ -2562,7 +2755,7 @@ async fn wrap_env_exit_seeding_failure_skips_the_hook() {
         Some(action_with_command("echo", vec!["{{Param.Missing}}"])),
     );
     let inner_id = session
-        .enter_environment(&inner, None, None, None)
+        .enter_environment(&inner, &inner.resolved_symtab, None, None)
         .await
         .unwrap();
     assert!(

@@ -269,11 +269,11 @@ async fn run_scenario(scenario_path: &Path) {
 
     // Enter job environments — each environment carries its own resolved_symtab
     // filtered to only the symbols its format strings reference.
-    let mut job_env_entries: Vec<(String, Option<openjd_expr::SerializedSymbolTable>)> = Vec::new();
+    let mut job_env_entries: Vec<(String, openjd_expr::SerializedSymbolTable)> = Vec::new();
     if let Some(ref envs) = job.job_environments {
         for env in envs {
             match session
-                .enter_environment_with_output(env, env.resolved_symtab.as_ref(), None, None)
+                .enter_environment_with_output(env, &env.resolved_symtab, None, None)
                 .await
             {
                 Ok((id, stdout)) => {
@@ -296,7 +296,7 @@ async fn run_scenario(scenario_path: &Path) {
         if let Some(ref envs) = step.step_environments {
             for env in envs {
                 match session
-                    .enter_environment_with_output(env, step.resolved_symtab.as_ref(), None, None)
+                    .enter_environment_with_output(env, &step.resolved_symtab, None, None)
                     .await
                 {
                     Ok((id, stdout)) => {
@@ -324,7 +324,7 @@ async fn run_scenario(scenario_path: &Path) {
                         "test_step",
                         &step.script,
                         Some(&task_params),
-                        step.resolved_symtab.as_ref(),
+                        &step.resolved_symtab,
                         None,
                     )
                     .await;
@@ -343,13 +343,7 @@ async fn run_scenario(scenario_path: &Path) {
         } else {
             // No parameter space — run once with no task params
             let result = session
-                .run_task(
-                    "test_step",
-                    &step.script,
-                    None,
-                    step.resolved_symtab.as_ref(),
-                    None,
-                )
+                .run_task("test_step", &step.script, None, &step.resolved_symtab, None)
                 .await;
             match result {
                 Ok(r) => {
@@ -366,7 +360,7 @@ async fn run_scenario(scenario_path: &Path) {
     for id in step_env_ids.iter().rev() {
         if session.state() == SessionState::Ready || session.state() == SessionState::ReadyEnding {
             let _ = session
-                .exit_environment(id, step.resolved_symtab.as_ref(), true, None)
+                .exit_environment(id, Some(&step.resolved_symtab), true, None)
                 .await
                 .map(|out| {
                     for line in out.lines() {
@@ -380,7 +374,7 @@ async fn run_scenario(scenario_path: &Path) {
     for (id, resolved) in job_env_entries.iter().rev() {
         if session.state() == SessionState::Ready || session.state() == SessionState::ReadyEnding {
             let _ = session
-                .exit_environment(id, resolved.as_ref(), true, None)
+                .exit_environment(id, Some(resolved), true, None)
                 .await
                 .map(|out| {
                     for line in out.lines() {

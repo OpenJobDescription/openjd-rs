@@ -239,7 +239,7 @@ pub(super) fn instantiate_step<'a>(
         host_requirements,
         dependencies,
         // Set by `finish_step`.
-        resolved_symtab: None,
+        resolved_symtab: crate::job::empty_symbol_table(),
         // Set once the Environments are decided.
         environment_parameters: None,
         environment_statuses: None,
@@ -258,8 +258,9 @@ pub(super) fn instantiate_step<'a>(
 /// Finish a Step that [`instantiate_step`] built, once its Environments
 /// are decided (`state`): a Step Environment whose own `enableIf` is
 /// `false` (§4 item 6) is not entered by the Step's Sessions, so it is left
-/// out of the Job (with none left the Step has none), and the Step keeps
-/// the symbols of its template scope that its script, `let` bindings and
+/// out of the Job (with none left the Step has none). Each remaining Step
+/// Environment keeps the symbols of the Step's template scope that it
+/// references, and the Step keeps those that its script, `let` bindings and
 /// remaining Step Environments reference. The scope itself is dropped.
 pub(super) fn finish_step(step: &mut job::Step, state: &mut super::env_params::StepState<'_>) {
     // Job creation decides every one (`Some`).
@@ -274,13 +275,19 @@ pub(super) fn finish_step(step: &mut job::Step, state: &mut super::env_params::S
             (!kept.is_empty()).then_some(kept)
         });
     }
+    // Each Step Environment gets the symbols of the Step's scope that it
+    // references, as a Job Environment gets those of the Job's.
+    for env in step.step_environments.iter_mut().flatten() {
+        let filtered = filter_symtab_for_environment(env, &state.symtab);
+        env.resolved_symtab = openjd_expr::SerializedSymbolTable::from_symtab(&filtered);
+    }
     let filtered = filter_symtab_for_step(
         &std::mem::take(&mut state.symtab),
         Some(&step.script),
         &step.step_environments,
         state.template.let_bindings.as_deref(),
     );
-    step.resolved_symtab = Some(openjd_expr::SerializedSymbolTable::from_symtab(&filtered));
+    step.resolved_symtab = openjd_expr::SerializedSymbolTable::from_symtab(&filtered);
 }
 
 /// The bucket job creation's template-validation-style checks are filed in,
@@ -516,14 +523,17 @@ fn convert_embedded_file(f: &template::EmbeddedFile) -> job::EmbeddedFile {
     }
 }
 
-/// Convert a template Environment to a [`job::Environment`] (SESSION scope — keep FormatString).
+/// Convert a template Environment to a [`job::Environment`] (SESSION scope — keep FormatString),
+/// with an empty symbol table ([`job::Environment::resolved_symtab`]).
 #[must_use]
 pub fn convert_environment(env: &template::Environment) -> job::Environment {
     convert_environment_with_symtab(env, None)
 }
 
-/// Convert a template Environment to a [`job::Environment`], optionally filtering
-/// the symbol table to only symbols referenced by this environment's format strings.
+/// Convert a template Environment to a [`job::Environment`] whose symbol table
+/// ([`job::Environment::resolved_symtab`]) is the symbols of `symtab` that this
+/// environment's format strings and `let` bindings reference, and empty when
+/// `symtab` is `None`.
 #[must_use]
 pub fn convert_environment_with_symtab(
     env: &template::Environment,
@@ -547,13 +557,13 @@ pub fn convert_environment_with_symtab(
                 .map(|files| files.iter().map(convert_embedded_file).collect()),
         }),
         variables: env.variables.clone(),
-        resolved_symtab: None,
+        resolved_symtab: crate::job::empty_symbol_table(),
     };
     match symtab {
         Some(st) => {
             let filtered = filter_symtab_for_environment(&converted, st);
             job::Environment {
-                resolved_symtab: Some(openjd_expr::SerializedSymbolTable::from_symtab(&filtered)),
+                resolved_symtab: openjd_expr::SerializedSymbolTable::from_symtab(&filtered),
                 ..converted
             }
         }

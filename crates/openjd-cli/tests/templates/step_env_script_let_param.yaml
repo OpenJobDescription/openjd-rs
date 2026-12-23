@@ -1,6 +1,7 @@
 # A step environment's script `let` bindings reference job parameters and a
 # step-level `let` binding, directly and through a chain of bindings. They
-# resolve when the environment is entered, from the step's resolved_symtab.
+# resolve when the environment is entered, from its own resolved_symtab,
+# which job creation writes from the step's scope.
 specificationVersion: jobtemplate-2023-09
 name: Step Env Script Let Param Test
 extensions:

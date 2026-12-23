@@ -110,10 +110,7 @@ fn create_job_step_let_binding_type_error_at_instantiation() {
     let job = create_job(&jt, &[], &params, &jt.default_validation_context()).unwrap();
     // Verify the let binding was evaluated and is in the resolved symtab
     let step = &job.steps[0];
-    let symtab_json = step
-        .resolved_symtab
-        .as_ref()
-        .expect("resolved_symtab should be present");
+    let symtab_json = &step.resolved_symtab;
     let symtab_str = serde_json::to_string(symtab_json).unwrap();
     assert!(
         symtab_str.contains("doubled"),

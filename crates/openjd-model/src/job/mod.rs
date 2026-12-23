@@ -172,9 +172,15 @@ pub struct Step {
     /// step-level `let` bindings, plus `RawParam.X` for each referenced
     /// PATH `Param.X`. The session deserializes this with
     /// PathFormat::host() and layers Session.* and Task.* values on top at
-    /// runtime.
-    #[serde(rename = "resolvedSymTab", skip_serializing_if = "Option::is_none")]
-    pub resolved_symtab: Option<SerializedSymbolTable>,
+    /// runtime. Every Task of the Step runs with it
+    /// (`Session::run_task`). Job creation always writes it, and a Step
+    /// whose `resolvedSymTab` key is missing, `null` or not a JSON array
+    /// does not deserialize.
+    #[serde(
+        rename = "resolvedSymTab",
+        deserialize_with = "deserialize_resolved_symtab"
+    )]
+    pub resolved_symtab: SerializedSymbolTable,
     /// The effective Environment parameter values of this Step
     /// (`ENV_PARAMS`, Template Schemas §3.2.2): one entry for each
     /// Environment the Step's Sessions enter that declares
@@ -506,14 +512,14 @@ impl EnvironmentParameterValues {
     /// in transport form without decoding them; the fuzz crate's model
     /// target checks that the two agree on every Job it creates.
     ///
-    /// `base` is normally the Environment's own
-    /// [`resolved_symtab`](Environment::resolved_symtab), which carries the
-    /// other symbols its format strings read (`Job.Name`, an attached
-    /// Environment's `Param.*`, ...): a symbol table passed to
-    /// `Session::enter_environment` replaces the Environment's own, so with
-    /// `base` `None`, which gives the Environment parameter symbols alone,
-    /// those symbols are lost. Any `Env.Param.*` or `Env.RawParam.*` entry
-    /// of `base` is dropped, so the result carries exactly these values.
+    /// `base` is the rest of the Environment's symbol table, normally its
+    /// own [`resolved_symtab`](Environment::resolved_symtab), which carries
+    /// the other symbols its format strings read (`Job.Name`, an attached
+    /// Environment's `Param.*`, ...). `Session::enter_environment` takes
+    /// the Environment's full symbol table and builds none of those
+    /// symbols itself, so the result is that full symbol table. Any
+    /// `Env.Param.*` or `Env.RawParam.*` entry of `base` is dropped, so the
+    /// result carries exactly these values.
     /// The result is in the canonical (name) order
     /// [`SerializedSymbolTable::from_symtab`] writes. Values are not decoded
     /// or checked: the Session that binds them does that, so a stored value
@@ -532,7 +538,7 @@ impl EnvironmentParameterValues {
     /// count the error gives is the first one over the cap.
     pub fn environment_symbol_table(
         &self,
-        base: Option<&SerializedSymbolTable>,
+        base: &SerializedSymbolTable,
     ) -> Result<SerializedSymbolTable, openjd_expr::SerializedSymbolTableError> {
         use openjd_expr::{ExprType, SerializedSymbolTableError as E};
         let kept = |entry: &&serde_json::Value| {
@@ -541,10 +547,7 @@ impl EnvironmentParameterValues {
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(is_environment_parameter_symbol)
         };
-        let base = match base {
-            None => &[][..],
-            Some(base) => base.as_value().as_array().ok_or(E::NotAnArray)?.as_slice(),
-        };
+        let base = base.as_value().as_array().ok_or(E::NotAnArray)?.as_slice();
         // The cap is charged on the entries of `base` before any is
         // copied, and on each entry added as it is added.
         let values = self.values.entries()?;
@@ -602,6 +605,35 @@ impl EnvironmentParameterValues {
             table,
         )))
     }
+}
+
+/// The symbol table with no entries.
+pub(crate) fn empty_symbol_table() -> SerializedSymbolTable {
+    SerializedSymbolTable::from_value(serde_json::Value::Array(Vec::new()))
+}
+
+/// Deserialize the `resolvedSymTab` of a [`Step`] or [`Environment`], which
+/// must be a JSON array: `null` and other values are refused here, naming
+/// the field, rather than at the Session that reads the symbol table. Its
+/// entries are read when the symbol table is used.
+fn deserialize_resolved_symtab<'de, D>(deserializer: D) -> Result<SerializedSymbolTable, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{Error, Unexpected};
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let unexpected = match &value {
+        serde_json::Value::Array(_) => return Ok(SerializedSymbolTable::from_value(value)),
+        serde_json::Value::Null => Unexpected::Unit,
+        serde_json::Value::Bool(b) => Unexpected::Bool(*b),
+        serde_json::Value::Number(_) => Unexpected::Other("a number"),
+        serde_json::Value::String(s) => Unexpected::Str(s),
+        serde_json::Value::Object(_) => Unexpected::Map,
+    };
+    Err(D::Error::invalid_type(
+        unexpected,
+        &"a JSON array of symbol table entries for `resolvedSymTab`",
+    ))
 }
 
 /// Whether `name` is an Environment parameter symbol, `Env.Param.<...>` or
@@ -787,12 +819,22 @@ pub struct Environment {
     pub description: Option<String>,
     pub script: Option<EnvironmentScript>,
     pub variables: Option<HashMap<String, FormatString>>,
-    /// Filtered symbol table containing only symbols referenced by this
-    /// environment's format strings (variables, actions, embedded files, let bindings).
-    /// `None` for a step environment, whose symbols are carried in the
-    /// step's `Step::resolved_symtab`.
-    #[serde(rename = "resolvedSymTab", skip_serializing_if = "Option::is_none")]
-    pub resolved_symtab: Option<SerializedSymbolTable>,
+    /// The Environment's symbol table: the symbols of its scope that its
+    /// format strings (variables, actions, embedded files) and `let`
+    /// bindings reference, in JSON transport format, as
+    /// [`Step::resolved_symtab`] is for a Step. Job creation writes it for
+    /// every Environment, a Step Environment's from its Step's scope.
+    /// Without Environment parameter values it is the symbol table a
+    /// Session enters the Environment with; with them it is the `base` of
+    /// [`EnvironmentParameterValues::environment_symbol_table`].
+    /// [`convert_environment`](crate::job::create_job::convert_environment)
+    /// gives an empty symbol table. An Environment whose `resolvedSymTab` key
+    /// is missing, `null` or not a JSON array does not deserialize.
+    #[serde(
+        rename = "resolvedSymTab",
+        deserialize_with = "deserialize_resolved_symtab"
+    )]
+    pub resolved_symtab: SerializedSymbolTable,
 }
 
 /// Manual because `HashMap` has no `Hash`; `variables` hashes as
@@ -1457,7 +1499,9 @@ mod tests {
             {"name": "S", "type": "list[string]", "value": ["x"]},
         ]));
         assert_eq!(
-            v.environment_symbol_table(None).unwrap().as_value(),
+            v.environment_symbol_table(&super::empty_symbol_table())
+                .unwrap()
+                .as_value(),
             &json!([
                 {"name": "Env.Param.F", "type": "float", "value": "3.10"},
                 {"name": "Env.Param.N", "type": "int", "value": "1"},
@@ -1488,7 +1532,7 @@ mod tests {
         ]));
         let v = values(json!([{"name": "T", "type": "string", "value": "t"}]));
         assert_eq!(
-            v.environment_symbol_table(Some(&base)).unwrap().as_value(),
+            v.environment_symbol_table(&base).unwrap().as_value(),
             &json!([
                 {"name": "Env.Param.T", "type": "string", "value": "t"},
                 {"name": "Env.ParamX", "type": "string", "value": "kept"},
@@ -1499,7 +1543,7 @@ mod tests {
         );
         assert_eq!(
             values(json!([]))
-                .environment_symbol_table(Some(&base))
+                .environment_symbol_table(&base)
                 .unwrap()
                 .as_value(),
             &json!([
@@ -1517,20 +1561,20 @@ mod tests {
         use openjd_expr::SerializedSymbolTableError as E;
         assert_eq!(
             values(json!({}))
-                .environment_symbol_table(None)
+                .environment_symbol_table(&super::empty_symbol_table())
                 .unwrap_err(),
             E::NotAnArray
         );
         assert_eq!(
             values(json!([{"name": "T", "value": "t"}]))
-                .environment_symbol_table(None)
+                .environment_symbol_table(&super::empty_symbol_table())
                 .unwrap_err(),
             E::NoType("T".to_string())
         );
         let base = super::SerializedSymbolTable::from_value(json!({}));
         assert_eq!(
             values(json!([]))
-                .environment_symbol_table(Some(&base))
+                .environment_symbol_table(&base)
                 .unwrap_err(),
             E::NotAnArray
         );
@@ -1548,12 +1592,12 @@ mod tests {
             {"name": "Job.Name", "type": "string", "value": "J"}
         ]));
         assert_eq!(
-            many(half).environment_symbol_table(Some(&one)).unwrap_err(),
+            many(half).environment_symbol_table(&one).unwrap_err(),
             E::TooManyEntries(2 * half + 1)
         );
         assert_eq!(
             many(half)
-                .environment_symbol_table(None)
+                .environment_symbol_table(&super::empty_symbol_table())
                 .unwrap()
                 .as_value()
                 .as_array()
@@ -1570,7 +1614,7 @@ mod tests {
         ]));
         assert_eq!(
             values(json!([]))
-                .environment_symbol_table(Some(&over))
+                .environment_symbol_table(&over)
                 .unwrap_err(),
             E::TooManyEntries(openjd_expr::MAX_SYMBOL_TABLE_ENTRIES + 1)
         );
@@ -1581,7 +1625,7 @@ mod tests {
         ]));
         assert_eq!(
             values(json!([]))
-                .environment_symbol_table(Some(&at_cap))
+                .environment_symbol_table(&at_cap)
                 .unwrap()
                 .as_value()
                 .as_array()
@@ -1597,7 +1641,7 @@ mod tests {
             ]));
         assert_eq!(
             values(json!([]))
-                .environment_symbol_table(Some(&mostly_dropped))
+                .environment_symbol_table(&mostly_dropped)
                 .unwrap()
                 .as_value(),
             &json!([])
@@ -1638,7 +1682,9 @@ mod tests {
             )
             .unwrap();
         }
-        let written = v.environment_symbol_table(None).unwrap();
+        let written = v
+            .environment_symbol_table(&super::empty_symbol_table())
+            .unwrap();
         assert_eq!(
             super::SerializedSymbolTable::from_symtab(
                 &written.to_symtab(PathFormat::Posix).unwrap()
