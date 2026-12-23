@@ -862,7 +862,8 @@ and teardown guarantees.
 
 `cleanup()` must be called after all environments have been exited. Calling `cleanup()`
 while environments are still entered will remove the working directory (unless
-`retain_working_dir` is set) but leave the session in an inconsistent state — the environments' `onExit` scripts will not have run.
+`retain_working_dir` is set) but leave the session in an inconsistent state — the
+environments' `onExit` scripts will not have run.
 
 ## Session Lifecycle Contract
 
@@ -911,8 +912,11 @@ If `cleanup()` is never called, `Session`'s `Drop` impl:
       until the `Session` is dropped; a `SessionCancelHandle`; a `clone_cancel_writer()`
       dup; or a copy inherited by a process that this process started while the
       `Session` or one of its `SessionCancelHandle`s was alive.
-   4. Unix: a helper running an action keeps running it until the action's process, and
-      every process holding its output, has exited. Then case 2 or 3 applies.
+   4. Unix: a helper running an action keeps running it until the action's command
+      exits, then for at most `OUTPUT_DRAIN_AFTER_COMMAND_EXIT` (5 s) while a process
+      the command started still holds its output open, without killing that process
+      (embedded-cross-user-helper.md § Runner: poll(2) for concurrent stdin + child
+      stdout). Then case 2 or 3 applies.
 
    The Unix cases hold when `sudo` runs the helper without a pseudo-terminal, as it does
    when it has no controlling terminal.
