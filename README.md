@@ -80,7 +80,7 @@ Current coverage: 87.3% line coverage (see [COVERAGE_REPORT.md](COVERAGE_REPORT.
 
 ## Conformance
 
-Passes 100% of the [OpenJD conformance test suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests) (1,985 tests on Linux):
+Passes 100% of the [OpenJD conformance test suite](https://github.com/OpenJobDescription/openjd-specifications/tree/mainline/conformance-tests) (1,987 tests on Linux):
 
 | Category | Tests |
 |----------|-------|
@@ -94,14 +94,14 @@ Passes 100% of the [OpenJD conformance test suite](https://github.com/OpenJobDes
 | Environment template validation (FEATURE_BUNDLE_1) | 10 |
 | Environment template validation (WRAP_ACTIONS) | 20 |
 | Environment template validation (ENV_PARAMS) | 50 |
-| Job execution (base) | 223 |
+| Job execution (base) | 225 |
 | Job execution (EXPR) | 263 |
 | Job execution (FEATURE_BUNDLE_1) | 19 |
 | Job execution (TASK_CHUNKING) | 19 |
 | Job execution (REDACTED_ENV_VARS) | 8 |
 | Job execution (WRAP_ACTIONS) | 75 |
 | Job execution (ENV_PARAMS) | 217 |
-| **Total** | **1,985** |
+| **Total** | **1,987** |
 
 ## Architecture
 
