@@ -625,6 +625,78 @@ async fn test_cross_user_session_run_subprocess() {
     session.cleanup();
 }
 
+/// A command whose Run request is over the helper's request limit fails to
+/// start with an error that says what is too big, and the helper still runs
+/// the session's next action: the environment's onExit.
+/// Mirrors: Linux test_cross_user_request_over_the_limit_fails_to_start
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn test_cross_user_request_over_the_limit_fails_to_start() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::{Action, Environment, EnvironmentActions, EnvironmentScript};
+
+    let env = Environment {
+        name: "Env".into(),
+        description: None,
+        variables: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        script: Some(EnvironmentScript {
+            let_bindings: None,
+            embedded_files: None,
+            actions: EnvironmentActions {
+                on_enter: None,
+                on_wrap_env_enter: None,
+                on_wrap_task_run: None,
+                on_wrap_env_exit: None,
+                on_exit: Some(Action {
+                    command: FormatString::new("cmd").unwrap(),
+                    args: Some(vec![
+                        FormatString::new("/c").unwrap(),
+                        FormatString::new("echo onExit_after_the_long_request").unwrap(),
+                    ]),
+                    timeout: None,
+                    cancelation: None,
+                }),
+            },
+        }),
+    };
+    let mut session = make_session(require_windows_user());
+    let id = session
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await
+        .unwrap();
+
+    // 9 arguments of 1 MiB: 9 MiB of arguments, over the 8 MiB limit.
+    let args: Vec<String> = (0..9).map(|_| "a".repeat(1024 * 1024)).collect();
+    let err = session
+        .run_subprocess("cmd", Some(&args), None, None, true, None)
+        .await
+        .unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.starts_with(
+            "Failed to start subprocess 'cmd': the request to the cross-user helper is "
+        ) && message.contains(" bytes, over its limit of 8388608 bytes: the command and its arguments take 9437217 bytes, and its environment of ")
+            && message.ends_with(" bytes"),
+        "{message}"
+    );
+
+    let stdout = session
+        .exit_environment(&id, None, false, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        session.action_status().map(|a| a.state),
+        Some(ActionState::Success),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("onExit_after_the_long_request"),
+        "stdout: {stdout}"
+    );
+    session.cleanup();
+}
+
 // === Session-level: executable resolution through the helper ===
 
 /// A `.bat` materialized into the session working directory is runnable by

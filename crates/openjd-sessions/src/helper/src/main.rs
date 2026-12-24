@@ -16,6 +16,8 @@ mod process_tree;
 #[cfg(windows)]
 mod process_tree_win;
 mod protocol;
+// The request size limits, shared with openjd-sessions' request encoder.
+mod request_line;
 #[cfg(unix)]
 mod runner;
 mod runner_common;
@@ -25,28 +27,49 @@ mod runner_win;
 mod win32_which;
 
 use protocol::{constant_time_eq, send, Command, Response, AUTH_TOKEN_LEN};
-use std::io::{BufRead, Read};
+use request_line::{read_request_line, RequestLine, MAX_REQUEST_LINE_LENGTH};
+use std::io::BufRead;
 
-/// Maximum bytes the helper will read for a single JSON line from stdin.
-/// Matches the 128 KB limit used for subprocess log lines (2× `LOG_LINE_MAX_LENGTH`).
-/// Lines exceeding this are rejected with an error response.
-const MAX_LINE_LENGTH: usize = 128 * 1024;
-
-/// Read a single line from `reader`, enforcing [`MAX_LINE_LENGTH`].
-/// Returns `Ok(0)` on EOF, `Ok(n)` on success, or `Err` if the line is too long.
-fn read_bounded_line(reader: &mut impl BufRead, buf: &mut String) -> std::io::Result<usize> {
-    buf.clear();
-    let n = Read::take(&mut *reader, MAX_LINE_LENGTH as u64).read_line(buf)?;
-    if n == MAX_LINE_LENGTH && !buf.ends_with('\n') {
-        // Line exceeded the limit — drain the rest so the stream stays aligned
-        let mut discard = Vec::new();
-        let _ = reader.read_until(b'\n', &mut discard);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("line exceeds {MAX_LINE_LENGTH} byte limit"),
-        ));
+/// Read the next request between commands, capped at
+/// [`MAX_REQUEST_LINE_LENGTH`], and parse it.
+///
+/// Returns `None` at end of input. A line that is too long, not UTF-8, or
+/// not a command gets an error response through `reply` and is skipped. A
+/// read error also gets an error response, and the next read goes on from
+/// where the error left the stream. A blank line is skipped with no
+/// response.
+fn next_command(reader: &mut impl BufRead, reply: &mut impl FnMut(Response)) -> Option<Command> {
+    loop {
+        // A new buffer for each line, so a large Run's buffer isn't held
+        // while the command runs.
+        let mut line = Vec::new();
+        let error = match read_request_line(reader, &mut line, MAX_REQUEST_LINE_LENGTH) {
+            Ok(RequestLine::Eof) => return None,
+            Ok(RequestLine::TooLong) => format!(
+                "stdin read error: request line is over the {MAX_REQUEST_LINE_LENGTH}-byte limit"
+            ),
+            Err(e) => format!("stdin read error: {e}"),
+            Ok(RequestLine::Line) => match std::str::from_utf8(&line) {
+                Err(_) => "stdin read error: stream did not contain valid UTF-8".to_string(),
+                Ok(text) => {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    match serde_json::from_str(trimmed) {
+                        Ok(cmd) => return Some(cmd),
+                        Err(e) => format!("parse error: {e}"),
+                    }
+                }
+            },
+        };
+        reply(Response::Error { error });
     }
-    Ok(n)
+}
+
+/// [`send`] as a `reply` for [`next_command`].
+fn send_reply(response: Response) {
+    send(&response);
 }
 
 /// Parse the `--auth-token <TOKEN>` argument from the helper's argv.
@@ -116,33 +139,8 @@ fn verify_token(cmd: &Command, expected: &str) -> bool {
 fn run_unix(expected_token: &str) {
     let stdin = std::io::stdin();
     let mut reader = std::io::BufReader::new(stdin.lock());
-    let mut line = String::new();
 
-    loop {
-        line.clear();
-        match read_bounded_line(&mut reader, &mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) => {
-                send(&Response::Error {
-                    error: format!("stdin read error: {e}"),
-                });
-                continue;
-            }
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let cmd: Command = match serde_json::from_str(trimmed) {
-            Ok(c) => c,
-            Err(e) => {
-                send(&Response::Error {
-                    error: format!("parse error: {e}"),
-                });
-                continue;
-            }
-        };
+    while let Some(cmd) = next_command(&mut reader, &mut send_reply) {
         if !verify_token(&cmd, expected_token) {
             continue;
         }
@@ -196,33 +194,8 @@ fn run_windows(expected_token: &str) {
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         let mut reader = std::io::BufReader::new(stdin.lock());
-        let mut line = String::new();
 
-        loop {
-            line.clear();
-            match read_bounded_line(&mut reader, &mut line) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(e) => {
-                    send(&Response::Error {
-                        error: format!("stdin read error: {e}"),
-                    });
-                    continue;
-                }
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let cmd: Command = match serde_json::from_str(trimmed) {
-                Ok(c) => c,
-                Err(e) => {
-                    send(&Response::Error {
-                        error: format!("parse error: {e}"),
-                    });
-                    continue;
-                }
-            };
+        while let Some(cmd) = next_command(&mut reader, &mut send_reply) {
             if !verify_token(&cmd, &token_owned) {
                 continue;
             }
@@ -252,5 +225,113 @@ fn run_windows(expected_token: &str) {
             },
             MainCmd::Shutdown => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::io::{BufReader, ErrorKind, Read};
+
+    /// A reader that hands out `steps` in order: `Ok(bytes)` as reads,
+    /// `Err(kind)` as an error of that kind, then end of input. It panics
+    /// at the tenth read past the end, so a loop that doesn't stop at end
+    /// of input fails rather than hangs.
+    struct Scripted(VecDeque<Result<Vec<u8>, ErrorKind>>, usize);
+
+    impl Read for Scripted {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.pop_front() {
+                None => {
+                    self.1 += 1;
+                    assert!(self.1 < 10, "read past end of input {} times", self.1);
+                    Ok(0)
+                }
+                Some(Err(kind)) => Err(kind.into()),
+                Some(Ok(mut bytes)) => {
+                    // A step longer than the reader's buffer goes out over
+                    // several reads.
+                    let n = bytes.len().min(out.len());
+                    out[..n].copy_from_slice(&bytes[..n]);
+                    if n < bytes.len() {
+                        self.0.push_front(Ok(bytes.split_off(n)));
+                    }
+                    Ok(n)
+                }
+            }
+        }
+    }
+
+    const SHUTDOWN: &str = r#"{"token":"t","shutdown":true}"#;
+
+    /// Calls `next_command` until it returns `None` (at most 10 times), and
+    /// records each command's kind and each error response in order.
+    fn drive(steps: Vec<Result<Vec<u8>, ErrorKind>>) -> Vec<String> {
+        let mut reader = BufReader::new(Scripted(steps.into(), 0));
+        let mut events = Vec::new();
+        for _ in 0..10 {
+            let mut errors = Vec::new();
+            let cmd = next_command(&mut reader, &mut |r| match r {
+                Response::Error { error } => errors.push(format!("error: {error}")),
+                other => panic!("unexpected response {other:?}"),
+            });
+            events.extend(errors);
+            match cmd {
+                None => {
+                    events.push("eof".into());
+                    return events;
+                }
+                Some(Command::Shutdown { .. }) => events.push("shutdown".into()),
+                Some(other) => events.push(format!("{other:?}")),
+            }
+        }
+        panic!("next_command did not reach end of input: {events:?}");
+    }
+
+    /// End of input ends the loop, with nothing read or after a command.
+    #[test]
+    fn end_of_input_is_none() {
+        assert_eq!(drive(vec![]), ["eof"]);
+        assert_eq!(
+            drive(vec![Ok(format!("{SHUTDOWN}\n").into_bytes())]),
+            ["shutdown", "eof"]
+        );
+    }
+
+    /// A read error gets one error response and the loop goes on reading.
+    #[test]
+    fn a_read_error_is_reported_and_reading_goes_on() {
+        assert_eq!(
+            drive(vec![
+                Err(ErrorKind::BrokenPipe),
+                Ok(format!("{SHUTDOWN}\n").into_bytes()),
+            ]),
+            ["error: stdin read error: broken pipe", "shutdown", "eof"]
+        );
+    }
+
+    /// Each kind of unusable line gets its own error response, a blank line
+    /// gets none, and the command after them is returned.
+    #[test]
+    fn unusable_lines_are_reported_and_skipped() {
+        let mut long = vec![b'x'; MAX_REQUEST_LINE_LENGTH];
+        long.push(b'\n');
+        assert_eq!(
+            drive(vec![
+                Ok(b" \t\r\n".to_vec()),
+                Ok(b"\xff\n".to_vec()),
+                Ok(b"not json\n".to_vec()),
+                Ok(long),
+                Ok(format!("{SHUTDOWN}\n").into_bytes()),
+            ]),
+            [
+                "error: stdin read error: stream did not contain valid UTF-8",
+                "error: parse error: expected ident at line 1 column 2",
+                "error: stdin read error: request line is over the 8388608-byte limit",
+                "shutdown",
+                "eof"
+            ]
+        );
     }
 }

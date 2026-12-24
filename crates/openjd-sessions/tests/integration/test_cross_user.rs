@@ -2019,3 +2019,168 @@ async fn test_cross_user_eof_partial_line_preserved() {
     );
     session.cleanup();
 }
+
+/// An Environment's onEnter and onExit whose arguments and environment
+/// together take a few hundred KiB, well under the OS's argument limit, run
+/// cross-user as they do same-user. Each one's Run request (150 arguments of
+/// 1,000 bytes, plus a 100,000-byte variable) is over 256 KiB. The onExit
+/// runs first, in an environment of its own, so each is checked whatever
+/// the other does.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn test_cross_user_large_request_on_enter_and_on_exit() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::{Action, Environment, EnvironmentActions, EnvironmentScript};
+
+    let action = |label: &str| {
+        let mut args = vec![
+            FormatString::new("-c").unwrap(),
+            FormatString::new(&format!(
+                "echo \"{label} ARGS=$# LEN=${{#1}} VAR=${{#BIG_VAR}}\""
+            ))
+            .unwrap(),
+            FormatString::new("_").unwrap(),
+        ];
+        args.extend((0..150).map(|_| FormatString::new(&"a".repeat(1000)).unwrap()));
+        Action {
+            command: FormatString::new("bash").unwrap(),
+            args: Some(args),
+            timeout: None,
+            cancelation: None,
+        }
+    };
+    let env = |on_enter: Option<Action>, on_exit: Option<Action>| Environment {
+        name: "Env".into(),
+        description: None,
+        variables: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        script: Some(EnvironmentScript {
+            let_bindings: None,
+            embedded_files: None,
+            actions: EnvironmentActions {
+                on_enter,
+                on_wrap_env_enter: None,
+                on_wrap_task_run: None,
+                on_wrap_env_exit: None,
+                on_exit,
+            },
+        }),
+    };
+    let big_env = HashMap::from([("BIG_VAR".to_string(), "v".repeat(100_000))]);
+    let mut session = make_session(require_target_user());
+
+    let id = session
+        .enter_environment(
+            &env(None, Some(action("EXIT"))),
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let on_exit = session
+        .exit_environment(&id, None, true, Some(&big_env))
+        .await;
+    let on_exit_state = session.action_status().map(|a| a.state);
+
+    let on_enter = session
+        .enter_environment_with_output(
+            &env(Some(action("ENTER")), None),
+            &crate::symbol_tables::empty_symbol_table(),
+            None,
+            Some(&big_env),
+        )
+        .await
+        .map(|(_, stdout)| stdout);
+    let on_enter_state = session.action_status().map(|a| a.state);
+
+    for (name, result, state, expected) in [
+        (
+            "onExit",
+            on_exit,
+            on_exit_state,
+            "EXIT ARGS=150 LEN=1000 VAR=100000",
+        ),
+        (
+            "onEnter",
+            on_enter,
+            on_enter_state,
+            "ENTER ARGS=150 LEN=1000 VAR=100000",
+        ),
+    ] {
+        let stdout = result.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(state, Some(ActionState::Success), "{name}: {stdout}");
+        assert!(stdout.contains(expected), "{name}: {stdout}");
+    }
+    session.cleanup();
+}
+
+/// A command whose Run request is over the helper's request limit fails to
+/// start with an error that says what is too big, and the helper still runs
+/// the session's next action: the environment's onExit.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn test_cross_user_request_over_the_limit_fails_to_start() {
+    use openjd_expr::format_string::FormatString;
+    use openjd_model::job::{Action, Environment, EnvironmentActions, EnvironmentScript};
+
+    let env = Environment {
+        name: "Env".into(),
+        description: None,
+        variables: None,
+        resolved_symtab: crate::symbol_tables::empty_symbol_table(),
+        script: Some(EnvironmentScript {
+            let_bindings: None,
+            embedded_files: None,
+            actions: EnvironmentActions {
+                on_enter: None,
+                on_wrap_env_enter: None,
+                on_wrap_task_run: None,
+                on_wrap_env_exit: None,
+                on_exit: Some(Action {
+                    command: FormatString::new("echo").unwrap(),
+                    args: Some(vec![
+                        FormatString::new("onExit_after_the_long_request").unwrap()
+                    ]),
+                    timeout: None,
+                    cancelation: None,
+                }),
+            },
+        }),
+    };
+    let mut session = make_session(require_target_user());
+    let id = session
+        .enter_environment(&env, &env.resolved_symtab, None, None)
+        .await
+        .unwrap();
+
+    // 9 arguments of 1 MiB: 9 MiB of arguments, over the 8 MiB limit.
+    let args: Vec<String> = (0..9).map(|_| "a".repeat(1024 * 1024)).collect();
+    let err = session
+        .run_subprocess("echo", Some(&args), None, None, true, None)
+        .await
+        .unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.starts_with(
+            "Failed to start subprocess 'echo': the request to the cross-user helper is "
+        ) && message.contains(" bytes, over its limit of 8388608 bytes: the command and its arguments take 9437218 bytes, and its environment of ")
+            && message.ends_with(" bytes"),
+        "{message}"
+    );
+
+    let stdout = session
+        .exit_environment(&id, None, false, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        session.action_status().map(|a| a.state),
+        Some(ActionState::Success),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("onExit_after_the_long_request"),
+        "stdout: {stdout}"
+    );
+    session.cleanup();
+}

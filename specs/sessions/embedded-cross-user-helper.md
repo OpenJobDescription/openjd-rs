@@ -238,6 +238,67 @@ placeholder for some other encoding.
 Only one command runs at a time. The protocol is implicitly sequential:
 send a command, read responses until `exited` or `error`, then send the next.
 
+### Request size limits
+
+The helper reads each request line through `read_request_line`
+(`helper/src/request_line.rs`), which keeps at most a limit's worth of the
+line, its newline included, and reads and drops the rest of a longer line
+through its newline, a reader buffer at a time. So whatever is written to
+its stdin, the helper holds at most one limit's worth of a line (its buffer
+peaks under twice that while it grows), and the next read starts at the
+next line. There are two limits:
+
+| Where the line is read | Limit | Over the limit |
+|---|---|---|
+| Between commands, by `next_command` in `main.rs` (both platforms), and by the Windows stdin thread at all times | `MAX_REQUEST_LINE_LENGTH`, 8 MiB (8,388,608 bytes) | One response, `{"error":"stdin read error: request line is over the 8388608-byte limit"}`, and the line is skipped |
+| By the Unix runner while its command runs, where only a Cancel is acted on | `MAX_RUN_TIME_LINE_LENGTH`, 4 KiB | The whole line is dropped with no response, as a line that isn't a command is, even when its first 4 KiB is a valid command. The session ends the action at any `error` response, and the command is still running. |
+
+A Run request carries the command, its arguments and its whole environment,
+so the 8 MiB limit is set by what an OS lets a process start with:
+
+- Linux takes at most 6 MiB of arguments and environment together: a
+  quarter of the stack limit, capped at 6 MiB, so 2 MiB at the usual 8 MiB
+  stack and 6 MiB once the stack limit is 24 MiB or more (measured with
+  `exec` on Linux 6.x: 2,097,152 bytes at `ulimit -s 8192`, 6,291,456 at
+  65536 and at `unlimited`). It counts each string's bytes, its NUL and an
+  8-byte pointer, and the same content in JSON costs no more unless it needs
+  escapes, so 8 MiB leaves 2 MiB for escapes at the Linux ceiling. The
+  helper runs under `sudo`, which sets the command's stack limit itself: in
+  the cross-user test image (sudo 1.9.13, run with Docker's default limits)
+  it is 8 MiB whatever the caller's, so a cross-user command there gets
+  2 MiB unless sudoers sets `rlimit_stack` to a larger number.
+- macOS takes 1 MiB (`ARG_MAX`, arguments and environment together), which
+  fits even if every byte became a six-byte `\u00XX`.
+- A Windows command line is at most 32,767 UTF-16 units, at most 96 KiB of
+  UTF-8. Windows sets no limit on the size of the environment block, so on
+  Windows this limit is what bounds the environment.
+
+The helper parses a request it has read into `serde_json::Value` and then
+into the command, and the OS start copies the arguments and environment
+again, so a request costs more memory than its line. A request near the
+limit made of millions of empty strings peaks at about 26 times its line
+(about 210 MiB for 600,000 empty environment entries); one made of a few
+large strings, about twice.
+
+The session checks each request against `MAX_REQUEST_LINE_LENGTH` before it
+writes it (`encode_request_line`, used by `send_command` on both platforms),
+so the helper never sees a request it would reject for its size. A Run over
+the limit is not written, and the action fails to start with
+`SessionError::SubprocessStart`, whose message gives the size of the request,
+the limit, and the sizes of the two parts that can be large, the command
+with its arguments and the environment (the rest is the `cwd`, the token and
+the field names):
+
+```
+Failed to start subprocess 'echo': the request to the cross-user helper is 8388609 bytes, over its limit of 8388608 bytes: the command and its arguments take 8388528 bytes, and its environment of 1 variable takes 9 bytes
+```
+
+The sizes are of the JSON sent, escapes included. Any other command over
+the limit is a `SessionError::HelperCommunication` with the first part of
+that message; the session's Cancel and Shutdown lines are under 150 bytes.
+Since nothing is written, the helper stays ready for the session's next
+action, such as the environment's onExit.
+
 ## Helper Implementation
 
 ### Critical design: child stdin isolation
@@ -255,7 +316,7 @@ use separate readers, buffering conflicts cause cancel commands to be consumed
 by the main loop's buffer and never seen by the runner's poll loop.
 
 The runner also checks `stdin_buf.buffer().is_empty()` before calling `poll(2)`
-to handle data already buffered by the main loop's `read_line`.
+to handle data already buffered by the main loop's read.
 
 ```rust
 // src/helper/main.rs
@@ -267,11 +328,10 @@ fn main() {
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());
 
-    loop {
-        // Read next command
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 { break; }
-        let cmd: Command = serde_json::from_str(line.trim())?;
+    // next_command reads a line capped at MAX_REQUEST_LINE_LENGTH (see
+    // Request size limits), parses it, and answers a line it can't use with
+    // an error response. None at end of input.
+    while let Some(cmd) = next_command(&mut reader, &mut send_reply) {
 
         // Every command must carry the shared token. Bad token → log and skip.
         if !constant_time_eq(cmd.token_bytes(), &expected_token) {
@@ -342,7 +402,7 @@ fn run_command(
         // A cancel with a bad token is dropped (send {"error":"invalid token"})
         // so an attacker with write access to the pipe cannot unauthenticatedly
         // cancel a running action.
-        if stdin ready { read line, parse Command::Cancel(sig), verify token, killpg, child_killed = true }
+        if stdin ready { read line capped at MAX_RUN_TIME_LINE_LENGTH, parse Command::Cancel(sig), verify token, killpg, child_killed = true }
 
         // Direct command output → send {"out": line}; EOF/HUP → flush the partial
         // line and set stdout_done. The loop keeps waiting for command exit.

@@ -5,6 +5,7 @@
 use super::protocol::{constant_time_eq, send, Command as HelperCommand, Response, RunCommand};
 use super::runner_common::OUTPUT_DRAIN_AFTER_COMMAND_EXIT;
 use crate::framer::{fit_out_payload, LineFramer};
+use crate::request_line::{read_request_line, RequestLine, MAX_RUN_TIME_LINE_LENGTH};
 use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
 use nix::sys::signal::{killpg, Signal};
 use nix::unistd::Pid;
@@ -141,9 +142,16 @@ pub fn run_command(
                     .is_some_and(|r| r.contains(PollFlags::POLLIN))
             });
         if stdin_ready {
-            let mut line = String::new();
-            if stdin_buf.read_line(&mut line).unwrap_or(0) > 0 {
-                if let Ok(parsed_cmd) = serde_json::from_str::<HelperCommand>(&line) {
+            // Capped at MAX_RUN_TIME_LINE_LENGTH, since only a Cancel is
+            // acted on here. A line that is too long, unreadable or not a
+            // command is dropped without a response: the session ends the
+            // action at any `error` response, and the command is still
+            // running.
+            let mut line = Vec::new();
+            if let Ok(RequestLine::Line) =
+                read_request_line(stdin_buf, &mut line, MAX_RUN_TIME_LINE_LENGTH)
+            {
+                if let Ok(parsed_cmd) = serde_json::from_slice::<HelperCommand>(&line) {
                     // Every cancel command must carry the shared token.
                     // Cancels with a wrong/missing token are rejected with an
                     // error response and must not affect the running child.

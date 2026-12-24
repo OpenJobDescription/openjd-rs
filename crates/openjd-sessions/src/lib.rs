@@ -45,6 +45,12 @@ pub mod win32_permissions;
 #[path = "helper/src/bounded_line.rs"]
 mod bounded_line;
 
+// The cross-user helper's request size limits and bounded request reader,
+// from the helper's source tree (std-only, the same `#[path]` technique), so
+// `cross_user_helper` checks a request against the limit the helper applies.
+#[path = "helper/src/request_line.rs"]
+mod helper_request_line;
+
 // The bounded line framer lives in the helper's source tree (std-only) and
 // compiles into both runners. Included here under test so this crate can
 // unit-test it and pin its `decode_backslashreplace` byte-for-byte to
