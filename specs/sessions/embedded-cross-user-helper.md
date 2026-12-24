@@ -990,6 +990,16 @@ Additional token-focused tests added in `helper/tests/test_helper_protocol.rs`:
 - **`test_helper_happy_path_includes_token`** — the pre-existing echo /
   terminate / nonexistent-command tests updated to include the token on
   every request.
+- **`test_helper_rejects_auth_token_without_value`** — `--auth-token` as
+  the last argument exits with status 2, a one-line stderr message and no
+  JSON.
+- **`test_helper_rejects_non_unicode_argument`** and
+  **`test_helper_rejects_non_unicode_auth_token`** — an unknown argument,
+  or an `--auth-token` value, that isn't valid Unicode exits the same way. The helper reads its arguments
+  with `std::env::args_os`, so no argument can make it panic.
+- **`test_helper_runs_from_non_utf8_path`** (Unix except macOS) — the
+  helper started through a path that isn't valid UTF-8 (its `argv[0]`)
+  runs a command.
 
 ## Resolved Decisions
 

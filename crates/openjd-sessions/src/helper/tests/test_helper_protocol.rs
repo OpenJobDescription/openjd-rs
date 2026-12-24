@@ -427,6 +427,133 @@ fn test_helper_shutdown_requires_token() {
     assert!(status.success(), "helper should exit cleanly on shutdown");
 }
 
+// ── Arguments that aren't valid Unicode ──
+
+/// An argument that isn't valid Unicode: invalid UTF-8 on Unix, an unpaired
+/// surrogate on Windows. `prefix` and `suffix` are kept around it.
+fn non_unicode(prefix: &str, suffix: &str) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let mut bytes = prefix.as_bytes().to_vec();
+        bytes.push(0xff);
+        bytes.extend_from_slice(suffix.as_bytes());
+        std::ffi::OsString::from_vec(bytes)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let mut wide: Vec<u16> = prefix.encode_utf16().collect();
+        wide.push(0xD800);
+        wide.extend(suffix.encode_utf16());
+        std::ffi::OsString::from_wide(&wide)
+    }
+}
+
+/// Runs the helper with `args` and stdin closed, and returns its exit code,
+/// stdout and stderr.
+fn run_helper_to_exit(args: &[std::ffi::OsString]) -> (Option<i32>, String, String) {
+    let mut child = Command::new(helper_path())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Failed to spawn helper");
+    drop(child.stdin.take());
+    let status = child
+        .wait_timeout_or_kill(Duration::from_secs(5))
+        .expect("helper should exit quickly on a bad argument");
+    let mut stdout = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    (status.code(), stdout, stderr)
+}
+
+#[test]
+fn test_helper_rejects_non_unicode_argument() {
+    let (code, stdout, stderr) = run_helper_to_exit(&[non_unicode("--x", "y")]);
+    assert_eq!(code, Some(2), "stderr: {stderr}");
+    assert_eq!(stdout, "");
+    assert_eq!(stderr, "openjd_helper: unknown argument: --x\u{FFFD}y\n");
+}
+
+#[test]
+fn test_helper_rejects_auth_token_without_value() {
+    let (code, stdout, stderr) = run_helper_to_exit(&["--auth-token".into()]);
+    assert_eq!(code, Some(2), "stderr: {stderr}");
+    assert_eq!(stdout, "");
+    assert_eq!(stderr, "openjd_helper: --auth-token requires a value\n");
+}
+
+#[test]
+fn test_helper_rejects_non_unicode_auth_token() {
+    let (code, stdout, stderr) = run_helper_to_exit(&[
+        "--auth-token".into(),
+        non_unicode("AbCdEfGhIjKlMnOpQrStU", ""),
+    ]);
+    assert_eq!(code, Some(2), "stderr: {stderr}");
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr,
+        "openjd_helper: --auth-token must be exactly 22 characters (got a value that isn't valid Unicode)\n"
+    );
+}
+
+/// The helper's own path, its `argv[0]`, isn't valid UTF-8 when the directory
+/// it is installed in isn't. The helper still starts and serves commands.
+/// macOS file systems refuse such names, so the case can't arise there.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn test_helper_runs_from_non_utf8_path() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("helper-argv0-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let link = dir.join(non_unicode("openjd_helper_", ""));
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(helper_path(), &link).unwrap();
+    let mut child = Command::new(&link)
+        .args(["--auth-token", TEST_TOKEN])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Failed to spawn helper");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    send_cmd(&mut stdin, &echo_cmd_json(TEST_TOKEN));
+    let pid_line = read_line(&mut stdout);
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&pid_line)
+            .ok()
+            .and_then(|v| v.get("pid").cloned())
+            .is_some(),
+        "Expected pid response, got: {pid_line:?}"
+    );
+    let _out = read_line(&mut stdout);
+    let exit_line = read_line(&mut stdout);
+    let exit_json: serde_json::Value = serde_json::from_str(&exit_line).unwrap();
+    assert_eq!(exit_json.get("exited").and_then(|v| v.as_i64()), Some(0));
+    send_cmd(&mut stdin, &shutdown_json(TEST_TOKEN));
+    let status = child
+        .wait_timeout_or_kill(Duration::from_secs(5))
+        .expect("helper should exit on shutdown");
+    assert!(status.success());
+    std::fs::remove_file(&link).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+}
+
 // ── A tiny wait-with-timeout helper that avoids pulling in wait-timeout crate ──
 
 trait ChildWaitExt {

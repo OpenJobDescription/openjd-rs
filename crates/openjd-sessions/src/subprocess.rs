@@ -599,11 +599,33 @@ pub(crate) fn format_command_for_log(args: &[String]) -> String {
     crate::action_filter::redact_openjd_redacted_env_requests(&joined)
 }
 
+/// Give `cmd` this process's environment with `env_vars` applied: a `Some`
+/// value sets the variable, and `None` removes it.
+///
+/// The child inherits every variable `env_vars` doesn't name unchanged, as
+/// the operating system holds it, including names and values that aren't
+/// valid Unicode. `std::process::Command` merges the changes into the
+/// inherited environment when it spawns, comparing names the way the
+/// platform does (case-insensitively on Windows).
+fn apply_env_vars(cmd: &mut Command, env_vars: &HashMap<String, Option<String>>) {
+    for (name, value) in env_vars {
+        match value {
+            Some(value) => {
+                cmd.env(name, value);
+            }
+            None => {
+                cmd.env_remove(name);
+            }
+        }
+    }
+}
+
 /// Run a subprocess asynchronously with real-time stdout streaming through an ActionFilter.
 ///
-/// Spawns the process with merged environment variables, streams stdout line-by-line
-/// through the ActionFilter, supports cancellation and timeout, and uses process groups
-/// (setsid) for proper signal delivery. The command's exit decides the action's status.
+/// Spawns the process with `config.env_vars` applied to this process's environment
+/// (see `apply_env_vars`), streams stdout line-by-line through the ActionFilter,
+/// supports cancellation and timeout, and uses process groups (setsid) for proper
+/// signal delivery. The command's exit decides the action's status.
 /// After that exit, stdout is drained for at most `STDOUT_GRACE_TIME` before this
 /// function returns the result, so a descendant that inherited stdout cannot hold the
 /// action open. If stdout reaches EOF first, the command keeps running until it exits,
@@ -660,19 +682,6 @@ pub async fn run_subprocess(
         )?
     };
 
-    // Build merged environment
-    let mut merged: HashMap<String, String> = std::env::vars().collect();
-    for (k, v) in &config.env_vars {
-        match v {
-            Some(val) => {
-                merged.insert(k.clone(), val.clone());
-            }
-            None => {
-                merged.remove(k);
-            }
-        }
-    }
-
     // Log the command line (redacting any openjd_redacted_env tokens)
     session_log!(
         info,
@@ -695,10 +704,7 @@ pub async fn run_subprocess(
     ) = {
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..]);
-        cmd.env_clear();
-        for (k, v) in &merged {
-            cmd.env(k, v);
-        }
+        apply_env_vars(&mut cmd, &config.env_vars);
         if let Some(dir) = &config.working_dir {
             cmd.current_dir(dir);
         }

@@ -786,16 +786,21 @@ for where `pathlib` differs).
 
 ## Environment Variable Evaluation
 
-`evaluate_env_vars()` computes the cumulative environment variable map:
+`evaluate_env_vars()` computes the cumulative map of changes to the process
+environment:
 
-1. Start with the process environment (`std::env::vars()`)
-2. Apply `SessionConfig.os_env_vars` overrides
-3. Apply per-action `os_env_vars` overrides
-4. For each entered environment (in entry order):
+1. Start with `SessionConfig.os_env_vars`, and set `OPENJD_SESSION_WORKING_DIR`
+2. Apply per-action `os_env_vars` overrides
+3. For each entered environment (in entry order):
    - Apply `set` changes (from environment `variables` + `openjd_env` directives)
    - Apply `unset` changes (from `openjd_unset_env` directives)
 
 Unset takes precedence over set within the same environment, matching the spec.
+
+A same-user action's child gets this map applied to the process environment it
+inherits, so a host variable the map doesn't name passes through unchanged, even one
+that isn't valid Unicode (see
+[subprocess.md § Child environment](subprocess.md#child-environment)).
 
 ## Cancelation
 
