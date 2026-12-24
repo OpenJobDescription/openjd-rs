@@ -35,8 +35,8 @@ fn op_count_with(expr: &str, st: &SymbolTable) -> usize {
 
 /// The operations that reading each of `names` costs on its own: a read
 /// charges for the copy it returns (one operation per 256 bytes of the
-/// value's memory size), so a test of what an operator charges subtracts
-/// the reads of its operands.
+/// copy), so a test of what an operator charges subtracts the reads of its
+/// operands.
 fn reads_of(names: &[&str], st: &SymbolTable) -> usize {
     names.iter().map(|name| op_count_with(name, st)).sum()
 }
@@ -311,7 +311,7 @@ fn repr_sh_list_iterations_count() {
     let e = ParsedExpression::new("repr_sh(Args)")
         .and_then(|p| {
             p.with_memory_limit(usize::MAX)
-                .with_operation_limit(100)
+                .with_operation_limit(200)
                 .evaluate_with_metrics(&[&st])
         })
         .unwrap_err()
@@ -319,7 +319,9 @@ fn repr_sh_list_iterations_count() {
     assert!(
         e.contains(
             &[
-                "Expression operation count (1001) exceeded limit (100)\n",
+                // 128 of them for reading Args: 1,000 one-byte strings,
+                // 33 bytes each as copied.
+                "Expression operation count (1129) exceeded limit (200)\n",
                 "  repr_sh(Args)\n",
                 "  ^~~~~~~~~~~~~"
             ]
@@ -732,9 +734,9 @@ fn operation_limit_error_kind_from_evaluator() {
     );
 }
 
-/// `in` charges the list's 1,000 candidates before it compares any. Reading
-/// `L`, 1,000 elements of 64 bytes, costs 250 operations, so the limit
-/// leaves room for the read and the precharge is what goes over it.
+/// `in` charges the list's 1,000 candidates before it compares any: 1 for
+/// `in`, 31 for reading `L` (1,000 ints, 8 bytes each), 1,000 for the
+/// candidates and 1 more.
 #[test]
 fn list_containment_precharges_candidate_count() {
     let mut st = SymbolTable::new();
@@ -746,7 +748,7 @@ fn list_containment_precharges_candidate_count() {
     let e = ParsedExpression::new("999 in L")
         .and_then(|p| {
             p.with_memory_limit(usize::MAX)
-                .with_operation_limit(500)
+                .with_operation_limit(100)
                 .evaluate_with_metrics(&[&st])
         })
         .unwrap_err()
@@ -754,7 +756,7 @@ fn list_containment_precharges_candidate_count() {
     assert_eq!(
         e,
         [
-            "Expression operation count (1252) exceeded limit (500)\n",
+            "Expression operation count (1033) exceeded limit (100)\n",
             "  999 in L\n",
             "  ^~~~~~~~",
         ]
@@ -959,8 +961,7 @@ fn same_variant_list_mismatch_at_head_cheap() {
 fn mixed_list_mismatch_at_head_cheap() {
     // A ListInt vs ListFloat comparison goes through the generic
     // (mixed-variant) arm; a first-element mismatch must cost O(1),
-    // not the list length. Reading the two lists costs over 100
-    // operations, so the limit leaves room for the reads.
+    // not the list length.
     let mut st = SymbolTable::new();
     st.set("A", ExprValue::ListInt((0..1000).collect()))
         .unwrap();
@@ -976,7 +977,7 @@ fn mixed_list_mismatch_at_head_cheap() {
     let r = ParsedExpression::new("A == B")
         .and_then(|p| {
             p.with_memory_limit(usize::MAX)
-                .with_operation_limit(1000)
+                .with_operation_limit(100)
                 .evaluate_with_metrics(&[&st])
         })
         .unwrap();
@@ -1008,7 +1009,7 @@ fn repr_json_counts_nested_elements_and_string_work() {
     let e = ParsedExpression::new("repr_json(Param.Items)")
         .and_then(|p| {
             p.with_memory_limit(usize::MAX)
-                .with_operation_limit(100)
+                .with_operation_limit(150)
                 .evaluate_with_metrics(&[&st])
         })
         .unwrap_err()
@@ -1016,8 +1017,9 @@ fn repr_json_counts_nested_elements_and_string_work() {
     assert_eq!(
         e,
         [
-            // 31 of them for reading Param.Items (its memory size / 256).
-            "Expression operation count (251) exceeded limit (100)\n",
+            // 33 of them for reading Param.Items: 2 lists, each of 32
+            // strings of 100 bytes, 8,512 bytes as copied.
+            "Expression operation count (253) exceeded limit (150)\n",
             "  repr_json(Param.Items)\n",
             "  ^~~~~~~~~~~~~~~~~~~~~~",
         ]

@@ -4,13 +4,14 @@
 
 //! Operation counts for reading a variable (specs/expr/evaluator.md,
 //! "Operation Counting"). A read returns a copy of the value, and before it
-//! copies it, it adds one operation for each whole 256 bytes of the value's
-//! `memory_size()`. A name read adds nothing else; a dotted name such as
-//! `Param.S` adds 1 more, as a property access.
-//!
-//! Most strings here are 256 * k bytes long. `memory_size()` adds the size
-//! of `ExprValue` itself, which is under 256 bytes, so such a string's read
-//! adds exactly k.
+//! copies it, it adds one operation for each whole 256 bytes of the copy's
+//! size: the text of each string and path, 8 bytes for each number in a list
+//! and 1 for each bool, a range expression's runs, and 32 bytes for each part
+//! the copy allocates on its own (a string or path in a list, a float's kept
+//! text, an element of a list of lists). A name read adds nothing else; a
+//! dotted name such as `Param.S` adds 1 more, as a property access. The size
+//! counts no field whose size depends on the target, so these counts hold on
+//! wasm32 too (see openjd-for-js's smoke tests).
 
 use openjd_expr::*;
 
@@ -23,6 +24,13 @@ fn strings(len: usize) -> SymbolTable {
     st.set("S", ExprValue::String("a".repeat(len))).unwrap();
     st.set("Param.S", ExprValue::String("a".repeat(len)))
         .unwrap();
+    st
+}
+
+/// A table with `X` bound to `value`.
+fn holding(value: ExprValue) -> SymbolTable {
+    let mut st = SymbolTable::new();
+    st.set("X", value).unwrap();
     st
 }
 
@@ -44,7 +52,7 @@ fn eval_err(expr: &str, st: &SymbolTable, operations: usize, memory: usize) -> S
         .to_string()
 }
 
-// ── Exact counts ──
+// ── Exact counts, one per value shape ──
 
 /// A read of a 1,024,000-byte string adds 4,000 operations, by name and by
 /// dotted name, and two reads add it twice. Catches a read charged nothing
@@ -57,13 +65,119 @@ fn a_read_adds_one_operation_per_256_bytes_of_its_value() {
     assert_eq!(ops("S == S", &st), ops("S == S", &strings(3)) + 2 * 4000);
 }
 
-/// A list is charged by its memory size the same way: 128,000 ints are
-/// 1,024,000 bytes. Catches a charge for strings only.
+/// A path is charged by its text, as a string is: two reads of a
+/// 1,024,000-byte path add 8,000 operations to a comparison of short ones.
 #[test]
-fn a_list_read_is_charged_by_its_memory_size() {
-    let mut st = SymbolTable::new();
-    st.set("L", ExprValue::ListInt(vec![0; 128_000])).unwrap();
-    assert_eq!(ops("len(L)", &st), 1 + 4000);
+fn a_path_read_is_charged_by_its_text() {
+    let path = |len: usize| {
+        holding(ExprValue::new_path(
+            "a".repeat(len),
+            path_mapping::PathFormat::Posix,
+        ))
+    };
+    assert_eq!(ops("X == X", &path(MB)), ops("X == X", &path(1)) + 2 * 4000);
+}
+
+/// A list of numbers is charged 8 bytes for each, and a list of bools 1 for
+/// each: 128,000 ints or floats, or 1,024,000 bools, are 4,000 operations.
+/// Catches a charge for strings only.
+#[test]
+fn a_list_of_numbers_or_bools_is_charged_by_its_elements() {
+    assert_eq!(
+        ops("len(X)", &holding(ExprValue::ListInt(vec![0; 128_000]))),
+        1 + 4000
+    );
+    let floats = vec![value::Float64::new(0.5).unwrap(); 128_000];
+    assert_eq!(
+        ops("len(X)", &holding(ExprValue::ListFloat(floats))),
+        1 + 4000
+    );
+    assert_eq!(
+        ops("len(X)", &holding(ExprValue::ListBool(vec![true; MB]))),
+        1 + 4000
+    );
+}
+
+/// Each string or path in a list is charged its text and 32 bytes for its
+/// own allocation: 1,000 strings of 224 bytes are 1,000 operations, and so
+/// are 8,000 empty ones. Catches a list charged by its text alone, which
+/// would charge 875 and 0.
+#[test]
+fn a_list_of_strings_or_paths_is_charged_32_bytes_more_for_each() {
+    let text = ExprValue::make_list(
+        (0..1000)
+            .map(|_| ExprValue::String("a".repeat(224)))
+            .collect(),
+        ExprType::STRING,
+    )
+    .unwrap();
+    assert_eq!(ops("len(X)", &holding(text)), 1 + 1000);
+    let paths = ExprValue::make_list(
+        (0..1000)
+            .map(|_| ExprValue::new_path("a".repeat(224), path_mapping::PathFormat::Posix))
+            .collect(),
+        ExprType::PATH,
+    )
+    .unwrap();
+    assert_eq!(ops("len(X)", &holding(paths)), 1 + 1000);
+    let empty = ExprValue::make_list(
+        (0..8000)
+            .map(|_| ExprValue::String(String::new()))
+            .collect(),
+        ExprType::STRING,
+    )
+    .unwrap();
+    assert_eq!(ops("len(X)", &holding(empty)), 1 + 1000);
+}
+
+/// Each element of a list of lists is charged its own copy and 32 bytes:
+/// 1,000 lists of 28 ints are 1,000 operations.
+#[test]
+fn a_list_of_lists_is_charged_32_bytes_more_for_each_list() {
+    let lists = ExprValue::make_list(
+        (0..1000).map(|_| ExprValue::ListInt(vec![0; 28])).collect(),
+        ExprType::list(ExprType::INT).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ops("len(X)", &holding(lists)), 1 + 1000);
+}
+
+/// A float that keeps its text is charged the text and 32 bytes for its
+/// allocation: 1,000 floats with 216 characters of text are 1,000
+/// operations, and one float with 224 adds 1 to a read of one without.
+#[test]
+fn a_float_s_kept_text_is_charged_with_its_allocation() {
+    let text = format!("2.5{}", "0".repeat(213));
+    let floats = vec![value::Float64::with_str(2.5, text).unwrap(); 1000];
+    assert_eq!(
+        ops("len(X)", &holding(ExprValue::ListFloat(floats))),
+        1 + 1000
+    );
+    let kept = value::Float64::with_str(2.5, format!("2.5{}", "0".repeat(221))).unwrap();
+    let plain = value::Float64::new(2.5).unwrap();
+    assert_eq!(
+        ops("X > 0", &holding(ExprValue::Float(kept))),
+        ops("X > 0", &holding(ExprValue::Float(plain))) + 1
+    );
+}
+
+/// A range expression is charged 32 bytes for each run, 24 for the run and
+/// 8 for its cumulative length. `from_ranges` keeps each of these 800
+/// two-value runs as two runs of one value, so the read copies 1,600 runs
+/// and adds 200 operations to a read of one run.
+#[test]
+fn a_range_expression_is_charged_by_its_runs() {
+    let runs = (0..800)
+        .map(|i| range_expr::IntRange::new(10 * i, 10 * i + 1, 1).unwrap())
+        .collect();
+    let range = range_expr::RangeExpr::from_ranges(runs).unwrap();
+    assert_eq!(range.ranges().len(), 1600);
+    assert_eq!(range.cumulative_lengths().len(), 1600);
+    let one = holding(ExprValue::RangeExpr("1".parse().unwrap()));
+    assert_eq!(
+        ops("len(X)", &holding(ExprValue::RangeExpr(range))),
+        ops("len(X)", &one) + 200
+    );
 }
 
 /// The loop variable of a comprehension is a variable too: reading `x`
@@ -77,20 +191,44 @@ fn a_comprehension_variable_read_is_charged() {
     assert_eq!(ops("[len(x) for x in [S]]", &st), 4000 + 1 + 4000 + 1);
 }
 
-/// The charge rounds down: a value of 255 bytes, counted as
-/// `memory_size()` counts it, adds nothing, and one of 256 bytes adds 1.
-/// Catches rounding up, which would add 1 to every read of a short string.
+// ── What is not charged ──
+
+/// The charge rounds down: a copy of 255 bytes adds nothing, and one of 256
+/// adds 1. So do seven one-byte strings in a list (231 bytes) and eight (264
+/// bytes). Catches rounding up, which would add 1 to every read of a short
+/// string.
 #[test]
-fn a_read_of_under_256_bytes_adds_nothing_for_its_copy() {
-    let header = ExprValue::String(String::new()).memory_size();
-    let under = ExprValue::String("a".repeat(255 - header));
-    let at = ExprValue::String("a".repeat(256 - header));
-    assert_eq!((under.memory_size(), at.memory_size()), (255, 256));
-    let mut st = SymbolTable::new();
-    st.set("U", under).unwrap();
-    st.set("A", at).unwrap();
-    assert_eq!(ops("len(U)", &st), 1);
-    assert_eq!(ops("len(A)", &st), 1 + 1);
+fn a_copy_of_under_256_bytes_adds_nothing() {
+    assert_eq!(ops("len(S)", &strings(255)), 1);
+    assert_eq!(ops("len(S)", &strings(256)), 1 + 1);
+    let list = |n: usize| {
+        holding(
+            ExprValue::make_list(
+                (0..n).map(|_| ExprValue::String("a".into())).collect(),
+                ExprType::STRING,
+            )
+            .unwrap(),
+        )
+    };
+    assert_eq!(ops("len(X)", &list(7)), 1);
+    assert_eq!(ops("len(X)", &list(8)), 1 + 1);
+}
+
+/// A read is charged for what the copy holds, not for the capacity of the
+/// value it copies, nor for a list's cached memory size: three bytes with a
+/// 1,024,000-byte buffer add nothing, and so do three ints in a list with
+/// room for 128,000. A list of 1,000 one-byte strings built with a cached
+/// size of 0 is charged 128 for its 33,000 bytes.
+#[test]
+fn a_read_is_charged_for_what_it_copies() {
+    let mut text = String::with_capacity(MB);
+    text.push_str("abc");
+    assert_eq!(ops("len(X)", &holding(ExprValue::String(text))), 1);
+    let mut ints = Vec::with_capacity(128_000);
+    ints.extend([1, 2, 3]);
+    assert_eq!(ops("len(X)", &holding(ExprValue::ListInt(ints))), 1);
+    let hand_built = ExprValue::ListString(vec!["x".to_string(); 1000], 0);
+    assert_eq!(ops("len(X)", &holding(hand_built)), 1 + 128);
 }
 
 /// Reads of short values keep their counts: an int, a three-character

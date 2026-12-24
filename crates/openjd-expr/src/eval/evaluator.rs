@@ -196,7 +196,7 @@ pub const DEFAULT_OPERATION_LIMIT: usize = 10_000_000;
 
 /// Bytes of a value that one operation pays for. Processing a string adds
 /// `ceil(len / STRING_BYTES_PER_OP)` operations (`count_string_ops`), and
-/// reading a variable adds `floor(memory_size / STRING_BYTES_PER_OP)` for
+/// reading a variable adds `floor(copy_bytes / STRING_BYTES_PER_OP)` for
 /// the copy it returns (`Evaluator::charge_read`).
 const STRING_BYTES_PER_OP: usize = 256;
 
@@ -593,7 +593,7 @@ impl<'a> Evaluator<'a> {
     ///
     /// Default: [`DEFAULT_OPERATION_LIMIT`] (10M). Each function call costs 1,
     /// list iterations cost N, string processing costs ceil(len/256), and
-    /// reading a variable costs floor(memory_size/256) for the copy it
+    /// reading a variable costs one for each whole 256 bytes of the copy it
     /// returns.
     /// Exceeding this limit returns
     /// [`OperationLimitExceeded`](crate::ExpressionErrorKind::OperationLimitExceeded).
@@ -1044,11 +1044,11 @@ impl<'a> Evaluator<'a> {
 
     /// Charge a read of `value` for the copy the read returns, before the
     /// copy is made: one operation for each whole [`STRING_BYTES_PER_OP`]
-    /// bytes of its `memory_size()`, the measure the memory limit uses. A
-    /// value under that size, such as a number or a short string, adds
-    /// nothing, since copying it costs less than an operation.
+    /// bytes of [`ExprValue::copy_bytes`], which counts the same on every
+    /// target. A copy of fewer bytes, such as a number or a short string,
+    /// adds nothing.
     fn charge_read(&mut self, value: &ExprValue) -> Result<(), ExpressionError> {
-        match value.memory_size() / STRING_BYTES_PER_OP {
+        match value.copy_bytes() / STRING_BYTES_PER_OP {
             0 => Ok(()),
             ops => crate::function_library::EvalContext::count_ops(self, ops),
         }
