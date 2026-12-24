@@ -33,6 +33,14 @@ fn op_count_with(expr: &str, st: &SymbolTable) -> usize {
         .operation_count
 }
 
+/// The operations that reading each of `names` costs on its own: a read
+/// charges for the copy it returns (one operation per 256 bytes of the
+/// value's memory size), so a test of what an operator charges subtracts
+/// the reads of its operands.
+fn reads_of(names: &[&str], st: &SymbolTable) -> usize {
+    names.iter().map(|name| op_count_with(name, st)).sum()
+}
+
 // === TestDefaultOperationLimit ===
 
 #[test]
@@ -724,6 +732,9 @@ fn operation_limit_error_kind_from_evaluator() {
     );
 }
 
+/// `in` charges the list's 1,000 candidates before it compares any. Reading
+/// `L`, 1,000 elements of 64 bytes, costs 250 operations, so the limit
+/// leaves room for the read and the precharge is what goes over it.
 #[test]
 fn list_containment_precharges_candidate_count() {
     let mut st = SymbolTable::new();
@@ -735,7 +746,7 @@ fn list_containment_precharges_candidate_count() {
     let e = ParsedExpression::new("999 in L")
         .and_then(|p| {
             p.with_memory_limit(usize::MAX)
-                .with_operation_limit(100)
+                .with_operation_limit(500)
                 .evaluate_with_metrics(&[&st])
         })
         .unwrap_err()
@@ -743,7 +754,7 @@ fn list_containment_precharges_candidate_count() {
     assert_eq!(
         e,
         [
-            "Expression operation count (1002) exceeded limit (100)\n",
+            "Expression operation count (1252) exceeded limit (500)\n",
             "  999 in L\n",
             "  ^~~~~~~~",
         ]
@@ -866,10 +877,10 @@ fn list_range_length_mismatch_charged_by_steps_taken() {
         })
         .unwrap();
     assert_eq!(r.value.to_display_string(), "false");
+    let compare = r.operation_count - reads_of(&["L", "R"], &st);
     assert!(
-        r.operation_count <= 10,
-        "operation_count={} should reflect steps taken, not list length",
-        r.operation_count
+        compare <= 10,
+        "the comparison's {compare} operations should reflect steps taken, not list length"
     );
 }
 
@@ -937,10 +948,10 @@ fn same_variant_list_mismatch_at_head_cheap() {
         })
         .unwrap();
     assert_eq!(r.value.to_display_string(), "false");
+    let compare = r.operation_count - reads_of(&["A", "B"], &st);
     assert!(
-        r.operation_count <= 10,
-        "operation_count={} should reflect comparisons performed",
-        r.operation_count
+        compare <= 10,
+        "the comparison's {compare} operations should reflect comparisons performed"
     );
 }
 
@@ -948,7 +959,8 @@ fn same_variant_list_mismatch_at_head_cheap() {
 fn mixed_list_mismatch_at_head_cheap() {
     // A ListInt vs ListFloat comparison goes through the generic
     // (mixed-variant) arm; a first-element mismatch must cost O(1),
-    // not the list length.
+    // not the list length. Reading the two lists costs over 100
+    // operations, so the limit leaves room for the reads.
     let mut st = SymbolTable::new();
     st.set("A", ExprValue::ListInt((0..1000).collect()))
         .unwrap();
@@ -964,15 +976,15 @@ fn mixed_list_mismatch_at_head_cheap() {
     let r = ParsedExpression::new("A == B")
         .and_then(|p| {
             p.with_memory_limit(usize::MAX)
-                .with_operation_limit(100)
+                .with_operation_limit(1000)
                 .evaluate_with_metrics(&[&st])
         })
         .unwrap();
     assert_eq!(r.value.to_display_string(), "false");
+    let compare = r.operation_count - reads_of(&["A", "B"], &st);
     assert!(
-        r.operation_count <= 10,
-        "operation_count={} should reflect comparisons performed",
-        r.operation_count
+        compare <= 10,
+        "the comparison's {compare} operations should reflect comparisons performed"
     );
 }
 
@@ -1004,7 +1016,8 @@ fn repr_json_counts_nested_elements_and_string_work() {
     assert_eq!(
         e,
         [
-            "Expression operation count (220) exceeded limit (100)\n",
+            // 31 of them for reading Param.Items (its memory size / 256).
+            "Expression operation count (251) exceeded limit (100)\n",
             "  repr_json(Param.Items)\n",
             "  ^~~~~~~~~~~~~~~~~~~~~~",
         ]
