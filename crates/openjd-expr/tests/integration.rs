@@ -111,3 +111,5 @@ mod test_unicode_codepoint;
 mod test_unresolved_eval;
 #[path = "integration/test_uri_paths.rs"]
 mod test_uri_paths;
+#[path = "integration/test_variable_read_counting.rs"]
+mod test_variable_read_counting;
