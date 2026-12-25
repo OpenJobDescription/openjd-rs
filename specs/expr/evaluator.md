@@ -116,7 +116,7 @@ The proportional costs prevent DoS via large strings or lists — a million-elem
 comprehension costs 1M operations even if each iteration is trivial.
 
 A read returns a copy of the value, and is charged for the copy before it makes it: one
-operation for each whole 256 bytes of the copy's size (`ExprValue::copy_bytes`). The size
+operation for each whole 256 bytes of the copy's size (`ExprValue::copy_size`). The size
 counts:
 
 - the text of each string and path;
@@ -137,9 +137,9 @@ So a loop that reads a large value is charged for the bytes it copies: reading a
 string 10,000 times is charged about 40 million operations, and the default limit stops
 it. Measured in a release build on aarch64, a charged operation took 0.01 µs reading a
 list of 1,000,000 ints, 0.03 µs a 1,024,000-byte string, 0.04 µs a list of 1,000 strings of
-224 bytes, 0.16 µs a list of 10,000 strings of 24 bytes, and 0.27 µs a list of 40,000 or
-1,000,000 one-byte strings or of 15,000 one-int lists: at most the 0.2 to 0.3 µs an
-operation stands for. A copy under 256 bytes adds nothing. The costliest measured, a list
+224 bytes, 0.16 µs a list of 10,000 strings of 24 bytes, 0.27 µs a list of 40,000 or
+1,000,000 one-byte strings or of 15,000 one-int lists, and 0.31 µs a list of 20,000 lists
+of two one-byte strings: about the 0.2 to 0.3 µs an operation stands for. A copy under 256 bytes adds nothing. The costliest measured, a list
 of seven one-byte strings (231 bytes), took 0.59 µs to copy, so a read of a short value
 costs at most a few operations' worth more than it is charged. The 2026-02 Expression
 Language §1.3.10 lists no charge for a read. This evaluator adds one because its reads

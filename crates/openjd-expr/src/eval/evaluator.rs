@@ -194,11 +194,11 @@ pub const DEFAULT_MEMORY_LIMIT: usize = 100_000_000; // 100 million bytes per sp
 /// Default operation limit: 10 million.
 pub const DEFAULT_OPERATION_LIMIT: usize = 10_000_000;
 
-/// Bytes of a value that one operation pays for. Processing a string adds
-/// `ceil(len / STRING_BYTES_PER_OP)` operations (`count_string_ops`), and
-/// reading a variable adds `floor(copy_bytes / STRING_BYTES_PER_OP)` for
-/// the copy it returns (`Evaluator::charge_read`).
-const STRING_BYTES_PER_OP: usize = 256;
+/// Bytes of a value that one operation pays for, the string rate. Processing
+/// a string adds `ceil(len / BYTES_PER_OP)` operations (`count_string_ops`),
+/// and reading a variable adds `floor(copy_size / BYTES_PER_OP)` for the copy
+/// it returns (`Evaluator::charge_read`).
+const BYTES_PER_OP: usize = 256;
 
 /// Maximum number of distinct regex patterns that may be cached per evaluation.
 ///
@@ -1043,12 +1043,12 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Charge a read of `value` for the copy the read returns, before the
-    /// copy is made: one operation for each whole [`STRING_BYTES_PER_OP`]
-    /// bytes of [`ExprValue::copy_bytes`], which counts the same on every
+    /// copy is made: one operation for each whole [`BYTES_PER_OP`]
+    /// bytes of [`ExprValue::copy_size`], which counts the same on every
     /// target. A copy of fewer bytes, such as a number or a short string,
     /// adds nothing.
     fn charge_read(&mut self, value: &ExprValue) -> Result<(), ExpressionError> {
-        match value.copy_bytes() / STRING_BYTES_PER_OP {
+        match value.copy_size() / BYTES_PER_OP {
             0 => Ok(()),
             ops => crate::function_library::EvalContext::count_ops(self, ops),
         }
@@ -2808,7 +2808,7 @@ impl<'a> crate::function_library::EvalContext for Evaluator<'a> {
         }
     }
     fn count_string_ops(&mut self, len: usize) -> Result<(), ExpressionError> {
-        let ops = len.div_ceil(STRING_BYTES_PER_OP);
+        let ops = len.div_ceil(BYTES_PER_OP);
         self.operation_count = self.operation_count.saturating_add(ops);
         if over_budget(self.operation_count, self.operation_limit) {
             Err(ExpressionError::from_kind(

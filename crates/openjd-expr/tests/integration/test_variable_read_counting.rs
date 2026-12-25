@@ -55,8 +55,8 @@ fn eval_err(expr: &str, st: &SymbolTable, operations: usize, memory: usize) -> S
 // ── Exact counts, one per value shape ──
 
 /// A read of a 1,024,000-byte string adds 4,000 operations, by name and by
-/// dotted name, and two reads add it twice. Catches a read charged nothing
-/// (the counts were 1, 2 and 2), or charged once per expression.
+/// dotted name, and two reads add it twice. Catches a read charged nothing,
+/// which gives 1, 2 and 2, or charged once per expression.
 #[test]
 fn a_read_adds_one_operation_per_256_bytes_of_its_value() {
     let st = strings(MB);
@@ -281,8 +281,8 @@ fn a_read_over_the_limit_fails_before_it_copies() {
 /// A loop that reads a 1,024,000-byte string 10,000 times copies about
 /// 10 GB. Each iteration is charged 4,005 operations, 4,000 of them for the
 /// read, after 10,002 for `len` and `range`, so the default limit stops it
-/// at the read in its 2,495th iteration. Catches a read charged nothing:
-/// the loop then ran to the end for 60,002 operations.
+/// at the read in its 2,495th iteration. Catches a read charged nothing,
+/// which lets the loop run to the end for 60,002 operations.
 #[test]
 fn a_loop_that_reads_a_large_value_stops_at_the_default_limit() {
     let st = strings(MB);

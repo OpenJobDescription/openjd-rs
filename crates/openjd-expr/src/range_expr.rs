@@ -829,10 +829,10 @@ impl RangeExpr {
     }
 
     /// The size of a copy of this range expression's runs, in bytes, as
-    /// [`ExprValue::copy_bytes`](crate::ExprValue) counts it: 24 bytes for
+    /// [`ExprValue::copy_size`](crate::ExprValue) counts it: 24 bytes for
     /// each run (three `i64`s) and 8 for each cumulative length, on every
     /// target.
-    pub(crate) fn copy_bytes(&self) -> usize {
+    pub(crate) fn copy_size(&self) -> usize {
         use std::mem::size_of;
         self.ranges
             .len()

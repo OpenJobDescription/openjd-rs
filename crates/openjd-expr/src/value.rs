@@ -11,7 +11,7 @@ use crate::types::{ExprType, TypeCode};
 
 /// What a copy is charged for each part it allocates on its own, on top of
 /// the part's content: a string or path in a list, a float's kept text, or an
-/// element of a list of lists (see [`ExprValue::copy_bytes`]). Copying one of
+/// element of a list of lists (see [`ExprValue::copy_size`]). Copying one of
 /// 40,000 one-byte strings in a list took 33 ns (release build, aarch64), about
 /// what 32 bytes are charged at the string rate, 256 bytes for an operation of
 /// 0.2 to 0.3 µs.
@@ -295,8 +295,8 @@ impl Float64 {
 
     /// What copying this float is charged beyond its number: its kept text
     /// and [`ELEMENT_COPY_BYTES`] for the text's own allocation, or nothing
-    /// when it keeps no text. See [`ExprValue::copy_bytes`].
-    fn kept_text_copy_bytes(&self) -> usize {
+    /// when it keeps no text. See [`ExprValue::copy_size`].
+    fn kept_text_copy_size(&self) -> usize {
         self.original
             .as_ref()
             .map_or(0, |text| text.len().saturating_add(ELEMENT_COPY_BYTES))
@@ -1919,17 +1919,17 @@ impl ExprValue {
     /// on the target, so a value is charged the same on every target, wasm32
     /// included. [`memory_size`](Self::memory_size), which the memory limit
     /// charges, counts the allocations at the target's sizes instead.
-    pub(crate) fn copy_bytes(&self) -> usize {
+    pub(crate) fn copy_size(&self) -> usize {
         match self {
             Self::Null | Self::Bool(_) | Self::Int(_) | Self::Unresolved(_) => 0,
-            Self::Float(f) => f.kept_text_copy_bytes(),
+            Self::Float(f) => f.kept_text_copy_size(),
             Self::String(s) | Self::Path { value: s, .. } => s.len(),
             Self::ListBool(v) => v.len(),
             Self::ListInt(v) => v.len().saturating_mul(8),
             Self::ListFloat(v) => v.iter().fold(0, |bytes: usize, f| {
                 bytes
                     .saturating_add(8)
-                    .saturating_add(f.kept_text_copy_bytes())
+                    .saturating_add(f.kept_text_copy_size())
             }),
             Self::ListString(v, _) | Self::ListPath(v, _, _) => v.iter().fold(0, |bytes, s| {
                 bytes
@@ -1938,10 +1938,10 @@ impl ExprValue {
             }),
             Self::ListList(v, _, _) => v.iter().fold(0, |bytes, e| {
                 bytes
-                    .saturating_add(e.copy_bytes())
+                    .saturating_add(e.copy_size())
                     .saturating_add(ELEMENT_COPY_BYTES)
             }),
-            Self::RangeExpr(r) => r.copy_bytes(),
+            Self::RangeExpr(r) => r.copy_size(),
         }
     }
 
