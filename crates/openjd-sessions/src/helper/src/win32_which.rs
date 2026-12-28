@@ -22,6 +22,19 @@ use std::path::{Path, PathBuf};
 /// `shutil._WIN_DEFAULT_PATHEXT`.
 pub const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC";
 
+/// This process's value of the environment variable `name`, or `""` when
+/// it is unset.
+///
+/// A value that isn't valid Unicode (it holds an unpaired surrogate) is
+/// read lossily, the surrogate becoming U+FFFD, so the rest of it stays
+/// usable: in a PATH, only the directory whose name holds the surrogate
+/// can't be searched, and the child still inherits the value unchanged.
+pub fn process_env_var(name: &str) -> String {
+    std::env::var_os(name)
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Search for `command` with `shutil.which` semantics.
 ///
 /// - `search_path` is a `;`-separated directory list, searched in order;
@@ -78,6 +91,19 @@ pub fn locate_in(command: &str, search_path: &str, pathext: &str, cwd: &Path) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A PATH holding an unpaired surrogate keeps its other directories.
+    #[test]
+    fn process_env_var_reads_a_non_unicode_value_lossily() {
+        use std::os::windows::ffi::OsStringExt;
+        let name = format!("OPENJD_TEST_PROCESS_ENV_VAR_{}", std::process::id());
+        let mut wide: Vec<u16> = r"C:\good;C:\bad".encode_utf16().collect();
+        wide.push(0xD800);
+        std::env::set_var(&name, std::ffi::OsString::from_wide(&wide));
+        assert_eq!(process_env_var(&name), "C:\\good;C:\\bad\u{FFFD}");
+        std::env::remove_var(&name);
+        assert_eq!(process_env_var(&name), "");
+    }
 
     /// Compare two optional paths case-insensitively: the search returns
     /// the candidate's PATHEXT casing (e.g. `tool.BAT` for an on-disk

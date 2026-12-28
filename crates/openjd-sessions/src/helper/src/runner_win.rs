@@ -356,9 +356,9 @@ fn locate_executable(
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.clone())
     };
-    let path_var = env_var("PATH").unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+    let path_var = env_var("PATH").unwrap_or_else(|| crate::win32_which::process_env_var("PATH"));
     let pathext =
-        env_var("PATHEXT").unwrap_or_else(|| std::env::var("PATHEXT").unwrap_or_default());
+        env_var("PATHEXT").unwrap_or_else(|| crate::win32_which::process_env_var("PATHEXT"));
     let search_path = format!("{cwd};{path_var}");
     match crate::win32_which::locate_in(command, &search_path, &pathext, std::path::Path::new(cwd))
     {

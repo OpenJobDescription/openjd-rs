@@ -3057,10 +3057,11 @@ impl Session {
     /// Compute the live session-defined env vars — only variables from
     /// environments that are still on the `environments_entered` stack.
     ///
-    /// Unlike `evaluate_env_vars`, this excludes `process_env` (host-inherited)
-    /// and `extra` (caller-supplied overrides), producing only the session's own
-    /// `openjd_env` exports and declarative `variables:` maps. This is the
-    /// correct input for `WrappedAction.Environment` per RFC 0008.
+    /// Unlike `evaluate_env_vars`, this excludes `process_env`
+    /// (`SessionConfig.os_env_vars`) and `extra` (caller-supplied overrides),
+    /// producing only the session's own `openjd_env` exports and declarative
+    /// `variables:` maps. This is the correct input for
+    /// `WrappedAction.Environment` per RFC 0008.
     fn live_session_env_vars(&self) -> HashMap<String, String> {
         let mut result = HashMap::new();
         for id in &self.environments_entered {

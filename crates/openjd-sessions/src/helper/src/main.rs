@@ -52,30 +52,36 @@ fn read_bounded_line(reader: &mut impl BufRead, buf: &mut String) -> std::io::Re
 /// Parse the `--auth-token <TOKEN>` argument from the helper's argv.
 ///
 /// Exits the process with status 2 and a one-line stderr diagnostic if the
-/// option is missing or the value is not exactly [`AUTH_TOKEN_LEN`] bytes long.
-/// No JSON is emitted in either case.
+/// option is missing or has no value, an argument is unknown, or the value
+/// isn't valid Unicode or isn't exactly [`AUTH_TOKEN_LEN`] bytes long. No
+/// JSON is emitted in any of these cases. The arguments are read as the
+/// operating system holds them, so one that isn't valid Unicode, such as the
+/// helper's own path, doesn't panic.
 fn parse_auth_token_or_exit() -> String {
-    let args: Vec<String> = std::env::args().collect();
-    // Expect: <helper_path> --auth-token <VALUE>
-    // Allow future arguments after the token without failing hard here —
-    // additional options would fail at the point they'd be parsed.
-    let mut token: Option<String> = None;
-    let mut i = 1;
-    while i < args.len() {
-        if args[i] == "--auth-token" {
-            if i + 1 >= args.len() {
+    // Expect: <helper_path> --auth-token <VALUE>; any other argument is refused.
+    let mut args = std::env::args_os().skip(1);
+    let mut token: Option<std::ffi::OsString> = None;
+    while let Some(arg) = args.next() {
+        if arg == "--auth-token" {
+            let Some(value) = args.next() else {
                 eprintln!("openjd_helper: --auth-token requires a value");
                 std::process::exit(2);
-            }
-            token = Some(args[i + 1].clone());
-            i += 2;
+            };
+            token = Some(value);
         } else {
-            eprintln!("openjd_helper: unknown argument: {}", args[i]);
+            eprintln!("openjd_helper: unknown argument: {}", arg.to_string_lossy());
             std::process::exit(2);
         }
     }
     let Some(t) = token else {
         eprintln!("openjd_helper: missing required --auth-token <TOKEN> argument");
+        std::process::exit(2);
+    };
+    let Ok(t) = t.into_string() else {
+        eprintln!(
+            "openjd_helper: --auth-token must be exactly {AUTH_TOKEN_LEN} characters \
+             (got a value that isn't valid Unicode)"
+        );
         std::process::exit(2);
     };
     if t.len() != AUTH_TOKEN_LEN {

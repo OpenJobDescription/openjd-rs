@@ -16,7 +16,7 @@ agent), see [session.md § Ad-hoc Subprocess](session.md#ad-hoc-subprocess).
 ```rust
 pub struct SubprocessConfig {
     pub args: Vec<String>,              // Command + arguments
-    pub env_vars: HashMap<String, Option<String>>, // Full environment variable map (None = unset)
+    pub env_vars: HashMap<String, Option<String>>, // Changes to the inherited environment (None = unset)
     pub working_dir: Option<PathBuf>,   // Working directory for the subprocess
     pub timeout: Option<Duration>,      // Action timeout (None = no timeout)
     pub user: Option<Arc<dyn SessionUser>>, // Cross-user execution target
@@ -39,6 +39,18 @@ pub async fn run_subprocess(
     cancel_token: CancellationToken,
 ) -> Result<SubprocessResult, SessionError>
 ```
+
+### Child environment
+
+The child inherits this process's environment with `env_vars` applied: a `Some` value
+sets the variable and `None` removes it (`apply_env_vars`, through
+`Command::env` and `Command::env_remove`). Every variable `env_vars` doesn't name
+reaches the child unchanged, as the operating system holds it, including a name or
+value that isn't valid Unicode, such as a `PWD` of a directory named with the byte
+`0xff`. `std::process::Command` merges the changes into the inherited environment
+when it spawns and compares names the way the platform does, case-insensitively on
+Windows. The Python library passes such variables through too: `os.environ` holds
+them with `surrogateescape`, and `Popen` encodes them back to the same bytes.
 
 ### Why it takes `message_tx` instead of a callback
 
