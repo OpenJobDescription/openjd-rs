@@ -211,8 +211,8 @@ each non-raw string literal part (an implicitly concatenated literal has several
 reports `Syntax error: \ud800 is a surrogate code point, which a string can't hold`
 with the caret on the escape. AST validation walks slice bounds
 (`x[0:len('\ud800')]`) like any other subexpression, at the depth of the slice itself,
-as the evaluator does. It doesn't walk a comprehension's loop target, but any target
-other than a plain name is rejected at evaluation. The lexer has already checked each escape's syntax, so
+as the evaluator does. It doesn't walk a comprehension's loop target, because it
+rejects any target other than a plain name. The lexer has already checked each escape's syntax, so
 the scan only needs to find where escapes start. Raw strings have no escapes and are
 skipped.
 
