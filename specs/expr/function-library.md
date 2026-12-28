@@ -155,6 +155,35 @@ The evaluator implements `EvalContext` directly. This trait boundary prevents fu
 implementations from calling evaluation methods (like `evaluate` or `dispatch`),
 enforcing the separation between evaluation control flow and pure function logic.
 
+### Charging Every String Argument
+
+A string function that reads the whole of a second string argument charges
+`count_string_ops` for the combined length of its arguments, so its work per
+charged operation stays bounded:
+
+- `find`, `rfind`, `index`, `rindex`, `count`, and `split`/`rsplit` with a
+  separator charge `len(s) + len(sub)`. The standard library's substring
+  search prepares its search over the whole substring before it reads `s`,
+  even when the substring is longer than `s`. `replace` includes
+  `len(s) + len(old)` in the work it reserves (see below). The `in` and
+  `not in` operators on strings charge the same way.
+- `strip`, `lstrip` and `rstrip` with a `chars` argument charge
+  `len(s) + len(chars)`. They build a `CharSet` from `chars` (a 128-entry
+  table for ASCII and a sorted, deduplicated `Vec<char>` for the rest, whose
+  size is checked with `check_memory` after the charge and before it is
+  allocated), so each character trimmed costs one table lookup or one
+  binary search over at most the 1,111,936 non-ASCII scalar values, not a
+  scan of `chars`. Building the set reads `chars` twice and sorts its
+  non-ASCII characters. Without `chars` they charge `len(s)`.
+
+`startswith`, `endswith`, `removeprefix` and `removesuffix` charge `len(s)`
+only: they compare at most `len(s)` bytes of their second argument, and a
+longer one cannot match.
+
+The charge is one rounded-up total, so a short second argument usually adds
+nothing: `find('hello', 'l')` charges one string operation, as `len(s)`
+alone does.
+
 ### Preflighting Output Budgets
 
 Functions that can substantially amplify their inputs preflight a conservative

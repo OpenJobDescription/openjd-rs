@@ -62,3 +62,8 @@ ruff_text_size = "=0.0.25"
 # and features, and Cargo.lock gains no package. When bumping the ruff crates
 # above, keep this requirement and these features in step with theirs.
 unicode-normalization = { version = "0.1.23", default-features = false, features = ["std"] }
+
+# Thread CPU time for the linear-work checks in
+# tests/integration/test_string_argument_charges.rs.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
