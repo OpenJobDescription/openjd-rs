@@ -427,12 +427,12 @@ columns (see [error-formatting.md](error-formatting.md)).
 
 A multi-line expression may end in a `#` comment, as in parentheses in Python. Because
 the parser sees no enclosing `(`, a multi-line expression is accepted or rejected as the
-same expression on one line is. `x := \n1` and `a\nfor a in b` get a plain syntax
-error, where the parenthesized forms get a specific message ("Walrus operator (:=) is
-not supported", "Generator expressions are not supported; use a list comprehension"),
-multi-line `yield` (`yield\n1`) is a syntax error, and a leading byte-order mark
-(U+FEFF) is ignored. Parenthesized mode is therefore not quite the same as writing the
-parentheses: `(yield\n1)` still parses.
+same expression on one line is. `x := \n1`, `a\nfor a in b` and `yield\n1` get a plain
+syntax error, where the parenthesized forms get a specific message ("Walrus operator
+(:=) is not supported", "Generator expressions are not supported; use a list
+comprehension", "Yield expressions are not supported"), so parenthesized mode is not
+quite the same as writing the parentheses. A leading byte-order mark (U+FEFF) is
+ignored.
 
 A syntax error at a single point, such as end of input, underlines the line that
 point is on: the whole expression when it has one line, and otherwise that line (for
