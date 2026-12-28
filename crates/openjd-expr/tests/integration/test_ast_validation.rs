@@ -154,10 +154,61 @@ fn reject_yield() {
         );
     }
 }
+#[test]
+fn reject_complex_literal() {
+    for (expr, caret) in [("1j", "  ^~"), ("2.5J", "  ^~~~")] {
+        assert_err(
+            expr,
+            &[
+                "Complex numbers are not supported\n",
+                &format!("  {expr}\n"),
+                caret,
+            ],
+        );
+    }
+}
+/// A comprehension target that is not a name is rejected at parse, so nothing
+/// inside one (`x[t'a']`) needs its own check.
+#[test]
+fn reject_comprehension_target_that_is_not_a_name() {
+    for target in [
+        "x.y",
+        "x[0]",
+        "x[t'a']",
+        "x[(yield 1)]",
+        "x[1j]",
+        "(f'a').y",
+        "[a, b]",
+        "[a[t'x']]",
+        "*x",
+    ] {
+        for expr in [
+            format!("[1 for {target} in [1]]"),
+            format!("Param.C or [1 for {target} in Param.L] == [1]"),
+        ] {
+            let e = openjd_expr::ParsedExpression::new(&expr)
+                .err()
+                .unwrap_or_else(|| panic!("parsed: {expr}"));
+            assert_eq!(
+                e.message(),
+                "The loop variable of a list comprehension must be a single name",
+                "{expr}"
+            );
+        }
+    }
+    assert_err(
+        "[1 for x[0] in [1]]",
+        &[
+            "The loop variable of a list comprehension must be a single name\n",
+            "  [1 for x[0] in [1]]\n",
+            "         ~^~~",
+        ],
+    );
+}
 /// Unsupported syntax is a parse error wherever it is, including in a part of
 /// the expression that a run may skip.
 #[test]
-fn reject_tstring_and_yield_at_parse_in_any_part() {
+fn reject_unsupported_syntax_at_parse_in_any_part() {
     for (part, message) in [
         (
             "t'x'",
@@ -165,6 +216,7 @@ fn reject_tstring_and_yield_at_parse_in_any_part() {
         ),
         ("(yield 1)", "Yield expressions are not supported"),
         ("(yield from [1])", "Yield expressions are not supported"),
+        ("1j", "Complex numbers are not supported"),
     ] {
         for expr in [
             format!("Param.C or len({part}) == 1"),

@@ -1007,6 +1007,13 @@ fn validate_structure_inner(
                     )
                     .with_node(source, &gen.target));
                 }
+                // Any other target is not a loop variable, and is not walked.
+                if !matches!(&gen.target, ast::Expr::Name(_) | ast::Expr::Tuple(_)) {
+                    return Err(ExpressionError::new(
+                        "The loop variable of a list comprehension must be a single name",
+                    )
+                    .with_node(source, &gen.target));
+                }
                 if gen.ifs.len() > 1 && !profile.allows_syntax(SyntaxFeature::MultipleIfClauses) {
                     return Err(ExpressionError::new(
                         "Multiple 'if' clauses in a list comprehension are not supported; combine with 'and'",
@@ -1204,7 +1211,13 @@ fn validate_structure_inner(
         {
             return err("Yield expressions are not supported", source, node)
         }
-        // Nothing to check: the leaves of the language.
+        ast::Expr::NumberLiteral(n)
+            if matches!(n.value, ast::Number::Complex { .. })
+                && !profile.allows_syntax(SyntaxFeature::ComplexLiteral) =>
+        {
+            return err("Complex numbers are not supported", source, node)
+        }
+        // Leaves with nothing to check.
         ast::Expr::NumberLiteral(_)
         | ast::Expr::BooleanLiteral(_)
         | ast::Expr::NoneLiteral(_)
@@ -1227,8 +1240,11 @@ fn validate_structure_inner(
         | ast::Expr::Await(_)
         | ast::Expr::Yield(_)
         | ast::Expr::YieldFrom(_) => {}
-        // IPython escapes (`!ls`) come only from the parser's IPython mode.
-        ast::Expr::IpyEscapeCommand(_) => {}
+        // `parse_inner` never uses the parser's IPython mode, the only source of
+        // this node.
+        ast::Expr::IpyEscapeCommand(_) => {
+            return err("IPython escapes are not supported", source, node)
+        }
     }
     Ok(())
 }

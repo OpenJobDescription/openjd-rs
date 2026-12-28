@@ -377,15 +377,17 @@ reject some input the specification allows. See type-system.md § Depth limit.
 | NamedExpr (`:=`) | Walrus operator is not supported |
 | Starred (`*x`) | Star expressions are not supported |
 | JoinedStr (f-strings) | f-strings are not supported |
-| TemplateStr (t-strings) | t-strings are not supported |
+| TemplateStr (t-strings) | t-strings are not supported; use string concatenation |
 | Yield, YieldFrom | Yield expressions are not supported |
+| Complex literals (`1j`) | Complex numbers are not supported |
 | Bitwise ops (`&`, `\|`, `^`, `~`, `<<`, `>>`) | Bitwise operations are not supported |
 | `is` / `is not` | Identity comparison is not supported; use == or != |
 | Keyword arguments | Keyword arguments are not supported |
 
 **Structural checks:**
 - List comprehensions: max 1 generator, max 1 `if` clause per generator
-- No tuple unpacking in comprehension targets
+- A comprehension target must be a single name: no tuple unpacking, and no
+  attribute, subscript, list or starred target
 - Loop variables must start with a lowercase letter (convention from spec)
 
 ## JSON Literal Normalization

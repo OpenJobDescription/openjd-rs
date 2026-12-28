@@ -207,6 +207,8 @@ pub(crate) enum SyntaxFeature {
     UnicodeStringPrefix,
     /// Bytes literal, e.g. `b"..."`.
     BytesLiteral,
+    /// Complex number literals, e.g. `1j`.
+    ComplexLiteral,
 
     // ── Binary / comparison / unary operators ──
     /// Bitwise AND `&`.
@@ -428,6 +430,7 @@ impl ExprProfile {
             | SyntaxFeature::Yield
             | SyntaxFeature::UnicodeStringPrefix
             | SyntaxFeature::BytesLiteral
+            | SyntaxFeature::ComplexLiteral
             | SyntaxFeature::BitwiseAnd
             | SyntaxFeature::BitwiseOr
             | SyntaxFeature::BitwiseXor
@@ -646,6 +649,7 @@ mod tests {
             SyntaxFeature::Yield,
             SyntaxFeature::UnicodeStringPrefix,
             SyntaxFeature::BytesLiteral,
+            SyntaxFeature::ComplexLiteral,
             SyntaxFeature::BitwiseAnd,
             SyntaxFeature::BitwiseOr,
             SyntaxFeature::BitwiseXor,
