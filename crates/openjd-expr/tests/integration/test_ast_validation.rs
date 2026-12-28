@@ -119,6 +119,67 @@ fn reject_fstring() {
         ],
     );
 }
+#[test]
+fn reject_tstring() {
+    for (expr, caret) in [
+        ("t'hello {1}'", "  ^~~~~~~~~~~~"),
+        ("T'''x'''", "  ^~~~~~~~"),
+        ("rt'x'", "  ^~~~~"),
+        ("t'a' t'b'", "  ^~~~~~~~~"),
+    ] {
+        assert_err(
+            expr,
+            &[
+                "t-strings are not supported; use string concatenation\n",
+                &format!("  {expr}\n"),
+                caret,
+            ],
+        );
+    }
+}
+#[test]
+fn reject_yield() {
+    for (expr, caret) in [
+        ("(yield)", "   ^~~~~"),
+        ("(yield 1)", "   ^~~~~~~"),
+        ("(yield from [1])", "   ^~~~~~~~~~~~~~"),
+    ] {
+        assert_err(
+            expr,
+            &[
+                "Yield expressions are not supported\n",
+                &format!("  {expr}\n"),
+                caret,
+            ],
+        );
+    }
+}
+/// Unsupported syntax is a parse error wherever it is, including in a part of
+/// the expression that a run may skip.
+#[test]
+fn reject_tstring_and_yield_at_parse_in_any_part() {
+    for (part, message) in [
+        (
+            "t'x'",
+            "t-strings are not supported; use string concatenation",
+        ),
+        ("(yield 1)", "Yield expressions are not supported"),
+        ("(yield from [1])", "Yield expressions are not supported"),
+    ] {
+        for expr in [
+            format!("Param.C or len({part}) == 1"),
+            format!("1 if Param.C else {part}"),
+            format!("Param.C == 1 == {part}"),
+            format!("[{part} for x in Param.L]"),
+            format!("[x for x in Param.L if {part}]"),
+        ] {
+            let e = openjd_expr::ParsedExpression::new(&expr)
+                .err()
+                .unwrap_or_else(|| panic!("parsed: {expr}"));
+            assert_eq!(e.message(), message, "{expr}");
+        }
+    }
+}
 
 // ══════════════════════════════════════════════════════════════
 // Unsupported operators

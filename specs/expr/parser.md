@@ -377,6 +377,8 @@ reject some input the specification allows. See type-system.md § Depth limit.
 | NamedExpr (`:=`) | Walrus operator is not supported |
 | Starred (`*x`) | Star expressions are not supported |
 | JoinedStr (f-strings) | f-strings are not supported |
+| TemplateStr (t-strings) | t-strings are not supported |
+| Yield, YieldFrom | Yield expressions are not supported |
 | Bitwise ops (`&`, `\|`, `^`, `~`, `<<`, `>>`) | Bitwise operations are not supported |
 | `is` / `is not` | Identity comparison is not supported; use == or != |
 | Keyword arguments | Keyword arguments are not supported |

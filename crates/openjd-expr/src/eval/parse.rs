@@ -1183,6 +1183,13 @@ fn validate_structure_inner(
                 node,
             )
         }
+        ast::Expr::TString(_) if !profile.allows_syntax(SyntaxFeature::TString) => {
+            return err(
+                "t-strings are not supported; use string concatenation",
+                source,
+                node,
+            )
+        }
         ast::Expr::EllipsisLiteral(_) if !profile.allows_syntax(SyntaxFeature::Ellipsis) => {
             return err("Ellipsis (...) is not supported", source, node)
         }
@@ -1192,7 +1199,36 @@ fn validate_structure_inner(
         ast::Expr::Await(_) if !profile.allows_syntax(SyntaxFeature::Await) => {
             return err("Await expressions are not supported", source, node)
         }
-        _ => {}
+        ast::Expr::Yield(_) | ast::Expr::YieldFrom(_)
+            if !profile.allows_syntax(SyntaxFeature::Yield) =>
+        {
+            return err("Yield expressions are not supported", source, node)
+        }
+        // Nothing to check: the leaves of the language.
+        ast::Expr::NumberLiteral(_)
+        | ast::Expr::BooleanLiteral(_)
+        | ast::Expr::NoneLiteral(_)
+        | ast::Expr::Name(_) => {}
+        // Syntax the profile allows. No wildcard arm, so that a new AST node is
+        // a compile error here rather than syntax that parses unchecked.
+        ast::Expr::BytesLiteral(_)
+        | ast::Expr::Named(_)
+        | ast::Expr::Lambda(_)
+        | ast::Expr::Tuple(_)
+        | ast::Expr::Dict(_)
+        | ast::Expr::Set(_)
+        | ast::Expr::DictComp(_)
+        | ast::Expr::SetComp(_)
+        | ast::Expr::Generator(_)
+        | ast::Expr::FString(_)
+        | ast::Expr::TString(_)
+        | ast::Expr::EllipsisLiteral(_)
+        | ast::Expr::Starred(_)
+        | ast::Expr::Await(_)
+        | ast::Expr::Yield(_)
+        | ast::Expr::YieldFrom(_) => {}
+        // IPython escapes (`!ls`) come only from the parser's IPython mode.
+        ast::Expr::IpyEscapeCommand(_) => {}
     }
     Ok(())
 }
