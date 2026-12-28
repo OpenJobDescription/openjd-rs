@@ -416,7 +416,7 @@ fn resolve_int_range(
     limits: &EffectiveLimits,
     budgets: super::EvalBudgets,
 ) -> Result<job::TaskParamRange<i64>, ModelError> {
-    match range {
+    let resolved = match range {
         template::IntRange::List(items) => {
             let mut ints = Vec::with_capacity(items.len());
             for (k, item) in items.iter().enumerate() {
@@ -445,57 +445,63 @@ fn resolve_int_range(
                     return Err(range_too_long(param_name, limits, ints.len()));
                 }
             }
-            check_range_not_emptied(ints.len(), param_name)?;
-            Ok(job::TaskParamRange::List(ints))
+            job::TaskParamRange::List(ints)
         }
         template::IntRange::Expression(expr) => {
-            // Try typed evaluation first — may directly yield a RangeExpr or list[int].
-            // For multi-segment format strings (e.g., "1-{{Param.Count}}"), typed
-            // evaluation fails and we fall through to string resolution, which
-            // concatenates segments and parses the result as a range expression.
-            // Any real evaluation errors (division by zero, type errors) will be
-            // caught by the string resolution fallback path.
-            if let Ok(val) = expr.resolve_with(symtab, &budgets.fs_options()) {
-                match val {
-                    // Range expressions are not length-capped; only the list
-                    // forms are. See `EffectiveLimits::max_task_param_range_len`.
-                    ExprValue::RangeExpr(r) => {
-                        return Ok(job::TaskParamRange::RangeExpr(r));
-                    }
-                    val if val.is_list() => {
-                        let elements = val.list_elements().unwrap();
-                        let ints: Result<Vec<i64>, _> = elements
-                            .iter()
-                            .map(|e| match e {
-                                ExprValue::Int(i) => Ok(*i),
-                                other => Err(ModelError::Expression(ExpressionError::new(
-                                    format!("Expected int in range, got {}", other.type_name()),
-                                ))),
-                            })
-                            .collect();
-                        let ints = ints?;
-                        if ints.len() > limits.max_task_param_range_len {
-                            return Err(ModelError::DecodeValidation(format!(
-                                "Task parameter '{}' range exceeds {} elements ({} elements)",
-                                param_name,
-                                limits.max_task_param_range_len,
-                                ints.len()
-                            )));
-                        }
-                        return Ok(job::TaskParamRange::List(ints));
-                    }
-                    _ => {}
-                }
+            resolve_int_range_expression(expr, symtab, budgets)?
+        }
+    };
+    match &resolved {
+        job::TaskParamRange::List(ints) => check_range_len(ints.len(), param_name, limits)?,
+        // Range expressions are not length-capped; only the list forms are.
+        // See `EffectiveLimits::max_task_param_range_len`.
+        job::TaskParamRange::RangeExpr(r) => check_range_not_empty(r.is_empty(), param_name)?,
+    }
+    Ok(resolved)
+}
+
+/// Resolve an INT or CHUNK[INT] range written as one format string. The
+/// caller checks the number of elements.
+fn resolve_int_range_expression(
+    expr: &openjd_expr::FormatString,
+    symtab: &SymbolTable,
+    budgets: super::EvalBudgets,
+) -> Result<job::TaskParamRange<i64>, ModelError> {
+    // Try typed evaluation first — may directly yield a RangeExpr or list[int].
+    // For multi-segment format strings (e.g., "1-{{Param.Count}}"), typed
+    // evaluation fails and we fall through to string resolution, which
+    // concatenates segments and parses the result as a range expression.
+    // Any real evaluation errors (division by zero, type errors) will be
+    // caught by the string resolution fallback path.
+    if let Ok(val) = expr.resolve_with(symtab, &budgets.fs_options()) {
+        match val {
+            ExprValue::RangeExpr(r) => {
+                return Ok(job::TaskParamRange::RangeExpr(r));
             }
-            let resolved = expr
-                .resolve_string_with(symtab, &budgets.fs_options())
-                .map_err(ModelError::Expression)?;
-            let range_expr: RangeExpr = resolved
-                .parse()
-                .map_err(|e: openjd_expr::ExpressionError| ModelError::Expression(e))?;
-            Ok(job::TaskParamRange::RangeExpr(range_expr))
+            val if val.is_list() => {
+                let elements = val.list_elements().unwrap();
+                let ints: Result<Vec<i64>, _> = elements
+                    .iter()
+                    .map(|e| match e {
+                        ExprValue::Int(i) => Ok(*i),
+                        other => Err(ModelError::Expression(ExpressionError::new(format!(
+                            "Expected int in range, got {}",
+                            other.type_name()
+                        )))),
+                    })
+                    .collect();
+                return Ok(job::TaskParamRange::List(ints?));
+            }
+            _ => {}
         }
     }
+    let resolved = expr
+        .resolve_string_with(symtab, &budgets.fs_options())
+        .map_err(ModelError::Expression)?;
+    let range_expr: RangeExpr = resolved
+        .parse()
+        .map_err(|e: openjd_expr::ExpressionError| ModelError::Expression(e))?;
+    Ok(job::TaskParamRange::RangeExpr(range_expr))
 }
 
 /// Resolve element `k` of an `<IntRangeList>`, a `<TaskParameterStringValue>`
@@ -553,11 +559,26 @@ enum IntElementError {
     TooMany { len: usize },
 }
 
-/// The ≥1-element rule (Template Schemas §3.4.1) is checked on the list as
-/// written, at decode. A format string element that resolves to `null`
-/// contributes nothing, so a list can still end up empty here.
-fn check_range_not_emptied(len: usize, param_name: &str) -> Result<(), ModelError> {
-    if len == 0 {
+/// The element count rules (Template Schemas §3.4.1) for a resolved list, from
+/// a range list or a whole-field range expression.
+fn check_range_len(
+    len: usize,
+    param_name: &str,
+    limits: &EffectiveLimits,
+) -> Result<(), ModelError> {
+    check_range_not_empty(len == 0, param_name)?;
+    if len > limits.max_task_param_range_len {
+        return Err(range_too_long(param_name, limits, len));
+    }
+    Ok(())
+}
+
+/// The ≥1-element rule (Template Schemas §3.4.1). Decode checks it on a range
+/// list as written, but a format string element that resolves to `null` or an
+/// empty list contributes nothing, and a whole-field range expression can
+/// give an empty list or `range_expr`.
+fn check_range_not_empty(is_empty: bool, param_name: &str) -> Result<(), ModelError> {
+    if is_empty {
         return Err(ModelError::DecodeValidation(format!(
             "Task parameter '{param_name}' range has no elements after resolution"
         )));
@@ -694,7 +715,6 @@ fn resolve_float_range(
                     return Err(range_too_long(param_name, limits, floats.len()));
                 }
             }
-            check_range_not_emptied(floats.len(), param_name)?;
             floats
         }
         template::FloatRange::Expression(expr) => {
@@ -745,9 +765,7 @@ fn resolve_float_range(
             }
         }
     };
-    if floats.len() > limits.max_task_param_range_len {
-        return Err(range_too_long(param_name, limits, floats.len()));
-    }
+    check_range_len(floats.len(), param_name, limits)?;
     Ok(floats)
 }
 
@@ -786,7 +804,6 @@ fn resolve_string_range(
                     return Err(range_too_long(param_name, limits, out.len()));
                 }
             }
-            check_range_not_emptied(out.len(), param_name)?;
             out
         }
         template::StringRange::Expression(expr) => {
@@ -810,9 +827,7 @@ fn resolve_string_range(
             }
         }
     };
-    if resolved.len() > limits.max_task_param_range_len {
-        return Err(range_too_long(param_name, limits, resolved.len()));
-    }
+    check_range_len(resolved.len(), param_name, limits)?;
     for (i, s) in resolved.iter().enumerate() {
         let char_count = s.chars().count();
         if char_count > limits.max_task_param_string_len {

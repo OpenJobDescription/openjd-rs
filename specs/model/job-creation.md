@@ -276,9 +276,11 @@ requirements](#step-8-combined-host-requirements)).
      as template validation reads it, not from the `create_job` context, which may
      enable extensions the template does not declare. A whole-field list-item expression drops the
      element when it is `null`, and flattens a list inline, one range element per
-     member, mixable with literal elements. A range emptied by drops is rejected
-     (`Task parameter '<name>' range has no elements after resolution`), since the
-     ≥1-element rule was checked on the list as written, at decode. For the same
+     member, mixable with literal elements. A range with no elements is rejected
+     (`Task parameter '<name>' range has no elements after resolution`), whether it is
+     a list whose elements all drop, a whole-field range expression that gives an empty
+     list, or one that gives an empty `range_expr` (`{{ range_expr('1-3')[5:9] }}`),
+     since the ≥1-element rule was checked on the list as written, at decode. For the same
      reason the 1024-element limit is checked again on the resolved list, so a list
      that flattens past it fails (`Task parameter '<name>' range exceeds 1024
      elements (<n> elements)`). Resolution stops at the first element that takes the
@@ -382,6 +384,12 @@ requirements](#step-8-combined-host-requirements)).
      (see `float_range_value`). The reference implementation applies no limit to
      an element that parses as a number either. It does apply the limit to one that
      does not, which openjd-rs rejects at any length.
+
+     **Divergence from the Python reference:** openjd-model-for-python (at commit
+     7933315) creates a job with an empty range from a whole-field expression that
+     gives an empty list, such as `"{{ [1, 2][5:] }}"`, for every task parameter
+     type. Expression Language §1.3.12 applies a range list's minimum again after
+     resolution, so openjd-rs rejects it. Both reject an empty `range_expr`.
 
      **Divergence from the Python reference:** openjd-model-for-python 0.14 does
      not apply §1.3.2 to range list elements of any type, with or without EXPR. It
