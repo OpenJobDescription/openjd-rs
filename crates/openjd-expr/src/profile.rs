@@ -193,16 +193,22 @@ pub(crate) enum SyntaxFeature {
     GeneratorExpression,
     /// f-strings, e.g. `f"x={x}"`.
     FString,
+    /// t-strings (template strings), e.g. `t"x={x}"`.
+    TString,
     /// Ellipsis literal `...`.
     Ellipsis,
     /// Starred expressions, e.g. `*x`.
     Starred,
     /// Await expressions, e.g. `await x`.
     Await,
+    /// Yield expressions, e.g. `(yield x)` and `(yield from xs)`.
+    Yield,
     /// Unicode string prefix, e.g. `u"..."`.
     UnicodeStringPrefix,
     /// Bytes literal, e.g. `b"..."`.
     BytesLiteral,
+    /// Complex number literals, e.g. `1j`.
+    ComplexLiteral,
 
     // ── Binary / comparison / unary operators ──
     /// Bitwise AND `&`.
@@ -417,11 +423,14 @@ impl ExprProfile {
             | SyntaxFeature::SetComprehension
             | SyntaxFeature::GeneratorExpression
             | SyntaxFeature::FString
+            | SyntaxFeature::TString
             | SyntaxFeature::Ellipsis
             | SyntaxFeature::Starred
             | SyntaxFeature::Await
+            | SyntaxFeature::Yield
             | SyntaxFeature::UnicodeStringPrefix
             | SyntaxFeature::BytesLiteral
+            | SyntaxFeature::ComplexLiteral
             | SyntaxFeature::BitwiseAnd
             | SyntaxFeature::BitwiseOr
             | SyntaxFeature::BitwiseXor
@@ -633,11 +642,14 @@ mod tests {
             SyntaxFeature::SetComprehension,
             SyntaxFeature::GeneratorExpression,
             SyntaxFeature::FString,
+            SyntaxFeature::TString,
             SyntaxFeature::Ellipsis,
             SyntaxFeature::Starred,
             SyntaxFeature::Await,
+            SyntaxFeature::Yield,
             SyntaxFeature::UnicodeStringPrefix,
             SyntaxFeature::BytesLiteral,
+            SyntaxFeature::ComplexLiteral,
             SyntaxFeature::BitwiseAnd,
             SyntaxFeature::BitwiseOr,
             SyntaxFeature::BitwiseXor,

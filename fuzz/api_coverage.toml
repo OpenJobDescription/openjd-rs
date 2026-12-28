@@ -122,6 +122,7 @@
 "openjd_snapshots::download_abs_manifest" = "downloads from an object store and writes files"
 "openjd_snapshots::cache_sync_manifest" = "copies between object stores"
 # --- unreachable through the public API ------------------------------------
+"openjd_expr::ExpressionError::unsupported" = "the evaluator's error for unsupported syntax, which AST validation rejects at parse under every profile there is, so no parsed expression reaches it; the parse rejections are covered by tests/integration/test_ast_validation.rs"
 "openjd_expr::ExprProfile::has_extension" = "ExprExtension has no variants yet, so no argument can be constructed"
 "openjd_expr::functions::conversion::int_from_bool" = "not registered in the default library (dead public helper)"
 "openjd_expr::functions::misc::path_join_fn" = "not registered in the default library (dead public helper)"

@@ -1176,7 +1176,10 @@ fn stmt_match() {
 // TestUnsupportedPythonFeatures: t-string
 #[test]
 fn expr_tstring() {
-    assert_err("t'{x}'", &["Unsupported expression type\n"]);
+    assert_err(
+        "t'{x}'",
+        &["t-strings are not supported; use string concatenation\n"],
+    );
 }
 
 // TestUnsupportedPythonFeatures: missing builtins

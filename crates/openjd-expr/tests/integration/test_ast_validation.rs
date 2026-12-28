@@ -119,6 +119,119 @@ fn reject_fstring() {
         ],
     );
 }
+#[test]
+fn reject_tstring() {
+    for (expr, caret) in [
+        ("t'hello {1}'", "  ^~~~~~~~~~~~"),
+        ("T'''x'''", "  ^~~~~~~~"),
+        ("rt'x'", "  ^~~~~"),
+        ("t'a' t'b'", "  ^~~~~~~~~"),
+    ] {
+        assert_err(
+            expr,
+            &[
+                "t-strings are not supported; use string concatenation\n",
+                &format!("  {expr}\n"),
+                caret,
+            ],
+        );
+    }
+}
+#[test]
+fn reject_yield() {
+    for (expr, caret) in [
+        ("(yield)", "   ^~~~~"),
+        ("(yield 1)", "   ^~~~~~~"),
+        ("(yield from [1])", "   ^~~~~~~~~~~~~~"),
+    ] {
+        assert_err(
+            expr,
+            &[
+                "Yield expressions are not supported\n",
+                &format!("  {expr}\n"),
+                caret,
+            ],
+        );
+    }
+}
+#[test]
+fn reject_complex_literal() {
+    for (expr, caret) in [("1j", "  ^~"), ("2.5J", "  ^~~~")] {
+        assert_err(
+            expr,
+            &[
+                "Complex numbers are not supported\n",
+                &format!("  {expr}\n"),
+                caret,
+            ],
+        );
+    }
+}
+/// A comprehension target that is not a name is rejected at parse, so nothing
+/// inside one (`x[t'a']`) needs its own check.
+#[test]
+fn reject_comprehension_target_that_is_not_a_name() {
+    for target in [
+        "x.y",
+        "x[0]",
+        "x[t'a']",
+        "x[(yield 1)]",
+        "x[1j]",
+        "(f'a').y",
+        "[a, b]",
+        "[a[t'x']]",
+        "*x",
+    ] {
+        for expr in [
+            format!("[1 for {target} in [1]]"),
+            format!("Param.C or [1 for {target} in Param.L] == [1]"),
+        ] {
+            let e = openjd_expr::ParsedExpression::new(&expr)
+                .err()
+                .unwrap_or_else(|| panic!("parsed: {expr}"));
+            assert_eq!(
+                e.message(),
+                "The loop variable of a list comprehension must be a single name",
+                "{expr}"
+            );
+        }
+    }
+    assert_err(
+        "[1 for x[0] in [1]]",
+        &[
+            "The loop variable of a list comprehension must be a single name\n",
+            "  [1 for x[0] in [1]]\n",
+            "         ~^~~",
+        ],
+    );
+}
+/// Unsupported syntax is a parse error wherever it is, including in a part of
+/// the expression that a run may skip.
+#[test]
+fn reject_unsupported_syntax_at_parse_in_any_part() {
+    for (part, message) in [
+        (
+            "t'x'",
+            "t-strings are not supported; use string concatenation",
+        ),
+        ("(yield 1)", "Yield expressions are not supported"),
+        ("(yield from [1])", "Yield expressions are not supported"),
+        ("1j", "Complex numbers are not supported"),
+    ] {
+        for expr in [
+            format!("Param.C or len({part}) == 1"),
+            format!("1 if Param.C else {part}"),
+            format!("Param.C == 1 == {part}"),
+            format!("[{part} for x in Param.L]"),
+            format!("[x for x in Param.L if {part}]"),
+        ] {
+            let e = openjd_expr::ParsedExpression::new(&expr)
+                .err()
+                .unwrap_or_else(|| panic!("parsed: {expr}"));
+            assert_eq!(e.message(), message, "{expr}");
+        }
+    }
+}
 
 // ══════════════════════════════════════════════════════════════
 // Unsupported operators
