@@ -274,15 +274,10 @@ impl Float64 {
     }
     /// Byte length of the preserved display representation without allocating.
     pub(crate) fn display_len(&self) -> usize {
-        self.original.as_ref().map_or_else(
-            || {
-                // `format_float` writes at most 24 bytes (a sign, 17
-                // significant digits, a point and a 5-byte exponent such as
-                // `e-308`); 32 bytes is a conservative upper bound.
-                32
-            },
-            |s| s.len(),
-        )
+        // `format_float` writes at most 24 bytes (a sign, 17 significant
+        // digits, a point and a 5-byte exponent such as `e-308`); 32 bytes is
+        // a conservative upper bound.
+        self.original.as_ref().map_or(32, |s| s.len())
     }
 
     /// Borrow the preserved display representation, formatting only when needed.
