@@ -388,10 +388,14 @@ requirements](#step-8-combined-host-requirements)).
      **Divergence from the Python reference:** openjd-model-for-python (at commit
      7933315) creates a job with an empty range from a whole-field expression that
      gives an empty list, such as `"{{ [1, 2][5:] }}"`, for every task parameter
-     type. Expression Language §1.3.12 applies a range list's minimum again after its
-     elements resolve, and does not state a minimum for a whole-field expression.
-     openjd-rs holds both forms to the same minimum, as it does the maximum, so it
-     rejects the empty list. Both reject an empty `range_expr`.
+     type. openjd-rs rejects it, because it reads the element limits of Template
+     Schemas §3.4.1 (at least one, at most 1024) as applying to the list a whole-field
+     expression gives. The specification does not say so directly. The conformance test
+     `3.4--range-from-list-param-too-long` applies the maximum to that list, and the
+     minimum is a constraint on the same list. §3.3 also makes a whole-field
+     `anyOf`/`allOf` that gives an empty list an error at job creation. Both
+     implementations reject an empty `range_expr`: Expression Language §2.2.1 requires
+     at least one value.
 
      **Divergence from the Python reference:** openjd-model-for-python 0.14 does
      not apply §1.3.2 to range list elements of any type, with or without EXPR. It
