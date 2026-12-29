@@ -60,7 +60,7 @@ methods on `ParsedExpression`):
 |--------|---------|---------|-------|
 | `with_library(&FunctionLibrary)` | `FunctionLibrary::for_profile(&ExprProfile::current())` | Custom function library | Add host-context functions or restrict operations |
 | `with_memory_limit(usize)` | 100,000,000 (100 MB) | Memory bound | Tracks all intermediate values; returns `MemoryLimitExceeded` |
-| `with_operation_limit(usize)` | 10,000,000 (10M) | Operation bound | Each call=1, list iteration=N, string ops=ceil(len/256), regex lookup=64+estimated program size+translation (see [Operation Counting](#operation-counting)) |
+| `with_operation_limit(usize)` | 10,000,000 (10M) | Operation bound | Each call=1, list iteration=N, string ops=ceil(len/256), variable read=floor(copy size/256), regex lookup=64+estimated program size+translation (see [Operation Counting](#operation-counting)) |
 | `with_path_format(PathFormat)` | Host native | Path normalization format | Also validates that `Path` values in symbol table match |
 | `with_target_type(&ExprType)` | None | Final-result coercion + per-node hint | Operators evaluate operands unconstrained per RFC 0005 (see [Target Type Propagation](#target-type-propagation)) |
 
@@ -106,6 +106,7 @@ Every function call increments the operation counter:
 | Operation | Cost |
 |-----------|------|
 | Function/operator call | 1 |
+| Variable read (`x`, or a dotted name such as `Param.X`) | 0 for a name and 1 for a dotted name, each +floor(copy size / 256) for the copy it returns |
 | List iteration (comprehension, sorted, etc.) | +N (element count) |
 | String processing | +ceil(len / 256) |
 | Regex search, by a built-in function | per search, at least 1: the bytes its lazy DFA steps (64 per operation, a step from a match state as 16 bytes), the bytes its prefilter or literal search reads (256 per operation for memchr, fewer for memmem and Aho-Corasick) and 32 bytes per call, 2 + w / 8 for each transition and start state it computes, 8,192 per cache clear, a one-pass or PikeVM search over a match's span or, when the lazy DFA can't run, the whole input, and a call's PikeVM cache tables (see [Search Cost](regex.md#search-cost)) |
@@ -113,6 +114,36 @@ Every function call increments the operation counter:
 
 The proportional costs prevent DoS via large strings or lists — a million-element list
 comprehension costs 1M operations even if each iteration is trivial.
+
+A read returns a copy of the value, and is charged for the copy before it makes it: one
+operation for each whole 256 bytes of the copy's size (`ExprValue::copy_size`). The size
+counts:
+
+- the text of each string and path;
+- 8 bytes for each number in a list, and 1 for each bool;
+- 32 bytes for each run of a range expression, 24 for the run and 8 for its cumulative
+  length;
+- 32 bytes (`ELEMENT_COPY_BYTES`) for each part the copy allocates on its own: a string or
+  path in a list, a float's kept text, and each element of a list of lists.
+
+It counts what the copy holds, not the capacity of the value copied or a list's cached
+memory size, and no field whose size depends on the target, so a read is charged the same
+on every target, wasm32 included. `memory_size()`, which the memory limit charges, counts
+allocations at the target's sizes instead: a list of 40,000 one-byte strings is 1,000,064
+bytes on a 64-bit target and 520,040 on wasm32, and its read is charged 5,156 operations
+on both.
+
+So a loop that reads a large value is charged for the bytes it copies: reading a 1 MB
+string 10,000 times is charged about 40 million operations, and the default limit stops
+it. Measured in a release build on aarch64, a charged operation took 0.01 µs reading a
+list of 1,000,000 ints, 0.03 µs a 1,024,000-byte string, 0.04 µs a list of 1,000 strings of
+224 bytes, 0.16 µs a list of 10,000 strings of 24 bytes, 0.27 µs a list of 40,000 or
+1,000,000 one-byte strings or of 15,000 one-int lists, and 0.31 µs a list of 20,000 lists
+of two one-byte strings: about the 0.2 to 0.3 µs an operation stands for. A copy under 256 bytes adds nothing. The costliest measured, a list
+of seven one-byte strings (231 bytes), took 0.59 µs to copy, so a read of a short value
+costs at most a few operations' worth more than it is charged. The 2026-02 Expression
+Language §1.3.10 lists no charge for a read. This evaluator adds one because its reads
+copy.
 
 Each regex cache miss charges the compile's estimated cost before compiling,
 including compiles that are not retained (past the entry cap, when every entry is

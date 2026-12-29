@@ -1683,6 +1683,35 @@ describe("ParsedExpression.evaluate EvalOptions enforcement (F5)", () => {
   });
 });
 
+// ── Operation counting: a read's charge on wasm32 ──────────────────
+
+describe("Operation counting", () => {
+  // specs/expr/evaluator.md, Operation Counting: a read is charged one
+  // operation for each whole 256 bytes of the copy it returns, measured the
+  // same on every target. Each read of x copies 1,000 strings of 224 bytes,
+  // 256 bytes each with the 32 charged for its allocation, so 1,000
+  // operations, and the expression counts 3,007 here as on a 64-bit target.
+  // A charge by memory size would be 922 a read on wasm32, where a string's
+  // header is 12 bytes, and 969 on a 64-bit target.
+  it("charges a read the same as a 64-bit target does", () => {
+    const st = new mod.SymbolTable();
+    const lib = mod.getDefaultLibrary();
+    const expr = "[len(x) + len(x) for x in [['a' * 224] * 1000]]";
+    expect(() =>
+      mod.evaluateExpression(expr, st, lib, { operationLimit: 3006 })
+    ).toThrow(
+      "Expression operation count (3007) exceeded limit (3006)\n" +
+        "  [len(x) + len(x) for x in [['a' * 224] * 1000]]\n" +
+        "   ~~~~~~~^~~~~~~~"
+    );
+    const r = mod.evaluateExpression(expr, st, lib, { operationLimit: 3007 });
+    expect(r.toString()).toBe("[2000]");
+    r.free();
+    lib.free();
+    st.free();
+  });
+});
+
 // ── SymbolTable: dotted-key surface (F6) ────────────────────────────
 
 describe("SymbolTable dotted-key surface (F6)", () => {

@@ -2025,7 +2025,9 @@ merely recommendations:
    (see `specs/expr/regex.md`).
 3. **Operation-bounded evaluation** — each function call counts as 1
    op; iterating a list adds `n` ops; processing a string adds
-   `ceil(len / 256)` ops; compiling a regex adds 64 plus its estimated
+   `ceil(len / 256)` ops; reading a variable adds one op for each whole 256
+   bytes of the copy it returns, measured the same on every target (see
+   `specs/expr/evaluator.md`, Operation Counting); compiling a regex adds 64 plus its estimated
    program size (capped at 65,536, and at least the compiled pattern's
    length, which for `re_match` includes its `^(?:...)` wrapper)
    plus its translation's, literal extraction's and prefilters' estimated cost; and a

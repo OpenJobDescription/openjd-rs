@@ -827,6 +827,22 @@ impl RangeExpr {
         self.ranges.capacity() * size_of::<IntRange>()
             + self.cumulative_lengths.capacity() * size_of::<u64>()
     }
+
+    /// The size of a copy of this range expression's runs, in bytes, as
+    /// [`ExprValue::copy_size`](crate::ExprValue) counts it: 24 bytes for
+    /// each run (three `i64`s) and 8 for each cumulative length, on every
+    /// target.
+    pub(crate) fn copy_size(&self) -> usize {
+        use std::mem::size_of;
+        self.ranges
+            .len()
+            .saturating_mul(size_of::<IntRange>())
+            .saturating_add(
+                self.cumulative_lengths
+                    .len()
+                    .saturating_mul(size_of::<u64>()),
+            )
+    }
 }
 
 /// `n` as a `T` whose largest value is `max`, saturating at `max`. The

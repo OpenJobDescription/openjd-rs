@@ -1461,6 +1461,7 @@ fn regex_deep_nesting_refused_by_operation_budget() {
     // 25,000 `^` in 64 groups is 25,256 bytes, charged 410,410 operations
     // for its nesting at each compile, so 30 such distinct patterns, each a
     // cache miss, don't fit the default budget. Only a miss is charged.
+    // Each read of `p` is charged 98 or 99 for its copy.
     let e = eval_bounded(
         "[re_search('', p) == null for p in ['(?:' * 64 + '^' * (25000 + i) + ')' * 64 for i in range(30)]]",
         100_000_000,
@@ -1470,7 +1471,7 @@ fn regex_deep_nesting_refused_by_operation_budget() {
     .to_string();
     assert_eq!(
         e.lines().next().unwrap(),
-        "Expression operation count (10381891) exceeded limit (10000000)"
+        "Expression operation count (10384047) exceeded limit (10000000)"
     );
 }
 #[test]
@@ -1670,14 +1671,16 @@ fn string_list_symbols(name: &str, items: impl Iterator<Item = String>) -> Symbo
 /// charges, so these fit the default limits with room to spare. Each call's
 /// search state starts empty, so each call is also charged the states its
 /// search computes and the bytes it steps: about 258, 267 and 65
-/// operations a call here, of about 266, 286 and 68 in all.
+/// operations a call here, of about 266, 286 and 68 in all. Reading the
+/// list, once, is charged for its copy, and the counts below leave it out.
 #[test]
 fn comprehensions_over_one_pattern_pay_its_compile_once() {
     let exts = ["exr", "png", "jpg", "tif", "txt", "json", "EXR"];
     let oses = ["Linux", "windows", "MacOS"];
-    for (expr, st, ops) in [
+    for (expr, name, st, ops) in [
         (
             r"[f for f in files if re_search(f, '(?i)\.(exr|png|jpg|tif)$') != None]",
+            "files",
             string_list_symbols(
                 "files",
                 (0..3500).map(|i| {
@@ -1693,6 +1696,7 @@ fn comprehensions_over_one_pattern_pay_its_compile_once() {
         ),
         (
             "[re_search(h, '(?i)linux|windows|macos') for h in hosts]",
+            "hosts",
             string_list_symbols(
                 "hosts",
                 (0..1000).map(|i| format!("render-node-{i:04}.farm.example.com-{}", oses[i % 3])),
@@ -1701,6 +1705,7 @@ fn comprehensions_over_one_pattern_pay_its_compile_once() {
         ),
         (
             "[re_search(f, '[0-9]{4}') for f in names]",
+            "names",
             string_list_symbols(
                 "names",
                 (0..5000).map(|i| format!("shot_{}_frame{i:04}.exr", i % 50)),
@@ -1711,6 +1716,10 @@ fn comprehensions_over_one_pattern_pay_its_compile_once() {
         let r = ParsedExpression::new(expr)
             .and_then(|p| p.evaluate_with_metrics(&[&st]))
             .unwrap_or_else(|e| panic!("{expr}: {e}"));
-        assert_eq!(r.operation_count, ops, "{expr}");
+        let read = ParsedExpression::new(name)
+            .and_then(|p| p.evaluate_with_metrics(&[&st]))
+            .unwrap()
+            .operation_count;
+        assert_eq!(r.operation_count - read, ops, "{expr}");
     }
 }
