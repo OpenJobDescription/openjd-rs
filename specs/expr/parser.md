@@ -211,8 +211,8 @@ each non-raw string literal part (an implicitly concatenated literal has several
 reports `Syntax error: \ud800 is a surrogate code point, which a string can't hold`
 with the caret on the escape. AST validation walks slice bounds
 (`x[0:len('\ud800')]`) like any other subexpression, at the depth of the slice itself,
-as the evaluator does. It doesn't walk a comprehension's loop target, but any target
-other than a plain name is rejected at evaluation. The lexer has already checked each escape's syntax, so
+as the evaluator does. It doesn't walk a comprehension's loop target, because it
+rejects any target other than a plain name. The lexer has already checked each escape's syntax, so
 the scan only needs to find where escapes start. Raw strings have no escapes and are
 skipped.
 
@@ -377,13 +377,17 @@ reject some input the specification allows. See type-system.md § Depth limit.
 | NamedExpr (`:=`) | Walrus operator is not supported |
 | Starred (`*x`) | Star expressions are not supported |
 | JoinedStr (f-strings) | f-strings are not supported |
+| TemplateStr (t-strings) | t-strings are not supported; use string concatenation |
+| Yield, YieldFrom | Yield expressions are not supported |
+| Complex literals (`1j`) | Complex numbers are not supported |
 | Bitwise ops (`&`, `\|`, `^`, `~`, `<<`, `>>`) | Bitwise operations are not supported |
 | `is` / `is not` | Identity comparison is not supported; use == or != |
 | Keyword arguments | Keyword arguments are not supported |
 
 **Structural checks:**
 - List comprehensions: max 1 generator, max 1 `if` clause per generator
-- No tuple unpacking in comprehension targets
+- A comprehension target must be a single name: no tuple unpacking, and no
+  attribute, subscript, list or starred target
 - Loop variables must start with a lowercase letter (convention from spec)
 
 ## JSON Literal Normalization
@@ -423,12 +427,12 @@ columns (see [error-formatting.md](error-formatting.md)).
 
 A multi-line expression may end in a `#` comment, as in parentheses in Python. Because
 the parser sees no enclosing `(`, a multi-line expression is accepted or rejected as the
-same expression on one line is. `x := \n1` and `a\nfor a in b` get a plain syntax
-error, where the parenthesized forms get a specific message ("Walrus operator (:=) is
-not supported", "Generator expressions are not supported; use a list comprehension"),
-multi-line `yield` (`yield\n1`) is a syntax error, and a leading byte-order mark
-(U+FEFF) is ignored. Parenthesized mode is therefore not quite the same as writing the
-parentheses: `(yield\n1)` still parses.
+same expression on one line is. `x := \n1`, `a\nfor a in b` and `yield\n1` get a plain
+syntax error, where the parenthesized forms get a specific message ("Walrus operator
+(:=) is not supported", "Generator expressions are not supported; use a list
+comprehension", "Yield expressions are not supported"), so parenthesized mode is not
+quite the same as writing the parentheses. A leading byte-order mark (U+FEFF) is
+ignored.
 
 A syntax error at a single point, such as end of input, underlines the line that
 point is on: the whole expression when it has one line, and otherwise that line (for

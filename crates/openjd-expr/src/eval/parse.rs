@@ -1007,6 +1007,13 @@ fn validate_structure_inner(
                     )
                     .with_node(source, &gen.target));
                 }
+                // Any other target is not a loop variable, and is not walked.
+                if !matches!(&gen.target, ast::Expr::Name(_) | ast::Expr::Tuple(_)) {
+                    return Err(ExpressionError::new(
+                        "The loop variable of a list comprehension must be a single name",
+                    )
+                    .with_node(source, &gen.target));
+                }
                 if gen.ifs.len() > 1 && !profile.allows_syntax(SyntaxFeature::MultipleIfClauses) {
                     return Err(ExpressionError::new(
                         "Multiple 'if' clauses in a list comprehension are not supported; combine with 'and'",
@@ -1183,6 +1190,13 @@ fn validate_structure_inner(
                 node,
             )
         }
+        ast::Expr::TString(_) if !profile.allows_syntax(SyntaxFeature::TString) => {
+            return err(
+                "t-strings are not supported; use string concatenation",
+                source,
+                node,
+            )
+        }
         ast::Expr::EllipsisLiteral(_) if !profile.allows_syntax(SyntaxFeature::Ellipsis) => {
             return err("Ellipsis (...) is not supported", source, node)
         }
@@ -1192,7 +1206,45 @@ fn validate_structure_inner(
         ast::Expr::Await(_) if !profile.allows_syntax(SyntaxFeature::Await) => {
             return err("Await expressions are not supported", source, node)
         }
-        _ => {}
+        ast::Expr::Yield(_) | ast::Expr::YieldFrom(_)
+            if !profile.allows_syntax(SyntaxFeature::Yield) =>
+        {
+            return err("Yield expressions are not supported", source, node)
+        }
+        ast::Expr::NumberLiteral(n)
+            if matches!(n.value, ast::Number::Complex { .. })
+                && !profile.allows_syntax(SyntaxFeature::ComplexLiteral) =>
+        {
+            return err("Complex numbers are not supported", source, node)
+        }
+        // Leaves with nothing to check.
+        ast::Expr::NumberLiteral(_)
+        | ast::Expr::BooleanLiteral(_)
+        | ast::Expr::NoneLiteral(_)
+        | ast::Expr::Name(_) => {}
+        // Syntax the profile allows. No wildcard arm, so that a new AST node is
+        // a compile error here rather than syntax that parses unchecked.
+        ast::Expr::BytesLiteral(_)
+        | ast::Expr::Named(_)
+        | ast::Expr::Lambda(_)
+        | ast::Expr::Tuple(_)
+        | ast::Expr::Dict(_)
+        | ast::Expr::Set(_)
+        | ast::Expr::DictComp(_)
+        | ast::Expr::SetComp(_)
+        | ast::Expr::Generator(_)
+        | ast::Expr::FString(_)
+        | ast::Expr::TString(_)
+        | ast::Expr::EllipsisLiteral(_)
+        | ast::Expr::Starred(_)
+        | ast::Expr::Await(_)
+        | ast::Expr::Yield(_)
+        | ast::Expr::YieldFrom(_) => {}
+        // `parse_inner` never uses the parser's IPython mode, the only source of
+        // this node.
+        ast::Expr::IpyEscapeCommand(_) => {
+            return err("IPython escapes are not supported", source, node)
+        }
     }
     Ok(())
 }
