@@ -276,10 +276,12 @@ requirements](#step-8-combined-host-requirements)).
      as template validation reads it, not from the `create_job` context, which may
      enable extensions the template does not declare. A whole-field list-item expression drops the
      element when it is `null`, and flattens a list inline, one range element per
-     member, mixable with literal elements. A range emptied by drops is rejected
-     (`Task parameter '<name>' range has no elements after resolution`), since the
-     ≥1-element rule was checked on the list as written, at decode. For the same
-     reason the 1024-element limit is checked again on the resolved list, so a list
+     member, mixable with literal elements. A range with no elements after resolution
+     is rejected (`Task parameter '<name>' range has no elements after resolution`).
+     Decode checks the ≥1-element rule on a list as written, but its elements can all
+     drop, and a whole-field range expression, whose elements decode does not count,
+     can give an empty list or an empty `range_expr` (`{{ range_expr('1-3')[5:9] }}`).
+     For the same reason the 1024-element limit is checked again on the resolved list, so a list
      that flattens past it fails (`Task parameter '<name>' range exceeds 1024
      elements (<n> elements)`). Resolution stops at the first element that takes the
      list past the limit, before a flattened element's members are copied, so `<n>`
@@ -382,6 +384,17 @@ requirements](#step-8-combined-host-requirements)).
      (see `float_range_value`). The reference implementation applies no limit to
      an element that parses as a number either. It does apply the limit to one that
      does not, which openjd-rs rejects at any length.
+
+     **Divergence from the Python reference:** openjd-model-for-python (at commit
+     7933315) creates a job with an empty range from a whole-field expression that
+     gives an empty list, such as `"{{ [1, 2][5:] }}"`, for every task parameter
+     type. openjd-rs rejects it, because Template Schemas §3.4.1 requires at least one
+     element in a range list, and both implementations reject a literal `range: []` at
+     template validation. The specification does not say directly that the minimum
+     applies to the list a whole-field expression gives (as of openjd-specifications
+     commit 3f0b756). With `ENV_PARAMS`, §3.3 makes a whole-field `anyOf`/`allOf` that
+     gives an empty list an error at job creation. Both implementations reject an empty
+     `range_expr`: Expression Language §2.2.1 requires at least one value.
 
      **Divergence from the Python reference:** openjd-model-for-python 0.14 does
      not apply §1.3.2 to range list elements of any type, with or without EXPR. It

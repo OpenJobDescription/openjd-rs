@@ -1967,6 +1967,51 @@ fn test_create_job_range_expression_past_element_limit() {
     }
 }
 
+/// A whole-field range expression is held to the same ≥1-element rule as a
+/// range list, whether it gives an empty list or an empty `range_expr`.
+#[test]
+fn test_create_job_range_expression_with_no_elements() {
+    for (param_type, range) in [
+        ("INT", r#""{{ Param.Ints[2:] }}""#),
+        ("INT", r#""{{ [x for x in Param.Ints if x > 5] }}""#),
+        ("INT", r#""{{ range_expr('1-3')[5:9] }}""#),
+        ("CHUNK[INT]", r#""{{ Param.Ints[2:] }}""#),
+        ("CHUNK[INT]", r#""{{ range_expr('1-3')[5:9] }}""#),
+        ("FLOAT", r#""{{ Param.Floats[2:] }}""#),
+        ("STRING", r#""{{ Param.Strs[2:] }}""#),
+        ("PATH", r#""{{ Param.Strs[2:] }}""#),
+    ] {
+        let err = parse_and_create_err(&expr_range_list_template(param_type, range), &[]);
+        assert_eq!(
+            err, "Validation error: Task parameter 'Frame' range has no elements after resolution",
+            "{param_type} {range}"
+        );
+    }
+}
+
+/// The element limit is on lists only: a `range_expr` stays symbolic, so a
+/// whole-field one may hold more values than a range list can.
+#[test]
+fn test_create_job_range_expression_range_expr_has_no_element_limit() {
+    for param_type in ["INT", "CHUNK[INT]"] {
+        let job = parse_and_create(
+            &expr_range_list_template(param_type, r#""{{ range_expr('1-5000') }}""#),
+            &[],
+        );
+        let space = job.steps[0].parameter_space.as_ref().unwrap();
+        match &space.task_parameter_definitions["Frame"] {
+            job::TaskParameter::Int { range } | job::TaskParameter::ChunkInt { range, .. } => {
+                assert_eq!(
+                    range,
+                    &job::TaskParamRange::RangeExpr("1-5000".parse().unwrap()),
+                    "{param_type}"
+                );
+            }
+            other => panic!("{param_type}: unexpected {other:?}"),
+        }
+    }
+}
+
 /// An evaluation error in a STRING or PATH range list element fails job
 /// creation with the expression error and its caret.
 #[test]
