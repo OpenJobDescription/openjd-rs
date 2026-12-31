@@ -5,6 +5,17 @@ All notable changes to this crate are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.19.2](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-expr-v0.19.1...openjd-expr-v0.19.2) - 2026-12-31
+
+### Bug fixes
+
+- Reject t-strings, yield, complex literals and non-name loop targets at parse time ([#706](https://github.com/OpenJobDescription/openjd-rs/pull/706)) ([#706](https://github.com/OpenJobDescription/openjd-rs/pull/706))
+
+- Use map_or for FloatValue::display_len's fallback ([#704](https://github.com/OpenJobDescription/openjd-rs/pull/704)) ([#704](https://github.com/OpenJobDescription/openjd-rs/pull/704))
+
+- Strip with chars and substring searches charge every argument and run in linear time ([#696](https://github.com/OpenJobDescription/openjd-rs/pull/696)) ([#696](https://github.com/OpenJobDescription/openjd-rs/pull/696))
+
+
 ## [0.19.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-expr-v0.18.1...openjd-expr-v0.19.0) - 2026-12-18
 
 ### Bug fixes
