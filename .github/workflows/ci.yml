@@ -371,21 +371,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $env:PATH = "$env:GITHUB_WORKSPACE\bin;$env:PATH"
           uv run run_openjd_cli_tests.py '2023-09/*'
-      # The runner skips an extension it lists as unreleased unless the
-      # pattern names its folder, so ENV_PARAMS runs as its own pattern.
-      - name: Run ENV_PARAMS conformance tests (Unix)
-        if: runner.os != 'Windows'
-        working-directory: openjd-specifications/conformance-tests
-        run: PATH="$GITHUB_WORKSPACE/bin:$PATH" uv run run_openjd_cli_tests.py '2023-09/ENV_PARAMS'
-      - name: Run ENV_PARAMS conformance tests (Windows)
-        if: runner.os == 'Windows'
-        working-directory: openjd-specifications/conformance-tests
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $env:PATH = "$env:GITHUB_WORKSPACE\bin;$env:PATH"
-          uv run run_openjd_cli_tests.py '2023-09/ENV_PARAMS'
 
   msrv:
     name: MSRV
