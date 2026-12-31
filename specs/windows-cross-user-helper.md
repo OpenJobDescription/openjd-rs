@@ -58,6 +58,9 @@ for the full rationale.
 - `helper/src/runner.rs` — runs child process, multiplexes stdin cancel +
   child stdout via `poll()`
 - `helper/src/protocol.rs` — shared JSON types (Command, Response)
+- `helper/src/request_line.rs` — the request size limits and the bounded
+  reader that applies them, shared with the session's request encoder (see
+  [Request size limits](sessions/embedded-cross-user-helper.md#request-size-limits))
 
 ## What Changes for Windows
 
