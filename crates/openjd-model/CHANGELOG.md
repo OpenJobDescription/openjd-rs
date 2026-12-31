@@ -4,6 +4,13 @@ All notable changes to this crate are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.21.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-model-v0.20.0...openjd-model-v0.21.0) - 2026-12-31
+
+### Bug fixes
+
+- [**breaking**] Reject a whole-field task parameter range that has no elements ([#705](https://github.com/OpenJobDescription/openjd-rs/pull/705)) ([#705](https://github.com/OpenJobDescription/openjd-rs/pull/705))
+
+
 ## [0.20.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-model-v0.19.0...openjd-model-v0.20.0) - 2026-12-23
 
 ### Features

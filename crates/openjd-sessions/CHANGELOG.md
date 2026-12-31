@@ -5,6 +5,17 @@ All notable changes to this crate are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.1](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-sessions-v0.14.0...openjd-sessions-v0.14.1) - 2026-12-31
+
+### Bug fixes
+
+- Raise the cross-user helper's request limit to 8 MiB ([#697](https://github.com/OpenJobDescription/openjd-rs/pull/697)) ([#697](https://github.com/OpenJobDescription/openjd-rs/pull/697))
+
+- Pass host environment variables that aren't valid Unicode through to actions ([#698](https://github.com/OpenJobDescription/openjd-rs/pull/698)) ([#698](https://github.com/OpenJobDescription/openjd-rs/pull/698))
+
+- Keep a retained Session's working directory on every end ([#695](https://github.com/OpenJobDescription/openjd-rs/pull/695)) ([#695](https://github.com/OpenJobDescription/openjd-rs/pull/695))
+
+
 ## [0.14.0](https://github.com/OpenJobDescription/openjd-rs/compare/openjd-sessions-v0.13.0...openjd-sessions-v0.14.0) - 2026-12-23
 
 ### Bug fixes
